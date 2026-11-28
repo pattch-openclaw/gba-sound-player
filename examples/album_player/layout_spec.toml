@@ -142,11 +142,13 @@ bar_cells = 18
 # `chrome::transport_icon` swaps them on a state change, it does not allocate a
 # new slot). `select` and `down` are retired (ALBUM-UI.md U4/U17), which is the
 # 10 -> 8 the pool moves by.
-chrome_art_tiles = 8
-# The focus indicator's authored tiles (ALBUM-UI.md §4.2, option A). **0 in UI-0**
-# and 1 when UI-1 draws the caret: the term is declared here so the pool audit can
-# see it, and its value tracks the tileset that exists rather than the design.
-focus_art_tiles = 0
+chrome_art_tiles = 9
+# The focus indicator's authored tiles (ALBUM-UI.md §4.2, option A). **1 from UI-1**,
+# when the caret tile exists: the term is declared here so the pool audit can see it,
+# and its value tracks the tileset that exists rather than the design. It goes back to
+# 0 if UI-4's 16x16 ring replaces the caret with an OBJ (PR-(5)), where the term
+# becomes `obj_focus_entries`/`obj_focus_tiles` instead.
+focus_art_tiles = 1
 
 # 2a's baseline text mechanism (§5.5a): the static glyph atlas, addressed by index,
 # so a repeated letter is one tile. The alternative is today's
@@ -373,8 +375,9 @@ activate = "track_next"
 #   are not focusable, so they are not drawn. The `ITEMS` here and the authored
 #   tiles in `chrome.rs` are the same three drawings plus the play/pause pair.
 #
-# The caret itself is UI-1's, which is why `focus_art_tiles` is 0 in this PR: a
-# declared tile that no tileset has would be the unaudited tile G6 exists to stop.
+# The caret is UI-1's and it is drawn: `focus_art_tiles` is 1 and `chrome.rs` has the
+# tile. In UI-0 the field was 0 on purpose — a declared tile that no tileset has would
+# be the unaudited tile G6 exists to stop.
 
 # Each item is one 8x8 authored tile inside the `keyart` element's box, on its upper
 # row; the band's lower row is where the focus indicator goes (UI-1). The columns
@@ -416,11 +419,11 @@ image_tiles = 256
 # spec that owns the number, and recorded here rather than silently edited.
 bar_cells = 80
 
-chrome_art_tiles = 8         # as A: 4 backdrop fills + one tile per declared item (3) + the play_pause item's second drawing
-# The focus indicator's authored tiles (ALBUM-UI.md §4.2, option A). **0 in UI-0**
-# and 1 when UI-1 draws the caret: the term is declared here so the pool audit can
-# see it, and its value tracks the tileset that exists rather than the design.
-focus_art_tiles = 0
+chrome_art_tiles = 9         # as A: 4 backdrop fills + one tile per declared item (3) + the play_pause item's second drawing + the focus caret
+# The focus indicator's authored tiles (ALBUM-UI.md §4.2, option A). **1 from UI-1**,
+# when the caret tile exists: the term is declared here so the pool audit can see it,
+# and its value tracks the tileset that exists rather than the design.
+focus_art_tiles = 1
 glyph_atlas = "static"
 
 [[variant.palette]]
@@ -701,6 +704,7 @@ activate = "track_next"
 #   are not focusable, so they are not drawn. The `ITEMS` here and the authored
 #   tiles in `chrome.rs` are the same three drawings plus the play/pause pair.
 #
-# The caret itself is UI-1's, which is why `focus_art_tiles` is 0 in this PR: a
-# declared tile that no tileset has would be the unaudited tile G6 exists to stop.
+# The caret is UI-1's and it is drawn: `focus_art_tiles` is 1 and `chrome.rs` has the
+# tile. In UI-0 the field was 0 on purpose — a declared tile that no tileset has would
+# be the unaudited tile G6 exists to stop.
 

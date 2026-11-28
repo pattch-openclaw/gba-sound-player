@@ -692,7 +692,7 @@ The list below is the answer to "where are the gaps in the layout effort" as a c
 PR can tick a line instead of rediscovering it. **G1–G6 and G8 closed with UI-0 (2026-11-28)**: the
 item table, the declared order and its refusal, the scene interaction fields, the indicator term and
 the re-layout are in `layout_spec.toml`, and the register fires them by id. What is still open is
-G7/G9/G10 (UI-1–UI-3) and G11–G17, which are delivery or re-baselining work and land with the step
+G7/G9/G10 and G11–G17 across UI-1a–UI-1d, UI-2 and UI-3, which are delivery or re-baselining work and land with the step
 that owns them (§9).
 
 | # | gap | where it bites | closed by |
@@ -862,7 +862,9 @@ Proposed for §13 (none of its legs exist):
 | **F9** no regressions from the remap | audio is bit-identical (the input path is not the audio path), and no scene write leaves its rectangle | the existing `album-test` + AP-3 legs |
 | **F10** the unstarted state | before `Start`: the `boot` scene is up (`scene=boot` in the log), no period is served, the clock does not move, no focus indicator exists, and **every** action except `Start` is discarded (including held-direction repeats); a `Start` edge at frame 0 starts the same run the gate had before | replay arm asserting `state=Idle`, `scene=boot`, `periods_served=0`, `focus=none` until the press |
 | **F11** the split boot ledger | `boot → prompt` and `Start → first audible sample` are both printed and both inside their ceilings, on the arm that actually waits for the press, **including the boot scene's exit** (a full region entry, ≈ 45 ms) | `album-test`-shaped, one log line each |
-| **F12** the `previous` rule | at `visit ≥ 2 s` the target is the **current** track at 0; at `visit < 2 s` it is the previous track, wrapping `0 → last`; a second activation after a restart therefore goes back a track; a press during a transition is ignored and counted | host test over the target choice + a replay leg that reads `track=`/`visit=` from the log |
+| **F12** the `previous` rule — **owned by UI-2** (it is a target-selection rule beside U16's deferred target, not a dispatcher rule: §9's leg map) | at `visit ≥ 2 s` the target is the **current** track at 0; at `visit < 2 s` it is the previous track, wrapping `0 → last`; a second activation after a restart therefore goes back a track; a press during a transition is ignored and counted | host test over the target choice + a replay leg that reads `track=`/`visit=` from the log |
+| **F13** the delivery — **split across two rungs**: the `dropped = 0` half is **UI-1d**'s, the boot-boundary half is **UI-3**'s because it needs `Boot` to exist (§9's leg map) | a held direction's repeats **reach the pane** and move one item per `REPEAT_INTERVAL_FRAMES` with `dropped = 0`, and a drop prints what it dropped; an edge and a repeat in the same frame both arrive in the declared order (UI-1d). A direction held across `Unstarted → Started` produces **no** focus move until it is released and pressed again — `Keys::reset_repeat()`, G14 (UI-3) | host test over the posted type + a replay arm that holds a direction through the press and prints `focus:` with `dropped=` |
+| **F14** the paused transport — **owned by UI-2** | whatever U14/U16 rule, with the *deferred* option as the reference: `track=`/`visit=` show the target applied **at the resume**, the clock reads `0:00` while paused after the press, and a second `previous` while paused reads the displayed visit and goes back one more track | replay leg reading `track=`/`visit=`/`state=` + host test over the target choice |
 
 ### 8.2 What the new map breaks, and how each is re-baselined
 
@@ -886,24 +888,59 @@ Proposed for §13 (none of its legs exist):
 ## 9. Phasing
 
 The work does not need a new phase; it lands inside the ladder that already exists, in this order.
-**Re-cut at the 2026-11-28 review**, because the first draft's UI-1 bundled four unrelated kinds of
-work (a spec schema, a generator change, an ISR contract change and a runtime dispatcher) and claimed
-to be "the smallest thing that can be reviewed", and because no scene can take the focus until the list
-lands (§3).
+
+**Re-cut 2026-11-28, for the second time, because the first re-cut's UI-1 was still not a rung.** Its
+four stated jobs were a spec schema, a generator change, an ISR contract change and a runtime
+dispatcher; the schema was split off as UI-0 and landed. What remained was still one interlocking
+**deletion cascade**: moving `keys::Action`/`Cursor` up into `ui.rs` changes the type `Sampler` posts,
+which changes the ROM's dispatch, which changes the replay scripts, which changes
+`album_seam_host.rs`'s map legs — five files, one commit, every input gate moving together. An attempt
+at it settled the question cheaply: **the caret's tile and its pool term landed alone and green in one
+sitting; the dispatch rewrite did not land at all.** So UI-1 is four rungs, each with one reason to
+change, and the three rules that produced the cut are stated under the table.
 
 | step | what | depends on | existing home |
 |---|---|---|---|
-| **UI-0 — the schema — LANDED 2026-11-28** | `[[variant.item]]` (identity, verb, slot), the scene's `focus`/`enter`/`edge`/**`cycle`**, the indicator term, **G1's re-layout** (three items at 21/23/25, `select`/`restart` retired), and **the eleven refusals by id** in `album-layout-test`'s register (F8). **What it landed as:** `layout_spec.toml` has three `[[variant.item]]` rows per variant at 21/23/25 and no `[[variant.control]]` at all; `layout.rs` emits `ITEM_SLOTS`; the chrome term is **8** and B's distinct sum **461** (from 10 / 463), with `focus_art_tiles = 0` — the caret is UI-1's, and a declared tile no tileset has would be the unaudited tile G6 exists to stop; the register fires **19 of 19** (eleven new ids, `scene-boot-and-cycled` named-not-fired until UI-3 declares a boot scene) and the reproduction legs are 126. Gates green: `album-layout-test`, `album-pack-check`, `album-card-test`, `album-test`, `album-seam-test`, `make check`. **Not purely declarative — corrected 2026-11-28:** retiring the two slots deletes their authored drawings, so `chrome.rs`'s `ICON_TILES` 6 → 4 and `TILE_COUNT` 19 → 17, `preview.rs`'s `ICON_*`→character map loses two arms, and `album_surface_host.rs`'s boot composite re-baselines (`writes.len()` 5 → 3 and the `"SB><R"` cell string). Mechanically small, but it *is* Rust and it *is* tiles | G1–G6, G8 | its own PR **before** PR-(5). Still the smallest reviewable unit — a TOML file, a register with its fixtures, and two deleted 8×8 drawings — and every step below needs it. **No audio, no `ui.rs`, no runtime behaviour** |
-| **UI-1 — the focus core** | `ui.rs` (pane, action table, chrome ring, dispatch), **the ISR's delivery contract (§2.1, G13/G14)**, `L`/`R` scene cycle, `Select` unbound, the indicator (option A), **one commit site per pass**, AP-10's F1–F2/F5–F6/F13 | UI-0 | 2b's PR-(5) window (the presentation PR), or its own PR before it |
-| **UI-2 — the scene pane and the list** | the `SceneState` enum and `items`/`enter`/`leave`/`handle`, `list` with cursor, scroll, now-playing mark, enter/leave; **F3, F7, F14** | UI-1; the list's geometry is already declared; PR-(6) already owns the list's content | 2b PR-(6), which already owns "scroll, cursor, now-playing mark" |
-| **UI-3 — the boot flow** | `Boot::Unstarted` + `State::Idle`; the **`boot` scene** (five spans + prompt, `cycle = false`) is what is up; `Start` arms audio *and* enters the default scene; the leash condition (G16); the three AP-1 terms restated in the same PR, including the scene entry | UI-1 (focus); **U9a ruled: C** (validate at boot, defer the decode); **U15 ruled: its own scene** | its own PR (§5.2/§5.3 say so) |
-| **UI-4 — the focus ring** | the **16×16 hollow ring** (ruled 2026-11-28): its bitmap, `obj_focus_entries`/`obj_focus_tiles`, the OAM placement (`icon` at band + 4, ring spanning the band), and the caret's retirement. **This is also when the ring's *asset* is authored** — it is a 16-row 1bpp bitmap table beside `chrome.rs`'s `TILES`, instrument-class and tracked like every other UI drawing, **not** an `album_art.py` render: there is nothing to prepare before this PR, and nothing to author after PR-(5) either | AP-6's OBJ ceiling must exist (a sprite is invisible to every BG-side refusal); AP-3c's arm D for the BG side of PR-(5)'s own claim | **inside** PR-(5), not after it — see below |
+| **UI-0 — the schema — LANDED 2026-11-28** | `[[variant.item]]` (identity, verb, slot), the scene's `focus`/`enter`/`edge`/**`cycle`**, the indicator term, **G1's re-layout** (three items at 21/23/25, `select`/`restart` retired), and **the eleven refusals by id** in `album-layout-test`'s register (F8). **What it landed as:** three `[[variant.item]]` rows per variant at 21/23/25 and no `[[variant.control]]`; `layout.rs` emits `ITEM_SLOTS`; chrome **8**, B's distinct sum **461**; register **19 of 19** (the eleventh, `scene-boot-and-cycled`, named-not-fired until UI-3), 126 reproduction legs. Gates green: `album-layout-test`, `album-pack-check`, `album-card-test`, `album-test`, `album-seam-test`, `make check`. **Not purely declarative:** retiring the two slots deletes their authored drawings (`ICON_TILES` 6 → 4, `TILE_COUNT` 19 → 17, `BAR_FIRST` 10 → 8, `preview.rs`'s char map, the boot composite's `"SB><R"`) | G1–G6, G8 | its own PR **before** PR-(5). No audio, no `ui.rs`, no runtime behaviour |
+| **UI-1a — the caret exists — LANDED 2026-11-28** | one authored tile (`ICON_FOCUS`, an upward chevron in the band's lower row), `focus_art_tiles = 1`, `chrome_art_tiles = 9`, so B's distinct sum **461 → 462** — exactly §4.2's predicted figure — plus the pool leg and the shape-distinctness leg (F5's shape half). **Nothing draws it yet**, and that is the point: the tile, the term and the audit agree at every commit | UI-0 | this PR |
+| **UI-1b — the caret is drawn, from a value the shell supplies** | `View` gains the focus index, `surface.rs` draws the caret as a **one-cell diff in the band's lower row** (two writes per move: clear + set), and a surface host leg pins it. The shell passes `None` — R8's zero state — so **the ROM's appearance does not change**, which is what makes this rung landable on its own | UI-1a | its own PR |
+| **UI-1c — the map and the vocabulary move to `ui.rs`; no behaviour change** | `ui.rs` owns `Action` and the const button→action table; `keys::Action`/`Cursor`/`now_playing_action`/`cursor_action` are **deleted with their last consumer replaced** (`album_play_main.rs` calls `ui::action_for(pressed)`); `Sampler` still posts one mapped action, the replay scripts do not change, and **F9 is the witness**: the audio and the cartridge's behaviour are bit-identical | UI-1b | its own PR |
+| **UI-1d — `ui.rs` owns the focus** | panes, the chrome ring with wrap (R2), the zero state (R8), the pane-transfer axis (R3/R4), `L`/`R` scene cycling with **`Select` unbound**, and **the ISR posts masks rather than a mapped action** so a repeat can reach a pane (G13) with `dropped = 0` asserted on a held-direction arm. Also **one commit site per pass** (the `commits=` invariant F6 reads). This is the one rung that *changes the map*, so it owns the gate work: `album-test`'s script (its first press is `A`, which the zero state ignores) and `album-card-test`'s two `Select` edges, both re-scripted through focus. AP-10's F1, F2, F4, F5 (movement and one-indicator), F6, F13 (delivery half) | UI-1c | its own PR, before PR-(5) |
+| **UI-2 — the scene pane and the list** | the `SceneState` enum and `items`/`enter`/`leave`/`handle`, `list` with cursor, scroll, now-playing mark, enter/leave; **F3, F7, F14**, and **F12** — see the leg map below, because the `previous` rule is a *target-selection* rule and belongs beside U16's deferred target, not beside the dispatcher | UI-1d; the list's geometry is already declared; PR-(6) already owns the list's content | 2b PR-(6), which already owns "scroll, cursor, now-playing mark" |
+| **UI-3 — the boot flow** | `Boot::Unstarted` + `State::Idle`; the **`boot` scene** (five spans + prompt, `cycle = false`) is what is up; `Start` arms audio *and* enters the default scene; the leash condition (G16); `Keys::reset_repeat` on the boot edge (G14, F13's other half); the three AP-1 terms restated in the same PR, including the scene entry | UI-1d (focus); **U9a ruled: C**; **U15 ruled: its own scene** | its own PR (§5.2/§5.3 say so) |
+| **UI-4 — the focus ring** | the **16×16 hollow ring** (ruled 2026-11-28): its bitmap, `obj_focus_entries`/`obj_focus_tiles`, the OAM placement (icon at band + 4, ring spanning the band), and the caret's retirement. **This is also when the ring's asset is authored** — a 16-row 1bpp bitmap table beside `chrome.rs`'s `TILES`, instrument-class and tracked, **not** an `album_art.py` render: there is nothing to prepare before it, and nothing to author after it | AP-6's OBJ ceiling must exist (a sprite is invisible to every BG-side refusal); AP-3c's arm D for the BG side of PR-(5)'s claim | **inside** PR-(5), not after it |
+
+**The three rules the cut produced, stated so a later rung is not scoped the same way twice.**
+
+*(i) A rung is landable green with the gates it does not change.* If landing a rung means editing three
+other gates' inputs, those inputs — not the rung's feature — are its subject, and the rung is really two
+changes wearing one title. UI-1c and UI-1d are the split this rule forces: the vocabulary moves with no
+behaviour change (no script moves), and the behaviour changes only once the vocabulary is already home.
+
+*(ii) A rung's acceptance legs must be witnessable by the ROM that rung builds.* The first re-cut put
+F13 in UI-1, whose boot half needs `Boot::Unstarted` (UI-3), and F3 in UI-1 too, whose transfer half
+needs a scene with items (UI-2) — so two of its legs could only be witnessed against states that did not
+exist yet. **When a leg needs a later state, the leg moves; the rung never absorbs the state to keep its
+legs.**
+
+*(iii) A vocabulary is deleted by the PR that replaces its last consumer, not by the PR that adds the
+new feature.* `keys::Action` and `Cursor` are now UI-1c's — a rung whose whole content is "the same map
+in a new home, with the old one gone". In the first re-cut they were UI-1's, alongside the dispatcher
+that also redefined them, which is what made the diff unreviewable: a reader could not tell a rename
+from a behaviour change.
+
+**The leg map, since F1–F14 are now spread across four rungs** (each leg lands with the rung that can
+witness it, per rule *ii*): **F1, F2, F4, F5** (movement, one-indicator), **F6** and **F13**'s delivery
+half → **UI-1d**; **F5**'s shape half → **UI-1a** (landed: the caret is in the distinctness leg);
+**F8** → **UI-0** (landed); **F3, F7, F9's remap witness, F12, F14** → **UI-2**; **F10, F11, F13**'s
+boot-boundary half → **UI-3**. **F9** is every rung's own leg: it says the input path is not the audio
+path, so it is the cheapest thing to re-run at each step rather than a claim one rung owns.
 
 **The pane handoff and the scene pane are one step, and it is UI-2**, because `SceneId::IMPLEMENTED`
 is `art`, `title_card`, `blank` today and **all three have no items** — a scene pane built before the
 list has nothing to hand the focus to, so its ROM legs would be unreachable and its host legs would be
-the only witness. F3 and F7 are therefore UI-2's, not UI-1's, and UI-1's ROM leg is the chrome ring
-alone (which is fully testable: wrap, one-owner, zero state, the indicator, the commit count).
+the only witness. UI-1d's ROM leg is therefore the chrome ring alone (fully testable: wrap, one owner,
+zero state, the indicator, the commit count), and F3/F7 are UI-2's.
 
 **UI-4's home moved (2026-11-28), and the ring is why.** §5.7's chrome-as-OBJ work is where the OAM
 path, the VPAL bank and AP-6's ceiling all get built; a focus sprite added *after* it is a second change
@@ -916,15 +953,14 @@ in the same commit as the OBJ path** — the asset is a text bitmap, its reviewe
 distinctness/shape leg like `chrome.rs`'s, and authoring it earlier would be a tracked drawing nothing
 draws, which is the dead constant this plan refuses.
 
-PR-(5) is therefore the PR that carries it — and because PR-(5) is also the
-window the first draft gave UI-1, the two must not both claim it: **UI-1 goes before PR-(5), UI-4 is
-PR-(5)'s, and the ladder is serial** (UI-0 → UI-1 → PR-(5) → UI-2/UI-4).
+PR-(5) is therefore the PR that carries it — and because PR-(5) was also the window the first draft gave
+UI-1, the two must not both claim it: **UI-1d goes before PR-(5), UI-4 is PR-(5)'s, and the ladder is
+serial** (UI-0 → UI-1a → UI-1b → UI-1c → UI-1d → PR-(5) → UI-2 → UI-3).
 
-**UI-1 is still the smallest *runtime* step**: it changes no tile art, no audio and no scene content —
-it changes *who reads a button*, adds one indicator cell and one commit site. UI-2 is the first step
-whose behaviour the model has to generalise past one pane, and UI-3 is the only step that moves AP-1.
-
----
+**None of the four UI-1 rungs is the smallest *runtime* step any more — that title belonged to a rung
+that could not be built.** UI-1a is a tile and a term; UI-1b is a drawing and a diff; UI-1c is a move;
+UI-1d is the model. UI-2 is the first step whose behaviour generalises past one pane, and UI-3 is the
+only step that moves AP-1.
 
 ## 10. What this supersedes, and what it leaves alone
 

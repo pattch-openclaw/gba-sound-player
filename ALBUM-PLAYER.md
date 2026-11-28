@@ -28,7 +28,9 @@ is left in 2b is the `PAUSED` badge's decision (still reserved, still undrawn), 
 path, PR-(6)'s list and PR-(7)'s productionization — and, ahead of PR-(5), the interaction ladder's
 **UI-0, which landed 2026-11-28**: the spec declares `[[variant.item]]` instead of `[[variant.control]]`,
 the chrome term is 8 (B's distinct sum 461), and the scene schema carries `focus`/`enter`/`edge`/`cycle`
-(§11's ladder note). **UI-1 — the focus core in `ui.rs` — is what the layout is waiting on now.**
+(§11's ladder note). **UI-1a (the focus caret's tile and term) has landed; UI-1b–UI-1d are what the layout is
+waiting on now** — the ladder's own amendment (`ALBUM-UI.md` §9, 2026-11-28) says why that is four
+rungs and not one.
 It is a plan to be argued with, a scope
 statement, and a budget the first probe ROM has to contradict usefully — and it did:
 AP-0 refuted one row of §4.4's observable table, and the fix is recorded there rather
@@ -3817,12 +3819,20 @@ new refusal ids in
 retirement of two icon tiles** (`chrome.rs`'s `ICON_TILES` 6 → 4, `TILE_COUNT` 19 → 17, `preview.rs`'s
 character map, and the boot composite's `"SB><R"` string), which is why it goes **first**: every step
 below is auditable only after it, and **no runtime behaviour, no audio and no `ui.rs`** are in it.
-**UI-1** is the focus core —
-`ui.rs` (panes, the button→action table, the chrome ring, dispatch), **the ISR's posted-event contract**
-(the current sampler posts one mapped action and delivers **no repeats at all**, so "hold to walk" has
-no path today), `L`/`R` scene cycling, `Select` unbound, the cheap indicator and **one commit site per
-pass** — and it changes no tile art, no audio and no scene content, so it lands **before** PR-(5), not
-inside it. **UI-2** is the pane handoff *and* the list, together, because `SceneId::IMPLEMENTED` is
+**UI-1 is four rungs, not one (re-cut 2026-11-28, second time).** The first cut bundled a
+vocabulary deletion with the feature that redefines it, and an attempt proved it unlandable: the
+caret's tile and pool term landed alone and green, the dispatch rewrite did not land at all. So:
+**UI-1a** is the caret's tile and its term (landed — one authored tile, `focus_art_tiles = 1`, chrome
+9, B's distinct sum 462); **UI-1b** draws the caret from a focus index the shell supplies (`View` +
+one-cell diff; the shell passes `None`, R8's zero state, so the ROM's appearance does not change);
+**UI-1c** moves `keys::Action`/`Cursor` and the map into `ui.rs` **with no behaviour change**, deleting
+the old vocabulary with its last consumer replaced (so no replay script moves, and F9 — audio
+bit-identical — is the witness); **UI-1d** is the focus model itself — panes, the ring, the zero state,
+`L`/`R` with `Select` unbound, the ISR posting **masks** so a repeat can reach a pane, and one commit
+site per pass — and it is the only rung that changes the map, so it owns the re-scripted
+`album-test`/`album-card-test`. `ALBUM-UI.md` §9 carries the three rules that produced the cut, and the
+F1–F14 leg map that follows from them. **UI-2** is the pane handoff *and* the list, together, and it also carries F12 (the `previous`
+rule is a target-selection rule, beside U16's deferred target), because `SceneId::IMPLEMENTED` is
 `art`/`title_card`/`blank` and none of them has an item — a scene pane shipped before the list has
 nothing to hand the focus to. PR-(6) already owns the list's cursor, scroll, now-playing mark and
 enter/leave semantics (§3's contract, and the *cursor is the scene's* rather than a new shell
@@ -3836,8 +3846,8 @@ replay script (**whose first press is `A`, which the zero state ignores**), `alb
 `Select` edges, `album_surface_host.rs`'s boot composite (it pins the drawn chrome row as the literal
 string `"SB><R"`, i.e. the very order G1 is about), and `chrome.rs`'s two pool/slot const asserts —
 itemised in `ALBUM-UI.md` §8.2, and it needs one hardware session (AP-7a) before the new map has ever
-been pressed by a person. **The ladder is serial**: UI-0 → UI-1 → PR-(5) → UI-2/PR-(6), because
-PR-(5) and UI-1 cannot both claim the same window and UI-2's ROM legs need the list.
+been pressed by a person. **The ladder is serial**: UI-0 → UI-1a → UI-1b → UI-1c → UI-1d → PR-(5) → UI-2/PR-(6), because
+PR-(5) and UI-1d cannot both claim the same window and UI-2's ROM legs need the list.
 
 **UI-0 landed 2026-11-28, and it did what this paragraph said plus the Rust it admitted to.** The spec
 now declares three `[[variant.item]]` rows per variant — `previous@21`, `play_pause@23`, `next@25`,
