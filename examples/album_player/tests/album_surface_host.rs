@@ -512,9 +512,9 @@ fn the_drawing_bound_is_the_stricter_of_the_two_fit_bounds() {
 #[test]
 fn the_authored_tiles_are_the_declared_pool_terms_and_are_distinct() {
     assert_eq!(
-        chrome::FILL_TILES + chrome::ICON_TILES,
+        chrome::FILL_TILES + chrome::ICON_TILES + chrome::FOCUS_TILES,
         layout::POOL_CHROME_DECLARED as usize,
-        "the chrome tiles and §5.1's declared term disagree"
+        "the chrome tiles (fills + item drawings + the focus caret) and §5.1's declared term disagree"
     );
     assert_eq!(chrome::BAR_TILES, layout::BAR_PATTERN_TILES as usize);
     let mut seen: Vec<&[u8; chrome::TILE_BYTES]> = Vec::new();
