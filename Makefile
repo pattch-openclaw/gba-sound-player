@@ -1726,8 +1726,8 @@ album-layout-test: toolchain-check album-bake
 	  tail -n 25 $(abspath $(ALBUM_LAYOUT_GATE_LOG)); \
 	  [ $$status -eq 0 ] \
 	    || { echo "album-layout-test: the layout self-test refused — see $(ALBUM_LAYOUT_GATE_LOG)"; exit 1; }; \
-	  grep -q '^  register rows fired: 9 of 9$$' $(abspath $(ALBUM_LAYOUT_GATE_LOG)) \
-	    || { echo "album-layout-test: §9.0's register did not fire all of its 2a rows by id — see $(ALBUM_LAYOUT_GATE_LOG)"; exit 1; }; \
+	  grep -q '^  register rows fired: 19 of 19$$' $(abspath $(ALBUM_LAYOUT_GATE_LOG)) \
+	    || { echo "album-layout-test: §9.0's register did not fire all of its rows by id (2a's nine + ALBUM-UI.md §6's ten interaction rows) — see $(ALBUM_LAYOUT_GATE_LOG)"; exit 1; }; \
 	  grep -q '^  budget rows fired: 2 of 2$$' $(abspath $(ALBUM_LAYOUT_GATE_LOG)) \
 	    || { echo "album-layout-test: the two budget rows 2b PR-(1) re-homed (over-budget, over-track-count) did not both fire by id — see $(ALBUM_LAYOUT_GATE_LOG)"; exit 1; }; \
 	  grep -q '^  scene schema legs fired: 4 of 4$$' $(abspath $(ALBUM_LAYOUT_GATE_LOG)) \
@@ -1735,7 +1735,7 @@ album-layout-test: toolchain-check album-bake
 	  ! grep -q 'SELF-TEST FAILED' $(abspath $(ALBUM_LAYOUT_GATE_LOG)) \
 	    || { echo "album-layout-test: a reproduction leg failed — see $(ALBUM_LAYOUT_GATE_LOG)"; exit 1; }; \
 	  n=$$(grep -c '  ok   <-' $(abspath $(ALBUM_LAYOUT_GATE_LOG))); \
-	  [ "$$n" -ge 120 ] || { echo "album-layout-test: '$$n' legs passed, needs >= 120 — a green that names nothing is not a green (2b PR-(3) raised the floor with the shares_image leg)"; exit 1; }
+	  [ "$$n" -ge 126 ] || { echo "album-layout-test: '$$n' legs passed, needs >= 126 — a green that names nothing is not a green (2b PR-(3) raised the floor with the shares_image leg)"; exit 1; }
 	@first=$$(mktemp -d); \
 	  python3 scripts/album_bake.py --emit-layout >/dev/null || { rm -rf $$first; exit 1; }; \
 	  cp $(ALBUM_LAYOUT_RS) $$first/layout.rs || { rm -rf $$first; exit 1; }; \

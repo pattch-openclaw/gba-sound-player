@@ -25,7 +25,10 @@ the schema's first consumer, `shares_image`, the checked scene registry and `Sel
 and pause bars otherwise, and the old transport word is **debug chrome behind the crate feature
 `state-word`**, on in `default` today with the flip to off recorded as its own future ruling. What
 is left in 2b is the `PAUSED` badge's decision (still reserved, still undrawn), PR-(5)'s presentation
-path, PR-(6)'s list and PR-(7)'s productionization.**
+path, PR-(6)'s list and PR-(7)'s productionization — and, ahead of PR-(5), the interaction ladder's
+**UI-0, which landed 2026-11-28**: the spec declares `[[variant.item]]` instead of `[[variant.control]]`,
+the chrome term is 8 (B's distinct sum 461), and the scene schema carries `focus`/`enter`/`edge`/`cycle`
+(§11's ladder note). **UI-1 — the focus core in `ui.rs` — is what the layout is waiting on now.**
 It is a plan to be argued with, a scope
 statement, and a budget the first probe ROM has to contradict usefully — and it did:
 AP-0 refuted one row of §4.4's observable table, and the fix is recorded there rather
@@ -3799,8 +3802,11 @@ In short: **UI-0** is the schema — `[[variant.item]]`, the scene's `focus`/`en
 indicator term, G1's re-layout of the chrome slots (**three items at 21/23/25**, `select` and
 `restart` retired), the scene `cycle` flag that keeps the boot screen out of `L`/`R`, and **eleven**
 new refusal ids in
-`album-layout-test`'s register — and it is TOML plus Python plus fixtures with no Rust in it, which is
-why it goes **first**: every step below is auditable only after it. **UI-1** is the focus core —
+`album-layout-test`'s register — and it is TOML plus Python plus fixtures **plus the mechanical
+retirement of two icon tiles** (`chrome.rs`'s `ICON_TILES` 6 → 4, `TILE_COUNT` 19 → 17, `preview.rs`'s
+character map, and the boot composite's `"SB><R"` string), which is why it goes **first**: every step
+below is auditable only after it, and **no runtime behaviour, no audio and no `ui.rs`** are in it.
+**UI-1** is the focus core —
 `ui.rs` (panes, the button→action table, the chrome ring, dispatch), **the ISR's posted-event contract**
 (the current sampler posts one mapped action and delivers **no repeats at all**, so "hold to walk" has
 no path today), `L`/`R` scene cycling, `Select` unbound, the cheap indicator and **one commit site per
@@ -3821,6 +3827,24 @@ string `"SB><R"`, i.e. the very order G1 is about), and `chrome.rs`'s two pool/s
 itemised in `ALBUM-UI.md` §8.2, and it needs one hardware session (AP-7a) before the new map has ever
 been pressed by a person. **The ladder is serial**: UI-0 → UI-1 → PR-(5) → UI-2/PR-(6), because
 PR-(5) and UI-1 cannot both claim the same window and UI-2's ROM legs need the list.
+
+**UI-0 landed 2026-11-28, and it did what this paragraph said plus the Rust it admitted to.** The spec
+now declares three `[[variant.item]]` rows per variant — `previous@21`, `play_pause@23`, `next@25`,
+each with the verb it performs — and **no `[[variant.control]]` at all**: the field is retired with
+`select` and `down` (U4/U17), so the generated table is `ITEM_SLOTS` rather than `CONTROL_SLOTS` and the
+chrome's authored tiles are four (three items + the play/pause pair). The chrome term moved 10 → **8**
+and B's distinct sum 463 → **461**; B's `focus_art_tiles` is **0**, because the caret is UI-1's and a
+declared tile no tileset has is exactly the unaudited tile G6 exists to stop. The scene schema carries
+`focus`/`enter`/`edge`/`cycle`, all four validated (a text scene may not declare `focus = "none"`; a
+kind with no item set may not declare `"items"`; `enter` is a closed four-way vocabulary; `cycle` is a
+bool and the ring may not be empty), and the interaction half is printed in `layout_report.txt` rather
+than emitted as constants nothing reads yet — UI-2 is the first reader. **The register fires 19 of 19**
+(nine of 2a's plus ten of `ALBUM-UI.md` §6's; the eleventh, `scene-boot-and-cycled`, is named-not-fired
+with its reason because no scene can be marked as the boot screen until UI-3), the reproduction legs are
+126, and `album-layout-test`'s floor moved with them. What it did **not** do: no `ui.rs`, no runtime
+behaviour, no key-map change, no audio change — `Select` still cycles scenes and the D-pad still means
+what `keys.rs` says, until UI-1. Gates run: `album-layout-test`, `album-pack-check`, `album-card-test`,
+`album-test`, `album-seam-test`, `make check` — all green.
 
 **Three rules this ladder is built on, stated so a later PR does not rediscover them.** *(i)* **The
 kind vocabulary is closed and every kind is statically derivable** — §16's "no general GUI toolkit"

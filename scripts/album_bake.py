@@ -1551,6 +1551,16 @@ LAYOUT_REGISTER = (
     ("scene-minimum", "a scene's own declared minimum cannot be met at the declared geometry"),
     ("bar-cells-out-of-range", "declared bar_cells is below §6's floor, or is not a whole number of pixels per cell in the box the variant declares. The third §6 range condition — a track so short its reciprocal would not fit the pack's u32 — is refused at the track, not at the grid, and so by the Phase-1 id `bar-reciprocal` (§9.0's `bar-cells-out-of-range` row says the same)"),
     ("bar-cells-disagree", "declared bar_cells is not the grid the ALBM1 reciprocals were computed for, or not the value in layout.rs"),
+    ("item-order-not-slot-order", "the declared item order is not the left-to-right order of the slots the items name, so the ring would move backwards"),
+    ("item-outside-band", "an item's cell leaves the art element it sits in"),
+    ("item-overlaps-item", "two items occupy one tile: two indicators R6 cannot draw"),
+    ("item-activate-unknown", "an item's `activate` is outside the transport's closed vocabulary"),
+    ("focus-indicator-over-budget", "the focus indicator's declared tiles push the chrome term past what `chrome_art_tiles` declares"),
+    ("scene-items-not-derived", "a scene declares an item count, which is runtime data from ALBM1, not a spec constant"),
+    ("scene-focus-none-but-items", "a text scene declares `focus = \"none\"`, making every row it draws unreachable"),
+    ("scene-focus-items-but-fill", "a scene whose kind has no item set declares `focus = \"items\"`"),
+    ("scene-enter-not-a-policy", "a scene's `enter` is outside the four declared policies"),
+    ("scene-cycle-not-a-bool", "`cycle` is not a boolean, or every scene is out of the `L`/`R` ring"),
     ("title-fit", "a title the one-line elision still cannot render: the box the variant declares for the element that draws titles is narrower than the protected prefix plus the ellipsis marker at the declared face and raster (§5.5, D9). An over-long title on a box that is merely small is elided and printed as a note, so the input this row refuses is a box, not a string — which is why its leg narrows a box"),
 )
 
@@ -1578,6 +1588,17 @@ ART_ROW_NOT_FIREABLE_YET = (
     "album.toml's [art], which D2 keeps a `config-section` refusal through 2a",
 )
 
+#: ALBUM-UI.md §6's eleventh id, which has no input until UI-3 lands the `boot` scene:
+#: "a boot scene may not be in the `L`/`R` ring". Counted the way `art-box-not-derived`
+#: is — named and not fired, with the reason — rather than claimed as an eleventh green:
+#: a tool that fired this today would be firing on a scene the spec cannot declare yet.
+SCENE_BOOT_ROW_NOT_FIREABLE_YET = (
+    "scene-boot-and-cycled",
+    "the boot scene declares `cycle = true`, or a `cycle = false` scene is the only implemented one",
+    "the cycle's *emptiness* is refused today (`scene-cycle-not-a-bool`); the boot half needs a "
+    "scene marked as the boot screen, which is UI-3's (ALBUM-UI.md §7, U15)",
+)
+
 #: Element kinds the spec may declare. Anything else is a spec error: §5.0's
 #: element table is small on purpose, so a kind not in it is a typo.
 ELEMENT_KINDS = ("text", "art", "bar")
@@ -1596,6 +1617,18 @@ ELEMENT_KINDS = ("text", "art", "bar")
 #:   * `composite` — the sum of the image terms of the art elements it declares, and
 #:                   the shared atlas if it declares text.
 SCENE_KINDS = ("fill", "text", "art", "composite")
+#: ALBUM-UI.md §1.2's closed activation vocabulary. An item's `activate` is one of
+#: these and nothing else: the verbs are the transport's, and a typo would be a
+#: dead item rather than a build failure (`item-activate-unknown`).
+ITEM_ACTIONS = ("track_prev", "transport_toggle", "track_next")
+#: ALBUM-UI.md §3's scene interaction fields. `focus` is required and is checked
+#: for agreement with `kind` (a flat fill has no items; a text scene is made of
+#: them); `enter` and `edge` only mean anything to a scene that can hold focus, so
+#: they default and are refused outside their vocabularies; `cycle` defaults to
+#: true and is the only thing that keeps a boot screen out of the `L`/`R` ring.
+SCENE_FOCUS = ("items", "none")
+SCENE_ENTER = ("now_playing", "first", "last", "remembered")
+SCENE_EDGE = ("exit_to_chrome", "wrap")
 ATLAS_MODES = ("static", "per-cell")
 PALETTE_ROLES = ("text", "chrome", "art", "viz", "game")
 
@@ -2014,9 +2047,21 @@ class BandSpec:
 
 
 class SceneSpec:
-    KEYS = ("name", "phase", "band", "kind", "resident", "min_visible_rows", "min_boxes", "shares_image")
+    KEYS = ("name", "phase", "band", "kind", "resident", "min_visible_rows", "min_boxes", "shares_image",
+            "focus", "enter", "edge", "cycle")
 
     def __init__(self, doc: dict, where: str) -> None:
+        # ALBUM-UI.md §6/G8's row is checked *before* the unknown-key check, because the
+        # key it refuses is by construction not one of `KEYS`: the message has to name the
+        # temptation ("a count on a scene") rather than report a typo.
+        for forbidden in ("items", "item_count", "n_items", "rows"):
+            if forbidden in doc:
+                raise Refusal(
+                    "scene-items-not-derived",
+                    f"{where}: a scene may not declare {forbidden!r} — a scene's item count is runtime "
+                    "data derived from ALBM1 (`n_tracks`) and the window geometry, so a declared number "
+                    "would be wrong for every album but one (ALBUM-UI.md §6, G8)",
+                )
         _checked(doc, self.KEYS, where)
         self.name = str(doc.get("name", ""))
         self.phase = str(doc.get("phase", ""))
@@ -2049,6 +2094,58 @@ class SceneSpec:
         # counting one tracked asset twice; the validation lives in `_scenes`, where
         # the named scene's derived box list is available.
         self.shares_image = str(doc.get("shares_image", ""))
+        # ALBUM-UI.md §3/§6: the interaction half of a scene. `focus` is required,
+        # because "can this scene ever hold the focus" is what decides whether `Up`
+        # hands it one (R4's empty set) — and because it is the field that makes the
+        # two consistency refusals possible: a flat fill with items, or a text scene
+        # with none, is a declaration that is a lie.
+        self.focus = str(doc.get("focus", ""))
+        if self.focus not in SCENE_FOCUS:
+            raise Refusal(
+                "spec",
+                f"{where}: focus {self.focus!r} is not one of {', '.join(SCENE_FOCUS)} — §3's scene "
+                "contract: a scene either has items a thumb can reach or it has none, and the shell "
+                "reads this field to decide whether `Up` hands the focus over",
+            )
+        self.enter = str(doc.get("enter", "first"))
+        if self.enter not in SCENE_ENTER:
+            raise Refusal(
+                "scene-enter-not-a-policy",
+                f"{where}: enter {self.enter!r} is not one of {', '.join(SCENE_ENTER)} — this is the "
+                "policy `enter()` receives (ALBUM-UI.md §1.6), so a typo would be a scene that cannot "
+                "say where it enters",
+            )
+        self.edge = str(doc.get("edge", "exit_to_chrome"))
+        if self.edge not in SCENE_EDGE:
+            raise Refusal(
+                "spec",
+                f"{where}: edge {self.edge!r} is not one of {', '.join(SCENE_EDGE)} — a scene's edge "
+                "behaviour is declared per scene (ALBUM-UI.md §1.3 R4), because the list exits to the "
+                "chrome while a grid would wrap",
+            )
+        # §4.1/§6's two consistency rules: the declaration has to agree with the kind,
+        # or the shell hands the focus to a pane that cannot hold it (or refuses to
+        # hand it to one that can).
+        if self.kind == "text" and self.focus != "items":
+            raise Refusal(
+                "scene-focus-none-but-items",
+                f"{where}: a text scene declares focus = {self.focus!r} — a text scene is made of the "
+                "items a thumb walks, so `none` makes every row it draws unreachable (ALBUM-UI.md §3)",
+            )
+        if self.kind != "text" and self.focus == "items":
+            raise Refusal(
+                "scene-focus-items-but-fill",
+                f"{where}: kind = {self.kind!r} declares focus = \"items\" — only a text scene has an "
+                "item set to walk; the others draw no rows, so the declaration is a lie (ALBUM-UI.md §3)",
+            )
+        cycle = doc.get("cycle", True)
+        if not isinstance(cycle, bool):
+            raise Refusal(
+                "scene-cycle-not-a-bool",
+                f"{where}: cycle must be a boolean — it is the only thing keeping a boot screen out of "
+                "the `L`/`R` ring (ALBUM-UI.md §1.5, U15), so \"mostly\" is not an answer",
+            )
+        self.cycle = cycle
         self.min_visible_rows = None
         self.min_boxes = None
         for field in ("min_visible_rows", "min_boxes"):
@@ -2095,20 +2192,37 @@ class ElementSpec:
         return (self.x0, self.y0, self.x1 - self.x0 + 1, self.y1 - self.y0 + 1)
 
 
-class ControlSpec:
-    KEYS = ("key", "band", "slot", "x0", "y0", "x1", "y1")
+class ItemSpec:
+    """One `[[variant.item]]` — the chrome's focusable thing (ALBUM-UI.md §1.2).
+
+    An item is an **action**, not a button: `id` is its identity (what the ring is
+    made of), `activate` is the verb its activation performs, and `slot`/`x0..y1`
+    are where its drawn state lives. The old `[[variant.control]]` keyed on the
+    *button*, which is why it could not say "this is the `next` item" apart from
+    "this is where the Right icon sits" (ALBUM-UI.md G3, C13).
+    """
+
+    KEYS = ("id", "band", "slot", "x0", "y0", "x1", "y1", "activate")
 
     def __init__(self, doc: dict, where: str) -> None:
         _checked(doc, self.KEYS, where)
-        self.key = str(doc.get("key", ""))
+        self.id = str(doc.get("id", ""))
         self.band = str(doc.get("band", ""))
         self.slot = str(doc.get("slot", ""))
-        if not self.key or not self.band or not self.slot:
-            raise Refusal("spec", f"{where}: key, band and slot are required (§5.3's control table: the slots are declared, so the art can be authored against them)")
+        self.activate = str(doc.get("activate", ""))
+        if not self.id or not self.band or not self.slot:
+            raise Refusal("spec", f"{where}: id, band and slot are required (§1.2: an item's identity, its drawn position, and the element that holds it)")
+        if self.activate not in ITEM_ACTIONS:
+            raise Refusal(
+                "item-activate-unknown",
+                f"{where}: activate {self.activate!r} is not one of {', '.join(ITEM_ACTIONS)} — §1.2's "
+                "vocabulary is the transport's, and an item naming a verb nothing implements would be a "
+                "dead item rather than a build failure",
+            )
         for field in ("x0", "y0", "x1", "y1"):
-            setattr(self, field, _int(doc, field, f"[[control]] {self.key}"))
+            setattr(self, field, _int(doc, field, f"[[item]] {self.id}"))
         if self.x1 != self.x0 or self.y1 != self.y0:
-            raise Refusal("spec", f"[[control]] {self.key}: a control slot is one tile — §5.3's controls are one authored art tile each")
+            raise Refusal("spec", f"[[item]] {self.id}: an item's drawn cell is one tile — §4.1 draws one 8x8 tile per item, and the indicator goes in the band's other row")
 
 
 class PaletteSpec:
@@ -2129,7 +2243,8 @@ class VariantSpec:
 
     KEYS = (
         "id", "product", "tile_budget", "image_tiles", "bar_cells",
-        "chrome_art_tiles", "glyph_atlas", "band", "scene", "element", "control", "palette",
+        "chrome_art_tiles", "focus_art_tiles", "glyph_atlas", "band", "scene", "element",
+        "item", "palette",
     )
 
     def __init__(self, doc: dict, index: int) -> None:
@@ -2144,6 +2259,11 @@ class VariantSpec:
         self.product = product
         for field in ("tile_budget", "image_tiles", "bar_cells", "chrome_art_tiles"):
             setattr(self, field, _int(doc, field, where, 0))
+        # ALBUM-UI.md §4.2/§6 (G6): the focus indicator's authored tiles. Declared so
+        # the pool audit can see them, 0 until the tileset has them — a term the audit
+        # cannot see is the unaudited tile this field exists to prevent, and a tile the
+        # tileset does not have would be a pool claim about nothing.
+        self.focus_art_tiles = _int(doc, "focus_art_tiles", where, 0)
         self.glyph_atlas = str(doc.get("glyph_atlas", ""))
         if self.glyph_atlas not in ATLAS_MODES:
             raise Refusal("spec", f"{where}: glyph_atlas must be one of {', '.join(ATLAS_MODES)} — §5.1's two bounds are these two builds, and the audit reads which one is claimed")
@@ -2157,12 +2277,22 @@ class VariantSpec:
         # limit on the number of content layers, and `layout.rs` carries it as
         # `RESIDENT_SCENES` for the compile-time assert.
         self.resident_scenes = sum(1 for scene in self.scenes if scene.resident)
+        # ALBUM-UI.md §1.5/§6: `L`/`R` walk the scenes whose `cycle` is true, so a spec
+        # that cycles nothing is a screen the ring cannot leave — and a `cycle = false`
+        # scene must be a *second* kind of scene, never the only one.
+        if self.scenes and not any(scene.cycle for scene in self.scenes):
+            raise Refusal(
+                "scene-cycle-not-a-bool",
+                f"{where}: every scene declares cycle = false, so the L/R ring has nothing in it — a "
+                "`cycle = false` scene is the boot screen's shape (ALBUM-UI.md U15), not the whole "
+                "registry",
+            )
         self.elements = [ElementSpec(item, f"{where} [[element]] #{i}") for i, item in enumerate(doc.get("element") or [])]
-        self.controls = [ControlSpec(item, f"{where} [[control]] #{i}") for i, item in enumerate(doc.get("control") or [])]
+        self.item_list = [ItemSpec(item, f"{where} [[item]] #{i}") for i, item in enumerate(doc.get("item") or [])]
         self.palettes = [PaletteSpec(item, f"{where} [[palette]] #{i}") for i, item in enumerate(doc.get("palette") or [])]
         for field, items, key in (
             ("band", self.bands, "id"), ("scene", self.scenes, "name"), ("element", self.elements, "id"),
-            ("control", self.controls, "key"), ("palette", self.palettes, "role"),
+            ("item", self.item_list, "id"), ("palette", self.palettes, "role"),
         ):
             names = [getattr(item, key) for item in items]
             if len(set(names)) != len(names):
@@ -2342,7 +2472,7 @@ class VariantFacts:
         self.region_band: BandSpec | None = None
         self.region: tuple[int, int, int, int] = (0, 0, 0, 0)  # cols, rows, px, px
         self.elements: list[DerivedElement] = []
-        self.control_slots: list[ControlSpec] = []
+        self.item_slots: list[ItemSpec] = []
         self.face_metrics: dict[str, FaceMetrics] = {}
         self.art_boxes: list[ArtBox] = []
         self.art_ceiling: ArtBox | None = None
@@ -2371,7 +2501,7 @@ class VariantFacts:
         self._art()
         self._scene_terms()
         self._scenes()
-        self._controls()
+        self._items()
         self._pool()
 
     # -- the derivation, in the order the register reads top to bottom --------
@@ -2740,30 +2870,77 @@ class VariantFacts:
                           shares_atlas=any(element.kind == "text" for element in elements))
             )
 
-    def _controls(self) -> None:
+    def _items(self) -> None:
+        """ALBUM-UI.md §1.2/§4.1/§6: the chrome's focusable items and their rules.
+
+        Replaces `_controls` (C13): a control was keyed on a *button*, which is why
+        the old table could not distinguish "this is the `next` item" from "this is
+        where the Right icon sits". The rules below are the ones §6's refusal table
+        names, and each exists because the thing it refuses is a layout a gate could
+        not otherwise see:
+
+        * the item's cell sits inside the art element it names (`item-outside-band`),
+          because the art is authored against these rectangles;
+        * the **declared order is the slot order** (`item-order-not-slot-order`),
+          because a ring that moves backwards is what the button-derived row did (G1);
+        * no two items share a cell (`item-overlaps-item`), because two items on one
+          cell is two indicators R6 cannot draw;
+        * `activate` is in the transport's closed vocabulary (`item-activate-unknown`);
+        * at least one item, because a chrome with no items is a pane that can never
+          take the focus and a ring with nothing in it.
+        """
         slots = {element.id: element for element in self.elements if element.kind == "art"}
-        for control in self.variant.controls:
-            target = slots.get(control.slot)
+        for item in self.variant.item_list:
+            target = slots.get(item.slot)
             if target is None:
                 raise Refusal(
                     "spec",
-                    f"[[variant]] {self.variant.id} [[control]] {control.key}: slot {control.slot!r} names no art element "
-                    "of this variant (§5.3: the slots are declared so the authored art can be made against them)",
+                    f"[[variant]] {self.variant.id} [[item]] {item.id}: slot {item.slot!r} names no art element "
+                    "of this variant (§4.1: the item's drawn cell lives in a declared art box, so the art can "
+                    "be authored against it)",
                 )
-            if target.band.id != control.band:
-                raise Refusal("spec", f"[[control]] {control.key}: band {control.band!r} disagrees with its slot's band {target.band.id}")
-            # Both sides in tile coordinates, band-local: the control's declared
-            # slot has to sit inside the art element it is drawn on (§5.3's slots
-            # are declared precisely so the art can be authored against them).
-            if (control.x0 < target.xt or control.x1 > target.xt + target.wt - 1
-                    or control.y0 < target.yt or control.y1 > target.yt + target.ht - 1):
+            if target.band.id != item.band:
+                raise Refusal("spec", f"[[item]] {item.id}: band {item.band!r} disagrees with its slot's band {target.band.id}")
+            if (item.x0 < target.xt or item.x1 > target.xt + target.wt - 1
+                    or item.y0 < target.yt or item.y1 > target.yt + target.ht - 1):
                 raise Refusal(
-                    "bands-not-tiling",
-                    f"[[variant]] {self.variant.id} [[control]] {control.key}: its slot sits outside the art element "
-                    f"{target.id} it belongs to — a box outside its region, which is the second half of §9.0's "
-                    "band row, and the art is authored against these rectangles",
+                    "item-outside-band",
+                    f"[[variant]] {self.variant.id} [[item]] {item.id}: its cell leaves the art element "
+                    f"{target.id} it sits in — an item drawn outside the box the art is authored against "
+                    "is an item whose drawing has no owner (ALBUM-UI.md §6)",
                 )
-            self.control_slots.append(control)
+            self.item_slots.append(item)
+        # `chrome_art_tiles = 0` is the measurement variants' declaration that they price no
+        # chrome at all (§5.1's per-row probe specs): a variant that claims a chrome term must
+        # declare what is in it, and one that claims none is pricing two other terms and is the
+        # business of §5.1's table, not of §4.1's ring.
+        if self.variant.chrome_art_tiles > 0 and not self.item_slots:
+            raise Refusal(
+                "spec",
+                f"[[variant]] {self.variant.id}: no [[item]] rows — the chrome's ring would have nothing "
+                "in it, and R2's wrap has no items to wrap (ALBUM-UI.md §1.3)",
+            )
+        # The declared order *is* the ring's order, and it must agree with the geometry.
+        xs = [item.x0 for item in self.item_slots]
+        if xs != sorted(xs):
+            names = ", ".join(f"{item.id}@{item.x0}" for item in self.item_slots)
+            raise Refusal(
+                "item-order-not-slot-order",
+                f"[[variant]] {self.variant.id}: the declared item order ({names}) is not the "
+                "left-to-right order of the slots those items name — a ring read off a row in that "
+                "order moves backwards, and the drawn row would disagree with the ring (ALBUM-UI.md "
+                "§4.1, G4)",
+            )
+        seen: set[tuple[int, int]] = set()
+        for item in self.item_slots:
+            cell = (item.x0, item.y0)
+            if cell in seen:
+                raise Refusal(
+                    "item-overlaps-item",
+                    f"[[variant]] {self.variant.id} [[item]] {item.id}: another item already occupies "
+                    f"tile ({item.x0},{item.y0}) — two items on one cell is two indicators R6 cannot draw",
+                )
+            seen.add(cell)
 
     def select_image(self, tiles: int) -> None:
         """Move the image term from the variant's ceiling to the album's selected box.
@@ -2818,8 +2995,27 @@ class VariantFacts:
         # **two** drawings — the play triangle and the pause bars (§5.3, ruled
         # 2026-11-27) — because its drawing is state-dependent, so the term counts
         # tiles rather than keys: one per slot, plus one more for that pair.
-        transport_pair = sum(1 for slot in self.control_slots if slot.key == "start")
-        self.chrome_derived = len(variant.bands) + 1 + len(self.control_slots) + transport_pair
+        # The pair now belongs to the item whose activation *is* the transport toggle,
+        # so the second drawing follows the verb rather than a slot name: the thing
+        # that switches play/pause is the thing that needs both drawings.
+        transport_pair = sum(1 for item in self.item_slots if item.activate == "transport_toggle")
+        # ALBUM-UI.md §4.2/§6 (G6): the indicator's authored tiles are a term of their
+        # own. Declared rather than assumed, so the pool audit sees them — and refused
+        # when the variant's own `chrome_art_tiles` does not account for them
+        # (`focus-indicator-over-budget`), which is the arithmetic R14's panic would
+        # otherwise be the first to notice.
+        self.chrome_derived = (
+            len(variant.bands) + 1 + len(self.item_slots) + transport_pair + variant.focus_art_tiles
+        )
+        if 0 < variant.chrome_art_tiles < self.chrome_derived:
+            raise Refusal(
+                "focus-indicator-over-budget",
+                f"[[variant]] {variant.id}: chrome_art_tiles declares {variant.chrome_art_tiles} but the "
+                f"derived chrome term is {self.chrome_derived} ({len(variant.bands)} band backdrops + 1 "
+                f"region backing + {len(self.item_slots)} item tiles + {transport_pair} play/pause pair "
+                f"+ {variant.focus_art_tiles} focus indicator) — the indicator has to be in the declared "
+                "term or it is an unaudited tile (ALBUM-UI.md §6, G6)",
+            )
         # 2b PR-(1)'s resident-set walk. The scene terms are the only addend that is
         # per scene; the atlas, the chrome art and the bar's pattern tiles are the
         # variant's shared tiles and are counted once, because they are shared by
@@ -3005,7 +3201,7 @@ class VariantFacts:
             f"{self.resident_own} + projection {self.projection_own} (the audited set, {self.audited_own})"
             f" + shared text distinct {self.text_distinct} / upper {self.text_upper}"
             f" + chrome {variant.chrome_art_tiles} declared ({self.chrome_derived} derived:"
-            f" {len(variant.bands)} band backdrops + 1 region backing + {len(self.control_slots)} control tiles "
+            f" {len(variant.bands)} band backdrops + 1 region backing + {len(self.item_slots)} item tiles "
             f"(+1 for the start slot's play/pause pair))"
             f" + bar pattern {self.bar_pattern_tiles}  =>  distinct {self.pool_distinct}, upper {self.pool_upper}"
             f"  against tile_budget {variant.tile_budget} of a {self.spec.pool_slots}-slot regular pool"
@@ -3265,7 +3461,7 @@ def numbers_block(facts: VariantFacts) -> list[str]:
         f"resident_scene_max={facts.spec.resident_scene_max}",
         f"scenes_declared={len(variant.scenes)}",
         f"scene_phases={','.join(sorted({scene.phase for scene in variant.scenes}))}",
-        f"control_slots={len(facts.control_slots)}",
+        f"item_slots={len(facts.item_slots)}",
         f"title_fit_box={'absent' if facts.title_element is None else str(facts.title_element.w)}",
     ]
     if facts.title_element is not None:
@@ -3314,6 +3510,14 @@ def numbers_block(facts: VariantFacts) -> list[str]:
         rows.append(f"scene_{scene.name}_band={scene.band}")
         rows.append(f"scene_{scene.name}_kind={scene.kind}")
         rows.append(f"scene_{scene.name}_resident={str(scene.resident).lower()}")
+        # ALBUM-UI.md §3/§6: the interaction half of the schema, printed rather than
+        # emitted as constants nothing reads yet — UI-2 is the first consumer, and a
+        # generated field with no reader is the dead constant the plan refuses. The
+        # report is what makes the declaration auditable in the meantime.
+        rows.append(f"scene_{scene.name}_focus={scene.focus}")
+        rows.append(f"scene_{scene.name}_enter={scene.enter}")
+        rows.append(f"scene_{scene.name}_edge={scene.edge}")
+        rows.append(f"scene_{scene.name}_cycle={str(scene.cycle).lower()}")
         if scene.min_visible_rows is not None:
             rows.append(f"scene_{scene.name}_min_visible_rows={scene.min_visible_rows}")
         if scene.min_boxes is not None:
@@ -3326,8 +3530,8 @@ def numbers_block(facts: VariantFacts) -> list[str]:
         rows.append(f"scene_{term.name}_shares_glyph_atlas={str(term.shares_atlas).lower()}")
         for name, tiles in term.terms.items():
             rows.append(f"scene_{term.name}_term_{name}={tiles}")
-    for control in facts.control_slots:
-        rows.append(f"control_{control.key}_slot={control.slot}@{control.x0},{control.y0}")
+    for item in facts.item_slots:
+        rows.append(f"item_{item.id}_slot={item.slot}@{item.x0},{item.y0}")
     return sorted(rows)
 
 
@@ -3997,34 +4201,37 @@ def layout_rs_text(facts: VariantFacts) -> str:
         add("    false")
         add("}")
     add("")
-    add("/// The control positions (§5.3): declared, not assumed by the art, and one tile each, so the")
-    add("/// authored keyart can be made against them and 2c has positions to name rather than invent.")
-    add("pub struct ControlSlot {")
-    add("    pub key: &'static str,")
+    add("/// The chrome's focusable items (ALBUM-UI.md §1.2, §4.1): declared, not assumed by the art,")
+    add("/// and one tile each, so the authored keyart is made against them. The `id` is an *action*,")
+    add("/// never a button; `activate` is the verb the item performs (§6's closed vocabulary).")
+    add("pub struct ItemSlot {")
+    add("    pub id: &'static str,")
     add("    pub band: &'static str,")
     add("    pub element: &'static str,")
+    add("    pub activate: &'static str,")
     add("    pub xt: u32,")
     add("    pub yt: u32,")
     add("    pub px_x: u32,")
     add("    pub px_y: u32,")
     add("}")
-    add(f"pub const CONTROL_SLOTS: [ControlSlot; {len(facts.control_slots)}] = [")
-    for control in facts.control_slots:
-        band = facts.bands[control.band]
-        add("    ControlSlot {")
-        add(f'        key: "{control.key}",')
-        add(f'        band: "{control.band}",')
-        add(f'        element: "{control.slot}",')
-        add(f"        xt: {control.x0},")
-        add(f"        yt: {control.y0},")
-        add(f"        px_x: {control.x0 * facts.tile_px},")
-        add(f"        px_y: {(band.screen_row + control.y0) * facts.tile_px},")
+    add(f"pub const ITEM_SLOTS: [ItemSlot; {len(facts.item_slots)}] = [")
+    for item in facts.item_slots:
+        band = facts.bands[item.band]
+        add("    ItemSlot {")
+        add(f'        id: "{item.id}",')
+        add(f'        band: "{item.band}",')
+        add(f'        element: "{item.slot}",')
+        add(f'        activate: "{item.activate}",')
+        add(f"        xt: {item.x0},")
+        add(f"        yt: {item.y0},")
+        add(f"        px_x: {item.x0 * facts.tile_px},")
+        add(f"        px_y: {(band.screen_row + item.y0) * facts.tile_px},")
         add("    },")
     add("];")
-    add("const fn control_slots_are_inside_screen() -> bool {")
+    add("const fn item_slots_are_inside_screen() -> bool {")
     add("    let mut i = 0;")
-    add("    while i < CONTROL_SLOTS.len() {")
-    add("        let c = &CONTROL_SLOTS[i];")
+    add("    while i < ITEM_SLOTS.len() {")
+    add("        let c = &ITEM_SLOTS[i];")
     add("        if (c.xt + 1) * TILE_PX > SCREEN_COLS * TILE_PX {")
     add("            return false;")
     add("        }")
@@ -4043,7 +4250,7 @@ def layout_rs_text(facts: VariantFacts) -> str:
     add("const _: () = assert!(band_rows_total() == SCREEN_ROWS, \"bands do not tile the screen\");")
     add("const _: () = assert!(region_is_inside_screen(), \"the region is not inside the screen\");")
     add("const _: () = assert!(element_rows_are_derived(), \"a pitch is not tileable or a box is off-screen\");")
-    add("const _: () = assert!(control_slots_are_inside_screen(), \"a control slot is off-screen\");")
+    add("const _: () = assert!(item_slots_are_inside_screen(), \"an item cell is off-screen\");")
     add("const _: () = assert!(TILE_BUDGET <= POOL_SLOTS, \"a declared budget exceeds the pool agb has\");")
     add("const _: () = assert!(RESIDENT_SCENES <= RESIDENT_SCENE_MAX, \"more scenes than the hardware has\");")
     add("const _: () = assert!(")
@@ -4112,11 +4319,12 @@ product = true
 tile_budget = 512
 image_tiles = 196
 bar_cells = 20
-chrome_art_tiles = 10
+chrome_art_tiles = 8
+focus_art_tiles = 0
 glyph_atlas = "static"
 band = [{id="chrome", rows=2, always=true}, {id="title", rows=2, always=true}, {id="scene", rows=16, always=false}]
 palette = [{role="text", banks=[0]}, {role="chrome", banks=[1]}, {role="art", banks=[3]}, {role="viz", banks=[4]}, {role="game", banks=[5]}]
-scene = [{name="art", phase="2b", band="scene", kind="art", resident=true, min_boxes=1}, {name="list", phase="2b", band="scene", kind="text", resident=true, min_visible_rows=4}, {name="title_card", phase="2b", band="scene", kind="composite", resident=false, shares_image="art"}]
+scene = [{name="art", phase="2b", band="scene", kind="art", resident=true, min_boxes=1, focus="none"}, {name="list", phase="2b", band="scene", kind="text", resident=true, min_visible_rows=4, focus="items", enter="now_playing", edge="exit_to_chrome"}, {name="title_card", phase="2b", band="scene", kind="composite", resident=false, shares_image="art", focus="none"}]
 element = [
   {id="clock", kind="text", band="chrome", x0=0, y0=0, x1=11, y1=1, face="fixture", row_px=16, banks=[0]},
   {id="keyart", kind="art", band="chrome", x0=20, y0=0, x1=29, y1=1, banks=[1]},
@@ -4126,12 +4334,10 @@ element = [
   {id="list", kind="text", band="scene", scene="list", x0=0, y0=0, x1=29, y1=15, face="fixture", row_px=16, banks=[0]},
   {id="card_art", kind="art", band="scene", scene="title_card", x0=0, y0=0, x1=9, y1=9, banks=[3]},
 ]
-control = [
-  {key="start", band="chrome", slot="keyart", x0=21, y0=0, x1=21, y1=0},
-  {key="select", band="chrome", slot="keyart", x0=20, y0=0, x1=20, y1=0},
-  {key="a", band="chrome", slot="keyart", x0=29, y0=0, x1=29, y1=0},
-  {key="b", band="chrome", slot="keyart", x0=28, y0=1, x1=28, y1=1},
-  {key="right", band="chrome", slot="keyart", x0=27, y0=0, x1=27, y1=0},
+item = [
+  {id="previous", band="chrome", slot="keyart", x0=21, y0=0, x1=21, y1=0, activate="track_prev"},
+  {id="play_pause", band="chrome", slot="keyart", x0=23, y0=0, x1=23, y1=0, activate="transport_toggle"},
+  {id="next", band="chrome", slot="keyart", x0=25, y0=0, x1=25, y1=0, activate="track_next"},
 ]
 """.strip()
 
@@ -4155,6 +4361,34 @@ FIXTURE_LEGS = (
     ("scene-minimum", "a scene's own box minimum above the derived list", ("min_boxes=1", "min_boxes=99")),
     ("bar-cells-out-of-range", "a declared grid below §6's floor", ("bar_cells = 20", "bar_cells = 8")),
     ("bar-cells-out-of-range", "a grid that does not divide the declared box into whole pixels", ("bar_cells = 20", "bar_cells = 30")),
+    # --- ALBUM-UI.md §6's interaction rows (UI-0) ---------------------------------
+    ("item-order-not-slot-order", "the declared item order is not the slots' left-to-right order",
+     ('{id="previous", band="chrome", slot="keyart", x0=21, y0=0, x1=21, y1=0, activate="track_prev"}',
+      '{id="previous", band="chrome", slot="keyart", x0=27, y0=0, x1=27, y1=0, activate="track_prev"}')),
+    ("item-outside-band", "an item's cell leaves the art element it sits in",
+     ('{id="next", band="chrome", slot="keyart", x0=25, y0=0, x1=25, y1=0',
+      '{id="next", band="chrome", slot="keyart", x0=30, y0=0, x1=30, y1=0')),
+    ("item-overlaps-item", "two items on one tile",
+     ('{id="next", band="chrome", slot="keyart", x0=25, y0=0, x1=25, y1=0',
+      '{id="next", band="chrome", slot="keyart", x0=23, y0=0, x1=23, y1=0')),
+    ("item-activate-unknown", "an activate verb outside the transport's vocabulary",
+     ('activate="track_next"', 'activate="track_sideways"')),
+    ("focus-indicator-over-budget", "the indicator's tiles are not in the declared chrome term",
+     ("focus_art_tiles = 0", "focus_art_tiles = 2")),
+    ("scene-items-not-derived", "a scene declaring an item count",
+     ('{name="list", phase="2b", band="scene", kind="text", resident=true, min_visible_rows=4',
+      '{name="list", phase="2b", band="scene", kind="text", resident=true, min_visible_rows=4, item_count=8')),
+    ("scene-focus-none-but-items", "a text scene that declares it can never take the focus",
+     ('kind="text", resident=true, min_visible_rows=4, focus="items"',
+      'kind="text", resident=true, min_visible_rows=4, focus="none"')),
+    ("scene-focus-items-but-fill", "a scene kind with no item set declaring focus = items",
+     ('kind="art", resident=true, min_boxes=1, focus="none"',
+      'kind="art", resident=true, min_boxes=1, focus="items"')),
+    ("scene-enter-not-a-policy", "an enter policy outside the four declared ones",
+     ('enter="now_playing"', 'enter="remembered_first"')),
+    ("scene-cycle-not-a-bool", "a non-boolean cycle flag",
+     ('resident=true, min_visible_rows=4, focus="items", enter="now_playing", edge="exit_to_chrome"',
+      'resident=true, min_visible_rows=4, focus="items", enter="now_playing", edge="exit_to_chrome", cycle="yes"')),
 )
 
 #: The §9.0 row this tool cannot reach from the fixture's own geometry, so its leg
@@ -4385,6 +4619,7 @@ tile_budget = 512
 image_tiles = 256            # 128x128: the first term of every row of the table
 bar_cells = 16               # declared, unused — see the comment above
 chrome_art_tiles = 0         # no chrome term: the sum is the two terms the table prices
+focus_art_tiles = 0         # and no indicator term, for the same reason
 glyph_atlas = "static"
 
 [[variant.palette]]
@@ -4419,6 +4654,7 @@ band = "scene"
 kind = "art"
 resident = false
 min_boxes = 1
+focus = "none"
 [[variant.scene]]
 name = "list"
 phase = "2b"
@@ -4426,12 +4662,14 @@ band = "scene"
 kind = "text"
 resident = false
 min_visible_rows = 4
+focus = "items"
 [[variant.scene]]
 name = "blank"
 phase = "2a"
 band = "scene"
 kind = "fill"
 resident = true
+focus = "none"
 
 [[variant.element]]
 id = "art"
@@ -4525,8 +4763,12 @@ def layout_self_test() -> int:
         shutil.copy2(REPO / FIXTURE_FACE_FILE, untracked)
         try:
             for refusal_id, how, mutations in FIXTURE_LEGS:
-                fixture = LayoutSpec(_write_spec(tmp, _fixture_text(mutations)))
                 try:
+                    # The *parse* is inside the try too: a rule that lives in a spec
+                    # reader (`item-activate-unknown`, the scene's interaction fields) has
+                    # to be assertable by id like a derivation rule, and constructing the
+                    # spec outside the try made every parse-time refusal unobservable here.
+                    fixture = LayoutSpec(_write_spec(tmp, _fixture_text(mutations)))
                     derive_variant(fixture, fixture.variants[0])
                     note = "DID NOT FIRE"
                     failures.append(f"{refusal_id}: {how} — no refusal at all")
@@ -4581,6 +4823,8 @@ def layout_self_test() -> int:
     print(f"  named and skipped (not counted, §9.0's note under its register):")
     print(f"    {ART_ROW_NOT_FIREABLE_YET[0]}: {ART_ROW_NOT_FIREABLE_YET[1]}")
     print(f"      why not fired here: {ART_ROW_NOT_FIREABLE_YET[2]}")
+    print(f"    {SCENE_BOOT_ROW_NOT_FIREABLE_YET[0]}: {SCENE_BOOT_ROW_NOT_FIREABLE_YET[1]}")
+    print(f"      why not fired here: {SCENE_BOOT_ROW_NOT_FIREABLE_YET[2]}")
 
     # -- the two budget rows 2b PR-(1) re-homed from Phase 3 ---------------------
     #
@@ -5302,12 +5546,14 @@ def layout_self_test() -> int:
             "two paths for one number: the spec declares `chrome_art_tiles` with its enumeration in a "
             "comment (§5.1's band backdrops + the region's opaque backing + §5.3's key slots, plus the "
             "start slot's play/pause pair), and the generator counts the same things from the declared "
-            "bands, control slots and their second drawings")
-        leg(f"variant {variant_id}: §5.3's control slots",
-            "5 keys", f"{len(variant.controls)} declared, {len(facts.control_slots)} inside their slots",
-            len(variant.controls) == 5 and len(facts.control_slots) == 5,
-            "plan §5.3: the five keys 2a shows. Each control must land inside a declared art slot, which "
-            "is what the second number counts; it is also the second path for the chrome term above")
+            "bands, item cells and the play/pause pair")
+        leg(f"variant {variant_id}: §4.1's chrome items",
+            "3 items, in ring order", f"{len(variant.item_list)} declared, {len(facts.item_slots)} inside their slots",
+            len(variant.item_list) == 3 and len(facts.item_slots) == 3
+            and [item.id for item in variant.item_list] == ["previous", "play_pause", "next"],
+            "ALBUM-UI.md §4.1 (ruled 2026-11-28): the ring is exactly `previous`, `play_pause`, `next`. "
+            "Each item's cell must land inside a declared art element, which is what the second number "
+            "counts; it is also the second path for the chrome term above")
 
     # --- the bar grid's flow: declared -> reciprocals -> ALBM1 -> generated module ---
     print()

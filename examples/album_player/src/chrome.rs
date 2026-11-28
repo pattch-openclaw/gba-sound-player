@@ -34,7 +34,7 @@
 //! the spec's `chrome_art_tiles`, whose comment enumerates it as 4 backdrop fills + one 8x8 tile per
 //! declared control slot + the `start` slot's second drawing. This module is the thing those tiles
 //! actually are, so the two counts are asserted at the bottom of the file:
-//! `ICON_TILES == CONTROL_SLOTS.len() + 1`, an icon added here without the declared number moving
+//! `ICON_TILES == ITEM_SLOTS.len() + 1`, an icon added here without the declared number moving
 //! being a build failure rather than a rounding error someone finds on hardware. Same arrangement as
 //! `glyphs.rs`'s cross-module asserts, and for the same reason.
 //!
@@ -87,9 +87,11 @@ pub const TILE_BYTES: usize = 32;
 /// backdrop", which the spec's `chrome_art_tiles` comment enumerates as one per band plus the
 /// scene's backing.
 pub const FILL_TILES: usize = 4;
-/// §5.3's control slots: `select`, `start`, `right`, `left`, `down`, one authored tile each — plus
-/// the `start` slot's second drawing, so six tiles for five slots ([`transport_icon`]).
-pub const ICON_TILES: usize = 6;
+/// ALBUM-UI.md §4.1's three items — `previous`, `play_pause`, `next`, one authored tile each — plus
+/// the `play_pause` item's second drawing, so four tiles for three items ([`transport_icon`]).
+/// `select` and `down` are retired (U4/U17): the chrome is three icons and nothing else, because a
+/// thing that cannot hold the focus is not drawn as though it could.
+pub const ICON_TILES: usize = 4;
 /// §6's partial-fill patterns: every reachable fill offset inside an 8 px tile (0–7 px), plus the
 /// full tile. At this variant's 1 px cells every residue is reachable, which is why it is 8 + 1.
 pub const BAR_TILES: usize = 9;
@@ -110,28 +112,22 @@ pub const FILL_CHROME: u16 = 2;
 /// text without lowering its contrast.
 pub const FILL_TITLE: u16 = 3;
 
-/// The `Select` icon: a diamond. §5.3's `Select` is the scene cycle, and a diamond is the one shape
-/// that is neither an arrow nor a transport symbol.
-pub const ICON_SELECT: u16 = 4;
-/// The `Start`/`A` icon while the transport is **paused**: a play triangle. The drawing says what the
+/// The `play_pause` item while the transport is **paused**: a play triangle. The drawing says what the
 /// press will do — start audio — and [`transport_icon`] swaps it for [`ICON_PAUSE`] otherwise, so the
 /// two states are told apart by shape and not by a word (§5.6, ruled 2026-11-27).
-pub const ICON_PLAY: u16 = 5;
-/// The `Start`/`A` icon while audio is running: two pause bars. Same slot, second drawing; the shape
+pub const ICON_PLAY: u16 = 4;
+/// The `play_pause` item while audio is running: two pause bars. Same cell, second drawing; the shape
 /// is the whole difference from [`ICON_PLAY`], which is what §5.6's "not by hue alone" asks for.
-pub const ICON_PAUSE: u16 = 6;
-/// The `Left`/`L` icon: a bar and a left-pointing triangle.
-pub const ICON_PREV: u16 = 7;
-/// The `Right`/`R` icon: a right-pointing triangle and a bar.
-pub const ICON_NEXT: u16 = 8;
-/// The `Down` icon: a return-to-start glyph (`|>` against `<|` is the pair that would be confusable
-/// with prev/next, so this is a house: a roof over a body).
-pub const ICON_RESTART: u16 = 9;
+pub const ICON_PAUSE: u16 = 5;
+/// The `previous` item: a bar and a left-pointing triangle.
+pub const ICON_PREV: u16 = 6;
+/// The `next` item: a right-pointing triangle and a bar.
+pub const ICON_NEXT: u16 = 7;
 
 /// The first bar pattern: an empty column. `BAR_TILES` of them run from 0 to 8 filled pixels.
-pub const BAR_FIRST: u16 = 10;
+pub const BAR_FIRST: u16 = 8;
 
-/// The `start` slot's drawing for the transport's state (§5.3, ruled 2026-11-27).
+/// The `play_pause` item's drawing for the transport's state (§5.3, ruled 2026-11-27).
 ///
 /// The convention is the media-player one: the control shows the **action** a press performs, so a
 /// paused transport shows a play triangle and a running one shows pause bars. `paused` is true only
@@ -188,11 +184,6 @@ const fn palette(e0: u16, e1: u16, e2: u16, e3: u16) -> [u16; 16] {
 // The authored drawings — one `u8` per row, one bit per pixel, so a diff shows the picture.
 // ---------------------------------------------------------------------------------------------
 
-/// `Select` — a diamond, the one non-transport shape in the row.
-const SELECT_BITS: [u8; 8] = [
-    0b00011000, 0b00111100, 0b01111110, 0b11111111, 0b11111111, 0b01111110, 0b00111100, 0b00011000,
-];
-
 /// `Start`/`A` — a play triangle while the transport is paused: the press starts audio.
 const PLAY_BITS: [u8; 8] = [
     0b00010000, 0b00011100, 0b00011111, 0b00011111, 0b00011111, 0b00011111, 0b00011100, 0b00010000,
@@ -212,12 +203,6 @@ const PREV_BITS: [u8; 8] = [
 /// `Right`/`R` — a right-pointing triangle and a bar: next track, the mirror of [`PREV_BITS`].
 const NEXT_BITS: [u8; 8] = [
     0b00000011, 0b01100011, 0b11100011, 0b11100011, 0b11100011, 0b11100011, 0b01100011, 0b00000011,
-];
-
-/// `Down` — restart the current track: a roof over a body, because the obvious "return arrow" is an
-/// arrow, and §5.6's rule is that this must not be confusable with prev/next at a glance.
-const RESTART_BITS: [u8; 8] = [
-    0b00011000, 0b00111100, 0b01111110, 0b00111100, 0b00111100, 0b00111100, 0b00111100, 0b00111100,
 ];
 
 /// Expand one 1bpp row into four 4bpp bytes: bit 7 of `row` is the leftmost pixel, and the low
@@ -326,20 +311,18 @@ const fn bar(filled: usize) -> [u8; TILE_BYTES] {
     out
 }
 
-/// Every tile this module authors, in tileset order: the four fills, the six drawings, the nine bar
+/// Every tile this module authors, in tileset order: the four fills, the four drawings, the nine bar
 /// patterns (§5.1's declared terms, in the order the constants above name).
 pub const TILES: [[u8; TILE_BYTES]; TILE_COUNT] = [
-    solid(0),           // FILL_PAGE
-    solid(2),           // FILL_SCENE
-    checker(2, 0),      // FILL_CHROME
-    sparse(3, 0),       // FILL_TITLE
-    pack(SELECT_BITS),  // ICON_SELECT
-    pack(PLAY_BITS),    // ICON_PLAY
-    pack(PAUSE_BITS),   // ICON_PAUSE
-    pack(PREV_BITS),    // ICON_PREV
-    pack(NEXT_BITS),    // ICON_NEXT
-    pack(RESTART_BITS), // ICON_RESTART
-    bar(0),             // BAR_FIRST + 0
+    solid(0),         // FILL_PAGE
+    solid(2),         // FILL_SCENE
+    checker(2, 0),    // FILL_CHROME
+    sparse(3, 0),     // FILL_TITLE
+    pack(PLAY_BITS),  // ICON_PLAY
+    pack(PAUSE_BITS), // ICON_PAUSE
+    pack(PREV_BITS),  // ICON_PREV
+    pack(NEXT_BITS),  // ICON_NEXT
+    bar(0),           // BAR_FIRST + 0
     bar(1),
     bar(2),
     bar(3),
@@ -381,28 +364,24 @@ pub static CHROME_WORDS: [u32; TILE_WORDS] = words();
 // The control-slot map: §5.3's "slots keyed by identity, not by pixels".
 // ---------------------------------------------------------------------------------------------
 
-/// Which authored tile belongs to the control slot whose identity string is `key`.
+/// Which authored tile belongs to the item whose identity string is `id`.
 ///
-/// The *positions* are not here: they are `layout::CONTROL_SLOTS`, generated from the spec's
-/// `[[variant.control]]` rows, which is the other half of §5.3's split — the variant declares where a
+/// The *positions* are not here: they are `layout::ITEM_SLOTS`, generated from the spec's
+/// `[[variant.item]]` rows, which is the other half of §5.3's split — the variant declares where a
 /// control sits, this module declares what it looks like. Keying on the identity string is what makes
 /// a renamed slot a build failure rather than an icon in the wrong place: [`every_slot_has_icon`]
-/// walks the generated table and refuses a key with no drawing.
+/// walks the generated table and refuses an item with no drawing.
 #[must_use]
-pub const fn icon_for_slot(key: &str) -> Option<u16> {
-    if streq(key, "select") {
-        Some(ICON_SELECT)
-    } else if streq(key, "start") {
-        // The slot's *default* drawing: play. `Surface::update` swaps it for `ICON_PAUSE` while the
-        // transport runs, through `transport_icon` — the position is the slot's, the drawing is the
+pub const fn icon_for_slot(id: &str) -> Option<u16> {
+    if streq(id, "previous") {
+        Some(ICON_PREV)
+    } else if streq(id, "play_pause") {
+        // The item's *default* drawing: play. `Surface::update` swaps it for `ICON_PAUSE` while the
+        // transport runs, through `transport_icon` — the position is the item's, the drawing is the
         // state's, and both are declared rather than transcribed.
         Some(ICON_PLAY)
-    } else if streq(key, "right") {
+    } else if streq(id, "next") {
         Some(ICON_NEXT)
-    } else if streq(key, "left") {
-        Some(ICON_PREV)
-    } else if streq(key, "down") {
-        Some(ICON_RESTART)
     } else {
         None
     }
@@ -426,11 +405,11 @@ const fn streq(a: &str, b: &str) -> bool {
     true
 }
 
-/// Every control slot the variant declares has a drawing.
+/// Every item the variant declares has a drawing.
 const fn every_slot_has_icon() -> bool {
     let mut i = 0;
-    while i < crate::layout::CONTROL_SLOTS.len() {
-        if !matches!(icon_for_slot(crate::layout::CONTROL_SLOTS[i].key), Some(_)) {
+    while i < crate::layout::ITEM_SLOTS.len() {
+        if !matches!(icon_for_slot(crate::layout::ITEM_SLOTS[i].id), Some(_)) {
             return false;
         }
         i += 1;
@@ -460,31 +439,21 @@ const _: () = assert!(
     "§6's pattern-tile count and the authored bar patterns disagree"
 );
 const _: () = assert!(
-    ICON_TILES == crate::layout::CONTROL_SLOTS.len() + 1,
-    "one authored tile per declared control slot, plus the start slot's second drawing (play/pause)"
+    ICON_TILES == crate::layout::ITEM_SLOTS.len() + 1,
+    "one authored tile per declared item, plus the play_pause item's second drawing"
 );
-const _: () = assert!(
-    every_slot_has_icon(),
-    "a declared control slot has no drawing"
-);
+const _: () = assert!(every_slot_has_icon(), "a declared item has no drawing");
 const _: () = assert!(
     TILE_COUNT * TILE_BYTES == TILE_WORDS * 4,
     "the tileset is not a whole number of 4bpp tiles"
 );
 
 // One more, and it is the one a diffuse palette would silently break: §5.6 says a state must be
-// carried by more than hue, so two icons that differ must differ in shape. The six drawings are
+// carried by more than hue, so two icons that differ must differ in shape. The four drawings are
 // pairwise different bitmaps, which is the cheap half of that rule — and it is the *whole* of the
 // play/pause indication's claim, because those two tiles are the state signal with no word on.
 const fn icons_are_distinct() -> bool {
-    let icons = [
-        SELECT_BITS,
-        PLAY_BITS,
-        PAUSE_BITS,
-        PREV_BITS,
-        NEXT_BITS,
-        RESTART_BITS,
-    ];
+    let icons = [PLAY_BITS, PAUSE_BITS, PREV_BITS, NEXT_BITS];
     let mut i = 0;
     while i < icons.len() {
         let mut j = i + 1;
@@ -576,13 +545,11 @@ pub mod vram {
 mod tests {
     use super::*;
 
-    const ICONS: [([u8; 8], u16); 6] = [
-        (SELECT_BITS, ICON_SELECT),
+    const ICONS: [([u8; 8], u16); 4] = [
         (PLAY_BITS, ICON_PLAY),
         (PAUSE_BITS, ICON_PAUSE),
         (PREV_BITS, ICON_PREV),
         (NEXT_BITS, ICON_NEXT),
-        (RESTART_BITS, ICON_RESTART),
     ];
 
     /// Unpack a 4bpp tile row the way the hardware does: low nibble is the left pixel.
@@ -611,7 +578,7 @@ mod tests {
 
     #[test]
     fn pack_row_puts_the_left_pixel_in_the_low_nibble() {
-        // SELECT row 0 is `0b00011000`: pixels 3 and 4 lit.
+        // a row with pixels 3 and 4 lit.
         assert_eq!(pack_row(0b00011000), [0x00, 0x10, 0x01, 0x00]);
         // SELECT row 2 is `0b01111110`, whose first and last pairs are asymmetric.
         assert_eq!(pack_row(0b01111110), [0x10, 0x11, 0x11, 0x01]);

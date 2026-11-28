@@ -668,9 +668,11 @@ needs as affordances.
 ### 6.1 The gap register — what the layout plan does not have yet
 
 The list below is the answer to "where are the gaps in the layout effort" as a checklist, so a later
-PR can tick a line instead of rediscovering it. **None of these exist today**; G1–G6 and G8 are
-blocking for **UI-0** (they are the schema), G7/G9/G10 for UI-1–UI-3, and G11–G17 are delivery or
-re-baselining work that lands with the step that owns them (§9).
+PR can tick a line instead of rediscovering it. **G1–G6 and G8 closed with UI-0 (2026-11-28)**: the
+item table, the declared order and its refusal, the scene interaction fields, the indicator term and
+the re-layout are in `layout_spec.toml`, and the register fires them by id. What is still open is
+G7/G9/G10 (UI-1–UI-3) and G11–G17, which are delivery or re-baselining work and land with the step
+that owns them (§9).
 
 | # | gap | where it bites | closed by |
 |---|---|---|---|
@@ -870,7 +872,7 @@ lands (§3).
 
 | step | what | depends on | existing home |
 |---|---|---|---|
-| **UI-0 — the schema** | `[[variant.item]]` (identity, verb, slot), the scene's `focus`/`enter`/`edge`/**`cycle`**, the indicator term, **G1's re-layout** (three items at 21/23/25, `select`/`restart` retired), and **the eleven refusals by id** in `album-layout-test`'s register (F8). No Rust, no tile, no audio | G1–G6, G8 | its own PR **before** PR-(5). It is genuinely the smallest reviewable unit — the diff is a TOML file, a register and its fixtures — and every step below needs it |
+| **UI-0 — the schema — LANDED 2026-11-28** | `[[variant.item]]` (identity, verb, slot), the scene's `focus`/`enter`/`edge`/**`cycle`**, the indicator term, **G1's re-layout** (three items at 21/23/25, `select`/`restart` retired), and **the eleven refusals by id** in `album-layout-test`'s register (F8). **What it landed as:** `layout_spec.toml` has three `[[variant.item]]` rows per variant at 21/23/25 and no `[[variant.control]]` at all; `layout.rs` emits `ITEM_SLOTS`; the chrome term is **8** and B's distinct sum **461** (from 10 / 463), with `focus_art_tiles = 0` — the caret is UI-1's, and a declared tile no tileset has would be the unaudited tile G6 exists to stop; the register fires **19 of 19** (eleven new ids, `scene-boot-and-cycled` named-not-fired until UI-3 declares a boot scene) and the reproduction legs are 126. Gates green: `album-layout-test`, `album-pack-check`, `album-card-test`, `album-test`, `album-seam-test`, `make check`. **Not purely declarative — corrected 2026-11-28:** retiring the two slots deletes their authored drawings, so `chrome.rs`'s `ICON_TILES` 6 → 4 and `TILE_COUNT` 19 → 17, `preview.rs`'s `ICON_*`→character map loses two arms, and `album_surface_host.rs`'s boot composite re-baselines (`writes.len()` 5 → 3 and the `"SB><R"` cell string). Mechanically small, but it *is* Rust and it *is* tiles | G1–G6, G8 | its own PR **before** PR-(5). Still the smallest reviewable unit — a TOML file, a register with its fixtures, and two deleted 8×8 drawings — and every step below needs it. **No audio, no `ui.rs`, no runtime behaviour** |
 | **UI-1 — the focus core** | `ui.rs` (pane, action table, chrome ring, dispatch), **the ISR's delivery contract (§2.1, G13/G14)**, `L`/`R` scene cycle, `Select` unbound, the indicator (option A), **one commit site per pass**, AP-10's F1–F2/F5–F6/F13 | UI-0 | 2b's PR-(5) window (the presentation PR), or its own PR before it |
 | **UI-2 — the scene pane and the list** | the `SceneState` enum and `items`/`enter`/`leave`/`handle`, `list` with cursor, scroll, now-playing mark, enter/leave; **F3, F7, F14** | UI-1; the list's geometry is already declared; PR-(6) already owns the list's content | 2b PR-(6), which already owns "scroll, cursor, now-playing mark" |
 | **UI-3 — the boot flow** | `Boot::Unstarted` + `State::Idle`; the **`boot` scene** (five spans + prompt, `cycle = false`) is what is up; `Start` arms audio *and* enters the default scene; the leash condition (G16); the three AP-1 terms restated in the same PR, including the scene entry | UI-1 (focus); **U9a ruled: C** (validate at boot, defer the decode); **U15 ruled: its own scene** | its own PR (§5.2/§5.3 say so) |
