@@ -116,7 +116,7 @@ when the gate in the last column is measured and its result is recorded there.
 | thread | what it covers | owner | state | exit gate |
 |---|---|---|---|---|
 | **W1 — S8 bookkeeping** | the S8 pin ledger, the S7 MATCH re-take, and the stale status text in `ULI2.md` and `crates/uli-enc/README.md` | this file §S8; `ULI2.md` | **done 2026-11-27** | `make uli-accept` MATCH on every cell; frozen fixtures unchanged; §S7 carries MATCH; no live text still calls S8 open |
-| **W2 — asset path onto the in-repo encoder** | the four asset targets (`uli-album-asset`, `uli-adversarial-asset`, `uli-cross-asset`, `uli-two-track-asset`) now use `crates/uli-enc`; the pin is emitted by `crates/uli-lite/examples/gen_album_pin.rs`; `scripts/uli_prep.py` + `scripts/uli_resample.py` replace the sibling's `prep.py`; the cross tracklist/licences are vendored; the C tools remain only for `make uli-accept` | this file; `Makefile`; `ULI2.md` → "The measurement corpus"; `scripts/uli_prep.py` | **done 2026-11-27 (code); full cross corpus not regenerated** | all four asset targets use the in-tree path and need no `GBA_AUDIO`; `biomaster` and `adv` blobs are byte-identical to their C-produced predecessors (`49eb6a11…`, `1a0c8856…`); their Rust pins reproduce the existing values; the local `uli_prep.py` reproduces `album.f32`/`tracks.tsv` byte-for-byte; the cross recipe was exercised with a local tracklist (the 12-track download/encode is deferred to its next generation); multi-track uses `--dacw 0` (S9 owns `--dacw 1`); no product bake needs either C tool |
+| **W2 — asset path onto the in-repo encoder** | the four asset targets (`uli-album-asset`, `uli-adversarial-asset`, `uli-cross-asset`, `uli-two-track-asset`) now use `crates/uli-enc`; the pin is emitted by `crates/uli-lite/examples/gen_album_pin.rs`; `scripts/uli_prep.py` + `scripts/uli_resample.py` replace the sibling's `prep.py`; the cross tracklist/licences are vendored; the C tools remain only for `make uli-accept` | this file; `Makefile`; `ULI2.md` → "The measurement corpus"; `scripts/uli_prep.py` | **done 2026-11-27 (code); full cross corpus not regenerated** | all four asset targets use the in-tree path and need no `GBA_AUDIO`; `biomaster` and `adv` blobs are byte-identical to their C-produced predecessors (`49eb6a11…`, `1a0c8856…`); their Rust pins reproduce the existing values; the local `uli_prep.py` reproduces `album.f32`/`tracks.tsv` byte-for-byte; the cross recipe was exercised with a local tracklist (the 12-track download/encode is deferred to its next generation) and is a re-preparation rather than a reproduction of the reference WAVs; the Rust `--rd` arm has no DAC-weighted objective at all (no `--dacw` flag; S9 owns `--dacw 1`); no product bake needs either C tool |
 | **W3 — the product app switches to ULI2** | `backend-uli2` + `src/backend/uli2.rs`, the derived 32,768 Hz / 512-sample geometry, the ULA2→`ALBM1` manifest seam, the app-side UI cost, and the album-length hardware run | `ALBUM-PLAYER.md` §4.2b, §11 Phase 5, AP-9/R7/Q3 | **next (app-side)** | `make album-rom BACKEND=uli2` plays an album from a fresh checkout; the three-arm compile and runtime parity pass; the UI fits the measured margin; the hardware run matches the FLAC arm's witness |
 | **W4 — codec/player residuals and S9** | the non-decode gate half (7.80 points at ~2.9x C), the dense-frame entropy tail, U5's 1 Hz redraw defect, S9's `--dacw 1` arm and the SNR licence test, and the ULI2 provenance/publish decision (root MIT exists; `NOTICE.md` marks the three crates unresolved) | this file "Current state"; `ULI2.md` §Gates/§Risks; §S9 | **open; only U5's redraw defect can block W3** | each item is measured against its own gate; U5's redraw defect is closed and the UI margin re-taken; S9's arms are admitted only by the SNR licence test |
 
@@ -132,9 +132,16 @@ defect and UI-margin measurement are closed; S9 and licensing are explicitly out
 with no `GBA_AUDIO` in the recipe. The rebuilt `biomaster` blob is
 `sha256 49eb6a11…` (3,293,128 B), byte-identical to the C-produced corpus, and its pin is
 `16553` / `0x82452d43`; the adversarial corpus likewise reproduces `1a0c8856…` and
-`641` / `0x58163b26`. The two-track corpus is `33104` / `0xf585bb77` under the Rust encoder's
-`--dacw 0` objective. The C oracle is now reachable only through `make uli-accept`. See
-`ULI2.md` → "The measurement corpus" and the Makefile's asset targets.
+`641` / `0x58163b26`. The two-track corpus is `33104` / `0xf585bb77` under the Rust encoder,
+whose `--rd` arm has no DAC-weighted objective at all (there is no `--dacw` flag; `dacw off`
+is printed by construction) — the reference's `--dacw 1` arm is S9's. The cross corpus is
+**re-prepared, not reproduced**: `scripts/uli_cross_album.py` differs from the reference's
+`music/scripts/proc.py` in four documented ways (no bit-exact passthrough, no fade-in,
+default swr settings, frozen gain), so it is a valid album-scale input measured end to end by
+this repo's own tools, but it is not byte-comparable to the reference `cross` blob or pins;
+those numbers must be re-taken from a run of the script. The C oracle is now reachable only
+through `make uli-accept`. See `ULI2.md` → "The measurement corpus", the cross script's
+docstring, and the Makefile's asset targets.
 
 **Everything below this line is the ledger that produced those numbers, in
 chronological order, and it is kept deliberately: this project's method is that

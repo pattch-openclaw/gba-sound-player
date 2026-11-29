@@ -948,9 +948,12 @@ entry is kept for the decision and its reasoning, not for its numbers.**
   the Rust encoder reproduces the C `biomaster` and `adv` blobs, and the Rust pins
   reproduce their existing values. The two-track corpus uses **`--dacw 0`**; the
   reference's default `--dacw 1` remains S9. The cross recipe was exercised with a
-  local tracklist; its full 12-track download/encode was not run, so the old cross
-  blob/period figure still needs re-taking. The C oracle is now only the optional
-  `make uli-accept` instrument. **W3 — the album app's ULI2 backend — is the next
+  local tracklist; its full 12-track download/encode was not run. Note that
+  `scripts/uli_cross_album.py` is a **re-preparation** of the reference sources, not a
+  bit-comparable reproduction of the reference `music/wav/` set, so the old cross
+  blob/period figure must be re-taken from a run of it rather than compared to it (see the
+  script's docstring for the four deliberate differences). The C oracle is now only the
+  optional `make uli-accept` instrument. **W3 — the album app's ULI2 backend — is the next
   track.** See `crates/uli-lite/PLAN-OF-RECORD.md` → "Remaining ULI2 work".
 
 - **2026-11-27 — S8 bookkeeping closed, and the remaining ULI2 work is indexed as four
@@ -959,9 +962,12 @@ entry is kept for the decision and its reasoning, not for its numbers.**
   zero fused sites); `make uli-oracle-check` is green; `make uli-test` is 18 suites / 99
   tests. The S8 pin ledger is discharged: the frozen fixtures and `uli2_tiny.uli` are
   unchanged, the S7 table now carries the MATCH re-take with full hashes, and S5's album
-  numbers are marked superseded rather than edited. The `uli-album-asset` recursive build now
-  passes `ULI_ORACLE_CFLAGS` and runs `check_uli_oracle.py --expect clean`, so a fresh build
-  cannot silently replace the oracle with the fused `native` binary. **This closes S8, not
+  numbers are marked superseded rather than edited. At the time of this entry the
+  `uli-album-asset` recursive build passed `ULI_ORACLE_CFLAGS` and ran
+  `check_uli_oracle.py --expect clean`, so a fresh build could not silently replace the
+  oracle with the fused `native` binary; **W2 subsequently removed that recursive build and
+  `ULI_ORACLE_CFLAGS` from the asset target entirely**, and the oracle identity is asserted
+  instead by `make uli-oracle-check` for the `uli-accept` instruments. **This closes S8, not
   ULI2.** The remaining work is indexed in
   [`crates/uli-lite/PLAN-OF-RECORD.md`](crates/uli-lite/PLAN-OF-RECORD.md) → "Remaining ULI2
   work — the four threads": **W2** (point the asset targets at `crates/uli-enc`, retiring
@@ -1004,7 +1010,9 @@ entry is kept for the decision and its reasoning, not for its numbers.**
   bitwise identical, so it is an allocation-scale residual, inventory row 25). `cross60` is
   not run while `adv` is present. The full generation and use recipe is now in "The
   measurement corpus" below and in the Makefile, `examples/uli_bench/README.md`,
-  `scripts/uli_accept.py`, `scripts/uli_album_pin.py` and `scripts/uli_cross_album.py`.
+  `scripts/uli_accept.py` and `scripts/uli_cross_album.py`. (`scripts/uli_album_pin.py` is
+  retained only as an optional off-tree C-decoder cross-check; since W2 the pin comes from
+  `crates/uli-lite/examples/gen_album_pin.rs`.)
 
 - **2026-11-26 — S8-7: the encoder emits the oracle's bytes on the generated cells.** The
   search now has the shape and arithmetic that make the plan reproducible: an initial analytic

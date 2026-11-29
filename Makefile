@@ -897,7 +897,11 @@ ULI_RD_BUDGETS ?= 400000,120000,40000
 ULI_ACCEPT_ASSETS ?= $(ULI_BENCH_DIR)/assets
 uli-rd-ab:
 	@test -f $(ULI_RD_ALBUM) || { echo "uli-rd-ab: no album at $(ULI_RD_ALBUM) (set ULI_RD_ALBUM=)"; exit 1; }
-	@test -x $(GBA_AUDIO)/build/uli_enc || { echo "uli-rd-ab: no reference encoder (make -C $(GBA_AUDIO)/encoder)"; exit 1; }
+	@test -x $(GBA_AUDIO)/build/uli_enc || \
+	  { echo "uli-rd-ab: no reference encoder"; \
+	    echo "  this target compares against the off-tree oracle and needs GBA_AUDIO set to"; \
+	    echo "  a gba-audio checkout with its encoder built (make -C GBA_AUDIO/encoder);"; \
+	    echo "  GBA_AUDIO is currently '$(or $(GBA_AUDIO),<unset>)'"; exit 1; }
 	@mkdir -p $(GATE_NEUTRAL_CWD)
 	cd $(GATE_NEUTRAL_CWD) && \
 	  $(CARGO) build --release --manifest-path $(ULI_ENC_MANIFEST) --target $(HOST_TRIPLE) --bins
@@ -923,7 +927,11 @@ uli-rd-ab:
 # ULI2.md -> "The measurement corpus".
 ULI_ACCEPT_ONLY ?=
 uli-accept:
-	@test -x $(GBA_AUDIO)/build/uli_enc || { echo "uli-accept: no reference encoder (make -C $(GBA_AUDIO)/encoder)"; exit 1; }
+	@test -x $(GBA_AUDIO)/build/uli_enc || \
+	  { echo "uli-accept: no reference encoder"; \
+	    echo "  this target compares against the off-tree oracle and needs GBA_AUDIO set to"; \
+	    echo "  a gba-audio checkout with its encoder built (make -C GBA_AUDIO/encoder);"; \
+	    echo "  GBA_AUDIO is currently '$(or $(GBA_AUDIO),<unset>)'"; exit 1; }
 	@mkdir -p $(GATE_NEUTRAL_CWD)
 	cd $(GATE_NEUTRAL_CWD) && \
 	  $(CARGO) build --release --manifest-path $(ULI_ENC_MANIFEST) --target $(HOST_TRIPLE) --bins
@@ -947,7 +955,11 @@ uli-accept:
 # the decision path. Deliberately NOT on any gate's path: it reads an off-tree binary.
 ULI_ORACLE_EXPECT ?= clean
 uli-oracle-check:
-	@test -x $(GBA_AUDIO)/build/uli_enc || { echo "uli-oracle-check: no reference encoder (make -C $(GBA_AUDIO)/encoder)"; exit 1; }
+	@test -x $(GBA_AUDIO)/build/uli_enc || \
+	  { echo "uli-oracle-check: no reference encoder"; \
+	    echo "  this target compares against the off-tree oracle and needs GBA_AUDIO set to"; \
+	    echo "  a gba-audio checkout with its encoder built (make -C GBA_AUDIO/encoder);"; \
+	    echo "  GBA_AUDIO is currently '$(or $(GBA_AUDIO),<unset>)'"; exit 1; }
 	GBA_AUDIO=$(GBA_AUDIO) python3 scripts/check_uli_oracle.py --expect $(ULI_ORACLE_EXPECT)
 
 uli-check: toolchain-check

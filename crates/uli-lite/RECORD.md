@@ -3264,10 +3264,14 @@ authoritative and this one carries the numbers.
   Measured: the local prep reproduces `album.f32`/`tracks.tsv` byte-for-byte; the Rust
   encoder reproduces the C `biomaster` blob (`49eb6a11…`, 3,293,128 B) and the adversarial
   blob (`1a0c8856…`, 127,380 B); the Rust pins reproduce `16553` / `0x82452d43` and
-  `641` / `0x58163b26`. The two-track corpus uses the Rust encoder's `--dacw 0` objective
-  (`33104` / `0xf585bb77`), with the reference's default `--dacw 1` left to S9. The
+  `641` / `0x58163b26`. The two-track corpus is `33104` / `0xf585bb77` under the Rust
+  encoder, whose `--rd` arm has no DAC-weighted objective at all (`uli-enc` prints
+  `dacw off` and has no `--dacw` flag); the reference's `--dacw 1` arm is S9's. The
   cross recipe was exercised with a local tracklist; its full 12-track download/encode was
-  not run in this pass, so the old `cross` blob/period figure still needs re-taking. The C
+  not run in this pass. Note that `scripts/uli_cross_album.py` is a **re-preparation**, not
+  a reproduction of the reference `music/wav/` set (no bit-exact passthrough, no fade-in,
+  default swr settings, frozen gain), so the old `cross` blob/period figure must be re-taken
+  from a run of this script rather than compared to it — see the script's docstring. The C
   oracle is now reachable only through `make uli-accept` (and the optional fixture/probe
   tools).
   W3, the album app's ULI2 backend, is the next track.
@@ -3278,9 +3282,12 @@ authoritative and this one carries the numbers.
   (`1991ee6c…`), with sizes 19,744 / 39,308 / 3,293,128 / 75,572 / 127,380 B. The frozen
   fixtures and `uli2_tiny.uli` are unchanged by hash; `make uli-test` is 18 suites / 99 tests;
   `make uli-oracle-check` is green. §S7 now carries both the original DIFF and the MATCH
-  re-take, and §S8 item 9 records each pin's resolution. `uli-album-asset` now pins the
-  recursive oracle build with `ULI_ORACLE_CFLAGS` and checks it clean, so the pin cannot move
-  silently. The live work is no longer S8 but
+  re-take, and §S8 item 9 records each pin's resolution. At the time of that entry the
+  asset target pinned the recursive oracle build with `ULI_ORACLE_CFLAGS` and checked it
+  clean; **that mechanism is gone** — W2 (below) removed `ULI_ORACLE_CFLAGS` and the
+  recursive `gba-audio` build from `uli-album-asset` entirely, and the pin is now emitted
+  by the Rust decoder's `gen_album_pin`. The oracle identity is asserted instead by
+  `make uli-oracle-check` for the `uli-accept` instruments. The live work is no longer S8 but
   **W2** (asset targets onto `crates/uli-enc`), **W3** (the app's ULI2 backend), and **W4**
   (the non-decode gate half, entropy tail, U5 redraw defect, S9 and licensing), indexed in
   [`PLAN-OF-RECORD.md`](PLAN-OF-RECORD.md) → "Remaining ULI2 work — the four threads".

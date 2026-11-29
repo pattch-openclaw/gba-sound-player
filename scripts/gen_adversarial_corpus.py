@@ -9,7 +9,7 @@ impulse trains at several rates, hard-clipped harmonic-rich tones and dense
 broadband bursts, at several levels. It is deliberately not music.
 
 Writes `album.f32` (interleaved float32 stereo, PCM16 scale) and `tracks.tsv`,
-exactly the pair the C encoder of record takes (`uli_enc --album … --tracks …`).
+exactly the pair an `uli-enc --album … --tracks …` run takes (reference or in-repo).
 
 Usage:
   python3 scripts/gen_adversarial_corpus.py OUTDIR [SECONDS]
