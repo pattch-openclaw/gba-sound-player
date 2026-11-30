@@ -1557,7 +1557,6 @@ LAYOUT_REGISTER = (
     ("item-activate-unknown", "an item's `activate` is outside the transport's closed vocabulary"),
     ("focus-indicator-over-budget", "the focus indicator's declared tiles push the chrome term past what `chrome_art_tiles` declares"),
     ("scene-items-not-derived", "a scene declares an item count, which is runtime data from ALBM1, not a spec constant"),
-    ("scene-focus-none-but-items", "a text scene declares `focus = \"none\"`, making every row it draws unreachable"),
     ("scene-focus-items-but-fill", "a scene whose kind has no item set declares `focus = \"items\"`"),
     ("scene-enter-not-a-policy", "a scene's `enter` is outside the four declared policies"),
     ("scene-cycle-not-a-bool", "`cycle` is not a boolean, or every scene is out of the `L`/`R` ring"),
@@ -2099,6 +2098,11 @@ class SceneSpec:
         # hands it one (R4's empty set) — and because it is the field that makes the
         # two consistency refusals possible: a flat fill with items, or a text scene
         # with none, is a declaration that is a lie.
+        # Which kinds *can* have a derived item set. `text` gets one from ALBM1 + the window;
+        # the other kinds draw no rows, so a claim of items is unbacked today. Kept as a fact
+        # beside `kind` rather than inline in the rule, so adding a kind that carries items is
+        # one edit and the rule follows.
+        self.has_item_set = self.kind == "text"
         self.focus = str(doc.get("focus", ""))
         if self.focus not in SCENE_FOCUS:
             raise Refusal(
@@ -2123,20 +2127,26 @@ class SceneSpec:
                 "behaviour is declared per scene (ALBUM-UI.md §1.3 R4), because the list exits to the "
                 "chrome while a grid would wrap",
             )
-        # §4.1/§6's two consistency rules: the declaration has to agree with the kind,
-        # or the shell hands the focus to a pane that cannot hold it (or refuses to
-        # hand it to one that can).
-        if self.kind == "text" and self.focus != "items":
-            raise Refusal(
-                "scene-focus-none-but-items",
-                f"{where}: a text scene declares focus = {self.focus!r} — a text scene is made of the "
-                "items a thumb walks, so `none` makes every row it draws unreachable (ALBUM-UI.md §3)",
-            )
-        if self.kind != "text" and self.focus == "items":
+        # §4.1/§6's one consistency rule, and it is a *lie-detector*, not a taste rule.
+        #
+        # **`focus = "none"` is legal on any scene** (2026-11-28 review): it is a configurable
+        # field, and a scene that does not want the focus — a credits panel, a lyrics page, an
+        # information screen that happens to be `kind = "text"` — is a design decision, not a spec
+        # error. Refusing to *build* it would be the bake making that decision, which is exactly
+        # what a declared field exists to avoid. The runtime side already says the same thing:
+        # `items() == 0` means `Up` never hands the pane over (§1.4), and losing focus is "a
+        # notification, not a veto" (R5).
+        #
+        # What *is* refused is the opposite claim: a scene whose kind derives no item geometry
+        # still saying `focus = "items"`. Nothing declares the items such a scene would walk, so
+        # the claim is one no audit and no `items()` can make true (ALBUM-UI.md §3, G8).
+        if not self.has_item_set and self.focus == "items":
             raise Refusal(
                 "scene-focus-items-but-fill",
-                f"{where}: kind = {self.kind!r} declares focus = \"items\" — only a text scene has an "
-                "item set to walk; the others draw no rows, so the declaration is a lie (ALBUM-UI.md §3)",
+                f"{where}: kind = {self.kind!r} declares focus = \"items\" — a scene's item set has to be "
+                "derivable from something, and this kind derives none (the rows of a text scene are "
+                "ALBM1's track count and the window geometry), so the declaration cannot be made true "
+                "by any `items()` (ALBUM-UI.md §3, §6)",
             )
         cycle = doc.get("cycle", True)
         if not isinstance(cycle, bool):
@@ -4378,9 +4388,6 @@ FIXTURE_LEGS = (
     ("scene-items-not-derived", "a scene declaring an item count",
      ('{name="list", phase="2b", band="scene", kind="text", resident=true, min_visible_rows=4',
       '{name="list", phase="2b", band="scene", kind="text", resident=true, min_visible_rows=4, item_count=8')),
-    ("scene-focus-none-but-items", "a text scene that declares it can never take the focus",
-     ('kind="text", resident=true, min_visible_rows=4, focus="items"',
-      'kind="text", resident=true, min_visible_rows=4, focus="none"')),
     ("scene-focus-items-but-fill", "a scene kind with no item set declaring focus = items",
      ('kind="art", resident=true, min_boxes=1, focus="none"',
       'kind="art", resident=true, min_boxes=1, focus="items"')),
@@ -4814,6 +4821,32 @@ def layout_self_test() -> int:
                 note = "fired ✓"
                 fired.add(refusal_id)
         print(f"  {refusal_id:28}  {how:58}  {note}")
+
+    # --- the negative direction of the focus rule (2026-11-28 review) ---------------
+    #
+    # `focus = "none"` is *legal on any scene*: a scene that does not want the focus is a design
+    # decision (a credits panel, a lyrics page, an information screen that happens to be text), and
+    # a config field the bake refuses to build is a field that cannot be configured. The rule that
+    # survives is the opposite claim — `focus = "items"` on a kind that derives no item set — and it
+    # keeps its own leg above. This is that row's negative control, and it has to be asserted rather
+    # than assumed: without it, reintroducing the old rule would pass every leg in this file.
+    try:
+        with tempfile.TemporaryDirectory(prefix="album-focus-negative-") as neg_dir:
+            un_focusable = LayoutSpec(_write_spec(
+                Path(neg_dir),
+                _fixture_text(('kind="text", resident=true, min_visible_rows=4, focus="items"',
+                               'kind="text", resident=true, min_visible_rows=4, focus="none"')),
+                "text-without-focus.toml",
+            ))
+            derive_variant(un_focusable, un_focusable.variants[0])
+        note = "derives ✓"
+    except Refusal as exc:
+        note = f"REFUSED ({exc.rule})"
+        failures.append(
+            f"a text scene that declares focus = \"none\" was refused ({exc.rule}): a scene that does "
+            "not want the focus is a design decision, not a spec error"
+        )
+    print(f"  {'focus, negative':28}  {'a text scene that declares focus = none':58}  {note}")
 
     missing = [row[0] for row in LAYOUT_REGISTER if row[0] not in fired]
     print(f"  register rows fired: {len(fired)} of {len(LAYOUT_REGISTER)}")

@@ -3811,7 +3811,7 @@ file rather than a fork.
 [`ALBUM-UI.md`](ALBUM-UI.md) §9 rather than re-derived here (ruled 2026-11-27; **re-cut 2026-11-28**).**
 In short: **UI-0** is the schema — `[[variant.item]]`, the scene's `focus`/`enter`/`edge`, the
 indicator term, G1's re-layout of the chrome slots (**three items at 21/23/25**, `select` and
-`restart` retired), the scene `cycle` flag that keeps the boot screen out of `L`/`R`, and **eleven**
+`restart` retired), the scene `cycle` flag that keeps the boot screen out of `L`/`R`, and **ten**
 new refusal ids in
 `album-layout-test`'s register — and it is TOML plus Python plus fixtures **plus the mechanical
 retirement of two icon tiles** (`chrome.rs`'s `ICON_TILES` 6 → 4, `TILE_COUNT` 19 → 17, `preview.rs`'s
@@ -3849,8 +3849,8 @@ declared tile no tileset has is exactly the unaudited tile G6 exists to stop. Th
 `focus`/`enter`/`edge`/`cycle`, all four validated (a text scene may not declare `focus = "none"`; a
 kind with no item set may not declare `"items"`; `enter` is a closed four-way vocabulary; `cycle` is a
 bool and the ring may not be empty), and the interaction half is printed in `layout_report.txt` rather
-than emitted as constants nothing reads yet — UI-2 is the first reader. **The register fires 19 of 19**
-(nine of 2a's plus ten of `ALBUM-UI.md` §6's; the eleventh, `scene-boot-and-cycled`, is named-not-fired
+than emitted as constants nothing reads yet — UI-2 is the first reader. **The register fires 18 of 18**
+(nine of 2a's plus nine of `ALBUM-UI.md` §6's; the tenth, `scene-boot-and-cycled`, is named-not-fired
 with its reason because no scene can be marked as the boot screen until UI-3), the reproduction legs are
 126, and `album-layout-test`'s floor moved with them. What it did **not** do: no `ui.rs`, no runtime
 behaviour, no key-map change, no audio change — `Select` still cycles scenes and the D-pad still means
