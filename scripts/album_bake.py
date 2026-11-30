@@ -1559,7 +1559,8 @@ LAYOUT_REGISTER = (
     ("scene-items-not-derived", "a scene declares an item count, which is runtime data from ALBM1, not a spec constant"),
     ("scene-focus-items-but-fill", "a scene whose kind has no item set declares `focus = \"items\"`"),
     ("scene-enter-not-a-policy", "a scene's `enter` is outside the four declared policies"),
-    ("scene-cycle-not-a-bool", "`cycle` is not a boolean, or every scene is out of the `L`/`R` ring"),
+    ("scene-cycle-not-a-bool", "`cycle` is not a boolean"),
+    ("scene-ring-empty", "no scene is in the `L`/`R` ring, so every scene but the starting one is unreachable"),
     ("title-fit", "a title the one-line elision still cannot render: the box the variant declares for the element that draws titles is narrower than the protected prefix plus the ellipsis marker at the declared face and raster (§5.5, D9). An over-long title on a box that is merely small is elided and printed as a note, so the input this row refuses is a box, not a string — which is why its leg narrows a box"),
 )
 
@@ -1594,7 +1595,7 @@ ART_ROW_NOT_FIREABLE_YET = (
 SCENE_BOOT_ROW_NOT_FIREABLE_YET = (
     "scene-boot-and-cycled",
     "the boot scene declares `cycle = true`, or a `cycle = false` scene is the only implemented one",
-    "the cycle's *emptiness* is refused today (`scene-cycle-not-a-bool`); the boot half needs a "
+    "the ring's *emptiness* is refused today (`scene-ring-empty`); the boot half needs a "
     "scene marked as the boot screen, which is UI-3's (ALBUM-UI.md §7, U15)",
 )
 
@@ -2287,15 +2288,25 @@ class VariantSpec:
         # limit on the number of content layers, and `layout.rs` carries it as
         # `RESIDENT_SCENES` for the compile-time assert.
         self.resident_scenes = sum(1 for scene in self.scenes if scene.resident)
-        # ALBUM-UI.md §1.5/§6: `L`/`R` walk the scenes whose `cycle` is true, so a spec
-        # that cycles nothing is a screen the ring cannot leave — and a `cycle = false`
-        # scene must be a *second* kind of scene, never the only one.
-        if self.scenes and not any(scene.cycle for scene in self.scenes):
+        # ALBUM-UI.md §1.5/§6, and it is a *registry* rule rather than a scene rule — which is why it
+        # has an id of its own (2026-11-28 review: one id per defect, or a leg can pass for the wrong
+        # reason). `L`/`R` are the only way a scene changes, so if no scene is in the ring then every
+        # scene but the starting one is **unreachable** — content a thumb cannot get to. That is not a
+        # preference and not a property of any one scene; `cycle = false` is legal and useful for a
+        # scene (the boot screen's shape, U15), it is only illegal as the *whole* registry.
+        #
+        # Two narrowings, both so the rule cannot refuse a valid spec:
+        #   * a variant with **one** scene is exempt, because there is nothing to be unreachable —
+        #     `cycle = false` there is vacuous, not harmful;
+        #   * the rule asks whether the ring is *empty*, not whether any scene is out of it, which is
+        #     the case the boot scene is heading for (one `cycle = false` beside three `true`).
+        if len(self.scenes) > 1 and not any(scene.cycle for scene in self.scenes):
             raise Refusal(
-                "scene-cycle-not-a-bool",
-                f"{where}: every scene declares cycle = false, so the L/R ring has nothing in it — a "
-                "`cycle = false` scene is the boot screen's shape (ALBUM-UI.md U15), not the whole "
-                "registry",
+                "scene-ring-empty",
+                f"{where}: all {len(self.scenes)} scenes declare cycle = false, so the L/R ring is empty "
+                "and every scene but the starting one is unreachable — `cycle = false` is a scene's "
+                "decision (the boot screen's, ALBUM-UI.md U15); making it the whole registry is a "
+                "registry whose content no thumb can reach",
             )
         self.elements = [ElementSpec(item, f"{where} [[element]] #{i}") for i, item in enumerate(doc.get("element") or [])]
         self.item_list = [ItemSpec(item, f"{where} [[item]] #{i}") for i, item in enumerate(doc.get("item") or [])]
@@ -4393,6 +4404,13 @@ FIXTURE_LEGS = (
       'kind="art", resident=true, min_boxes=1, focus="items"')),
     ("scene-enter-not-a-policy", "an enter policy outside the four declared ones",
      ('enter="now_playing"', 'enter="remembered_first"')),
+    ("scene-ring-empty", "no scene is in the L/R ring",
+     [('kind="art", resident=true, min_boxes=1, focus="none"',
+       'kind="art", resident=true, min_boxes=1, focus="none", cycle=false'),
+      ('kind="text", resident=true, min_visible_rows=4, focus="items"',
+       'kind="text", resident=true, min_visible_rows=4, focus="items", cycle=false'),
+      ('shares_image="art", focus="none"',
+       'shares_image="art", focus="none", cycle=false')]),
     ("scene-cycle-not-a-bool", "a non-boolean cycle flag",
      ('resident=true, min_visible_rows=4, focus="items", enter="now_playing", edge="exit_to_chrome"',
       'resident=true, min_visible_rows=4, focus="items", enter="now_playing", edge="exit_to_chrome", cycle="yes"')),
@@ -4737,10 +4755,17 @@ def subset_reproduces(face: FaceSpec) -> tuple[bool, str]:
 def _fixture_text(mutations: tuple[str, str] | None) -> str:
     if mutations is None:
         return FIXTURE_BASE
-    old, new = mutations
-    if old not in FIXTURE_BASE:
-        raise AssertionError(f"fixture leg is stale: {old!r} is not in the fixture spec")
-    return FIXTURE_BASE.replace(old, new, 1)
+    # A leg is `(old, new)` for the one-edit rules, or a list of them when the thing being broken
+    # is a property of the *registry* rather than of one declaration — `scene-ring-empty` has to take
+    # every scene out of the ring, and three edits expressed as one is how a leg stops matching the
+    # rule it claims to exercise (2026-11-28 review).
+    pairs = [mutations] if isinstance(mutations[0], str) else list(mutations)
+    text = FIXTURE_BASE
+    for old, new in pairs:
+        if old not in text:
+            raise AssertionError(f"fixture leg is stale: {old!r} is not in the fixture spec")
+        text = text.replace(old, new, 1)
+    return text
 
 
 def _write_spec(directory: Path, text: str, name: str = "layout_fixture.toml") -> Path:
@@ -4847,6 +4872,32 @@ def layout_self_test() -> int:
             "not want the focus is a design decision, not a spec error"
         )
     print(f"  {'focus, negative':28}  {'a text scene that declares focus = none':58}  {note}")
+
+    # The other half of that pair, and the reason the ring rule is narrow: **one** scene out of the
+    # ring is exactly what the boot scene is going to look like (`cycle = false` beside three
+    # `true`), so the refusal must ask whether the ring is *empty*, not whether some scene is out of
+    # it. Asserted, because "the rule is narrow" is otherwise just a comment.
+    try:
+        with tempfile.TemporaryDirectory(prefix="album-ring-negative-") as neg_dir:
+            boot_shaped = LayoutSpec(_write_spec(
+                Path(neg_dir),
+                _fixture_text([
+                    ('kind="art", resident=true, min_boxes=1, focus="none"',
+                     'kind="art", resident=true, min_boxes=1, focus="none", cycle=false'),
+                    ('shares_image="art", focus="none"',
+                     'shares_image="art", focus="none", cycle=false'),
+                ]),
+                "ring-not-empty.toml",
+            ))
+            derive_variant(boot_shaped, boot_shaped.variants[0])
+        note = "derives ✓"
+    except Refusal as exc:
+        note = f"REFUSED ({exc.rule})"
+        failures.append(
+            f"two of three scenes out of the ring was refused ({exc.rule}): the rule has to ask "
+            "whether the ring is empty, not whether a scene is out of it"
+        )
+    print(f"  {'ring, negative':28}  {'two scenes out of the ring, one in it':58}  {note}")
 
     missing = [row[0] for row in LAYOUT_REGISTER if row[0] not in fired]
     print(f"  register rows fired: {len(fired)} of {len(LAYOUT_REGISTER)}")
