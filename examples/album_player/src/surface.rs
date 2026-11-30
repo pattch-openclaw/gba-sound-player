@@ -407,11 +407,11 @@ const _: () = assert!(
         && (layout::ELEMENTS[BAR].w / chrome::TILE_PX) as usize <= MAX_BAR_COLS,
     "the bar's box is not a whole number of cells, or is wider than the declared bound"
 );
-/// Whether every declared control slot names the element this module draws icons in.
-const fn slots_share_keyart() -> bool {
+/// Whether every declared chrome item names the element this module draws icons in.
+const fn items_share_keyart() -> bool {
     let mut i = 0;
-    while i < layout::CONTROL_SLOTS.len() {
-        if !streq(layout::CONTROL_SLOTS[i].element, "keyart") {
+    while i < layout::ITEM_SLOTS.len() {
+        if !streq(layout::ITEM_SLOTS[i].element, "keyart") {
             return false;
         }
         i += 1;
@@ -419,8 +419,8 @@ const fn slots_share_keyart() -> bool {
     true
 }
 const _: () = assert!(
-    slots_share_keyart(),
-    "a control slot does not sit in the element this module draws icons in"
+    items_share_keyart(),
+    "a chrome item does not sit in the element this module draws icons in"
 );
 
 // ---------------------------------------------------------------------------------------------
@@ -593,15 +593,15 @@ impl Cells {
 
 /// The control slot whose drawing is state-dependent (the play/pause pair, §5.3). `Option` because
 /// a variant that declares no `start` key still compiles — and then no icon is swapped.
-const START_SLOT: Option<usize> = control_index_opt("start");
+const TRANSPORT_SLOT: Option<usize> = item_index_opt("play_pause");
 
-/// The index of the declared control slot with key `key`, at compile time, if the variant declares
-/// it. The same identity-not-position rule as [`element_index_opt`]: §5.3 keys slots by identity, so
-/// a renamed slot fails to be found rather than silently drawing the wrong icon.
-const fn control_index_opt(key: &str) -> Option<usize> {
+/// The index of the declared chrome item with id `id`, at compile time, if the variant declares it.
+/// The same identity-not-position rule as [`element_index_opt`]: ALBUM-UI.md §1.2 keys items by
+/// *action*, so a renamed item fails to be found rather than silently drawing the wrong icon.
+const fn item_index_opt(id: &str) -> Option<usize> {
     let mut i = 0;
-    while i < layout::CONTROL_SLOTS.len() {
-        if streq(layout::CONTROL_SLOTS[i].key, key) {
+    while i < layout::ITEM_SLOTS.len() {
+        if streq(layout::ITEM_SLOTS[i].id, id) {
             return Some(i);
         }
         i += 1;
@@ -712,9 +712,9 @@ impl Surface {
     pub fn paint_icons(&mut self, writes: &mut Writes) {
         writes.clear();
         let mut slot = 0;
-        while slot < layout::CONTROL_SLOTS.len() {
-            let s = &layout::CONTROL_SLOTS[slot];
-            if let Some(tile) = chrome::icon_for_slot(s.key) {
+        while slot < layout::ITEM_SLOTS.len() {
+            let s = &layout::ITEM_SLOTS[slot];
+            if let Some(tile) = chrome::icon_for_slot(s.id) {
                 // Only record the icon as painted if the write fit; otherwise the next frame would
                 // believe a tile was on the map that never got there.
                 if writes.push(Write {
@@ -894,18 +894,18 @@ impl Surface {
         !writes.is_empty()
     }
 
-    /// The `start` slot's play/pause drawing, swapped on a transport state change (§5.3, ruled
+    /// The `play_pause` item's drawing, swapped on a transport state change (§5.3, ruled
     /// 2026-11-27). One cell, and nothing at all when the tile is already the right one — so a still
     /// frame still writes nothing, and a pause costs one `set_tile` rather than a band redraw.
     fn draw_transport_icon(&mut self, paused: bool, writes: &mut Writes) {
-        let Some(slot) = START_SLOT else {
+        let Some(slot) = TRANSPORT_SLOT else {
             return;
         };
         let tile = chrome::transport_icon(paused);
         if self.icons[slot] == tile {
             return;
         }
-        let s = &layout::CONTROL_SLOTS[slot];
+        let s = &layout::ITEM_SLOTS[slot];
         if writes.push(Write {
             x: (s.px_x / chrome::TILE_PX) as u8,
             y: (s.px_y / chrome::TILE_PX) as u8,
