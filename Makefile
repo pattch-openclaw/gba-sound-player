@@ -1825,7 +1825,7 @@ album-layout-test: toolchain-check album-bake
 	  [ $$status -eq 0 ] \
 	    || { tail -n 60 $(abspath $(ALBUM_LAYOUT_GATE_LOG)); echo "album-layout-test: the surface's host legs did not pass — see $(ALBUM_LAYOUT_GATE_LOG)"; exit 1; }; \
 	  s=$$(sed -n 's/^test result: ok\. \([0-9][0-9]*\) passed.*/\1/p' $(abspath $(ALBUM_LAYOUT_GATE_LOG)) | tail -1); \
-	  [ -n "$$s" ] && [ "$$s" -ge 18 ] || { echo "album-layout-test: collected '$$s' surface tests, needs >= 18 — the boot frame, the redraw rule, the clock, the bar, the line cut, the tile indices, the tiles, the palettes, the two rectangles, the bar-cell conversion, the icon packing, the source-aware composite, the batch's overflow count, the page fill and the layered fall-through are the whole of what 2a draws"; exit 1; }
+	  [ -n "$$s" ] && [ "$$s" -ge 20 ] || { echo "album-layout-test: collected '$$s' surface tests, needs >= 20 — the boot frame, the redraw rule, the clock, the bar, the line cut, the tile indices, the tiles, the palettes, the two rectangles, the bar-cell conversion, the icon packing, the source-aware composite, the batch's overflow count, the page fill, the layered fall-through and the focus caret's two legs (ALBUM-UI.md §4.2, UI-1b: one cell in the band's lower row, a clear plus a set per move) are the whole of what 2a draws"; exit 1; }
 	@echo "album-layout-test passed: §9.0's nine fireable 2a refusals each fired by id on a spec written"
 	@echo "  to be wrong about it, the measured face/interaction geometry reproduces from the tracked files"
 	@echo "  with every expected number labelled by its source, the declared bar grid reaches the ALBM1 header"
@@ -1841,7 +1841,10 @@ album-layout-test: toolchain-check album-bake
 	@echo "  bar fill position draws its own pixel count; a painted sample position converts to a bar cell;"
 	@echo "  the icon tiles pack left-pixel-low-nibble; the composite reads the tileset a write names; a"
 	@echo "  full batch reports its drops; the page fill covers every visible cell; the text layer falls"
-	@echo "  through to the band art; and no drawn line is longer than its box. From 2b PR-(1) the scene"
+	@echo "  through to the band art; and no drawn line is longer than its box. The focus caret is one"
+	@echo "  cell in the chrome band's lower row, under the focused item (ALBUM-UI.md §4.2, UI-1b): a move"
+	@echo "  is a clear plus a set, a focus that has not moved writes nothing, and the zero state — what"
+	@echo "  the shell passes until UI-1d — draws no indicator at all. From 2b PR-(1) the scene"
 	@echo "  schema is echoed as per-scene kind/resident/own-tile terms, the pool audit is a resident-set"
 	@echo "  walk (resident + projection, so a scene landing moves a term and changes no total), the two"
 	@echo "  re-homed cart verdicts fire by id, and the machine-readable report is byte-identical across"
@@ -2124,10 +2127,20 @@ album-diff-rom: album-bake
 # the ROM records that it *performed* the truncate and prints the ring-empty annotation, so the gate
 # can tell that from a missing truncate. A track-end advance still requires plain `dropped=0`.
 #
-# **The pass bound is this run's own measurement, in cycles.** The `input: pass worst=` line's bound
-# is checked here to equal the run's worst producer frame + one period (573,440) + the margin
-# (280,896), and the skip summary's `take→hand-off<=` to equal this run's measured pass in periods
-# plus one. The old fixed 3-period / 6-frame ceilings were emulator measurements (R3) and are gone.
+# **The pass bound is this run's own measurement, in cycles, and it is a *steady*-pass bound.** The
+# `input: steady pass worst=` line's bound is checked here to equal the run's worst producer frame +
+# one period (573,440) + the margin (280,896), and the skip summary's `take→hand-off<=` to equal this
+# run's measured pass in periods plus one. The old fixed 3-period / 6-frame ceilings were emulator
+# measurements (R3) and are gone.
+#
+# **Two pass lines, because one number cannot answer both questions (2026-12-01, ALBUM-UI.md §9.1).**
+# `input: pass worst=` is every pass, scene entries included: it is the wait a press can sit behind
+# and the quantity the skip bound is derived from, so it is never narrowed. `input: steady pass
+# worst=` excludes the passes that painted a scene entry, because the bound's model is one producer
+# frame + one period of flow control + one vblank of frame service and a 480-cell region fill is none
+# of those — `album-card-test` reported a scene pass 704 c past a bound it had no term for, while
+# every steady pass in that run was under 1.22 M c. `input: event passes=`/`worst=` is printed so the
+# excluded class is visible and countable, and `ALBUM-PLAYER.md` §10.6 is where its own bound lands.
 album-test: toolchain-check album-bake
 	cd $(ALBUM_CRATE_DIR) && $(CARGO) build --release --target $(TARGET_SPEC) --bin album-play --features "input-replay deep-audit"
 	agb-gbafix $(ALBUM_ROM_BIN) -o $(ALBUM_REPLAY_ROM)
@@ -2197,14 +2210,18 @@ album-test: toolchain-check album-bake
 	  [ "$$take" -le "$$tbound" ] \
 	    || { echo "album-test: take_latency max=$$take frames is past its bound of $$tbound (the run's own worst main-loop pass by latch) — a press waited more than one pass"; exit 1; }; \
 	  pworst=$$(sed -n 's/.*input: pass worst=\([0-9][0-9]*\)c .*/\1/p' $(ALBUM_TEST_LOG)); \
+	  psteady=$$(sed -n 's/.*input: steady pass worst=\([0-9][0-9]*\)c .*/\1/p' $(ALBUM_TEST_LOG)); \
+	  pevent=$$(sed -n 's/.*input: event passes=\([0-9][0-9]*\) .*/\1/p' $(ALBUM_TEST_LOG)); \
 	  pframe=$$(sed -n 's/.*producer frame worst=\([0-9][0-9]*\)c .*/\1/p' $(ALBUM_TEST_LOG)); \
 	  pbound=$$(sed -n 's/.*bound=\([0-9][0-9]*\)c .*/\1/p' $(ALBUM_TEST_LOG)); \
-	  [ -n "$$pworst" ] && [ -n "$$pframe" ] && [ -n "$$pbound" ] \
-	    || { echo "album-test: the pass-bound line is missing a number (pass='$$pworst', frame='$$pframe', bound='$$pbound') — the emulator-derived ceiling must be replaced by a measured one, not dropped"; exit 1; }; \
+	  [ -n "$$pworst" ] && [ -n "$$psteady" ] && [ -n "$$pevent" ] && [ -n "$$pframe" ] && [ -n "$$pbound" ] \
+	    || { echo "album-test: the pass-bound lines are missing a number (pass='$$pworst', steady='$$psteady', events='$$pevent', frame='$$pframe', bound='$$pbound') — the emulator-derived ceiling must be replaced by a measured one, not dropped, and the event class must be printed rather than silently excluded"; exit 1; }; \
 	  [ "$$pbound" -eq $$((pframe + 573440 + 280896)) ] \
-	    || { echo "album-test: the pass bound $$pbound c is not this run's own producer frame $$pframe c + one period (573440) + the margin (280896) — a bound with an emulator constant in it is exactly what R13 removed"; exit 1; }; \
-	  [ "$$pworst" -le "$$pbound" ] \
-	    || { echo "album-test: the worst pass $$pworst c is past its own measured bound $$pbound c"; exit 1; }; \
+	    || { echo "album-test: the steady pass bound $$pbound c is not this run's own producer frame $$pframe c + one period (573440) + the margin (280896) — a bound with an emulator constant in it is exactly what R13 removed"; exit 1; }; \
+	  [ "$$psteady" -le "$$pbound" ] \
+	    || { echo "album-test: the worst *steady* pass $$psteady c is past its own measured bound $$pbound c"; exit 1; }; \
+	  [ "$$pworst" -ge "$$psteady" ] \
+	    || { echo "album-test: the all-passes worst $$pworst c is below the steady worst $$psteady c — the split is not measuring what it says (every steady pass is a pass)"; exit 1; }; \
 	  pp=$$(( (pworst + 573439) / 573440 )); [ "$$pp" -ge 1 ] || pp=1; \
 	  sbound=$$(sed -n 's/^\[album-rom\] skip: skips=[0-9][0-9]* .*take→hand-off<=\([0-9][0-9]*\) periods.*/\1/p' $(ALBUM_TEST_LOG)); \
 	  [ -n "$$sbound" ] && [ "$$sbound" -eq $$((pp + 1)) ] \

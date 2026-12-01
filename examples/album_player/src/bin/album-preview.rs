@@ -80,6 +80,10 @@ fn main() {
         bar_cell: surface::BarCell::new(0),
         paused: false,
         state_word: "PLAYING",
+        // The instrument renders what the product renders, and the product's shell passes `None`
+        // until UI-1d (ALBUM-UI.md §9). `make album-print`'s third frame in the host gate draws the
+        // caret for a human instead — this picture stays the screen the ROM shows.
+        focus: None,
     };
     ui.update(&boot, &mut writes);
     canvas.apply_layer(preview::LAYER_TEXT, &writes);
@@ -96,6 +100,7 @@ fn main() {
         bar_cell: surface::BarCell::from_samples(elapsed, track.recip),
         paused: true,
         state_word: "PAUSED",
+        focus: None,
     };
     ui.update(&later, &mut writes);
     canvas.apply_layer(preview::LAYER_TEXT, &writes);
