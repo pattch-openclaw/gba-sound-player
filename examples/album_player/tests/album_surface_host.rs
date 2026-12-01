@@ -83,14 +83,12 @@ fn tile_char(cell: Option<&surface::Write>) -> char {
             chrome::FILL_SCENE => '_',
             chrome::FILL_CHROME => '=',
             chrome::FILL_TITLE => '-',
-            chrome::ICON_SELECT => 'S',
             chrome::ICON_PLAY => 'P',
             // The pause drawing is two bars; 'B' is the mnemonic the composite gives it, and the
             // boot frame's assertion reads it as "audio is running" by that character alone.
             chrome::ICON_PAUSE => 'B',
             chrome::ICON_PREV => '<',
             chrome::ICON_NEXT => '>',
-            chrome::ICON_RESTART => 'R',
             t if (chrome::BAR_FIRST..chrome::BAR_FIRST + chrome::BAR_TILES as u16).contains(&t) => {
                 match t - chrome::BAR_FIRST {
                     0 => ':',
@@ -193,8 +191,8 @@ fn the_boot_frame_is_the_declared_band_stack_with_a_title_in_it() {
     ui.paint_icons(&mut writes);
     assert_eq!(
         writes.len(),
-        5,
-        "the foreground layer's static content is one icon per control slot"
+        3,
+        "the foreground layer's static content is one icon per declared item"
     );
     assert_eq!(writes.dropped(), 0);
 
@@ -265,22 +263,20 @@ fn the_boot_frame_is_the_declared_band_stack_with_a_title_in_it() {
         LABELS,
         "the state word is not beside the clock (or its cells did not keep the band fill when the debug feature is off)"
     );
+    // ALBUM-UI.md §4.1: three items, spaced 21 / 23 / 25, so the cells between them keep the band
+    // fill. `B` is the pause bars, i.e. a running transport; the ring order is the drawn order, which
+    // is what `item-order-not-slot-order` keeps true at bake time.
     assert_eq!(
-        &chrome_row[21..26],
-        "SB><R",
-        "the control drawings are not in their slots — `B` is the pause bars, i.e. a running transport"
-    );
-    assert_eq!(
-        &chrome_row[26..],
-        "====",
-        "the chrome band's tail is not its own fill"
+        &chrome_row[21..29],
+        "<=B=>===",
+        "the three item drawings are not in their declared cells, in ring order"
     );
     // And the chrome's second tile row: the same text, and the icons' columns are band fill because
     // an icon is one tile tall while a line box is two.
     assert_eq!(
         canvas.row(layout::BANDS[0].screen_row + 1),
         format!("0:00/9:36==={LABELS}{}", "=".repeat(9)),
-        "the chrome band's lower row is not the glyphs' second tile row then fill"
+        "the chrome band's lower row is not the glyphs' second tile row then fill (the focus caret is UI-1's)"
     );
 
     canvas.print("boot frame");
@@ -523,12 +519,10 @@ fn the_authored_tiles_are_the_declared_pool_terms_and_are_distinct() {
     assert_eq!(chrome::BAR_TILES, layout::BAR_PATTERN_TILES as usize);
     let mut seen: Vec<&[u8; chrome::TILE_BYTES]> = Vec::new();
     for icon in [
-        chrome::ICON_SELECT,
         chrome::ICON_PLAY,
         chrome::ICON_PAUSE,
         chrome::ICON_PREV,
         chrome::ICON_NEXT,
-        chrome::ICON_RESTART,
     ] {
         let tile = &chrome::TILES[icon as usize];
         assert!(
@@ -537,14 +531,14 @@ fn the_authored_tiles_are_the_declared_pool_terms_and_are_distinct() {
         );
         seen.push(tile);
     }
-    // One drawing per declared slot, plus the `start` slot's second one: the play/pause pair is two
-    // tiles for one key (§5.3, ruled 2026-11-27), which is why this is `+ 1` and not `==`.
-    assert_eq!(layout::CONTROL_SLOTS.len() + 1, chrome::ICON_TILES);
-    for slot in &layout::CONTROL_SLOTS {
+    // One drawing per declared item, plus the `play_pause` item's second one: that pair is two
+    // tiles for one item (§5.3, ruled 2026-11-27), which is why this is `+ 1` and not `==`.
+    assert_eq!(layout::ITEM_SLOTS.len() + 1, chrome::ICON_TILES);
+    for slot in &layout::ITEM_SLOTS {
         assert!(
-            chrome::icon_for_slot(slot.key).is_some(),
+            chrome::icon_for_slot(slot.id).is_some(),
             "{} has no icon",
-            slot.key
+            slot.id
         );
     }
 }
@@ -628,10 +622,10 @@ fn a_pause_swaps_the_start_slot_and_writes_one_cell() {
     paused.paused = true;
 
     assert!(ui.update(&running, &mut writes));
-    let start = layout::CONTROL_SLOTS
+    let start = layout::ITEM_SLOTS
         .iter()
-        .position(|slot| slot.key == "start")
-        .expect("variant B declares a start slot");
+        .position(|slot| slot.id == "play_pause")
+        .expect("variant B declares a play_pause item");
     assert_eq!(
         ui.icons()[start],
         chrome::ICON_PAUSE,
@@ -655,7 +649,7 @@ fn a_pause_swaps_the_start_slot_and_writes_one_cell() {
         chrome::ICON_PLAY,
         "the pause did not write the play triangle"
     );
-    let slot = &layout::CONTROL_SLOTS[start];
+    let slot = &layout::ITEM_SLOTS[start];
     assert_eq!(
         (
             written.x as u32 * chrome::TILE_PX,
@@ -872,11 +866,13 @@ fn the_bar_cell_is_derived_from_a_sample_position() {
 /// pair swap, because both read the packed bytes.
 #[test]
 fn authored_icon_tiles_pack_the_left_pixel_in_the_low_nibble() {
-    let select = &chrome::TILES[chrome::ICON_SELECT as usize];
-    // SELECT row 0 is 0b00011000: pixels 3 and 4 lit -> 00 10 01 00.
-    assert_eq!(&select[0..4], &[0x00, 0x10, 0x01, 0x00]);
-    // SELECT row 2 is 0b01111110, whose first and last pairs are asymmetric.
-    assert_eq!(&select[8..12], &[0x10, 0x11, 0x11, 0x01]);
+    // The play triangle: row 0 is 0b00010000 (one pixel at x = 3) and row 2 is 0b00011111,
+    // whose pairs are asymmetric, so a swapped nibble order shows up here.
+    let play = &chrome::TILES[chrome::ICON_PLAY as usize];
+    // Row 0 is 0b00010000: the pixel at x = 3, i.e. the high nibble of byte 1.
+    assert_eq!(&play[0..4], &[0x00, 0x10, 0x00, 0x00]);
+    // Row 2 is 0b00011111: pixels x = 3..7, so bytes 1..3 are asymmetric in their pairs.
+    assert_eq!(&play[8..12], &[0x00, 0x10, 0x11, 0x11]);
 }
 
 /// The composite names the tileset a write names. A glyph and a chrome tile share one 10-bit index
