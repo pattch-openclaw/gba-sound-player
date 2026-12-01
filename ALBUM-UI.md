@@ -969,59 +969,138 @@ that could not be built.** UI-1a is a tile and a term; UI-1b is a drawing and a 
 UI-1d is the model. UI-2 is the first step whose behaviour generalises past one pane, and UI-3 is the
 only step that moves AP-1.
 
-### 9.1 The finding UI-1b hit first: the `reaction` pass bound has no term for a scene entry *(2026-12-01, measured; pending a ruling)*
+### 9.1 The finding UI-1b hit, and the measurement fix that cleared it *(2026-12-01)*
 
-**UI-1b's drawing is written, gated and green on every gate it touches — and it cannot land as it
-stands, because `album-card-test`'s `reaction` term went red by 704 cycles**: `pass worst=2008064c`
-against `bound=2007360c`, `underflows=0`, `late=0`, every other term green. The first reading of this
-(the margin "zero headroom against a commit halt") was **wrong**, and the instrumented build that
-replaced it is worth keeping in the record, because the real shape is a different and more useful one.
+**UI-1b could not land because `album-card-test`'s `reaction` term went red by 704 cycles**:
+`pass worst=2008064c` against `bound=2007360c` (0.035 %), `underflows=0`, `late=0`, every other term
+green. The first published reading of it — "the margin has zero headroom against a commit halt" — was
+**wrong**, and the correction matters more than the failure did.
 
 **What the worst pass actually is.** A temporary probe timed each pass's three blocks — the producer
-loop (`gen`), the frame slice + paint (`serve`), and each `commit` — and printed the worst of each, on
-the branch, on 10150a1 (baseline), and on the baseline with the same probe:
+loop (`gen`), the frame slice + paint (`serve`), and every `commit` — and printed the worst of each. It
+was run on this branch, on `10150a1` (the baseline), and on the baseline carrying the same probe:
 
 | build | worst pass | its `gen` | its `serve` | scene pass? | worst **non**-scene pass |
 |---|---|---|---|---|---|
-| baseline 10150a1 | 1,944,576 c | 1,029,120 | 908,288 | **yes** | 1,211,392 c |
+| baseline `10150a1` | 1,944,576 c | 1,029,120 | 908,288 | **yes** | 1,211,392 c |
 | UI-1b branch | 1,952,768 c | 1,029,120 | 917,504 | **yes** | 1,211,392 c |
 
-Both runs have exactly **two** scene passes — the two `Select` card entries — and **the run's worst
-pass is one of them** in both. It is `producer frame + the card's paint + its commit`: the region fill
-at AP-3b's measured L2 price (550,437 c), the card's text, and a commit of up to 263,168 c. The worst
-*steady-state* pass is 1,211,392 c, i.e. **40 % under the bound**.
+Both runs have exactly **two** scene passes — the two `Select` card entries — and **the run's worst pass
+is one of them in both builds**. Its price is the card entry: the region fill at AP-3b's measured
+per-cell figure (480 cells × 917 c ≈ 440,160 c), the card's four text spans, and **one commit**
+(measured 0–263,168 c over the run's 713 commits). The worst *steady* pass is 1,211,392 c — 40 % under
+the bound.
 
-**So the bound's failure is structural and pre-existing:** `pass_bound_cycles` is
-`producer max + one period + one vblank` — a *steady-state* model. A scene entry is an **event**, and
-the plan prices it as one (AP-3b L2 550,437 c + L3 switch/commit 212,386 c mean / 280,360 c worst,
-§13). The bound has no term for it, and it only ever fits because `period + vblank` (854,336 c)
-happens to be within a few per cent of a card entry's price. Measured headroom on the baseline: **62,784 c
-(3.1 %)**; on the UI-1b build the scene pass carried a slightly heavier producer frame (a decode-queue
-phase shift from ~1 k of extra per-pass work), and the same 63 k of swing crossed the bound.
+**So the failure was structural and pre-existing.** `pass_bound_cycles` is
+`producer max + one period + one vblank` — a **steady-state** model: one decode frame, one period of
+flow control, one vblank of frame service. A scene entry is an **event** and the plan prices it as one
+(L2/L3, §13), but the bound had no term for it. It ever fitted only because `period + vblank`
+(854,336 c) happens to sit within a few per cent of a card entry's price: the baseline's headroom was
+**62,784 c (3.1 %)**.
 
-**Two sub-answers that matter for the ruling:**
-- **It is not a halt.** `commit()` always calls `wait_for_vblank()` (agb 0.25 `display/mod.rs:314-317`)
-  and skips the BIOS halt only when a vblank interrupt has been counted since the *previous* wait
-  (`interrupt.rs:417-427`, i.e. ≥2 video frames between commits). Measured over the whole run: **713
-  commits, 13 of them over 100 k c, worst 263,168 c (0.94 vblank)**. §5.7's rule ("do not commit to
-  avoid halting") holds on *cadence* — 3.3 % of passes — not in absolute terms, and the pass that fails
-  is a `Select` event, not a per-frame commit.
-- **It is not the compute budget.** The FLAC backend at 16,384 Hz decodes one 2,048-sample frame
-  (2,097,152 c of audio) in a measured mean of ≈1.17 M c on mGBA — **56 % of real time**, ~44 % headroom,
-  with the 1,230 ms ring / 547 ms prefill absorbing the jitter and `underflows=0` across 10,491 periods.
-  The red is a *latency* bound, not a throughput one.
+**Nothing about UI-1b caused it; the coincidence broke.** ~1 k c of extra per-pass work shifted the
+phase between the pass cadence and the video latch, so the card pass inherited a slightly heavier
+producer frame — the sum moved by 63,488 c. That a *two-cycle* `black_box` call in the caret's
+early-return path moved the same run's worst pass by 41,472 c, in the opposite direction, is the
+signature: the pass that fails is selected by queue phase, not by cost.
 
-**Why it is not in UI-1b's diff:** §9's rule *(i)* — *"a rung is landable green with the gates it does
-not change … those inputs are its subject and the rung is really two changes wearing one title"*.
+**The measurement fix, landed with UI-1b (same PR, its own commit).** `Input` now measures the pass
+length in **two classes** and prints both:
 
-**The fix shape, verified by the probe rather than guessed:** the bound needs a term for an event pass.
-Two candidates, and the choice is the caller's: (a) **exclude event passes from `pass_max`**, the way
-`pass_timeable` already excludes `Buffering` ("its cost is decode rather than a share of an audio
-period") — then the bound is 1,211,392 c against 2,007,360 c and the term is the *product's* steady
-state, which is what the reaction term is about; or (b) **add the event's declared price** to the bound
-(AP-3b's L2+L3 figures, ≈ 763–830 k c), which keeps one number but makes it a scene-entry bound.
-(a) is the smaller change and the one this evidence points at: a pass that enters a scene is not the
-pass a press waits behind — the take at the top of the next pass is.
+- `input: pass worst=` — **every** pass, scene entries included. This is the wait a press can sit
+  behind, so it stays conservative; it is the bound `take_latency` is gated against and the number the
+  skip rows' `take→hand-off` bound is derived from.
+- `input: steady pass worst=` — passes that painted **no** scene entry. This is the class
+  `pass_bound_cycles` models, and it is the one the `reaction` term's cost leg gates.
+- `input: event passes=<n> worst=` — printed, counted, and **not gated here**. The exclusion is stated
+  in the log rather than applied silently, which is the difference between a bound with a named hole
+  and a bound with a hidden one.
+
+Result on the same run that failed: steady **1,211,392 c** against the unchanged bound
+**2,007,360 c**, all-passes worst 1,957,888 c (7 frames) bounding a `take_latency` of 3 frames, two
+event passes printed. **No bound was widened** — the number is the same one, applied to the class it
+describes. The event class's own budget is §9.2's, and that is the honest shape of the hole this leaves
+open today.
+
+**Two facts the probe settled on the way, both worth keeping:**
+- **It was never a halt.** `commit()` always waits for a vblank in agb (`display/mod.rs:314-317`) and
+  skips the BIOS halt only when a vblank has been counted since the previous wait
+  (`interrupt.rs:417-427`, i.e. ≥2 video frames between commits). Measured: **713 commits, 13 over
+  100 k c, worst 263,168 c (0.94 vblank)**. §5.7's "do not commit to avoid halting" holds on *cadence*
+  (3.3 % of passes), not absolutely — and the failing pass is a `Select` event, not a per-frame commit.
+- **It was never the compute budget.** FLAC at 16,384 Hz decodes one 2,048-sample frame (2,097,152 c of
+  audio) in a measured worst of 1,153,024 c — **55 % of real time**, with the 1,230 ms ring / 547 ms
+  prefill absorbing the jitter and `underflows=0` across 10,491 periods.
+
+### 9.2 The paint budget: a pass carries a decode frame **or** a paint, never both *(approved in principle 2026-12-01; its own PR)*
+
+§9.1 leaves one class unbounded by design: the event pass. This section is the rule that bounds it, and
+it is **not** part of UI-1b — it changes the loop's scheduling, so it needs its own witness.
+
+**The rule.** A main-loop pass may carry **one producer frame** or **one large scene paint**, not both.
+`pending_scene` stays a one-slot latch; the frame slice paints only on a pass whose producer block
+pushed nothing.
+
+**Liveness: a deadline, not an optimisation.** A pending paint is **forced after 20 video frames**
+(≈335 ms) whatever the producer is doing. The caller's ruling (2026-12-01) is what licenses that
+number: *visible lag is not important for this project; only audible artifacts are.* Without a
+deadline the rule degenerates into "never paint" whenever the transport is behind — a wedge that no
+existing leg would catch.
+
+**Tie-break: audio wins, and the paint spreads instead of blocking.** The deadline must not be spent
+by putting a ~2 M c no-decode pass on the *shallowest* ring — that is the one combination this whole
+line of work exists to avoid (a `Select` pressed immediately after a skip, when the truncate has left
+the ring at its 5-period re-prime). So: **when the ring is below the prefill depth, the entry is
+spread across passes under the cell budget below; when it is not, the entry is painted whole on the
+first idle pass.** The audio is never blocked by a paint; the paint is always bounded by cell count.
+
+**The cell budget, derived rather than chosen.** A pass may write at most *N* scene cells, where *N* is
+whatever keeps `N × 917 c` (AP-3b's measured per-cell price) plus one commit inside the steady bound's
+headroom: `producer max + period + vblank − steady pass worst ≈ 800 k c`, less the commit's measured
+worst 263,168 c, leaves ≈ 530 k c ⇒ **N ≈ 570 cells** for this variant. One card entry (480 cells)
+therefore fits a single deferred pass and needs no slicing; the **list's** window repaint
+(704 writes ≈ 874 k at the 16 px pitch, AP-3b) does not, which is why this rule has to exist before
+**PR-(6)** rather than after it.
+
+**What this is not: partial commits.** The question came up and the answer is no, for three reasons
+that should stop it being re-proposed:
+
+- **The API cannot do it.** agb 0.25 has no partial-map commit: `show()` marks a background dirty and
+  `frame.commit()` copies the whole 2,048 B screenblock. The unit of commit is a whole map.
+- **OBJ cannot carry this content.** A 128×128 cover is 256 tiles (8 KiB) as four 64×64 entries — it
+  fits the 32 KiB pool arithmetically but spends the chrome's ~206-tile reservation's neighbourhood and
+  halves to 512 tiles at 8bpp, and OBJ's scarce resource is the per-line entry budget, not VRAM. The
+  list and every text scene **cannot** be OBJ at all. And OBJ would not make the *fill* cheaper anyway:
+  the tiles still have to be written; what OBJ buys is the **presentation** (a shadow DMA'd in VBlank,
+  AP-3c: 2,026 c per present), not the paint.
+- **Slicing trades pass length for wall time, not for work.** N slices are N commits, each copying a
+  whole map, and consecutive commits are <2 video frames apart — so most of them **halt** for a
+  vblank. Slicing is therefore a *pass-length* tool, to be spaced ≥2 video frames apart, and it must
+  never be mistaken for a throughput win.
+
+**The invariant to state, the way "one commit per pass" is stated:** *a pass carries a decode frame or
+a large paint, not both; a pending paint is forced within 20 video frames; a paint never blocks the
+producer when the ring is below the prefill depth.* It belongs beside §4.2's commit invariant because
+it is the same kind of rule — a bound on what one pass may do.
+
+**Legs it owes** (none exists; the probe that found §9.1 was reverted):
+- **ACT-1 · no mixed pass.** No pass writes more than *N* scene cells *and* pushes a producer frame —
+  a replay arm reading two new log fields (this pass's `pushed=` and `cells=`), not a screenshot.
+- **ACT-2 · the deadline.** The largest wait a pending paint saw is printed and ≤ 20 frames, so the
+  liveness rule is witnessed rather than assumed.
+- **ACT-3 · the shallow-ring press.** `Select` **immediately after a skip**, asserting `underflows=0`
+  and the entry's spread. Today's card script cannot produce that state, which is exactly why the one
+  real product risk this work exposed is invisible to every gate we have.
+- **ACT-4 · the premise.** The producer's idle duty cycle is printed (pushes ÷ video frames), because
+  the deferral's whole value rests on idle passes being the common case — and the measurement says
+  they are: ≈0.13 pushes per video frame, each occupying ~4 video frames, ≈45 % idle in audio time.
+  Note the earlier pass *counts* in this investigation are not trustworthy for this (the probe's own
+  clock reads changed pass lengths by 3×); the push/frame counters are.
+
+**Home and order.** Its own PR — **UI-5** — after **UI-1d** (it changes the `Select` arm's scheduling)
+and **before PR-(6)**, whose list is the first scene whose paint exceeds one pass. It does not depend
+on **PR-(5)**'s chrome-as-OBJ path and should not wait for it. `ALBUM-PLAYER.md` §10.6 is the budget
+half of this rule; §5.7 is why the partial-commit route is closed.
 
 ## 10. What this supersedes, and what it leaves alone
 
