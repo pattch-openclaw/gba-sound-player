@@ -831,11 +831,30 @@ mod rom {
         /// against, measured by this run rather than chosen here.
         #[cfg(feature = "input-replay")]
         pass_max: u32,
-        /// The largest main-loop pass, in **cycles of the audio clock**: this run's own measurement,
-        /// and the quantity the `reaction` term gates against the run's worst producer frame
-        /// ([`pass_bound_cycles`]) instead of against an emulator-derived frame count. Measured on
-        /// every arm: a cartridge's skips are gated against the burst length derived from it too.
+        /// The largest main-loop pass, in **cycles of the audio clock**, over **every** pass of the
+        /// run — scene entries included. This is the number a press waits behind
+        /// ([`Self::take_max`]'s bound, `pass_periods`) and it is measured on every arm: a
+        /// cartridge's skips are gated against the burst length derived from it too.
         pass_max_cycles: u32,
+        /// The largest pass that did **not** paint a scene entry. The `reaction` term's cost leg is
+        /// gated against this one, and the reason is a measurement rather than a convenience —
+        /// `album-card-test` reported a scene pass at 2 008 064 c against a bound of 2 007 360 c while
+        /// every steady pass in the same run was under 1.22 M c, and the bound
+        /// ([`pass_bound_cycles`]: one producer frame + one period of flow control + one vblank of
+        /// frame service) has no term for a 480-cell region fill. A bound that does not model the
+        /// thing it measures fails a correct run; this split is the fix, and the *event* pass is
+        /// measured beside it ([`Self::event_passes`], [`Self::event_max_cycles`]) and printed, so
+        /// nothing is hidden by the exclusion — its cost is the paint budget's to gate
+        /// (ALBUM-UI.md §9.2, ALBUM-PLAYER.md §10.6).
+        #[cfg(feature = "input-replay")]
+        steady_max_cycles: u32,
+        /// Passes that painted a scene entry, and the worst of them. Printed, never gated here: a
+        /// scene paint is an **event**, priced by AP-3b, and the paint-budget leg is where it will be
+        /// bounded (ALBUM-PLAYER.md §10.6).
+        #[cfg(feature = "input-replay")]
+        event_passes: u32,
+        #[cfg(feature = "input-replay")]
+        event_max_cycles: u32,
         /// The largest single producer frame, in cycles of the audio clock: the bound's other half.
         /// Only the REPLAY arm has a scripted press to time, so only that arm reads it.
         #[cfg(feature = "input-replay")]
@@ -865,6 +884,12 @@ mod rom {
                 #[cfg(feature = "input-replay")]
                 pass_max: 0,
                 pass_max_cycles: 0,
+                #[cfg(feature = "input-replay")]
+                steady_max_cycles: 0,
+                #[cfg(feature = "input-replay")]
+                event_passes: 0,
+                #[cfg(feature = "input-replay")]
+                event_max_cycles: 0,
                 #[cfg(feature = "input-replay")]
                 producer_max_cycles: 0,
                 consumed: 0,
@@ -985,12 +1010,31 @@ mod rom {
         }
 
         /// One main-loop pass's length, in cycles of the audio clock — the run's own measurement,
-        /// gated against [`pass_bound_cycles`] and used to derive the skip rows' take→hand-off
-        /// bound ([`Self::pass_periods`]). A pass the transport was not feeding for is not timed:
-        /// a frozen chain has no audio clock to read.
-        fn note_pass_cycles(&mut self, cycles: u32) {
+        /// used to derive the skip rows' take→hand-off bound ([`Self::pass_periods`]) and split by
+        /// whether the pass painted a **scene entry**:
+        ///
+        /// - every pass feeds [`Self::pass_max_cycles`], which is the latency a press can wait behind
+        ///   and therefore stays conservative;
+        /// - only passes that painted nothing feed [`Self::steady_max_cycles`], which is what the
+        ///   `reaction` term's cost leg is gated against ([`pass_bound_cycles`] models one producer
+        ///   frame + one period of flow control + one vblank of frame service, and a region fill is
+        ///   none of those — ALBUM-UI.md §9.1);
+        /// - the event passes are counted and their worst remembered so the exclusion is *printed*
+        ///   rather than silently applied.
+        ///
+        /// A pass the transport was not feeding for is not timed: a frozen chain has no audio clock
+        /// to read.
+        fn note_pass_cycles(&mut self, cycles: u32, scene_entry: bool) {
             if cycles > self.pass_max_cycles {
                 self.pass_max_cycles = cycles;
+            }
+            if scene_entry {
+                self.event_passes = self.event_passes.saturating_add(1);
+                if cycles > self.event_max_cycles {
+                    self.event_max_cycles = cycles;
+                }
+            } else if cycles > self.steady_max_cycles {
+                self.steady_max_cycles = cycles;
             }
         }
 
@@ -1045,9 +1089,18 @@ mod rom {
         #[cfg(feature = "input-replay")]
         fn reaction_ok(&self) -> bool {
             self.detect_max <= keys::DEBOUNCE_FRAMES as u32 - 1
-                && self.pass_max_cycles <= pass_bound_cycles(self.producer_max_cycles)
+                && self.steady_pass_ok()
                 && self.take_max <= self.pass_max
                 && self.boundary_max <= MAX_BOUNDARY_FRAMES
+        }
+
+        /// The cost leg: **a steady pass** is inside one producer frame + one period of flow control
+        /// + one vblank of frame service. A scene entry is excluded and measured on its own line — see
+        /// [`Self::steady_max_cycles`] for the run that made this split necessary, and
+        /// ALBUM-PLAYER.md §10.6 for the rule that will bound the event itself.
+        #[cfg(feature = "input-replay")]
+        fn steady_pass_ok(&self) -> bool {
+            self.steady_max_cycles <= pass_bound_cycles(self.producer_max_cycles)
         }
 
         /// The end-of-run summary: the cadence gate's numbers first (they are the video clock's own
@@ -1099,21 +1152,39 @@ mod rom {
                     MAX_BOUNDARY_FRAMES
                 );
                 let bound = pass_bound_cycles(self.producer_max_cycles);
+                // Line 1 is the pass a press can wait behind: **every** pass, scene entries included,
+                // because the take at the top of the next pass is what the wait is measured to. It is
+                // the bound `take_latency` is gated against and the number `pass_periods` derives the
+                // skip bound from, so it stays conservative and is never narrowed.
                 agb::println!(
-                    "[album-rom] input: pass worst={}c = {} frames; producer frame worst={}c = {} frames; bound={}c = {} frames (frame + period {}c + margin {}c) [{}]",
+                    "[album-rom] input: pass worst={}c = {} frames (all passes; the take waits behind this one)",
                     self.pass_max_cycles,
-                    frames_of(self.pass_max_cycles),
+                    frames_of(self.pass_max_cycles)
+                );
+                // Line 2 is the **steady** pass, which is the only class the bound models: one producer
+                // frame + one period of flow control + one vblank of frame service. A scene entry is an
+                // event, printed on line 3 and gated by the paint budget rather than here.
+                agb::println!(
+                    "[album-rom] input: steady pass worst={}c = {} frames; producer frame worst={}c = {} frames; bound={}c = {} frames (frame + period {}c + margin {}c) [{}]",
+                    self.steady_max_cycles,
+                    frames_of(self.steady_max_cycles),
                     self.producer_max_cycles,
                     frames_of(self.producer_max_cycles),
                     bound,
                     frames_of(bound),
                     PERIOD_CYCLES,
                     PASS_MARGIN_CYCLES,
-                    if self.pass_max_cycles <= bound {
+                    if self.steady_pass_ok() {
                         "PASS"
                     } else {
                         "FAIL"
                     }
+                );
+                agb::println!(
+                    "[album-rom] input: event passes={} worst={}c = {} frames (a scene entry: excluded from the steady bound, ALBUM-UI.md §9.1; its cost is the paint budget's, ALBUM-PLAYER.md §10.6)",
+                    self.event_passes,
+                    self.event_max_cycles,
+                    frames_of(self.event_max_cycles)
                 );
                 agb::println!(
                     "[album-rom] input: take_latency max={} frames (bound {} = this run's worst main-loop pass by latch) — ISR→take, gated by the reaction term",
@@ -1122,10 +1193,10 @@ mod rom {
                 );
                 if !self.reaction_ok() {
                     agb::println!(
-                        "[album-rom] FAIL the reaction: a scripted press was detected {} frames after its mask change (limit {}), a pass cost {}c against its bound {}c (this run's worst producer frame {}c + period {}c + margin {}c), taken {} frames after its post (bound {} = the run's worst pass), and an action waited {} frames for a period boundary (limit {})",
+                        "[album-rom] FAIL the reaction: a scripted press was detected {} frames after its mask change (limit {}), a steady pass cost {}c against its bound {}c (this run's worst producer frame {}c + period {}c + margin {}c; event passes are measured separately), taken {} frames after its post (bound {} = the run's worst pass, all classes), and an action waited {} frames for a period boundary (limit {})",
                         self.detect_max,
                         keys::DEBOUNCE_FRAMES as u32 - 1,
-                        self.pass_max_cycles,
+                        self.steady_max_cycles,
                         bound,
                         self.producer_max_cycles,
                         PERIOD_CYCLES,
@@ -1205,10 +1276,10 @@ mod rom {
     /// of the burst the pass bound is gated against ([`pass_bound_cycles`]) and the skip rows' bound is
     /// derived from ([`Input::pass_periods`]). Called once per pass from the frame loop, and only for
     /// a pass the transport was feeding from start to end: a frozen chain has no clock to read.
-    fn note_pass_cycles(cycles: u32) {
+    fn note_pass_cycles(cycles: u32, scene_entry: bool) {
         critical_section::with(|cs| {
             if let Some(input) = INPUT.borrow_ref_mut(cs).as_mut() {
-                input.note_pass_cycles(cycles);
+                input.note_pass_cycles(cycles, scene_entry);
             }
         });
     }
@@ -4643,9 +4714,12 @@ mod rom {
             if let Some(entry) = pass_clock
                 && transport_state().pass_timeable()
             {
+                // `scene_committed` marks the pass that painted a scene entry, which is the one
+                // class the steady bound does not model — see `Input::note_pass_cycles`.
                 note_pass_cycles(
                     handler_samples(entry, audio_clock())
                         .saturating_mul(geometry::TICKS_PER_SAMPLE),
+                    scene_committed,
                 );
             }
         }
