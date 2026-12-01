@@ -10,7 +10,7 @@ use core::fmt;
 
 use crate::Error;
 use crate::format::{
-    ALBUM_HEADER_BYTES, M, MAGIC, MAX_TRACKS, RATE, SEEK_ENTRY_BYTES, SEEK_INTERVAL,
+    ALBUM_HEADER_BYTES, DEFAULT_PROFILE, MAGIC, MAX_TRACKS, SEEK_ENTRY_BYTES, SEEK_INTERVAL,
     TRACK_ENTRY_BYTES, VERSION,
 };
 
@@ -146,8 +146,17 @@ impl<'a> Album<'a> {
         {
             return Err(Error::BadAlbum);
         }
-        if header.sample_rate != RATE || header.hop != M as u32 {
-            return Err(Error::BadAlbum);
+        // The stream configuration is **checked against the profile this build was compiled
+        // for**, not against a format constant. The two numbers in the header are data the
+        // container carries, and until now this line read them and then refused every value but
+        // one — a decorative field, which is what opened Q22. `UnsupportedStream` names the
+        // declaration and the profile and supplies no replacement rate.
+        if !DEFAULT_PROFILE.describes(header.sample_rate, header.hop) {
+            return Err(Error::UnsupportedStream {
+                sample_rate_hz: header.sample_rate,
+                hop: header.hop,
+                profile: &DEFAULT_PROFILE,
+            });
         }
         if header.n_tracks < 1
             || header.n_tracks as usize > MAX_TRACKS
