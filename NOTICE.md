@@ -29,10 +29,11 @@ notice should be added here.
   should be stripped before redistribution.
 - `assets/sound/*.wav` — the reference masters the fixture album is packed from;
   project assets unless a source is noted otherwise.
-- `scripts/data/uli_cross_tracklist.json` and `scripts/data/uli_cross_LICENSES.md` —
-  the measurement album's tracklist and CC licence notice, copied from the sibling
-  reference; the audio itself is downloaded under the licences in that notice and is
-  never committed.
+- `scripts/data/uli_cross_tracklist.json` — the measurement album's tracklist **and its
+  record of provenance**: per track the title, artist, licence and licence URL, source
+  URL, original format and processing recipe. The audio itself is downloaded under
+  those licences and is never committed; a prepared corpus that is redistributed must
+  travel with this file. See `scripts/data/README.md`.
 
 If you distribute a ROM or a cart, carry this notice, the root `LICENSE` and the
 OFL/MPL/BSD notices above with it.

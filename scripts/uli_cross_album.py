@@ -4,11 +4,13 @@
 This is the only 43-minute, repertoire-broad corpus this project measures: its
 worst frames sat in two of its twelve tracks, and the reference decoder publishes
 album-scale pins (104 checkpoint frames, 64 model-heavy frames, 12 track starts).
-The tracklist and licence notice now live in this repository
-(`scripts/data/uli_cross_tracklist.json` and
-`scripts/data/uli_cross_LICENSES.md`), so the recipe is self-contained; the audio
-itself is downloaded (CC-licensed) and **no blob is committed** — the WAVs, the
-f32 intermediate and the encoded album are build output.
+The tracklist now lives in this repository (`scripts/data/uli_cross_tracklist.json`),
+so the recipe is self-contained; the audio itself is downloaded (CC-licensed) and
+**no blob is committed** — the WAVs, the f32 intermediate and the encoded album are
+build output. That tracklist is also the corpus's record of provenance: per track it
+carries the title, artist, licence and licence URL, source URL, original format and
+processing recipe, which is what a redistributed prepared corpus has to travel with
+(see `scripts/data/README.md`).
 
 The processing recipe is driven by the tracklist's `processing` and `gain_db` per
 track: trim, fade-out and gain, then 16-bit / 44.1 kHz WAVs, which
