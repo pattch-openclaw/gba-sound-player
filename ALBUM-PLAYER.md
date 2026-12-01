@@ -28,13 +28,15 @@ is left in 2b is the `PAUSED` badge's decision (still reserved, still undrawn), 
 path, PR-(6)'s list and PR-(7)'s productionization — and, ahead of PR-(5), the interaction ladder's
 **UI-0, which landed 2026-11-28**: the spec declares `[[variant.item]]` instead of `[[variant.control]]`,
 the chrome term is 8 (B's distinct sum 461), and the scene schema carries `focus`/`enter`/`edge`/`cycle`
-(§11's ladder note). **UI-1a (the focus caret's tile and term) has landed, and UI-1b (the caret is
-drawn, from a focus the shell supplies as `None`) is in review** — the ladder's own amendment
+(§11's ladder note). **UI-1a, UI-1b (the caret is drawn, from a focus the shell supplies as `None`)
+and UI-1c (the map and the vocabulary moved to `ui.rs`, no behaviour change) have landed** — the
+ladder's own amendment
 (`ALBUM-UI.md` §9, 2026-11-28) says why that is four rungs and not one, and **§9.1 there records the
 finding UI-1b's first landing hit: the `reaction` term's pass bound was a steady-state model that a
-scene entry could exceed, which is now measured in two classes.** UI-1c and UI-1d are what the layout
-waits on next, and **UI-5 (§10.6)** is scheduled before PR-(6) because the list is the first scene whose
-paint does not fit one pass.
+scene entry could exceed, which is now measured in two classes.** **UI-1d is what the layout waits on
+next** — the panes, the ring, the zero state, `L`/`R` with `Select` unbound, and the ISR posting masks —
+and **UI-5 (§10.6)** is scheduled before PR-(6) because the list is the first scene whose paint does not
+fit one pass.
 It is a plan to be argued with, a scope
 statement, and a budget the first probe ROM has to contradict usefully — and it did:
 AP-0 refuted one row of §4.4's observable table, and the fix is recorded there rather
@@ -3916,9 +3918,10 @@ caret's tile and pool term landed alone and green, the dispatch rewrite did not 
 **UI-1a** is the caret's tile and its term (landed — one authored tile, `focus_art_tiles = 1`, chrome
 9, B's distinct sum 462); **UI-1b** draws the caret from a focus index the shell supplies (`View` +
 one-cell diff; the shell passes `None`, R8's zero state, so the ROM's appearance does not change);
-**UI-1c** moves `keys::Action`/`Cursor` and the map into `ui.rs` **with no behaviour change**, deleting
-the old vocabulary with its last consumer replaced (so no replay script moves, and F9 — audio
-bit-identical — is the witness); **UI-1d** is the focus model itself — panes, the ring, the zero state,
+**UI-1c** (landed 2026-12-01) moved `ui::Action`/`ui::Cursor` and the map into `ui.rs` **with no
+behaviour change** — as `NOW_PLAYING`/`CURSOR` tables plus `const fn` readers, so the declared order is
+the precedence rule — deleting the old vocabulary with its last consumer replaced (so no replay script
+moved, and F9 — audio bit-identical — is the witness: `album-test`'s `pcm`/`fifo` still `MATCH`); **UI-1d** is the focus model itself — panes, the ring, the zero state,
 `L`/`R` with `Select` unbound, the ISR posting **masks** so a repeat can reach a pane, and one commit
 site per pass — and it is the only rung that changes the map, so it owns the re-scripted
 `album-test`/`album-card-test`. `ALBUM-UI.md` §9 carries the three rules that produced the cut, and the

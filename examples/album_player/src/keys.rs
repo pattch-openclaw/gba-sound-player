@@ -1,12 +1,14 @@
-//! `keys.rs` — the input seam: per-frame edges, autorepeat, debounce, and §5.3's control map.
+//! `keys.rs` — the input seam: per-frame edges, autorepeat, debounce, and the slot that posts one
+//! action per frame. **The map is not here** — what a press *means* is [`crate::ui`]'s (UI-1c,
+//! 2026-12-01).
 //!
 //! This is the first code in this repository that reads a button, so it is also the module that
 //! says what "reading a button" means here. The **state machine is platform-free**: it takes a
 //! `u16` mask of held buttons and returns the frame's events, so the host twin
 //! (`tests/album_seam_host.rs`) drives exactly the code the ROM drives, and a scripted key log is
-//! the same input a human's thumb is (§5.3, §13 AP-1). Nothing in [`Keys`], [`now_playing_action`]
-//! or [`cursor_action`] names `agb`; only the two [`KeySource`] implementations below the line do,
-//! and each of those is three lines over a mask.
+//! the same input a human's thumb is (§5.3, §13 AP-1). Nothing in [`Keys`] or [`Sampler`] names
+//! `agb`; only the two [`KeySource`] implementations below the line do, and each of those is three
+//! lines over a mask.
 //!
 //! ## What agb gives, and what this module adds
 //!
@@ -20,25 +22,17 @@
 //! | edges | `pressed = held & !previous_held`, `released = previous_held & !held`, both from the **debounced** set | an edge is a transition the application may act on, not a transition the contact did |
 //! | autorepeat | first repeat [`REPEAT_DELAY_FRAMES`] after the press edge, then every [`REPEAT_INTERVAL_FRAMES`] | holding a direction down walks a track list (§5.2); a screen that needs a click per row is not a screen |
 //!
-//! ## §5.3's map, as code
+//! ## What this module decides, now that the map has moved up
 //!
-//! | button | now playing | track list / menu |
-//! |---|---|---|
-//! | Start, A | [`Action::PauseToggle`] | (Phase 2: confirm) |
-//! | Right, R | [`Action::NextTrack`] | [`Cursor::Down`] |
-//! | Left, L | [`Action::PrevTrack`] | [`Cursor::Up`] |
-//! | Down | [`Action::RestartTrack`] | [`Cursor::Down`] / page down |
-//! | Select | [`Action::SelectScene`] | (none — §5.3's scene cycle, 2b PR-(3)) |
-//! | Up | *(nothing, §5.3's `—`)* | [`Cursor::Up`] / page up |
-//!
-//! Two properties of that table are *rules*, not conveniences, and both are enforced here rather
-//! than left to the caller:
+//! The map itself — which button means which verb — is [`crate::ui`]'s, declared as a table (UI-1c).
+//! Two properties are the machine's rather than the map's, and both are enforced here rather than
+//! left to the caller:
 //!
 //! - **Nothing is time-dependent.** There is no "Left twice within 3 s" chord: §4.4 replaced it
 //!   with Down = restart precisely so no rule needs an audible-position ledger. The only frame
 //!   counts in this module are repeat and debounce, and neither changes *what* an edge means.
 //! - **L + R + Start is the BIOS's**, never the application's. There is no `Action` for the chord;
-//!   [`now_playing_action`] cannot produce one, and while all three are held [`Keys`] reports no
+//!   [`crate::ui::action_for`] cannot produce one, and while all three are held [`Keys`] reports no
 //!   events at all (see [`SOFT_RESET_CHORD`]). What this cannot do — and says so — is stop the
 //!   *component* edges of a chord that is being assembled one button at a time: pressing L, then R,
 //!   then Start over three frames delivers L's edge before the chord exists. Suppressing that would
@@ -55,21 +49,20 @@
 //! different verbs, and the same button will mean different things in different contexts.
 //!
 //! So the layer that decides that belongs **above** this module, owning the focused screen and
-//! dispatching a context-dependent action. Two consequences for this module, cheap now and expensive
-//! to retrofit:
+//! dispatching a context-dependent action. **That layer now exists as [`crate::ui`]** (UI-1c,
+//! 2026-12-01): the vocabulary and §5.3's map moved there as a declared table, and UI-1d gives it the
+//! panes. The two consequences predicted here are still the reason the split is where it is:
 //!
-//! - **Do not add a variant per screen.** [`Action`] is the now-playing map. A UI layer defines its
-//!   own action type and composes with this one; growing this enum to cover menus would put every
-//!   screen's vocabulary in the one module that has to stay platform-free and testable with no
-//!   screen in it — and would make the ISR's job depend on which screen is up.
-//! - **Keep the halves separable.** What that layer needs from here is already here: per-frame
-//!   edges, repeat, debounce, and a mask. Nothing in [`Keys`] or [`Sampler`] may learn what a screen
-//!   is; this module keeping its ignorance is what lets a menu's key map be a table rather than a
-//!   new branch in the vblank handler.
+//! - **No variant per screen.** [`crate::ui::Action`] is the now-playing map and stays that; a scene
+//!   says what `Nav`/`Activate`/`Back` mean to *it* (ALBUM-UI.md §3) and never extends the transport
+//!   vocabulary. The vblank handler's job therefore does not depend on which screen is up.
+//! - **The halves stay separable.** What the UI layer needs from here is per-frame edges, repeat,
+//!   debounce, and a mask — all still here. [`Keys`] and [`Sampler`] know no screen, no pane and no
+//!   item; the map they *call* is a pure function of one mask.
 //!
-//! Deliberately **not** built here, because nothing in these PRs consumes it: a context/action-map
-//! trait, a notion of a focused screen, or a key→action table per screen. That layer should land
-//! with A11/A12 against a real screen, not as an interface with no implementor.
+//! Still deliberately **not** built: a context/action-map trait, or a key→action table per screen.
+//! The dispatcher that needs one is UI-1d's, and a trait with one implementor is the interface the
+//! plan refused to write.
 //!
 //! ## The two sources, and the one the gate can witness
 //!
@@ -120,6 +113,11 @@ pub const BTN_R: u16 = 1 << 8;
 /// See [`BTN_A`]. Previous track, with [`BTN_LEFT`].
 pub const BTN_L: u16 = 1 << 9;
 
+// The vocabulary and §5.3's map live in [`crate::ui`] (UI-1c). This module still *stamps* one mapped
+// action per frame — UI-1d changes the posting to masks so a repeat can reach a pane (G13) — so it
+// names the types and calls the two const lookups, and learns nothing else about a screen.
+use crate::ui::{Action, Cursor, action_for, cursor_for};
+
 /// Every bit [`Keys`] will look at. `KEYINPUT`'s remaining bits are not buttons (the register is
 /// active-low and its top bits read as set), so a mask outside this set is a caller bug, not data.
 pub const BUTTON_MASK: u16 = 0x03FF;
@@ -153,81 +151,6 @@ const _: () = assert!(REPEAT_INTERVAL_FRAMES + 1 <= REPEAT_DELAY_FRAMES);
 const _: () = assert!(DEBOUNCE_FRAMES >= 1);
 const _: () = assert!(BUTTON_MASK & SOFT_RESET_CHORD == SOFT_RESET_CHORD);
 
-/// What a *press* means while a track is playing (§5.3's "Now playing" column). Menus are Phase 2
-/// and get [`Cursor`] instead; the plumbing is here, the screens are not.
-///
-/// **Placeholder behaviour, not the design.** These four variants act on the transport directly
-/// because there is no screen here to act on. This is not a UI action vocabulary and must not grow
-/// into one: when §5.2's screens exist, a focused-screen layer *above* this module decides what a
-/// D-pad press means in that context, and this enum stays exactly what it is — the now-playing map.
-/// See the module's "The map above is placeholder behaviour" section.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Action {
-    /// Start or A: pause ⇄ resume. The faded pause/resume itself is §4.4's and lands in PR-3b-ii.
-    PauseToggle,
-    /// Right or R: next track, wrapping at the album ends.
-    NextTrack,
-    /// Left or L: previous track, wrapping at the album ends.
-    PrevTrack,
-    /// Down: restart the current track. Not a repeat action — see [`KeyFrame::repeated`].
-    RestartTrack,
-    /// Select: cycle the scene (§5.3, §5.2's scene registry). A scene change, not a
-    /// transport state — the card is `Select`-reachable and audio keeps playing (2b PR-(3),
-    /// Q20 (ii): the registry order is the order in `layout::SCENES`, filtered to the scenes
-    /// this ROM implements).
-    SelectScene,
-}
-
-/// The track list's cursor column (§5.3). Delivered for a *press* and, when a direction is held,
-/// for a *repeat*; Phase 2 owns the list that consumes it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Cursor {
-    /// Up, or Left.
-    Up,
-    /// Down, or Right.
-    Down,
-}
-
-/// §5.3's now-playing map over a mask of freshly pressed buttons.
-///
-/// The order is the table's row order, and that is the whole precedence rule: a frame carrying more
-/// than one mapped edge (a thumb rolling across two buttons) resolves deterministically to the first
-/// row rather than being ambiguous. It cannot happen in normal play, so the rule only has to be
-/// stable, not fair — and it is `const`, so it is also a compile-time check of the map.
-pub const fn now_playing_action(pressed: u16) -> Option<Action> {
-    if pressed & (BTN_START | BTN_A) != 0 {
-        Some(Action::PauseToggle)
-    } else if pressed & (BTN_RIGHT | BTN_R) != 0 {
-        Some(Action::NextTrack)
-    } else if pressed & (BTN_LEFT | BTN_L) != 0 {
-        Some(Action::PrevTrack)
-    } else if pressed & BTN_DOWN != 0 {
-        Some(Action::RestartTrack)
-    } else if pressed & BTN_SELECT != 0 {
-        // Last row: a transport button and Select on the same frame resolves to the
-        // transport, which is the table's precedence rule and the safe one — a scene
-        // change must never swallow a pause.
-        Some(Action::SelectScene)
-    } else {
-        None
-    }
-}
-
-/// §5.3's track-list cursor map over a mask of freshly pressed buttons.
-///
-/// Note what is *not* here: no `Confirm`, and no `Back`. §5.3 gives Start/A "confirm" and B "back"
-/// in a list, and both belong to the screen that has something to confirm — inventing them in the
-/// keys layer would put Phase 2's semantics in Phase 1's module. [`Cursor`] is only movement.
-pub const fn cursor_action(pressed: u16) -> Option<Cursor> {
-    if pressed & (BTN_DOWN | BTN_RIGHT) != 0 {
-        Some(Cursor::Down)
-    } else if pressed & (BTN_UP | BTN_LEFT) != 0 {
-        Some(Cursor::Up)
-    } else {
-        None
-    }
-}
-
 /// One video frame's worth of input, in the three forms a consumer needs.
 ///
 /// `pressed` and `released` are *edges* and never repeat; `repeated` fires only for held directions,
@@ -249,19 +172,19 @@ impl KeyFrame {
     /// The now-playing action for this frame's press, if any.
     #[must_use]
     pub const fn action(&self) -> Option<Action> {
-        now_playing_action(self.pressed)
+        action_for(self.pressed)
     }
 
     /// The track-list cursor step for this frame's press, if any.
     #[must_use]
     pub const fn cursor(&self) -> Option<Cursor> {
-        cursor_action(self.pressed)
+        cursor_for(self.pressed)
     }
 
     /// The cursor step for this frame's *repeat*, if any — the "hold to walk the list" half.
     #[must_use]
     pub const fn repeat_cursor(&self) -> Option<Cursor> {
-        cursor_action(self.repeated)
+        cursor_for(self.repeated)
     }
 }
 
@@ -411,7 +334,7 @@ impl Default for Keys {
 pub struct Detected {
     /// The video frame the action was detected on (0 is the first frame after installation).
     pub frame: u32,
-    /// §5.3's now-playing meaning of that frame's press.
+    /// §5.3's now-playing meaning of that frame's press, from [`crate::ui::action_for`].
     pub action: Action,
 }
 
