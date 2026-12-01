@@ -843,10 +843,13 @@ fn the_verdict_words_are_inside_the_tracked_subset_and_one_row() {
 // (`keys.rs`'s `Replay` cfg), so the script reader is tested as itself rather than as a copy.
 
 use album_player::keys::{
-    self, Action, BTN_A, BTN_B, BTN_DOWN, BTN_L, BTN_LEFT, BTN_R, BTN_RIGHT, BTN_SELECT, BTN_START,
-    BTN_UP, Cursor, DEBOUNCE_FRAMES, Detected, KeySource, Keys, REPEAT_DELAY_FRAMES,
-    REPEAT_INTERVAL_FRAMES, Replay, SOFT_RESET_CHORD, Sampler,
+    self, BTN_A, BTN_B, BTN_DOWN, BTN_L, BTN_LEFT, BTN_R, BTN_RIGHT, BTN_SELECT, BTN_START, BTN_UP,
+    DEBOUNCE_FRAMES, Detected, KeySource, Keys, REPEAT_DELAY_FRAMES, REPEAT_INTERVAL_FRAMES,
+    Replay, SOFT_RESET_CHORD, Sampler,
 };
+// The vocabulary and §5.3's map live in `ui.rs` from UI-1c. The assertions below are unchanged —
+// that is the rung's whole claim: the map moved house and nothing it says moved with it.
+use album_player::ui::{self, Action, Cursor};
 
 /// A press edge is a *debounced* transition, so a raw press at frame `F` acts at `F + 1` — and a
 /// held button never acts twice.
@@ -957,48 +960,93 @@ fn a_held_direction_repeats_at_the_documented_delay_and_interval() {
     }
 }
 
+/// **UI-1c: the map is a declared table, and the lookup is a reader of it.** The leg above pins what
+/// each button means; this one pins that the *table* says so — every row is reachable, its order is
+/// the precedence order, and a row's mask is a subset of the button bits (a stray bit would bind
+/// something the input seam can never report). Without it, the table and the lookup could drift and
+/// the map leg above would still be green, because it only ever asks the lookup.
+#[test]
+fn the_now_playing_table_and_its_lookup_agree_row_by_row() {
+    assert_eq!(
+        ui::NOW_PLAYING.len() + ui::CURSOR.len(),
+        7,
+        "the two tables are 5 + 2 rows; a row added without a leg here is a map change nobody pinned"
+    );
+    let mut seen: Vec<Action> = Vec::new();
+    for (index, row) in ui::NOW_PLAYING.iter().enumerate() {
+        assert_ne!(row.buttons, 0, "row {index} has no buttons");
+        assert_eq!(
+            row.buttons & !keys::BUTTON_MASK,
+            0,
+            "row {index} binds a bit the seam cannot report"
+        );
+        assert_eq!(
+            ui::action_for(row.buttons),
+            Some(row.action),
+            "row {index} ({:?}) is not reachable: a row above it matches first",
+            row.action
+        );
+        assert!(
+            !seen.contains(&row.action),
+            "{:?} appears twice; the later row can never fire",
+            row.action
+        );
+        seen.push(row.action);
+    }
+    // The order *is* the precedence rule: the first row wins, which is why Select is last.
+    for pair in ui::NOW_PLAYING.windows(2) {
+        assert_eq!(
+            ui::action_for(pair[0].buttons | pair[1].buttons),
+            Some(pair[0].action),
+            "a frame carrying rows' masks did not resolve to the earlier row"
+        );
+    }
+    for (index, row) in ui::CURSOR.iter().enumerate() {
+        assert_ne!(row.buttons, 0, "cursor row {index} has no buttons");
+        assert_eq!(
+            row.buttons & !keys::BUTTON_MASK,
+            0,
+            "cursor row {index} strays"
+        );
+        assert_eq!(ui::cursor_for(row.buttons), Some(row.cursor));
+    }
+    assert_eq!(ui::cursor_for(keys::BTN_B), None);
+    assert_eq!(ui::action_for(0), None);
+}
+
 /// §5.3's "now playing" column, one row at a time, plus the two properties that are rules: the map
 /// is a pure function of one frame's edges (no time-dependent chord), and Down's restart is an edge
 /// and never a repeat.
 #[test]
 fn the_now_playing_map_is_the_tables_and_needs_no_clock() {
-    assert_eq!(
-        keys::now_playing_action(BTN_START),
-        Some(Action::PauseToggle)
-    );
-    assert_eq!(keys::now_playing_action(BTN_A), Some(Action::PauseToggle));
-    assert_eq!(keys::now_playing_action(BTN_RIGHT), Some(Action::NextTrack));
-    assert_eq!(keys::now_playing_action(BTN_R), Some(Action::NextTrack));
-    assert_eq!(keys::now_playing_action(BTN_LEFT), Some(Action::PrevTrack));
-    assert_eq!(keys::now_playing_action(BTN_L), Some(Action::PrevTrack));
-    assert_eq!(
-        keys::now_playing_action(BTN_DOWN),
-        Some(Action::RestartTrack)
-    );
+    assert_eq!(ui::action_for(BTN_START), Some(Action::PauseToggle));
+    assert_eq!(ui::action_for(BTN_A), Some(Action::PauseToggle));
+    assert_eq!(ui::action_for(BTN_RIGHT), Some(Action::NextTrack));
+    assert_eq!(ui::action_for(BTN_R), Some(Action::NextTrack));
+    assert_eq!(ui::action_for(BTN_LEFT), Some(Action::PrevTrack));
+    assert_eq!(ui::action_for(BTN_L), Some(Action::PrevTrack));
+    assert_eq!(ui::action_for(BTN_DOWN), Some(Action::RestartTrack));
     // §5.3's `—`: Up and B bind nothing while a track plays. **Select is no longer one of
     // them**: 2b PR-(3) gave it §5.3's scene cycle (the card is reachable mid-album), so the
     // row is asserted rather than grouped with the unbound keys.
     for unbound in [BTN_UP, BTN_B, 0] {
-        assert_eq!(keys::now_playing_action(unbound), None);
+        assert_eq!(ui::action_for(unbound), None);
     }
-    assert_eq!(
-        keys::now_playing_action(BTN_SELECT),
-        Some(Action::SelectScene)
-    );
+    assert_eq!(ui::action_for(BTN_SELECT), Some(Action::SelectScene));
     // Select is the last row: a transport press on the same frame wins, so a scene change
     // can never swallow a pause.
     assert_eq!(
-        keys::now_playing_action(BTN_START | BTN_SELECT),
+        ui::action_for(BTN_START | BTN_SELECT),
         Some(Action::PauseToggle)
     );
     // Two mapped edges in one frame resolve to the table's first row, deterministically — the rule
     // only has to be stable, and it is a `const fn`, so it is also checked at compile time.
     assert_eq!(
-        keys::now_playing_action(BTN_A | BTN_RIGHT | BTN_DOWN),
+        ui::action_for(BTN_A | BTN_RIGHT | BTN_DOWN),
         Some(Action::PauseToggle)
     );
     assert_eq!(
-        keys::now_playing_action(BTN_RIGHT | BTN_DOWN),
+        ui::action_for(BTN_RIGHT | BTN_DOWN),
         Some(Action::NextTrack)
     );
 

@@ -191,6 +191,7 @@ mod rom {
     use album_player::transport::{
         SKIP_PRIME_CHUNKS, State, Step, Transport, pause_to_freeze_bound, take_to_handoff_bound,
     };
+    use album_player::ui;
     // Only the `input-replay` arm reads its resume bound (see the `resume_bound` split below);
     // the fast player image does not import a name it never calls.
     #[cfg(feature = "input-replay")]
@@ -792,7 +793,7 @@ mod rom {
     /// [`keys::Sampler`] (machine + pending action + frame stamp), the frame accounting, and the
     /// measurements the log prints.
     ///
-    /// **Inert by design.** PR-3b-ii-B1 has no playback state machine, so a [`keys::Action`] here is
+    /// **Inert by design.** PR-3b-ii-B1 has no playback state machine, so a [`ui::Action`] here is
     /// detected, stamped, posted, taken and counted, and changes nothing: pressing Start does not
     /// pause, Right does not skip. That is the step's contract — the sample moved into the ISR, and
     /// the audio numbers are the acceptance test — and it is what lets the sample's cost be measured
@@ -1223,23 +1224,23 @@ mod rom {
                         "[album-rom] input edge: video={} repeated=0x{:04X} cursor={:?} (list cursor only: a repeat posts no now-playing action)",
                         event.frame,
                         event.mask,
-                        keys::cursor_action(event.mask)
+                        ui::cursor_for(event.mask)
                     );
                 } else {
                     // Which action acts is a property of this build, so it is stated per edge rather
                     // than left to a reader's memory.
-                    let action = keys::now_playing_action(event.mask);
+                    let action = ui::action_for(event.mask);
                     agb::println!(
                         "[album-rom] input edge: video={} pressed=0x{:04X} action={:?} ({})",
                         event.frame,
                         event.mask,
                         action,
                         match action {
-                            Some(keys::Action::PauseToggle) => "acts: pause⇄resume",
-                            Some(keys::Action::NextTrack) => "acts: next track",
-                            Some(keys::Action::PrevTrack) => "acts: previous track",
-                            Some(keys::Action::RestartTrack) => "acts: restart track",
-                            Some(keys::Action::SelectScene) => "acts: cycle scene",
+                            Some(ui::Action::PauseToggle) => "acts: pause⇄resume",
+                            Some(ui::Action::NextTrack) => "acts: next track",
+                            Some(ui::Action::PrevTrack) => "acts: previous track",
+                            Some(ui::Action::RestartTrack) => "acts: restart track",
+                            Some(ui::Action::SelectScene) => "acts: cycle scene",
                             None => "no action",
                         }
                     );
@@ -1834,13 +1835,13 @@ mod rom {
     ///
     /// No modulo: §6's rule is "no divide on any path", and two compares are cheaper than the divide
     /// the ring's own code refuses at the same size.
-    fn neighbour(track: usize, action: keys::Action, n_tracks: usize) -> usize {
+    fn neighbour(track: usize, action: ui::Action, n_tracks: usize) -> usize {
         match action {
-            keys::Action::NextTrack => {
+            ui::Action::NextTrack => {
                 let next = track + 1;
                 if next == n_tracks { 0 } else { next }
             }
-            keys::Action::PrevTrack => {
+            ui::Action::PrevTrack => {
                 if track == 0 {
                     n_tracks - 1
                 } else {
@@ -4455,7 +4456,7 @@ mod rom {
                 idle = 0;
             }
             if let Some(detected) = detected
-                && detected.action == keys::Action::SelectScene
+                && detected.action == ui::Action::SelectScene
             {
                 // §5.3's Select: one step through the implemented scenes, in the order the
                 // generated registry declares them (§5.2). The paint is deferred to the
@@ -4466,8 +4467,8 @@ mod rom {
                 last_scene = scene;
             }
             if let Some(detected) = detected
-                && detected.action != keys::Action::PauseToggle
-                && detected.action != keys::Action::SelectScene
+                && detected.action != ui::Action::PauseToggle
+                && detected.action != ui::Action::SelectScene
             {
                 // A skip's first step only: the transport issues the ramp-out and the track's
                 // arithmetic is kept here. A command the state machine will not take (paused, or a
@@ -4483,7 +4484,7 @@ mod rom {
                 }
             }
             if let Some(detected) = detected
-                && detected.action == keys::Action::PauseToggle
+                && detected.action == ui::Action::PauseToggle
             {
                 // The ring's answer, read before the state machine's: PR-3c routes a resume by it, and
                 // `Transport::toggle`'s doc says why the caller cannot ask afterwards.

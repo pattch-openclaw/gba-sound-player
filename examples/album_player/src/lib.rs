@@ -113,3 +113,6 @@ pub mod preview;
 pub mod surface;
 pub mod text;
 pub mod transport;
+// What a button *means*: the action vocabulary and §5.3's map, as a declared table (UI-1c). Above
+// `keys.rs` and platform-free — the machine below it knows no screen, and this knows no register.
+pub mod ui;
