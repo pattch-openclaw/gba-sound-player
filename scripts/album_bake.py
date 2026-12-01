@@ -130,7 +130,7 @@ ULI2_MAGIC = b"ULA2"
 #: The ULI2 arm's stream clock. It is the rate the `ULA2` container carries in its
 #: own header (`crates/uli-lite/src/format.rs::RATE`) and the rate the audio chain
 #: derives its DMA/ring geometry from (`src/geometry.rs`'s `ULI2` arm, W3.1) — the
-#: same number from three places, which is why `tests/album_uli2_host.rs` compares
+#: same number from three places, which is why `tests/album_uli2_pack_host.rs` compares
 #: all three rather than trusting one.
 ULI2_CLOCK_HZ = 32_768
 BACKENDS = {"stub": 0, "flac": 1, "uli2": 2}

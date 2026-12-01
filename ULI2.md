@@ -5,8 +5,9 @@ the C + ASM reference since 2026-11-19; encoder byte-exact to the recorded
 oracle since 2026-11-26.** ULI2 is the repository's product codec and is in the
 state it needs to be used as the drop-in codec here. The format, encoder and asset path
 are in-repo; the remaining work is W3 (the album app — its geometry arm and its
-bake/manifest path landed 2026-11-27 and 2026-11-28; its backend adapter and ROM have not)
-and W4 (residuals/S9), indexed in
+bake/manifest path landed 2026-11-27 and 2026-11-28; its backend adapter and ROM have not),
+one reopened design question (**Q22**: how a sample rate is configured rather than owned by a
+codec — [`SAMPLE-RATE.md`](SAMPLE-RATE.md)), and W4 (residuals/S9), indexed in
 [`crates/uli-lite/PLAN-OF-RECORD.md`](crates/uli-lite/PLAN-OF-RECORD.md) →
 "Remaining ULI2 work — the four threads".
 
@@ -943,6 +944,27 @@ product codec without pretending one codec covers both jobs.
 numbers *of that day* and are superseded by the current state at the top of
 [`crates/uli-lite/PLAN-OF-RECORD.md`](crates/uli-lite/PLAN-OF-RECORD.md); each
 entry is kept for the decision and its reasoning, not for its numbers.**
+
+- **2026-12-01 — W3.2 reviewed, and one of its rules is reopened: a codec does not own a clock.**
+  Reviewing PR #216, the caller rejected the rule that "a backend selector names its stream clock"
+  — *"FLAC supports multiple sample rates, as does ULI2 … have a dedicated configuration for
+  sample rate, and not tightly couple codec with sample rates this way"*, and then the general
+  form: rates are **explicitly configured, never inferred from the codec**; their **derived
+  properties (periods above all) are never assumed** but computed or read from the configuration;
+  an incompatible rate **may be refused**, but refusing it must not become a reason to treat the
+  rate as a codec property; and **defaults are allowed but are not the only path**. The ruling is
+  recorded as **Q22** in `ALBUM-PLAYER.md` §15, and the inventory of every site that decides or
+  assumes a clock — two constants spelled five times for 16,384 and a dozen times for 32,768, plus
+  `262_144` and two shift forms — is [`SAMPLE-RATE.md`](SAMPLE-RATE.md). Nothing was implemented
+  with this entry, and **no W3.2 gate is withdrawn**: the 13 + 55 legs, the register and both bake
+  gates still witness what the tree does today. What is open is the model. The part of the blocker
+  that belongs to this track is codec-side, not app-side: `ULA2` states its rate as a format
+  constant (`crates/uli-lite/src/format.rs:8`, with `src/album.rs:149` refusing every other value
+  while still carrying the field in its header), its `M = NBANDS × BANDW` and `SEEK_INTERVAL`
+  follow that clock, and every cost figure this track owns — `RECORD.md`'s percentages, `rd.rs`'s
+  `CYCLE_PERIOD`, the 12,742 B/s density, `plan.rs`'s default budget — is stated at it. So W3.3–W3.5
+  may build on the shape W3.2 shipped, but **"ULI2 supports other rates" is a decision plus a
+  measurement this track has not made**, and no step may assume it.
 
 - **2026-11-28 — W3.2 landed: the album app can bake a ULI2 album, and its manifest
   refuses every way that claim could be false.** The album bake takes `backend = "uli2"`

@@ -136,6 +136,8 @@ on a bare checkout.
 
 - Build/test guide: `.agents/skills/gba-build-and-test/SKILL.md`
 - Product codec decision, gates, risks: `ULI2.md`
+- Sample-rate configuration (an open ruling, not implemented): `SAMPLE-RATE.md` — why a codec must
+  not own a clock, the inventory of sites that do today, and the four questions to ask first
 - The live plan, S8 sub-steps, divergence inventory: `crates/uli-lite/PLAN-OF-RECORD.md`
 - Measurement ledger: `crates/uli-lite/RECORD.md`
 - FLAC path: `FLAC.md`, `flac-docs/`

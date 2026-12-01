@@ -1,0 +1,255 @@
+# Sample-rate configuration — findings, and the caller's stated preferences
+
+**Status: opened, nothing implemented.** This is a handoff document: it records what the code
+does today, and the ruling that opened it, so the work can be picked up in a fresh
+conversation without re-deriving either.
+
+- Opened **2026-12-01** by the caller while reviewing **PR #216** (W3.2, branch
+  `feat/uli2-w3.2-bake-manifest`, head `97b4384`, base `main` at `33d7f41`). The trigger was
+  this sentence in `ALBUM-PLAYER.md` → "W3.2 decision": *"A backend byte names a stream clock.
+  `BACKEND_ULI2 = 2` declares 32,768 Hz; `BACKEND_FLAC` and `BACKEND_STUB` declare 16,384 Hz."*
+  The caller's objection: **FLAC supports multiple sample rates, and so does ULI2.**
+- Index rows that point here: `ALBUM-PLAYER.md` §15 **Q22** (the ruling, in the caller's words);
+  `crates/uli-lite/PLAN-OF-RECORD.md` → the W3 ladder's **W3.2 note** (that row's
+  backend↔clock table is now under reconsideration).
+- **What PR #216 does *not* have to change for this to be decided.** It gates a real ULI2 bake
+  and a real manifest reader. If the ruling below lands later, its `stream_clock` table and
+  `RateNotProductClock` wording are the parts that move; the ULA2/bake/reader legs stand.
+
+## 1. The ruling (2026-12-01, the caller)
+
+Quoted, because the wording is the decision:
+
+> FLAC supports multiple sample rates, as does ULI2. … I think we should reconsider this decision
+> and have a dedicated configuration for sample rate, and not tightly couple codec with sample
+> rates this way.
+
+> sample rates should be explicitly configured, not inferred from the codec. Separately, we should
+> never assume sample rates or their derived properties such as periods, etc. and instead compute
+> them or read them from the configuration. If a sample rate is specified that is not compatible
+> with a codec, it can be refused but it should still not be assumed as a property of the codec.
+> Finally, we can have defaults for either or any codec, but it shouldn't be the only path for
+> setting the sample rate.
+
+As rules, in the form this repo can test against:
+
+1. **Declared, not derived.** The sample rate is its own configuration item. The backend selector
+   names a codec; it does not name a clock. A table that maps backend → clock, with no way to
+   state a rate independent of the backend, is the thing being removed — it is exactly the shape
+   W3.2 added (`meta::stream_clock`, `album_bake.py:BACKEND_CLOCK_HZ`).
+2. **Never assume derived properties.** Period cycles, ticks/sample, ring and prefill depth in
+   samples, DMA words, the seek-entry spacing, a byte-per-second budget, a frame count, a shift
+   count: computed from the declared rate, or read from the container that carries it. A literal
+   named for a derived quantity (a bare `262_144`, a `573_440`, a `12_742 B/s`, an
+   `N frames = samples/512`) is a bug of this class even when the number is currently right —
+   it is the discipline §15's Q18 already asks of a timing bound (*"bounded by this run's measured
+   pass and its own producer rate rather than a constant"*, `ALBUM-PLAYER.md:4558`), applied to the
+   clock itself.
+3. **Incompatibility is a refusal, not an inference.** If a declared rate cannot be served by the
+   chosen codec, refuse it with a named rule and a repair ("this encoder builds 32,768 Hz only",
+   "this variant's chain needs a rate that divides 2²⁴"). The refusal may quote what the codec
+   supports; it must not *supply* the rate. Q14's identity-or-refusal rule survives unchanged —
+   it is the model for this shape — what changes is which side of the arrow decides the value.
+4. **Defaults are allowed, and are not the only path.** A per-backend default rate is fine and
+   probably right for the shipped fixtures; there must also be a way to say the rate explicitly,
+   and a path that works with **no** default.
+
+## 2. What the code does today (measured 2026-12-01, at `97b4384`)
+
+No single source of truth exists. As rate constants, 16,384 Hz appears in **five code sites**
+(`album_prep.py:43`, `gafp_pack.py:349`, `flac-lite/src/format.rs:551`, `album_player/src/geometry.rs:152`,
+`flac_integration/src/geometry.rs:72`) plus a shift form; 32,768 Hz in **a dozen** (the `ULA2`
+format constant, `geometry.rs`, `album_bake.py`, and eight asset/bench scripts and ROM players)
+plus a shift form and a cycles form (`262_144`). The tables below are grouped by who decides and
+who merely assumes.
+
+### 2a. Where the coupling is *decided* (the small set)
+
+| site | what it decides |
+|---|---|
+| `examples/album_player/src/geometry.rs:152,185` | `FLAC_RATE_HZ = 16_384`, `ULI2_RATE_HZ = 32_768` — the two arms |
+| `examples/album_player/src/geometry.rs:216-246` | `ACTIVE`/`RATE_HZ`/`RATE_LOG2`/`PERIOD_CYCLES` chosen by `#[cfg(feature = "geometry-uli2")]` — the clock is a **build flag keyed on the codec** |
+| `examples/album_player/src/meta.rs:434-446` | `stream_clock()`: selector byte → arm clock (the W3.2 table) |
+| `examples/album_player/src/meta.rs:48,53` | `PRODUCT_RATE_HZ = geometry::RATE_HZ`, plus `rate == 1 << RATE_LOG2` |
+| `scripts/album_bake.py:135,143-146,351,366-373,983-990` | `ULI2_CLOCK_HZ`, `BACKEND_CLOCK_HZ`, `[out] rate_hz` defaulting to the product clock then required to equal the backend's clock, and the same table inside `audit_blob` |
+| `crates/uli-lite/src/format.rs:8` | `RATE: u32 = 32_768` — "the format's **fixed** sample rate" |
+| `crates/flac-lite/src/format.rs:551,555` | `PRODUCT_SAMPLE_RATE_HZ = 16_384` and `DEFAULT_PROFILE.allowed_sample_rates_hz = [that]` — a *profile*, which is the honest form of this claim |
+| `examples/flac_integration/src/geometry.rs:72` | `PLAYBACK_RATE_HZ = 16_384` — the shipped product path, a second copy of the same decision in another crate |
+
+### 2b. Where a rate is *assumed* (the long tail — this is what "never assume" targets)
+
+| layer | sites |
+|---|---|
+| app compile-time pins | `examples/album_player/src/geometry.rs:296,300,310,314,325,344-346` (each arm's rate, `period_cycles == 573_440 / 262_144`, exactness, identity-only mapping) |
+| ULI2 container | `crates/uli-lite/src/album.rs:149` refuses `sample_rate != RATE \|\| hop != M` — the header **carries** the rate at offset 8 and then rejects every value but one, so the field is decorative; `format.rs:29` `SEEK_INTERVAL = 256` documented as "4 seconds at 32,768 Hz" (a time expressed in frames) |
+| ULI2 encoder | `crates/uli-enc/src/resample.rs:31,55-59` (any input rate → `RATE`, no output-rate flag); `container.rs:108` stamps `RATE`; `bin/uli-enc.rs:166,203,208,302` (durations, kbit/s); `rd.rs:79` `CYCLE_PERIOD = 262_144` and `:667` (`--cap` as a % of it); `plan.rs:22` `DEFAULT_BUDGET = 33_292_288` B (a byte total for one fixed album length at that clock) |
+| product path | `examples/flac_integration/src/geometry.rs:81` `TICKS_PER_SAMPLE`, `:292-300,307,309,345`; `product_play_main.rs:1118-1137` re-checks it at boot |
+| playback arithmetic | `crates/gba-playback/src/nodiv.rs:53,55,61,81,99` — the clock as two named shifts, with the 16 k form as the unqualified default (`label_at`, `seconds_at`) |
+| ROM players | `examples/uli_player/src/main.rs:87,180,291` (`PERIOD = M`, timer reload), `:407` `samples / 32_768`; `examples/uli_bench/src/gate.rs:79` `PERIODS_PER_SEC = 32_768 / PERIOD_SAMPLES`, `main.rs:276,1799` |
+| asset tools | `scripts/uli_prep.py:36` `FS = 32768`; `scripts/uli_album_pin.py:88-89,144`; `scripts/gen_adversarial_corpus.py:24`; `scripts/gen_uli_fast_cell.py:38`; `scripts/uli_accept.py:436`; `scripts/measure_warmup_semantics.py:154-160`; `scripts/uli_resample.py:29` (filter spec at 32,768); `scripts/album_prep.py:43` and the ffmpeg `-ar` path `:189-266`; `scripts/gafp_pack.py:349,492,502,527,535` (`--rate` default 16,384, profile verdict) |
+| bake cost math | `scripts/album_bake.py:162` `ULI2_BYTES_PER_SECOND = 12_742`, `:633` budget from it, `:192-194` `ULI2_PERIOD_CYCLES`, `:1700` a packed container's rate compared to `PRODUCT_CLOCK_HZ` rather than to the declared rate, `:6415,6428,6495` self-test config synthesis and its `rate_hz = 32768` probe |
+| Make surface | `Makefile:999,1034` (the 12,742 B/s derivation), `:1070,1214,1236,1249` fixed byte budgets |
+| tests that restate clocks | `examples/album_player/tests/album_refusal_register_host.rs:24,33,51,162`; `album_pack_host.rs:65,168,176,684,725,731`; `album_uli2_pack_host.rs:55,112,120,132-138,228,411`; `album_geometry_host.rs:15,47,56,63,70`; `album_seam_host.rs:74-92,137,168-180,484,1820,3219`; `crates/flac-lite/tests/gafp_asset_facts.rs:1259`; `examples/flac_integration/tests/product_play_witness.rs:1623-1627` |
+| fixtures | `examples/album_player/album.toml:51` (`rate_hz = 16384`), `examples/album_player/album_uli2.toml:55` (`rate_hz = 32768`) |
+
+### 2c. Prose that states the coupling
+
+`ALBUM-PLAYER.md` → "W3.2 decision" (the sentence that opened this), §9.0's
+`backend-clock / rate-not-this-build / track-backend / ula2-agreement` row, §9.1's gate row;
+`ULI2.md` → the 2026-11-28 log entry; `crates/uli-lite/PLAN-OF-RECORD.md` → W3.1/W3.2 rows;
+`crates/flac-lite/README.md:186-188` ("the rate field is a validity check, and it is asked
+first" … "names exactly one admissible rate"); `FLAC.md:96-101` and `flac-docs/history.md:129`
+(the measured pitch cost of a rate mismatch); `flac-docs/format-notes.md:98`.
+
+## 3. Three different claims are stacked under one word
+
+Naming them is the whole design problem, and it is why "just read it from the config" is not
+one change:
+
+1. **The play clock** — what the timer and the ring are built for. Genuinely a configuration
+   item, already parameterised: `ChainGeometry::derive(rate_hz, chunk_samples, frame_samples,
+   lead_ms, prefill_ms)` (`geometry.rs:102-131`) takes the rate as an argument, and
+   `album_seam_host.rs:172` (`a_second_rate_derives_the_same_formulas`) already exercises it at
+   a rate no backend uses. The **arms** are the fixed part, not the derivation.
+2. **The encoder's build configuration** — `crates/uli-enc` produces a 32,768 Hz / 512-hop
+   stream; its cost model (`rd.rs:79`) and default budget (`plan.rs:22`) are stated at that
+   clock. A profile is the right shape for this claim (`EncodeProfile.allowed_sample_rates_hz`
+   already is one). This is the codec track's to widen, not the app's to assume.
+3. **The container's format rule** — `ULA2` carries a rate field and refuses every value but one
+   (`album.rs:149`), and its spectral geometry is the frame size (`BANDW 16 × NBANDS 32 = M 512`).
+   So today, for ULI2, the rate *is* a property of the format. Either the field is honoured or
+   the format has more than one configuration; both are codec-track decisions the app cannot
+   decide by itself.
+
+For FLAC the situation is the mirror image and worth keeping in view when the design is argued:
+`Manifest::parse` reads the rate and refuses only zero (`format.rs:306,333`), the frame decoder
+is rate-agnostic, the packer writes the **stream's own rate** into the header
+(`scripts/gafp_pack.py:1105`), and the cost rows are keyed to structure and not to rate
+(`scripts/gafp_pack.py:198-213` — "the declared rate is a **validity check**, asked separately in
+`profile_verdict`", while "what costs what it costs is the block size, the predictor and the
+residual walk"). **The FLAC path is already mostly rate-declared; what is fixed is the profile and
+the player's clock.**
+
+## 4. What is already rate-free (so the change is smaller than the tail suggests)
+
+- `ALBM1` carries a real rate field (`album_bake.py:851` writes it; `meta.rs:628` reads it and
+  `:512` exposes it as `Manifest::rate_hz`).
+- `GAFP` carries a real rate field, and its reader honours it.
+- The bake already *reads* both containers' rate fields and cross-checks them — `album_bake.py:443`
+  (GAFP, offset 10), `:549` (ULA2), `:569` (container vs config). "Read it from the container"
+  is half-implemented on the host side; it is the decoder (`album.rs:149`) that refuses the value.
+- `PcmSource::rate_hz()` (`pcm.rs:191`) is per-source, and `backend/flac.rs:95-96` returns the
+  manifest's value — the runtime seam already passes a clock.
+- `ChainGeometry::derive` is rate-generic and `const`; ring/prefill/DMA/period all follow.
+- Bar/progress arithmetic is in samples and reciprocals, not seconds — `meta.rs:23-25` checks
+  `recip == floor(2³² × N / n)` with no divide at all — so it is rate-free.
+
+## 5. Constraints and prior rulings the change must answer (do not re-litigate; cite)
+
+- **Q14 / plan item 7-0** (`examples/flac_integration/src/geometry.rs:229-300`,
+  `FLAC.md:96-101`): a stream is encoded at the rate it is played at. The rate mapping is now
+  `RATE_BRIDGE: Option<(u32,u32)> = None`, and the bridge that used to exist mapped 32,000 →
+  16,384. The failure mode it excluded is measured and quoted: a 32,000 Hz asset on a 32,768 Hz
+  clock is **1.024× fast, 41.06 cents**, and *"every digest in this repository is blind to it,
+  because the samples are the same bytes"*. Any multi-rate design must keep that failure
+  impossible: if a declared rate ever reaches a timer that is a different number, the pitch error
+  is invisible to every digest the repo has.
+- **Exactness.** `MIXER_TICK_HZ % RATE_HZ == 0` (`geometry.rs:326`,
+  `flac_integration/src/geometry.rs:309`) and `RATE_HZ == 1 << RATE_LOG2` (`geometry.rs:325`,
+  `meta.rs:53`) are the no-divide design; `nodiv` is shift-based. So "any rate" is really "any
+  rate that divides 2²⁴ exactly", and that must be a *stated refusal with the reason*, not a
+  hidden filter.
+- **The hardware menu.** The repo's own record says agb 0.25 can *play* 10,512 / 18,157 /
+  32,768 Hz (`flac_integration/src/geometry.rs:268-275`, and `scripts/gen_rate_assets.sh:36-46`
+  gates that domain). Playability and exactness are different sets; both belong in refusals.
+- **ULI2's measured everything.** Every cost figure in `crates/uli-lite/RECORD.md` (73–86 % of a
+  262,144-cycle period), the 12,742 B/s density, and the acceptance matrix are at 32,768 Hz /
+  hop 512. A different ULI2 configuration invalidates those numbers for that configuration; it
+  does not inherit them.
+- **Derived ratios change with the clock.** `PERIOD_CYCLES / VIDEO_PERIOD_CYCLES` is 2.04 on the
+  FLAC arm (573,440 / 280,896 — `album_seam_host.rs:1820`, `album_play_main.rs:681`) and **0.93**
+  at 32,768 Hz with a 512-sample period (262,144 / 280,896): a feeder period shorter than a video
+  frame. Where the repo already derives it (`album_play_main.rs:705`, which computes
+  `MAX_BOUNDARY_FRAMES` rather than stating it) the change is automatic; where it states it
+  (`album_seam_host.rs:1822`, `const PERIOD_FRAMES: u32 = 2`) it is a clock assumption, and every
+  skip/redraw/slice budget in `ALBUM-PLAYER.md` §10.2 and §7 is priced per period — those numbers
+  must be re-taken per clock, never copied.
+- **§9.0a, the configuration model** (`ALBUM-PLAYER.md:3181`): `album.toml` is the per-album
+  master and already owns `backend`/`out`; "albums select names, never numbers" is about
+  *variant geometry*, and a per-album clock key is consistent with that model as written. A rate
+  key belongs to the album scope; the chain geometry belongs to the build. Which is which is the
+  first question below.
+
+## 6. Questions for the caller (these are rulings, not engineering)
+
+1. **Scope of the declaration.** Is the clock an album-scope field (`[out] rate_hz` honoured all
+   the way into the generated chain geometry), or a build-scope selection (a named chain profile
+   the ROM is compiled against, which the manifest then must match)? The current design is
+   build-scope with a validity check; the ruling reads like album-scope. Both are defensible;
+   the difference is whether one built ROM can play an album at another rate at all — today the
+   answer is no, deliberately (`RateNotThisBuildClock`).
+2. **Named profiles vs a free number.** If a rate is declared, is a *named* chain profile
+   (`clock = "32k"`, in the `layout_spec.toml` sense of §9.0a) the declared object, with Hz as
+   its data? That would keep the compile-time pins meaningful while making the set declared
+   rather than codec-derived.
+3. **Does ULI2 gain a second configuration?** That is the codec track's answer (format constants,
+   trained tables, MDCT shape, seek spacing, cost model). If the answer is "one configuration
+   only, for now", the honest shape is a declared profile with a one-element rate set — i.e. the
+   FLAC profile's shape — and the app must read the container's rate rather than the codec's
+   constant.
+4. **What the defaults are**, per backend, and what "no default" looks like (a required key?).
+
+## 7. A sequence that keeps every step gated (a proposal, not a ruling)
+
+1. Make the declared rate the only authority in the **bake**: one `[out] rate_hz` (or a named
+   profile) read once, no `BACKEND_CLOCK_HZ`; each backend exposes an *admissible set* (a
+   profile), and anything outside it is a named refusal. Defaults become defaults of that profile
+   rather than of the backend.
+2. Remove the derived literals from the bake and the reader: `ULI2_BYTES_PER_SECOND`,
+   `ULI2_PERIOD_CYCLES`, frame-count arithmetic, seek spacing — computed from the declared rate
+   and the container's own hop, and printed as computed so the number is checkable.
+3. Honour the container's rate field in `uli-lite` (read and validate against the decoder's
+   profile, rather than comparing to `format::RATE`), so the field stops being decorative.
+4. Make the **build** select a chain profile rather than a codec feature: `geometry::ACTIVE`
+   derived from the profile the bake wrote (the generated module already carries
+   `assets::RATE_HZ`), with the compile-time pins restated against that declared profile. Keep
+   the exactness and playability refusals in prose and tests, with their reasons.
+5. Replace the clock-restating test literals with the same computation the product uses, and keep
+   arm-independent facts in the arm-independent suite (`album-refusal-test`).
+
+Each step is separately gated by `album-pack-check`, `album-uli2-pack-check`, `album-refusal-test`,
+`album-seam-test`, `album-geometry-test`, `product-play-test` — and a clock change on the product
+path owes its own re-measurement (§5), not a re-used figure.
+
+## 8. Traps on the way
+
+- **Do not delete a coupling without naming the replacement.** "The rate comes from the config"
+  still needs one place where a value is *decided*; otherwise a refusal loses its repair and the
+  two rate refusals (`RateNotProductClock` / `RateNotThisBuildClock`) collapse into a vague one.
+- **A decorative field is worse than an absent one.** `ULA2`'s rate field and `GAFP`'s both exist;
+  one is honoured, one is refused against a constant. That inconsistency is the seed of this
+  whole thread.
+- **A default is not a derivation.** `out.get("rate_hz", PRODUCT_CLOCK_HZ)` (`album_bake.py:351`)
+  is a default; `BACKEND_CLOCK_HZ[backend]` is a derivation. Rule 4 permits the first and forbids
+  the second as the only path.
+- **Numbers named for a derived quantity are the defect, not the value.** `262_144`, `573_440`,
+  `12_742`, and any frame count written as `samples / 512` — the real rule is `samples / hop + 1`,
+  because frame 0 is the decoder's preroll (the ULI2 pack suite found exactly that: its first
+  version said 3,072 and the container said 3,073). Each of these constants will outlive the clock
+  it happens to be right for.
+
+## 9. State of the tree at handoff
+
+- Branch `feat/uli2-w3.2-bake-manifest` (this document is committed here); PR #216 open against
+  `main`, and the review comment that opened Q22 is about the rule marked "Reopened" in
+  `ALBUM-PLAYER.md`.
+- As of this writing the flac arm is the one whose assets are in the tree: `make album-pack-check`
+  exit 0 (55 + 4 tests), after `make album-uli2-pack-check` exit 0 (13 + 4, 448 s),
+  `album-seam-test` 68, `album-geometry-test` 6, `make check` clean from both arms.
+  `examples/album_player/assets/` holds one arm's output at a time (skill gotcha 12), so re-bake
+  before measuring anything.
+- A fresh session starts the same way as any other here: `. .agents/env.sh && make toolchain-check`
+  (AGENTS.md). Nothing in this document requires a code change to be true; the doc and the three
+  index rows pointing at it are the whole change.
+- No code in this PR has been changed in response to the ruling; only this document and the
+  index rows that point to it.
