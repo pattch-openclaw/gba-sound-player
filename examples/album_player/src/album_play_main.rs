@@ -1377,6 +1377,10 @@ mod rom {
             bar_cell: surface::BarCell::from_samples(paint.last, album.track(track as u32).recip),
             paused: matches!(state, State::Paused),
             state_word: transport_word(state),
+            // R8's zero state (ALBUM-UI.md §1.3): no pane holds the focus until the first D-pad press,
+            // so no indicator is drawn. UI-1b ships the drawing and this supplies its value; UI-1d is
+            // the rung that gives the shell a cursor to put here.
+            focus: None,
         };
         if ui.update(&view, writes) {
             ui_bg.apply(writes, tiles);
@@ -4057,6 +4061,8 @@ mod rom {
             bar_cell: surface::BarCell::new(0),
             paused: matches!(transport_state(), State::Paused),
             state_word: transport_word(transport_state()),
+            // The same zero state as every other frame: R8, and UI-1d is what supplies a real index.
+            focus: None,
         };
         if ui.update(&boot_view, &mut ui_writes) {
             ui_bg.apply(&ui_writes, &tilesets);

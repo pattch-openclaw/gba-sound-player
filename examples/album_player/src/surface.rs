@@ -551,6 +551,19 @@ pub struct View<'a> {
     /// feature. Carried unconditionally so a caller and the host suite compile the same way in both
     /// builds; with the feature off the drawing ignores it and the cells keep the band fill.
     pub state_word: &'a str,
+    /// The chrome item that holds the focus, as an index into [`layout::ITEM_SLOTS`], or `None` for
+    /// R8's zero state — no pane has the focus and no indicator is drawn (ALBUM-UI.md §4.2, UI-1b).
+    ///
+    /// The surface learns **which slot**, never **which pane or why**: §5.2's rule is that
+    /// `surface.rs` knows rectangles, cells, tiles and glyphs, and not why an item is focused. A
+    /// scene's own indicator therefore stays the scene's (U7's one-indicator-per-pane), and no scene
+    /// can be marked focused through this field. An index that names no declared item draws **no**
+    /// focus rather than panicking: the shell derives it from the ring, so an out-of-range value is a
+    /// shell bug, not a frame the surface should guess at.
+    ///
+    /// **The shell passes `None` until UI-1d** (ALBUM-UI.md §9), which is what makes UI-1b landable
+    /// on its own: the drawing path exists and is gated, and the ROM's appearance does not change.
+    pub focus: Option<usize>,
 }
 
 /// The cells one text element currently holds, so a frame writes only the cells that changed.
@@ -609,6 +622,53 @@ const fn item_index_opt(id: &str) -> Option<usize> {
     None
 }
 
+/// The cell the focus caret occupies for item `slot`: **the item's own column, one tile row below
+/// it** (ALBUM-UI.md §4.2, option A) — the item drawings are one tile tall on the band's upper row,
+/// so the lower row is free under every item and a one-tile indicator fits without moving anything.
+const fn focus_cell(slot: usize) -> (u8, u8) {
+    let s = &layout::ITEM_SLOTS[slot];
+    (
+        (s.px_x / chrome::TILE_PX) as u8,
+        (s.px_y / chrome::TILE_PX + 1) as u8,
+    )
+}
+
+/// Whether every item's caret cell is still **inside that item's own band**.
+///
+/// §6's `item-outside-band` refusal tests the *item* box against the band, and a caret one row below
+/// it is not covered by that test — so a band declared one row tall would put the caret in the band
+/// underneath (variant B's bar, at the title band's second row) and no gate would see it. Asserted
+/// where the drawing reads it, like every other derived-geometry check in this file.
+const fn focus_cells_are_in_their_band() -> bool {
+    let mut i = 0;
+    while i < layout::ITEM_SLOTS.len() {
+        let s = &layout::ITEM_SLOTS[i];
+        let mut found = false;
+        let mut b = 0;
+        while b < layout::BANDS.len() {
+            let band = &layout::BANDS[b];
+            if streq(band.id, s.band) {
+                found = true;
+                // The item's row is the band's first row (the drawings are one tile tall); the
+                // caret is the row below it, so the band must have a second row to hold it.
+                if s.px_y / chrome::TILE_PX + 1 - band.screen_row >= band.rows {
+                    return false;
+                }
+            }
+            b += 1;
+        }
+        if !found {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+const _: () = assert!(
+    focus_cells_are_in_their_band(),
+    "an item's focus caret is not inside that item's band"
+);
+
 /// The surface's drawing state: what is on the map, and what the clock has shown.
 pub struct Surface {
     clock: Cells,
@@ -621,6 +681,11 @@ pub struct Surface {
     bar_seeded: bool,
     icons: [u16; chrome::ICON_TILES],
     icons_seeded: bool,
+    /// Which item's caret the map currently carries, i.e. **what is drawn**, not what the last view
+    /// asked for. `None` is "no caret on the map", which is both R8's zero state and the state a
+    /// frame is in between a clear and a set whose write was dropped — so a dropped write is retried
+    /// by the next frame rather than believed (`paint_icons` and `draw_bar` follow the same rule).
+    focus_shown: Option<usize>,
     /// The visit's last sample count, to notice a new visit (a skip restarts the clock at 0).
     visit: u32,
     /// Displayed elapsed seconds, advanced by whole seconds rather than divided per frame.
@@ -644,6 +709,7 @@ impl Surface {
             bar_seeded: false,
             icons: [0xFFFF; chrome::ICON_TILES],
             icons_seeded: false,
+            focus_shown: None,
             visit: 0,
             seconds: 0,
             next_second_at: 0,
@@ -887,6 +953,7 @@ impl Surface {
         #[cfg(feature = "state-word")]
         draw_text(&mut self.labels, KEYLABELS, view.state_word, writes);
         self.draw_transport_icon(view.paused, writes);
+        self.draw_focus(view.focus, writes);
         if let Some(title) = TITLE {
             draw_text(&mut self.title, title, view.title, writes);
         }
@@ -1003,6 +1070,59 @@ impl Surface {
                 }
             }
             col += 1;
+        }
+    }
+
+    /// ALBUM-UI.md §4.2's focus caret: **one cell in the chrome band's lower row, under the focused
+    /// item's cell**, moved by clearing the old cell and setting the new one — two writes per move,
+    /// one of which is the clear.
+    ///
+    /// The clear writes the foreground layer's *transparent page tile*, not the band fill: the band
+    /// art lives on the background underneath this layer, so the cell this layer had claimed goes back
+    /// to showing it. Writing the fill here would paint the band opaque on the text layer — the exact
+    /// trap `draw_text`'s comment names, and the reason the composite's layered apply treats this
+    /// combination as "nothing written".
+    ///
+    /// A focus that has not moved writes nothing, so a still frame still writes nothing (§5.1's rule
+    /// 2) and the commit cadence is untouched. Nothing here commits: the caller's one commit site is
+    /// §4.2's invariant, and the indicator is one more writer into it rather than a second committer.
+    #[inline]
+    fn draw_focus(&mut self, focus: Option<usize>, writes: &mut Writes) {
+        // An index that names no declared item is drawn as no focus: the shell derives it from the
+        // ring, so it is a shell bug rather than something the surface should guess at.
+        let wanted = match focus {
+            Some(i) if i < layout::ITEM_SLOTS.len() => Some(i),
+            _ => None,
+        };
+        if wanted == self.focus_shown {
+            return;
+        }
+        if let Some(old) = self.focus_shown {
+            let (x, y) = focus_cell(old);
+            let cleared = writes.push(Write {
+                x,
+                y,
+                tile: chrome::FILL_PAGE,
+                bank: chrome::BANK_TEXT,
+                source: Source::Chrome,
+            });
+            if !cleared {
+                // The old caret is still on the map; leave the shadow alone so the next frame retries.
+                return;
+            }
+            self.focus_shown = None;
+        }
+        if let Some(new) = wanted {
+            let (x, y) = focus_cell(new);
+            if writes.push(Write {
+                x,
+                y,
+                tile: chrome::ICON_FOCUS,
+                bank: chrome::BANK_CHROME,
+                source: Source::Chrome,
+            }) {
+                self.focus_shown = Some(new);
+            }
         }
     }
 

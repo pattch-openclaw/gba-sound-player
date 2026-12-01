@@ -969,6 +969,45 @@ that could not be built.** UI-1a is a tile and a term; UI-1b is a drawing and a 
 UI-1d is the model. UI-2 is the first step whose behaviour generalises past one pane, and UI-3 is the
 only step that moves AP-1.
 
+### 9.1 The finding UI-1b hit first, and why it is not in UI-1b's diff *(2026-12-01, pending a ruling)*
+
+**UI-1b's drawing is written, gated and green on every gate it touches — and it cannot land yet, because
+`album-card-test`'s `reaction` term went red by 704 cycles.** The numbers, from two runs of the same
+build: `pass worst=2008064c` against `bound=2007360c` (`producer frame worst=1153024c + period 573440c +
+margin 280896c`), i.e. **over by 0.035 %**, with `underflows=0`, `late=0` and every other verdict term
+green.
+
+**It is not the caret's cost, and the experiment that says so is worth recording.** The measured pass is
+`producer + one period + one vblank + 704 c`: a pass that halts for a display commit and then does its own
+frame-slice work. `PASS_MARGIN_CYCLES` is *exactly* one vblank, and the doc at that constant already says
+the commit's halt "would spend [it] by itself" — so the bound has **no term for the pass's own work**, and
+zero headroom. Two witnesses that this is a pre-existing knife edge rather than the rung: the baseline
+(before UI-1b) passed with its worst halting pass waiting only ~227 k of the 281 k it may, and putting one
+`core::hint::black_box` call in the caret's *early-return* path — no behaviour, two cycles — moved the same
+run's reported worst pass by **41 472 c** and back into the green. The figure is a sawtooth in the
+phase between the audio clock and the vblank; the bound sits *inside* its amplitude.
+
+**This is R13's class (c), stated in that row's own words:** *"bounds that encode the script rather than
+the product"*, and *"a red must not be louder than its witness"*. A bound whose margin is consumed
+exactly by the wait it is supposed to cover fails a correct run the moment any pass lands at the top of
+the sawtooth.
+
+**Why it is not in UI-1b's diff, and the plan says so itself:** §9's rule *(i)* — *"a rung is landable
+green with the gates it does not change … if landing a rung means editing three other gates' inputs,
+those inputs are its subject and the rung is really two changes wearing one title"*. Widening a measured
+`reaction` bound is a second change with its own witness, not a licence to land a drawing.
+
+**The fix shape, verified rather than proposed** (patched and run once, then reverted): add the pass's own
+frame work as its own term — `bound = producer + period + vblank + PASS_SLICE_CYCLES` — and at
+`PASS_SLICE_CYCLES = 50 000 c` the same run reports `bound=2057360c` against `pass worst=2008064c`, i.e.
+**verdict PASSED** with 49 296 c to spare. The value needs a *derivation* before it lands, and it is the
+caller's to rule, not this rung's to pick: the candidate is AP-3b's measured live title-line figure (§13:
+40 tile writes, 44–50 k c), on the ground that the largest single-element redraw a committing pass can
+contain is the bound's subject; the alternative is the clock's own quantum (`2 × TICKS_PER_SAMPLE` =
+2 048 c), which is derived from geometry rather than transcribed, and covers the 704 c witness but not a
+title change. **Either way the term must be printed beside the other three**, so the bound keeps saying
+what it is made of.
+
 ## 10. What this supersedes, and what it leaves alone
 
 | # | passage | disposition |

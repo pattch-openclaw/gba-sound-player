@@ -89,6 +89,10 @@ fn tile_char(cell: Option<&surface::Write>) -> char {
             chrome::ICON_PAUSE => 'B',
             chrome::ICON_PREV => '<',
             chrome::ICON_NEXT => '>',
+            // The focus caret (ALBUM-UI.md §4.2): a chevron pointing up at the item above it. '^' is
+            // what the authored bitmap draws, so a composite that shows it in the wrong cell reads as
+            // wrong rather than as an unknown tile.
+            chrome::ICON_FOCUS => '^',
             t if (chrome::BAR_FIRST..chrome::BAR_FIRST + chrome::BAR_TILES as u16).contains(&t) => {
                 match t - chrome::BAR_FIRST {
                     0 => ':',
@@ -127,6 +131,11 @@ fn glyph_char(tile: u16) -> char {
 
 /// A view whose debug word names its transport state.
 ///
+/// `focus` is `None` here — R8's zero state, which is what every leg below is about and what the
+/// shell passes until UI-1d (ALBUM-UI.md §9). The caret's own leg sets the field on the value it
+/// builds rather than widening this helper, because six positional booleans-and-strings is how a
+/// call site stops reading as the frame it draws.
+///
 /// `paused` is derived from the word here so every call site below reads as the state it means. The
 /// app derives it from `transport::State` (`matches!(state, State::Paused)`) and the two agree,
 /// because `transport_word` prints `PAUSED` for exactly that state — the transient words
@@ -145,6 +154,7 @@ fn view<'a>(
         bar_cell: surface::BarCell::new(bar_cell),
         paused: word == "PAUSED",
         state_word: word,
+        focus: None,
     }
 }
 
@@ -276,7 +286,7 @@ fn the_boot_frame_is_the_declared_band_stack_with_a_title_in_it() {
     assert_eq!(
         canvas.row(layout::BANDS[0].screen_row + 1),
         format!("0:00/9:36==={LABELS}{}", "=".repeat(9)),
-        "the chrome band's lower row is not the glyphs' second tile row then fill (the focus caret is UI-1's)"
+        "the chrome band's lower row is not the glyphs' second tile row then fill (R8's zero state: no caret)"
     );
 
     canvas.print("boot frame");
@@ -665,6 +675,178 @@ fn a_pause_swaps_the_start_slot_and_writes_one_cell() {
     );
 }
 
+/// **ALBUM-UI.md §4.2's focus caret (UI-1b): one cell in the band's lower row, under the focused
+/// item's cell — and moving it is two writes, one of which is the clear.**
+///
+/// The shell passes `None` today (R8's zero state), so this leg is what the drawing has instead of a
+/// screenshot. It pins four things a picture could not: the **cell** the caret lands in (the item's
+/// own column, one row down), the **tile** it lands there, the **clear** that puts the old cell back
+/// to the foreground's transparent page tile so the band fill beneath shows through (rather than the
+/// band being painted opaque on the text layer), and the still-frame rule — a focus that has not
+/// moved writes nothing, so the commit cadence is untouched.
+#[test]
+fn the_focus_caret_is_one_cell_under_the_item_and_moves_in_two_writes() {
+    let mut ui = surface::Surface::new();
+    let mut canvas = Canvas::new();
+    let mut writes = surface::Writes::new();
+    paint_static(&mut ui, &mut canvas);
+
+    let chrome_band = layout::BANDS
+        .iter()
+        .find(|band| band.id == "chrome")
+        .expect("variant B declares a chrome band");
+    let caret_row = chrome_band.screen_row + 1;
+
+    // R8's zero state: the shell's value, and no caret anywhere in the write plan.
+    let zero = view("Bioluminescent", 0, TOTAL, 0, "PLAYING");
+    ui.update(&zero, &mut writes);
+    assert!(
+        !writes
+            .as_slice()
+            .iter()
+            .any(|w| w.tile == chrome::ICON_FOCUS),
+        "the zero state drew a focus indicator (R8)"
+    );
+
+    // Entering the ring lands on the first item (`previous`, R8/§1.4): one write, the set.
+    let mut first = view("Bioluminescent", 0, TOTAL, 0, "PLAYING");
+    first.focus = Some(0);
+    assert!(ui.update(&first, &mut writes));
+    assert_eq!(
+        writes.len(),
+        1,
+        "entering the focus wrote {} cells; only the caret may appear",
+        writes.len()
+    );
+    let set = writes.as_slice()[0];
+    assert_eq!(
+        set.tile,
+        chrome::ICON_FOCUS,
+        "the caret's tile is not drawn"
+    );
+    assert_eq!(set.source, surface::Source::Chrome);
+    assert_eq!(set.bank, chrome::BANK_CHROME);
+    assert_eq!(
+        (u32::from(set.x), u32::from(set.y)),
+        (layout::ITEM_SLOTS[0].px_x / chrome::TILE_PX, caret_row),
+        "the caret is not in the first item's column, one row below it"
+    );
+    assert!(
+        u32::from(set.y) >= chrome_band.screen_row
+            && u32::from(set.y) < chrome_band.screen_row + chrome_band.rows,
+        "the caret left the chrome band"
+    );
+
+    // A move is two writes: the clear (the foreground's transparent page tile, so the band fill
+    // beneath shows through) then the set. Order is asserted, because a set-then-clear would leave
+    // no caret on the map at all.
+    let mut second = view("Bioluminescent", 0, TOTAL, 0, "PLAYING");
+    second.focus = Some(1);
+    assert!(ui.update(&second, &mut writes));
+    assert_eq!(
+        writes.len(),
+        2,
+        "a focus move wrote {} cells; ALBUM-UI.md §4.2's price is a clear and a set",
+        writes.len()
+    );
+    let clear = writes.as_slice()[0];
+    assert_eq!(
+        (clear.x, clear.y, clear.tile),
+        (set.x, set.y, chrome::FILL_PAGE),
+        "the old caret's cell was not cleared with the transparent page tile"
+    );
+    assert_eq!(
+        clear.source,
+        surface::Source::Chrome,
+        "the clear named another tileset, so it would copy that set's tile 0 into the band"
+    );
+    let next = writes.as_slice()[1];
+    assert_eq!(next.tile, chrome::ICON_FOCUS);
+    assert_eq!(
+        (u32::from(next.x), u32::from(next.y)),
+        (layout::ITEM_SLOTS[1].px_x / chrome::TILE_PX, caret_row),
+        "the caret did not move to the second item's column"
+    );
+
+    // A still frame writes nothing: the indicator is a diff, not a repaint.
+    assert!(
+        !ui.update(&second, &mut writes),
+        "a focus that has not moved repainted"
+    );
+
+    // An index that names no declared item is drawn as no focus — one clear, and no panic on a
+    // console. The shell derives the index from the ring, so this is a shell bug the surface must
+    // survive rather than a frame it should guess at.
+    let mut stray = view("Bioluminescent", 0, TOTAL, 0, "PLAYING");
+    stray.focus = Some(layout::ITEM_SLOTS.len());
+    ui.update(&stray, &mut writes);
+    assert_eq!(
+        writes.len(),
+        1,
+        "an out-of-range focus did not clear the caret alone"
+    );
+    assert_eq!(writes.as_slice()[0].tile, chrome::FILL_PAGE);
+}
+
+/// The caret on the **composite**, one screen per focus state.
+///
+/// A separate leg because the picture has to be built from scratch each time: the flattened canvas in
+/// this file composes layers by *skipping* the foreground's transparent writes, so a cell a caret
+/// overwrote cannot be resurrected in it — the clear's whole meaning is "the band fill underneath is
+/// visible again", and that is a property of the composed screen, not of the write list. The boot
+/// frame's row is asserted in `the_boot_frame_...` and comes out unchanged, which is UI-1b's own
+/// claim: the shell passes `None`, so the ROM looks exactly as it did.
+#[test]
+fn the_caret_shows_under_the_focused_item_and_nowhere_else() {
+    let chrome_row = layout::BANDS
+        .iter()
+        .find(|band| band.id == "chrome")
+        .expect("variant B declares a chrome band")
+        .screen_row
+        + 1;
+
+    // One fresh screen per focus state, painted exactly as `Painted::new` does then one frame.
+    let focused_row = |focus: Option<usize>| -> String {
+        let mut ui = surface::Surface::new();
+        let mut canvas = Canvas::new();
+        let mut writes = surface::Writes::new();
+        paint_static(&mut ui, &mut canvas);
+        let mut v = view("Bioluminescent", 0, TOTAL, 0, "PLAYING");
+        v.focus = focus;
+        ui.update(&v, &mut writes);
+        canvas.apply_stacked(&mut writes);
+        canvas.row(chrome_row)
+    };
+
+    let caret_cols = |row: &str| -> Vec<usize> {
+        row.chars()
+            .enumerate()
+            .filter(|(_, c)| *c == '^')
+            .map(|(i, _)| i)
+            .collect()
+    };
+
+    assert!(
+        caret_cols(&focused_row(None)).is_empty(),
+        "the zero state drew a caret: {}",
+        focused_row(None)
+    );
+    for slot in 0..layout::ITEM_SLOTS.len() {
+        let row = focused_row(Some(slot));
+        assert_eq!(
+            caret_cols(&row),
+            vec![layout::ITEM_SLOTS[slot].px_x as usize / chrome::TILE_PX as usize],
+            "the caret is not the single cell under `{}`: {row}",
+            layout::ITEM_SLOTS[slot].id
+        );
+        assert_eq!(
+            row.matches('^').count(),
+            1,
+            "more than one focus indicator is on screen (R6): {row}"
+        );
+    }
+}
+
 /// The palettes: §5.4's four declared roles, entry 0 the backdrop in every bank, and the bar's fill
 /// distinguishable from its track by luminance as well as hue (§5.6's verifier).
 #[test]
@@ -752,6 +934,25 @@ fn the_composite_is_printable_for_a_human() {
         &mut writes,
     );
     canvas.apply_stacked(&writes);
+
+    // The caret (ALBUM-UI.md §4.2, UI-1b): this frame is painted from a *fresh* surface, because the
+    // canvas composes layers by skipping the foreground's transparent writes and so cannot resurrect
+    // a cell here. The ROM does not draw this today — its shell passes `None` — but the picture is
+    // what a human judging the indicator's salience needs to see.
+    let mut focused_ui = surface::Surface::new();
+    let mut focused = Canvas::new();
+    paint_static(&mut focused_ui, &mut focused);
+    let mut framed = view(
+        "Bioluminescent",
+        61 * geometry::RATE_HZ,
+        TOTAL,
+        30,
+        "PAUSED",
+    );
+    framed.focus = Some(1);
+    focused_ui.update(&framed, &mut writes);
+    focused.apply_stacked(&writes);
+    focused.print("1:01, paused, focus on play_pause (UI-1b: drawn, not yet supplied)");
     canvas.print("1:01, paused (bar at 30/80 > one third)");
 }
 

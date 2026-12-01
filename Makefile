@@ -1825,7 +1825,7 @@ album-layout-test: toolchain-check album-bake
 	  [ $$status -eq 0 ] \
 	    || { tail -n 60 $(abspath $(ALBUM_LAYOUT_GATE_LOG)); echo "album-layout-test: the surface's host legs did not pass — see $(ALBUM_LAYOUT_GATE_LOG)"; exit 1; }; \
 	  s=$$(sed -n 's/^test result: ok\. \([0-9][0-9]*\) passed.*/\1/p' $(abspath $(ALBUM_LAYOUT_GATE_LOG)) | tail -1); \
-	  [ -n "$$s" ] && [ "$$s" -ge 18 ] || { echo "album-layout-test: collected '$$s' surface tests, needs >= 18 — the boot frame, the redraw rule, the clock, the bar, the line cut, the tile indices, the tiles, the palettes, the two rectangles, the bar-cell conversion, the icon packing, the source-aware composite, the batch's overflow count, the page fill and the layered fall-through are the whole of what 2a draws"; exit 1; }
+	  [ -n "$$s" ] && [ "$$s" -ge 20 ] || { echo "album-layout-test: collected '$$s' surface tests, needs >= 20 — the boot frame, the redraw rule, the clock, the bar, the line cut, the tile indices, the tiles, the palettes, the two rectangles, the bar-cell conversion, the icon packing, the source-aware composite, the batch's overflow count, the page fill, the layered fall-through and the focus caret's two legs (ALBUM-UI.md §4.2, UI-1b: one cell in the band's lower row, a clear plus a set per move) are the whole of what 2a draws"; exit 1; }
 	@echo "album-layout-test passed: §9.0's nine fireable 2a refusals each fired by id on a spec written"
 	@echo "  to be wrong about it, the measured face/interaction geometry reproduces from the tracked files"
 	@echo "  with every expected number labelled by its source, the declared bar grid reaches the ALBM1 header"
@@ -1841,7 +1841,10 @@ album-layout-test: toolchain-check album-bake
 	@echo "  bar fill position draws its own pixel count; a painted sample position converts to a bar cell;"
 	@echo "  the icon tiles pack left-pixel-low-nibble; the composite reads the tileset a write names; a"
 	@echo "  full batch reports its drops; the page fill covers every visible cell; the text layer falls"
-	@echo "  through to the band art; and no drawn line is longer than its box. From 2b PR-(1) the scene"
+	@echo "  through to the band art; and no drawn line is longer than its box. The focus caret is one"
+	@echo "  cell in the chrome band's lower row, under the focused item (ALBUM-UI.md §4.2, UI-1b): a move"
+	@echo "  is a clear plus a set, a focus that has not moved writes nothing, and the zero state — what"
+	@echo "  the shell passes until UI-1d — draws no indicator at all. From 2b PR-(1) the scene"
 	@echo "  schema is echoed as per-scene kind/resident/own-tile terms, the pool audit is a resident-set"
 	@echo "  walk (resident + projection, so a scene landing moves a term and changes no total), the two"
 	@echo "  re-homed cart verdicts fire by id, and the machine-readable report is byte-identical across"
