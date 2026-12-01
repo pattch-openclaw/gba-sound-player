@@ -186,25 +186,33 @@ def _riff_info_tags(path: Path) -> dict:
     return tags
 
 
-def normalise(src: Path, dst: Path) -> dict:
-    """Bring a whole source into the product profile: 16,384 Hz stereo s16.
+def normalise(src: Path, dst: Path, rate_hz: int = PRODUCT_CLOCK_HZ) -> dict:
+    """Bring a whole source into the product profile: `rate_hz` stereo s16.
 
     The same command `gafp_pack.py` would run itself when the WAV header does not
     match the profile (`normalise()`, `:600-603`). The bake does it here so the
     prepared file's frame count is an independent statement of the track's
     length — the number the packed container's `total_samples` is then held to
     (§4.3 rule 1).
+
+    `rate_hz` is the **backend's** stream clock, not a constant of this file: Q14
+    says a stream is encoded at the rate it is played at, and W3.2 introduced a
+    second answer (ULI2 plays at 32,768 Hz). One argument, one profile, and the
+    check below names whichever one was asked for.
     """
-    _ffmpeg([], src, dst)
-    return _check_profile(dst)
+    _ffmpeg([], src, dst, rate_hz)
+    return _check_profile(dst, rate_hz)
 
 
-def extract(src: Path, start_sample: int, end_sample: int, dst: Path) -> dict:
+def extract(
+    src: Path, start_sample: int, end_sample: int, dst: Path,
+    rate_hz: int = PRODUCT_CLOCK_HZ,
+) -> dict:
     """Cut `[start_sample, end_sample)` out of `src` at the product rate.
 
     The sample indices are in the SOURCE's own rate (from [`probe`]), so a clip
     boundary that was chosen on the master is cut where it was chosen. ffmpeg
-    does the resample to 16,384 Hz / stereo / s16 here, which is the same
+    does the resample to `rate_hz` / stereo / s16 here, which is the same
     command `gafp_pack.py` would run for a whole file (§9.0's "much of which
     `gafp_pack.py` already does from the WAV header"); doing it once per clip
     keeps the packer's input in its own profile, so it encodes rather than
@@ -231,31 +239,31 @@ def extract(src: Path, start_sample: int, end_sample: int, dst: Path) -> dict:
         "-ss", f"{start_sample / rate:.9f}",
         "-t", f"{(end_sample - start_sample) / rate:.9f}",
     ]
-    _ffmpeg(prefix, src, dst)
-    return _check_profile(dst)
+    _ffmpeg(prefix, src, dst, rate_hz)
+    return _check_profile(dst, rate_hz)
 
 
-def _ffmpeg(prefix: list[str], src: Path, dst: Path) -> None:
+def _ffmpeg(prefix: list[str], src: Path, dst: Path, rate_hz: int = PRODUCT_CLOCK_HZ) -> None:
     """The product-profile decode command, input options before `-i`."""
     _run(
         [
             "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
             *prefix,
             "-i", str(src),
-            "-ar", str(PRODUCT_CLOCK_HZ), "-ac", "2", "-c:a", "pcm_s16le",
+            "-ar", str(rate_hz), "-ac", "2", "-c:a", "pcm_s16le",
             str(dst),
         ],
         "resample",
     )
 
 
-def _check_profile(path: Path) -> dict:
+def _check_profile(path: Path, rate_hz: int = PRODUCT_CLOCK_HZ) -> dict:
     got = probe(path)
-    if (got["rate"], got["channels"], got["bits"]) != (PRODUCT_CLOCK_HZ, 2, 16):
+    if (got["rate"], got["channels"], got["bits"]) != (rate_hz, 2, 16):
         raise Refusal(
             "profile",
             f"{path}: produced {got['rate']} Hz / {got['channels']} ch / {got['bits']} bit, "
-            f"the profile is {PRODUCT_CLOCK_HZ} Hz / 2 ch / 16 bit",
+            f"the profile is {rate_hz} Hz / 2 ch / 16 bit",
         )
     return got
 

@@ -4,7 +4,9 @@ Status: **accepted 2026-11-13; GBA-first since 2026-11-14; decode at 1.070x
 the C + ASM reference since 2026-11-19; encoder byte-exact to the recorded
 oracle since 2026-11-26.** ULI2 is the repository's product codec and is in the
 state it needs to be used as the drop-in codec here. The format, encoder and asset path
-are in-repo; the remaining work is W3 (the album app) and W4 (residuals/S9), indexed in
+are in-repo; the remaining work is W3 (the album app — its geometry arm and its
+bake/manifest path landed 2026-11-27 and 2026-11-28; its backend adapter and ROM have not)
+and W4 (residuals/S9), indexed in
 [`crates/uli-lite/PLAN-OF-RECORD.md`](crates/uli-lite/PLAN-OF-RECORD.md) →
 "Remaining ULI2 work — the four threads".
 
@@ -918,8 +920,10 @@ product codec without pretending one codec covers both jobs.
    oracle. **W2 closed the last build/asset dependency**: all four asset targets use `crates/uli-enc`,
    the pin comes from the bit-exact Rust decoder, and source preparation is
    `scripts/uli_prep.py` / `scripts/uli_resample.py`, so a fresh clone needs ffmpeg and
-   Python but no `gba-audio` checkout. The album app still has no ULI2 backend (**W3**),
-   and S9's `--dacw 1` quality arm plus the ULI2 provenance/publish decision remain
+   Python but no `gba-audio` checkout. The album app still has no ULI2 backend (**W3**;
+   W3.1's geometry arm and W3.2's bake/manifest path have landed, so what is missing is
+   the adapter and the ROM, not the asset path), and S9's `--dacw 1` quality arm plus the
+   ULI2 provenance/publish decision remain
    separate (`NOTICE.md` marks the three crates unresolved despite the root MIT licence).
    Requirements, slices and acceptance gates: `crates/uli-lite/PLAN-OF-RECORD.md` → "The
    encoder"; work threads: → "Remaining ULI2 work — the four threads".
@@ -939,6 +943,32 @@ product codec without pretending one codec covers both jobs.
 numbers *of that day* and are superseded by the current state at the top of
 [`crates/uli-lite/PLAN-OF-RECORD.md`](crates/uli-lite/PLAN-OF-RECORD.md); each
 entry is kept for the decision and its reasoning, not for its numbers.**
+
+- **2026-11-28 — W3.2 landed: the album app can bake a ULI2 album, and its manifest
+  refuses every way that claim could be false.** The album bake takes `backend = "uli2"`
+  and produces one `ULA2` stream plus an `ALBM1` whose backend byte is 2, in the shape
+  W3.1 chose (one album blob, not per-track blobs; every entry addresses the whole stream
+  and keeps its own `start_sample`/`n_samples`). New gates: `make album-uli2-bake`,
+  `make album-uli2-pack-check` (13 host legs under `--features geometry-uli2`, and its
+  determinism leg now proves a *codec run* is deterministic, not only a packer) and
+  `make album-refusal-test`, an arm-independent register the two pack gates both depend on,
+  because the pack suites are `cfg`-gated apart by design. The rules that landed with it —
+  each written down in `ALBUM-PLAYER.md` → "W3.2 decision" and each a refusal or a test,
+  not a comment: a backend selector names its stream clock (16,384 vs 32,768, one table);
+  a manifest built for the other geometry arm is refused as its own variant, because its
+  repair is a build flag rather than a re-bake; every entry's selector byte must equal the
+  album's; `max_fixed_order` is reserved at zero for `BACKEND_ULI2`, since `ULA2` has no
+  predictor to fill; and the config, the prepared sources and the container's own track
+  table must state the same boundaries — a shared stream makes drift easier to hide than
+  per-track blobs ever did, so that check is required. The decode witness for a non-GAFP
+  entry is the pair `gen_album_pin` already emits (container frame count, decoder's
+  `EXPECTED_INT8`); folding it at run time is W3.3's decision, not this PR's. **What is
+  not claimed:** no `src/backend/uli2.rs`, no ROM, no album-length figure — the fixture is
+  three entries / 48.0 s / 611,432 B, which makes the rules falsifiable in minutes rather
+  than stating a rate. `make album-pack-check` (flac arm, 55 legs), `album-seam-test` (68),
+  `album-geometry-test` (6) and the bake self-test are green from either arm's tree, and
+  each pack gate now refuses the other arm's leftover blob. **W3.3 (`backend-uli2`
+  wrapping `UliSource`) is next.**
 
 - **2026-11-27 (later) — W2 landed: the asset path is in-repo, and the `gba-audio`
   build/asset dependency is gone.** The four asset targets now use `scripts/uli_prep.py` (the

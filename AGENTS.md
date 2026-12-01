@@ -66,7 +66,8 @@ Run with `. .agents/env.sh`:
 | `make uli-bench` | ROM built and ran headless: `[uli-bench] PASS` |
 | `make flac-check` | pass (gates + overlay + product + playback + spike) |
 | `make gafp-pack-check` | 4 fixtures byte-identical, 9 host facts |
-| `make album-bake` then `make album-pack-check` | bake writes assets; gate passes 54 tests |
+| `make album-bake` then `make album-pack-check` | bake writes assets; gate passes 55 tests (flac arm), plus the 4-test `album-refusal-test` it now depends on |
+| `make album-uli2-bake` then `make album-uli2-pack-check` | **W3.2, added 2026-11-28.** Bakes the tracked `examples/album_player/album_uli2.toml` through `uli_prep.py` + `crates/uli-enc` (needs `ULI_ENC_BIN`/`ULI_PIN_BIN`, which the target builds and passes) into one `ULA2` stream + an `ALBM1` with backend byte 2; the gate runs 13 host legs under `--features geometry-uli2`, re-encodes and compares bytes, and refuses a stale `.gfp`. 448 s measured 2026-11-28 from a flac-baked tree (two encodes of 48 s of audio). ULI2 stays non-default: no ROM backend yet (W3.3/W3.4) |
 | `make uli-album-asset ULI_ALBUM_PY="$ULI_ALBUM_PY"` | available (runs the local `scripts/uli_prep.py` + `crates/uli-enc` + the Rust pin tool; no `GBA_AUDIO`; W2 landed 2026-11-27) |
 
 `make uli-accept` (the full S7/S8 matrix) still needs the generated corpus

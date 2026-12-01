@@ -1,6 +1,18 @@
 #![cfg(not(feature = "geometry-uli2"))]
 
-//! The Phase-1 pack gate: the packed album, read through the shipping parser.
+//! The pack gate for the **`flac` arm**: the packed album, read through the shipping
+//! parser.
+//!
+//! The attribute on the first line is this file's arm. `album.toml` bakes a `flac`
+//! album at `geometry::FLAC_RATE_HZ`, and every literal below restates *that* config;
+//! under `--features geometry-uli2` the same reader expects the other arm's clock and
+//! refuses this fixture by name (`meta::Refusal::RateNotThisBuildClock`) — correct
+//! behaviour, not a broken suite. So this file compiles out there, and
+//! `tests/album_uli2_pack_host.rs` is its sibling over `album_uli2.toml`. Two suites,
+//! one per arm, because "which clock is the product clock" is a property of the build
+//! and not of the manifest alone. Facts that do *not* depend on the arm — the refusal
+//! register, the selector ↔ clock table — live in
+//! `tests/album_refusal_register_host.rs`, which is gated on nothing.
 //!
 //! `scripts/album_bake.py` wrote `assets/albm1.bin` and `src/assets.rs`; this
 //! suite reads the finished blob through `Album::parse` and compares it with the
@@ -716,6 +728,54 @@ fn refuses_an_unknown_backend() {
 }
 
 #[test]
+fn refuses_a_track_entry_naming_the_other_backend() {
+    // One codec per ROM (§4.2b). With a second selector in the world, a row that
+    // names it is not a mixed album: it is a row from an album this build cannot
+    // play, and its sample/asset fields mean something else under that codec.
+    let refusal = refuse_after(|blob| blob[entry(0) + 28] = meta::BACKEND_ULI2);
+    assert_eq!(
+        refusal,
+        Refusal::TrackBackendMismatch {
+            track: 0,
+            entry_backend: meta::BACKEND_ULI2,
+            album_backend: meta::BACKEND_FLAC,
+        }
+    );
+}
+
+#[test]
+fn refuses_a_manifest_built_for_the_other_geometry_arm() {
+    // W3.2's new failure mode, named: `uli2` is a known selector and its own clock is
+    // what that selector declares, so this blob is internally consistent — but this
+    // binary is the `flac` arm, and its chain reads `geometry::FLAC_RATE_HZ` (W3.1 made
+    // `PRODUCT_RATE_HZ` the selected arm's clock). A ULA2 album in a FLAC ROM is a
+    // build error, not audio at the wrong pitch. The clock comes from `geometry.rs`, not
+    // from a number typed here: this test is about the pair, not about 32,768.
+    let other = arm_rate(true);
+    let refusal = refuse_after(|blob| {
+        blob[6] = meta::BACKEND_ULI2;
+        blob[8..12].copy_from_slice(&other.to_le_bytes());
+    });
+    assert_eq!(
+        refusal,
+        Refusal::RateNotThisBuildClock {
+            rate_hz: other,
+            build_rate_hz: RATE_HZ,
+        }
+    );
+}
+
+/// The clock of the named geometry arm, from the app's own declared facts rather
+/// than a number copied into this file.
+fn arm_rate(uli2: bool) -> u32 {
+    if uli2 {
+        album_player::geometry::ULI2_RATE_HZ
+    } else {
+        album_player::geometry::FLAC_RATE_HZ
+    }
+}
+
+#[test]
 fn refuses_sections_out_of_order() {
     let expected = word(BLOB, 28) + 4;
     let refusal = refuse_after(|blob| blob[28..32].copy_from_slice(&expected.to_le_bytes()));
@@ -929,10 +989,14 @@ fn refuses_every_mutation_the_bake_self_test_feeds_to_audit_blob() {
         ("n_tracks", |blob| blob[5] = 0),
         ("reserved byte 7", |blob| blob[7] = 1),
         ("rate", |blob| {
-            blob[8..12].copy_from_slice(&32_768u32.to_le_bytes())
+            let other = arm_rate(true);
+            blob[8..12].copy_from_slice(&other.to_le_bytes())
         }),
         ("bar_cells", |blob| {
             blob[12..16].copy_from_slice(&64u32.to_le_bytes())
+        }),
+        ("track backend", |blob| {
+            blob[entry(0) + 28] = meta::BACKEND_ULI2
         }),
         ("structure checksum", |blob| blob[STRUCTURE_FNV_AT] ^= 0xFF),
         ("assets checksum", |blob| blob[ASSETS_FNV_AT] ^= 0xFF),
@@ -1060,82 +1124,9 @@ fn the_content_tripwire_pins_cover_the_bounded_spans() {
     }
 }
 
-#[test]
-fn every_refusal_names_its_rule() {
-    let refusals = [
-        Refusal::BadMagic,
-        Refusal::UnsupportedVersion { version: 3 },
-        Refusal::TrackCount { n_tracks: 0 },
-        Refusal::RateNotProductClock { rate_hz: 32_768 },
-        Refusal::BarCellsMismatch { bar_cells: 64 },
-        Refusal::BackendUnknown { backend: 7 },
-        Refusal::SectionOrder {
-            what: "string pool",
-            offset: 4,
-            expected: 0,
-        },
-        Refusal::LengthInconsistent {
-            have: 1,
-            expected: 64,
-        },
-        Refusal::PoolTooLarge {
-            pool_len: 0x1_0000,
-            limit: 0x1_0000,
-        },
-        Refusal::AssetRegionOverflow {
-            offset: 0xffff_fff0,
-            len: 0x20,
-        },
-        Refusal::PaddingNotZero {
-            offset: 0,
-            value: 0x41,
-        },
-        Refusal::NonZeroReserved {
-            offset: 7,
-            value: 1,
-        },
-        Refusal::PoolOffsetOutOfRange {
-            offset: 0xFFFF,
-            pool_len: 64,
-        },
-        Refusal::TitleNotAscii {
-            offset: 0,
-            byte: 0xC4,
-        },
-        Refusal::MissingTerminator { offset: 3 },
-        Refusal::TrackSampleRange {
-            track: 1,
-            start_sample: 0,
-            n_samples: 0,
-            album_samples: 1,
-        },
-        Refusal::AssetOutOfBounds {
-            track: 0,
-            offset: 0,
-            len: 0,
-            asset_len: 0,
-        },
-        Refusal::ReciprocalInconsistent {
-            track: 0,
-            n_samples: 1,
-            recip: 0,
-        },
-        Refusal::ChecksumMismatch {
-            stored: 0,
-            computed: 1,
-        },
-        Refusal::AssetsMismatch {
-            stored: 0,
-            computed: 1,
-        },
-    ];
-    for refusal in refusals {
-        let text = refusal.to_string();
-        assert!(!text.is_empty(), "{refusal:?} has no message");
-        assert_ne!(
-            text,
-            format!("{refusal:?}"),
-            "{refusal:?} fell back to Debug"
-        );
-    }
-}
+// The refusal register (`every_refusal_names_its_rule`) and the selector ↔ clock table
+// (`each_backend_selector_declares_one_stream_clock`) moved to
+// `tests/album_refusal_register_host.rs`, which no geometry arm gates out: a `Refusal`
+// variant with no message, or a selector byte with no clock, is a defect whichever arm
+// someone happened to build. `make album-refusal-test` runs that file; both pack gates
+// depend on it.

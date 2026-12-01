@@ -223,6 +223,10 @@ __pycache__/
 /album-seam-test.log
 # `make album-geometry-test`'s log (W3.1 geometry arm): per-run output, same rule.
 /album-geometry-test.log
+# `make album-uli2-pack-check`'s and `make album-refusal-test`'s logs (W3.2): the same
+# per-run rule; the counts are recorded per landing in the skill/AGENTS tables, not here.
+/album-uli2-pack-check.log
+/album-refusal-test.log
 # `make album-layout-test`'s log (2a): the self-test's legs and the sources they name,
 # rewritten every run. The counts that matter are recorded in the commit that changes
 # them, not here.

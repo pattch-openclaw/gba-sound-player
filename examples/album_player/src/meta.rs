@@ -52,6 +52,18 @@ pub const PRODUCT_RATE_HZ: u32 = crate::geometry::RATE_HZ;
 // imports no clock, and this is the line that would fail if either moved.
 const _: () = assert!(PRODUCT_RATE_HZ == 1 << crate::geometry::RATE_LOG2);
 
+/// Two rules, both about the rate field, and they are different repairs:
+///
+/// - **The backend byte owns the clock.** A manifest declares one backend selector
+///   and one rate, and §4.3 rule 1 makes that pair authoritative for what the ROM
+///   plays — so the rate is not a free field. [`stream_clock`] is the mapping; a
+///   manifest whose rate contradicts its own backend is `RateNotProductClock`.
+/// - **The selected geometry arm owns what this binary can read.** W3.1 made
+///   [`PRODUCT_RATE_HZ`] the *selected* arm's clock, so a manifest that is
+///   internally consistent for the other arm — a FLAC album in a `geometry-uli2`
+///   ROM, or a ULA2 album in the shipped FLAC ROM — is `RateNotThisBuildClock`, by
+///   name, rather than a stream that gets resampled wrong at play time.
+///
 /// A blob that failed validation, by rule. The payload is what the rule was
 /// checked against, so a log line or a screen can say *which* field was wrong.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,12 +80,23 @@ pub enum Refusal {
         /// The count the blob declared.
         n_tracks: u8,
     },
-    /// The declared rate is not the product clock — Q14: a stream is encoded at
-    /// the rate it is played at, so an album that declares another rate is not
-    /// playable at this one.
+    /// The declared rate is not the clock the blob's **own backend selector**
+    /// declares — Q14: a stream is encoded at the rate it is played at, and the
+    /// backend byte, not this field, is what fixes that rate ([`stream_clock`]).
     RateNotProductClock {
         /// The rate the blob declared.
         rate_hz: u32,
+    },
+    /// The rate agrees with the blob's backend selector but not with the geometry
+    /// arm this binary was built with: the manifest describes a stream the ROM it
+    /// is packed into cannot read. W3.1's arm selection is the reason this is a
+    /// separate refusal — it names "you built the other arm" (build the matching
+    /// one, or re-bake) instead of leaving it as wrong-pitched audio.
+    RateNotThisBuildClock {
+        /// The rate the blob declared.
+        rate_hz: u32,
+        /// [`PRODUCT_RATE_HZ`] for the arm this reader was compiled for.
+        build_rate_hz: u32,
     },
     /// The bar grid in the manifest is not the one this ROM was built to draw:
     /// [`layout::BAR_CELLS`], the selected variant's declared count, generated
@@ -89,6 +112,19 @@ pub enum Refusal {
     BackendUnknown {
         /// The selector the blob declared.
         backend: u8,
+    },
+    /// A track entry's own backend selector is not the album's. `ALBM1` carries one
+    /// codec per ROM (§4.2b), and the entry's selector byte exists so a blob is
+    /// self-describing at the row, not so rows may disagree — with two selectors in
+    /// the world, an entry that names the other one is a manifest for an album no
+    /// build of this crate can play.
+    TrackBackendMismatch {
+        /// Track index.
+        track: u32,
+        /// The selector the entry declared.
+        entry_backend: u8,
+        /// The selector the album header declared.
+        album_backend: u8,
     },
     /// The four section offsets are not `header ‖ table ‖ pool ‖ assets`,
     /// contiguous from the header and 4-byte aligned.
@@ -222,8 +258,14 @@ impl core::fmt::Display for Refusal {
             }
             Refusal::RateNotProductClock { rate_hz } => write!(
                 f,
-                "rate {rate_hz} Hz is not the product clock {} Hz (Q14)",
-                PRODUCT_RATE_HZ
+                "rate {rate_hz} Hz is not the clock the declared backend plays at (Q14)"
+            ),
+            Refusal::RateNotThisBuildClock {
+                rate_hz,
+                build_rate_hz,
+            } => write!(
+                f,
+                "rate {rate_hz} Hz is not this ROM's clock {build_rate_hz} Hz: the manifest is for the other geometry arm"
             ),
             Refusal::BarCellsMismatch { bar_cells } => write!(
                 f,
@@ -233,7 +275,17 @@ impl core::fmt::Display for Refusal {
             Refusal::BackendUnknown { backend } => {
                 write!(
                     f,
-                    "backend {backend}, known selectors are {BACKEND_STUB}/{BACKEND_FLAC}"
+                    "backend {backend}, known selectors are {BACKEND_STUB}/{BACKEND_FLAC}/{BACKEND_ULI2}"
+                )
+            }
+            Refusal::TrackBackendMismatch {
+                track,
+                entry_backend,
+                album_backend,
+            } => {
+                write!(
+                    f,
+                    "track {track} declares backend {entry_backend}, the album declares {album_backend} — one codec per ROM (§4.2b)"
                 )
             }
             Refusal::SectionOrder {
@@ -368,6 +420,33 @@ pub const POOL_LIMIT: usize = 0x1_0000;
 pub const BACKEND_STUB: u8 = 0;
 /// Backend selector: packed `GAFP` blobs.
 pub const BACKEND_FLAC: u8 = 1;
+/// Backend selector: one `ULA2` album stream (W3.1's decision, `ALBUM-PLAYER.md`
+/// §4.3's W3.1 note). The asset region is a single ULA2 blob and **every** track
+/// entry addresses that whole region: the tracks are ranges of one continuous
+/// stream, not separate containers. Nothing about the layout is reinterpreted —
+/// `frames`, `fnv`, `prefix_fnv`/`suffix_fnv` and the asset fold all keep their
+/// "the blob this track draws from" meaning, which for this backend is the album
+/// blob, identically, in every entry.
+pub const BACKEND_ULI2: u8 = 2;
+
+/// The stream clock a backend selector declares, and therefore the only rate a
+/// manifest with that selector may carry. The two numbers are the geometry arms'
+/// declared rates ([`crate::geometry::FLAC_RATE_HZ`],
+/// [`crate::geometry::ULI2_RATE_HZ`]) — the same figures the audio chain derives
+/// its DMA and ring sizes from, and for ULI2 the rate the `ULA2` container itself
+/// carries in its header (`crates/uli-lite/src/format.rs::RATE`). `None` is not a
+/// clock, it is an unknown selector.
+///
+/// Kept as a function of the byte rather than inline in `parse` so the pair is
+/// readable as the rule it is: W3.2 does not let a backend byte and a rate be
+/// chosen independently.
+pub const fn stream_clock(backend: u8) -> Option<u32> {
+    match backend {
+        BACKEND_STUB | BACKEND_FLAC => Some(crate::geometry::FLAC_RATE_HZ),
+        BACKEND_ULI2 => Some(crate::geometry::ULI2_RATE_HZ),
+        _ => None,
+    }
+}
 
 const FNV_OFFSET_BASIS: u32 = 0x811c_9dc5;
 const FNV_PRIME: u32 = 0x0100_0193;
@@ -585,11 +664,21 @@ impl<'a> Album<'a> {
         if !(1..=MAX_TRACKS).contains(&n_tracks) {
             return Err(Refusal::TrackCount { n_tracks });
         }
-        if backend != BACKEND_STUB && backend != BACKEND_FLAC {
+        // The clock follows from the backend byte, then from the arm this binary
+        // was built for. Two names, because the repairs differ: the first is a
+        // manifest that contradicts itself, the second is a correct manifest in the
+        // wrong ROM.
+        let Some(backend_clock) = stream_clock(backend) else {
             return Err(Refusal::BackendUnknown { backend });
+        };
+        if rate_hz != backend_clock {
+            return Err(Refusal::RateNotProductClock { rate_hz });
         }
         if rate_hz != PRODUCT_RATE_HZ {
-            return Err(Refusal::RateNotProductClock { rate_hz });
+            return Err(Refusal::RateNotThisBuildClock {
+                rate_hz,
+                build_rate_hz: PRODUCT_RATE_HZ,
+            });
         }
         if bar_cells != layout::BAR_CELLS {
             return Err(Refusal::BarCellsMismatch { bar_cells });
@@ -681,6 +770,31 @@ impl<'a> Album<'a> {
                         value: entry[offset] as u32,
                     });
                 }
+            }
+            // The per-entry selector must be the album's. One codec per ROM (§4.2b),
+            // so a row naming the other selector is not a mixed album — it is a row
+            // from a different album, and the honest answer is to refuse the pair by
+            // name rather than decode a field whose meaning depends on which codec
+            // wrote it.
+            if entry[28] != backend {
+                return Err(Refusal::TrackBackendMismatch {
+                    track: index,
+                    entry_backend: entry[28],
+                    album_backend: backend,
+                });
+            }
+            // `max_fixed_order` (byte 29) is a `GAFP` sub-block fact. ULA2 has no
+            // FIXED predictor, so for that selector the field is unused, and an
+            // unused field is a reserved one: it must read zero rather than be
+            // quietly re-used for a ULA2 quantity. §4.3's rule 4 is exactly this
+            // rule about section bytes; applying it to a field this backend does
+            // not define is what keeps the two backends' track entries from
+            // sharing a byte with two meanings.
+            if backend == BACKEND_ULI2 && entry[29] != 0 {
+                return Err(Refusal::NonZeroReserved {
+                    offset: HEADER_BYTES + at + 29,
+                    value: entry[29] as u32,
+                });
             }
             let start_sample = word(entry, 0);
             let n_samples = word(entry, 4);

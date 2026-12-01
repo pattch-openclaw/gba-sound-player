@@ -246,7 +246,7 @@ fn every_track_pin_agrees_with_the_manifest() {
 #[test]
 fn an_audited_mutation_of_the_manifest_is_refused() {
     type Mutation = fn(&mut Vec<u8>);
-    let mutations: [(&str, Mutation); 9] = [
+    let mutations: [(&str, Mutation); 10] = [
         ("magic", |blob| blob[0] = b'X'),
         ("version", |blob| blob[4] = 3),
         ("n_tracks", |blob| blob[5] = 0),
@@ -256,6 +256,11 @@ fn an_audited_mutation_of_the_manifest_is_refused() {
         }),
         ("bar_cells", |blob| {
             blob[12..16].copy_from_slice(&64u32.to_le_bytes())
+        }),
+        // Track 0's own selector byte, set to the codec this album is not: one codec
+        // per ROM (§4.2b), so a row naming the other one is a row from another album.
+        ("track backend", |blob| {
+            blob[meta::HEADER_BYTES + 28] = meta::BACKEND_ULI2
         }),
         ("structure checksum", |blob| blob[44] ^= 0xFF),
         ("assets checksum", |blob| blob[60] ^= 0xFF),

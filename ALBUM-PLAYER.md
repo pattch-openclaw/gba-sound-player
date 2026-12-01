@@ -381,7 +381,8 @@ examples/album_player/
   src/meta.rs            ALBM1 album-metadata reader (§4.3)
   album.toml             TRACKED — the track list: which files, in what order, what titles/artists, and which layout variant this ROM is (§9, §5.0)
   layout_spec.toml       TRACKED — the declared variants: band rows, element spans, bar geometry, face per element, image boxes, palette banks (§5.0)
-  assets/                GENERATED, gitignored — per-track GAFP + ALBM1 + ART1 + ALVZ1 (§2.3)
+  assets/                GENERATED, gitignored — per-track GAFP (flac arm) or one ULA2 album
+                         stream (uli2 arm, W3.2) + ALBM1 + ART1 + ALVZ1 (§2.3, §4.3)
   src/assets.rs          GENERATED, gitignored — include_bytes! + sha256 pins over the above (master_pin.rs's shape, N wide)
   tests/                 host twins + snapshot checks
 ```
@@ -537,7 +538,18 @@ one layer of remove):
   the `(offset, len)` of the asset bytes that track draws from. For the lossless
   backend that is one embedded `GAFP` blob per track — which is what turns N
   lossless clips into an album. For the lossy backend it is whatever that track
-  ships as, addressed by the adapter.
+  ships as, addressed by the adapter. **Made concrete by W3.2 (2026-11-28):** for
+  `uli2` the region holds **one** `ULA2` album stream and every entry's
+  `(offset, len)` addresses that whole stream, while `start_sample`/`n_samples`
+  stay per-entry ranges inside it — the timeline is still the manifest's, and the
+  reader still refuses an entry that leaves the region. The selector is not
+  decorative either, in either direction: a backend byte names the stream clock
+  (16,384 for `stub`/`flac`, 32,768 for `uli2`), every entry's own selector byte
+  must equal the album's (§4.2b's one codec per ROM), and a field the named codec
+  does not have (`max_fixed_order`, which `ULA2` has no predictor to fill) is
+  reserved at zero rather than left to be reinterpreted. The refusals and their
+  witnesses are §9.0's `backend-clock` / `rate-not-this-build` / `track-backend` /
+  `ula2-agreement` row.
 - `ART1` — palettised tile sets, BG maps and `Rgb15` palettes (§7).
 - `ALVZ1` — the reaction-data streams (§8), indexed on the manifest's album-sample
   timeline.
@@ -3028,6 +3040,7 @@ quoting a message.
 | `atlas-glyph-outside-cell` | a glyph's outline extends outside the one cell and line box the atlas gives it (an `hhea` triple smaller than the glyphs the face carries), so the atlas would clip it and the fit box would then describe a drawing that never happens | `scripts/album_glyphs.py` | **2a PR-(2)** | atlas gate log, named |
 | `atlas-ink-not-matching-outline` | the pixels this tool filled do not have the bounding box the same outline's control points describe — the ±1 class of mistake in a stem or a counter. **This one is the tool's own bug path, not a fact about any input**, and it is printed as *named and not fired*: the comparison runs for every outlined glyph of the tracked cut, and a second font invented to trip it would be a second font in a tree that has enough of them | `scripts/album_glyphs.py` | **2a PR-(2)** | atlas gate log, printed as named-not-fired rather than hidden |
 | `rate-bridge` / `frames-out-of-profile` / `n-samples-mismatch` | Q14's rate rule; frames outside the encode profile; `ALBM1`'s totals ≠ the packed container's | `album_bake.py` / `album_prep.py` / `gafp_pack.py` | **Phase 1, shipped** | bake log (AP-1, AP-5) |
+| `backend-clock` / `rate-not-this-build` / `track-backend` / `ula2-agreement` | The manifest half of the **second backend** (W3.2, §"W3.2 decision" above). A backend selector that does not declare the rate the manifest declares — `BACKEND_ULI2` names 32,768 Hz, `flac`/`stub` name 16,384, one table in `meta::stream_clock` (Q14's rule, now keyed on the selector rather than on a single product constant); **a manifest that is internally valid but belongs to the other geometry arm**, refused as `RateNotThisBuildClock { rate_hz, build_rate_hz }` because its repair is a build flag and not a re-bake; a per-entry selector byte (offset 28) naming a codec other than the header's, `TrackBackendMismatch` — §4.2b's one-codec-per-ROM, checked where the bytes are read, with a non-zero `max_fixed_order` (offset 29) under `BACKEND_ULI2` the reserved-byte half of the same row; and the **three-way boundary agreement** between what the config asked for, what the prepared sources are, and what the `ULA2` container's own track table says, since one shared stream makes drift *easier* to hide than N per-track blobs ever did. The bake-side tool ids beside them: `container` (a malformed `ULA2` header), `uli2-tool` (the encoder or pin tool was not passed), `uli2-encode` (the encoder failed) | `meta.rs` at parse time — so on hardware — and `album_bake.py` (`check_ula2_agreement`, `audit_blob`) | **W3.2, landed 2026-11-28** | `make album-refusal-test` (arm-independent: every variant says which rule fired, one selector ↔ clock table, no third arm, and the two rate refusals naming *different* repairs); `make album-uli2-pack-check` (13 legs under `--features geometry-uli2`, incl. the container's own header/table vs the manifest); the bake's `--self-test`; and `album-pack-check` keeps the flac arm green with the mirror-image stale-blob leg |
 | `art-palette-count` / `art-off-palette-source` / `art-image-tiles-exceed` | an actual image needs more palettes than §5.4 allocates, carries an off-palette source colour, or exceeds the variant's image term | `album_art.py` — the only tool that reads an image | **2b** (AP-4) | bake log |
 | `over-budget` / `over-track-count` / `unused-viz-streams` / `audit-ceiling` | cart budget (album + art + viz + code reserve), the track ceiling, `ALVZ1` streams the chosen animation never reads, §10.4's 16-bit period ceiling (37.4 min at 16,384 Hz) | `album_bake.py` | **Phase 3** (A3b) for `unused-viz-streams` / `audit-ceiling`; **2b PR-(1)** for `over-budget` / `over-track-count`, re-homed 2026-11-25 (§11's 2b note: a generator that cannot say "this album does not fit" is not a budget tool, and the two `[viz]` rows keep their Phase-3 home because they read `[viz]`). `over-track-count` was claimed by both 2a and Phase 3 until the 2026-11-20 review. **Landed 2026-11-25:** `over-budget` is `code reserve + ALBM1 + art` refused before any byte is written, and `over-track-count` is the Phase-1 `track-count` refusal under its register name; both fire by id in `--layout-self-test` (`budget rows fired: 2 of 2`) | bake log (AP-5) |
 
@@ -3036,7 +3049,9 @@ unchanged); **fifteen are 2a's** — ten about the spec and the layout it genera
 glyph atlas §5.5a adds — and every one of them is checkable from the spec plus the tracked
 face files: **no image, no art tool, no visualiser tool and no ROM among them.** That sentence *is*
 the plan for 2a — it is what makes 2a schedulable on its own rather than waiting on 2b's tools, and
-§11's note under the phase table is where it is stated to the phase table.
+§11's note under the phase table is where it is stated to the phase table. The `uli2` row above is
+not part of that count: it is Phase 5's (W3.2), it belongs to the second backend, and nothing in
+2a reads a backend selector.
 
 **Two of those fifteen cannot fire at 2a, and neither reason is a tool (the first was found
 2026-11-20 while scoping 2a's first PR; the second is stated here rather than discovered in a
@@ -3184,18 +3199,19 @@ as a pre-step and never gating on tests):
 | `make album-bake ALBUM=album.toml` | runs the bake: assets + generated pin module, prints the size/budget/duration table, refuses what it cannot fit | **1** (track list → blobs → manifest); 3 (budget/art/viz verdicts) |
 | `make album-rom ALBUM=album.toml` | `album-bake` → cargo → `agb-gbafix` → `album-player.gba` (this is §1's one command) | **1 — landed 2026-11-15 (PR-3a)**; `album-bake` is a prerequisite so a build cannot skip the pack step (R11) |
 | `make album-player-rom` | the same bin **without** `deep-audit` — a *player* artifact: it plays the album and answers within ~1 s of the last sample, but does not verify decoded content, and says `pcm=SKIPPED, fifo=SKIPPED, assets=SKIPPED — built without deep-audit` plus a boot NOTE line so it can never be mistaken for the gate artifact | **1 (landed, PR-3a fix 3)** |
-| `make album-seam-test` | AP-2/AP-9's host leg: the derived geometry against the shipped FLAC figures, every track's `ALBM1`-vs-pin agreement, the eight `AUDITED_MUTATIONS` refusals, `PcmSource` on both arms, and the shipped track folded to its **FIFO pins on the host** — plus a stub-only build that must link no decoder | **1 (landed, PR-3a)** — a name §9.1 did not plan; it is the seam's gate, and `album-test` is the ROM's |
+| `make album-seam-test` | AP-2/AP-9's host leg: the derived geometry against the shipped FLAC figures, every track's `ALBM1`-vs-pin agreement, the `AUDITED_MUTATIONS` refusals (ten since W3.2 added the per-entry selector byte — the suite compares its list against `assets::AUDITED_MUTATIONS` byte for byte, which is why a count repeated in prose cannot silently go stale), `PcmSource` on both arms, and the shipped track folded to its **FIFO pins on the host** — plus a stub-only build that must link no decoder | **1 (landed, PR-3a)** — a name §9.1 did not plan; it is the seam's gate, and `album-test` is the ROM's |
 | `make album-probe-rom` | the Phase 0 throwaway probes | 0 (landed) |
 | `make album-test` | AP-1/AP-2: scripted-key playback ROM in headless mGBA + audio-capture diff | **1 — not landed by PR-3a** (no keys yet; deferred to PR-3b). Its audio-capture leg also has no tool today: the installed `mgba-test-runner` (agb v0.25.0) takes a ROM and nothing else, so AP-1's content witness is on-ROM — the ring ledger plus the pins PR-3a folds — and the sample-for-sample capture diff is owed where it is genuinely needed (AP-6/AP-8, §12.2) |
 | `make album-layout-test` | AP-3: host snapshots and fit verdicts for **every product-eligible declared variant** (§5.0's `product` field; a variant whose declared face cannot be resolved is reported as **skipped, by name with its reason**, never silently omitted — §13's AP-3 rule) — band tiling, the derived box list, the `bar_cells` ↔ `ALBM1` reciprocals agreement, one-line elision, the row counts derived from `row_px` (§5.0), and the per-element/switch cost record — **plus, from 2a PR-(3), the surface's own host legs** (`tests/album_surface_host.rs`, floored at 18): the boot frame read back as a 30×20 composite (the band stack, the title, the clock, the state word, the control drawings in their slots — the `start` one showing the pause bars on a running transport and the play triangle when paused — and the bar's ten columns), §5.1's redraw rule as a write count (a still frame writes nothing; a track change writes one element), the clock bumping on whole seconds and restarting on a new visit, every bar fill position drawing its own pixel count, a painted sample position converting to a `BarCell`, the icon tiles packing left-pixel-low-nibble, the composite reading the tileset a write names, a full batch reporting its drops, the page fill covering every visible cell, the text layer falling through to the band art, and the drawn line never exceeding its box — **plus, from 2b PR-(1), the resident-set walk's legs and the two budget rows**: the per-scene `kind`/`resident` schema (a scene's own tiles derived from its kind, the shared atlas/chrome/bar terms counted once, `resident + projection` printed), `over-budget` and `over-track-count` fired by id with a negative direction each, and `examples/album_player/layout_report.txt` byte-identical across two `--emit-report` runs with a one-flipped-byte negative control, holding the per-scene terms, the ROM addends and the cycle terms (all tagged `arithmetic` until PR-(2)) | **2a, extended 2b PR-(1)** |
 | `make album-glyphs-test` | **§5.5a's atlas gate, 2a PR-(2).** The generator's own self-test at a leg floor; four of §9.0's five `atlas-*` ids fired by name on fixture specs, the fifth printed as named-not-fired with its reason; the generated `src/glyphs.rs` byte-identical across two emits and equal to what is on disk, with one flipped pixel as the negative control for that comparison; the module compiling for the host so its `const _: () = assert!` legs run and tie it to `src/layout.rs` (one face, one raster, one line box, one outlined count); and that module's **own floored suite** — the bit-order leg proved non-vacuous by its mirror failing to match, one cell per glyph, agb's blank tile used by nothing but space, no slot outside the cut, `measure` against `tilemap_px`, and §5.5's elision re-run against the answers the bake's Python copy derived. **Host-only, and not a prerequisite of `album-rom`**: the ROM gets the atlas through `album-bake`, and a ROM build should not depend on a font library | **2a PR-(2)** — a name this file proposes rather than one §9.1 planned, and deliberately **separate from `album-layout-test`**: §5.5a's critical path runs through fontTools, and a geometry-only layout refusal has no business depending on one |
 | `make album-preview LAYOUT=… TITLE=… ART=cover.png` | a **host composite** of one variant at 1× and 4× (ASCII + PNG), from the same code that bakes (§5.0, §12.1) — the tool that makes layout taste a config change instead of a rewrite, and the 1× image §5.6's legibility rule requires | **2a — the surface half landed 2026-11-23** (`album-preview-1x.png`, `-4x.png`, and a `.txt` grid beside each, from `src/preview.rs`: the same `Write` list the ROM's map takes, the same tile bytes both tilesets upload, the same palette table; `LAYOUT`/`TITLE`/`ART` arguments are 2b's, since 2a has no art and one variant's worth of text) — and at 2a it composites **the surface**: bands, chrome, control slots and the `blank` region, plus the declared art boxes and any `TITLE=` string as *host instruments* the 2a ROM never draws. That is deliberate, and it is the line §11's 2a note states: the preview checks the generated geometry, the fit boxes and the bands before any of them is on hardware, and a composite of region content 2a does not render is **an instrument, not a witness** — AP-3's variant snapshots are the geometry witness and AP-4's the art one |
 | `make album-art-check` / `album-bake-check` / `album-viz-test` | AP-4 / AP-5 / AP-6 | 2 / 3 / 4 |
+| `make album-geometry-test` / `album-refusal-test` / `album-uli2-bake` / `album-uli2-pack-check` | **W3, Phase 5's app-side switch** (§"W3.1 decision", §"W3.2 decision"). *geometry-test*: both arms of `geometry.rs` pinned host-side, the manifest clock follows the selected arm, the ULI2 rate contract is identity-or-refusal (landed with W3.1). *refusal-test*: the arm-independent register — every `Refusal` variant names its rule, the backend-selector ↔ stream-clock table is one table and matches `geometry.rs`, it declares no third arm, and the two rate refusals point at different repairs; a **prerequisite of both pack gates**, because the pack suites are `cfg`-gated apart by design. *uli2-bake*: the tracked `album_uli2.toml` through `uli_prep.py` + `crates/uli-enc --rd` (tools passed as `ULI_ENC_BIN`/`ULI_PIN_BIN`, never guessed) → one `assets/album.uli` + `ALBM1` + generated module. *uli2-pack-check*: the same legs as `album-pack-check` on the ULI2 arm — 13 host legs under `--features geometry-uli2`, two bakes byte-identical (manifest, **the encode**, and the generated module), an arm leg refusing a per-track `.gfp` that survived a `uli2` bake, and the flipped-byte negative control | **5** — W3.1 landed 2026-11-27, **W3.2 landed 2026-11-28**; `src/backend/uli2.rs` (W3.3) and `album-rom BACKEND=uli2` (W3.4) are not part of this row |
 | `make album-web` | AP-8's local config server (never a build dependency) | 6 |
 | **`make album-check`** | the app's aggregate, the way `flac-check` is the FLAC track's | grows with the phases |
 
-`make clean` removes every generated album path (blobs, `ALBM1`, `ART1`, `ALVZ1`,
-`src/assets.rs`, **`src/layout.rs` (2a)**, **`layout_report.txt` (2b PR-(1), the machine-readable form of the same derivation)**, `album-player.gba`) and keeps the tracked fixture
+`make clean` removes every generated album path (blobs, `ALBM1`, **the one `ULA2` album stream
+(W3.2)**, `ART1`, `ALVZ1`, `src/assets.rs`, **`src/layout.rs` (2a)**, **`layout_report.txt` (2b PR-(1), the machine-readable form of the same derivation)**, `album-player.gba`) and keeps the tracked fixture
 config and the tracked `layout_spec.toml` — the same division
 the master and rate assets already obey (§2.3). A user's own album folder and its config are
 never in the tree either; the thing tracked is a gate fixture, not an album.
@@ -3482,6 +3498,81 @@ arm; `meta::PRODUCT_RATE_HZ` follows the selected geometry; `nodiv` carries both
 `--features geometry-uli2`. The default build is still FLAC and the FLAC album gate is unchanged.
 W3.2 implements the bake and the field mapping; W3.3 wraps `UliSource`; W3.4 takes the ROM/UI
 behaviour.
+
+#### W3.2 decision: what a non-GAFP backend puts in an `ALBM1` entry (2026-11-28)
+
+W3.1 left this PR "the exact `ALBM1` field mapping and pin shape for a non-GAFP backend", and
+warned that it "must record the mapping rather than silently reinterpreting them". So the mapping
+is written out here, field by field, and each rule below is a refusal or a test, not a comment.
+
+- **A backend byte names a stream clock.** `BACKEND_ULI2 = 2` declares 32,768 Hz; `BACKEND_FLAC`
+  and `BACKEND_STUB` declare 16,384 Hz. There is one table — `meta::stream_clock` — and it points
+  at `geometry.rs`'s arm constants rather than restating numbers, in Python and in Rust. A declared
+  `[out] rate_hz` that is not the chosen backend's clock is `RateNotProductClock`: the manifest
+  contradicts itself, and the repair is to re-bake.
+- **A rate gets two refusals, because it has two repairs.** A manifest can be internally valid and
+  still be built for the other geometry arm; that is `RateNotThisBuildClock { rate_hz,
+  build_rate_hz }`, and its repair is a build flag, not a re-bake. `album_geometry_host.rs` said
+  in prose that a 32,768 Hz `ALBM1` "meets a FLAC build of this crate in the face"; it now says so
+  as a variant. The two messages and the two tests must name different repairs — that comparison
+  lives in a suite **no geometry arm gates out** (§next bullet).
+- **Every entry names the album's codec.** Byte 28 of each 40-byte entry must equal the header's
+  backend byte, or `TrackBackendMismatch { track, entry_backend, album_backend }`. That is §4.2b's
+  one-codec-per-ROM rule enforced where the bytes are read, not left to the bake's honesty: the
+  bake emits it too, and the probe list feeds both.
+- **A reserved byte is reserved.** For `BACKEND_ULI2`, byte 29 (`max_fixed_order`) must be zero.
+  ULA2 has no FIXED predictor, so a non-zero value there is not "an unused field" — it is a claim
+  the container cannot support, and reading it as harmless is how a schema drifts.
+- **The fields that keep their meaning:** `asset_off`/`asset_len` address the **one** `ULA2`
+  stream, so every entry addresses the whole region and the reader still refuses an entry that
+  leaves it; `start_sample`/`n_samples` are per-entry ranges *inside* that stream and remain the
+  timeline the UI, the session clock and the progress reciprocals are derived from; `frames` is the
+  container's frame count **including frame 0, the decoder's preroll** (a test that computed
+  `samples / 512` and passed would have been right by accident — it does not); `recip`, the
+  strings, the bar grid and both checksum folds are unchanged.
+- **The fields that stop meaning anything are declared, not reused.** `fnv_pcm`, `fnv_fifo_l`,
+  `fnv_fifo_r`, `prefix_fnv`, `suffix_fnv`, `max_fixed_order` are GAFP sub-block witnesses; for a
+  `uli2` album the generated module emits them as zeros with a sentence each, and the host suite
+  asserts they are zero *and* that a ULI2 entry defines no GAFP sub-block to fold. What replaces
+  them is one pair per entry — `[container n_frames, decoder EXPECTED_INT8]` — which is exactly
+  what `crates/uli-lite/examples/gen_album_pin` emits for the S8 acceptance cells, so the witness
+  is the same fold the codec's own gate uses. **Folding it at run time is W3.3's decision**
+  (`verify_pins` is bounded, and a whole-stream decode is not); the field is generated now so the
+  *shape* is testable before anything decodes.
+- **Three statements of a boundary have to agree:** what the config asked for, what the prepared
+  sources actually are, and what the container's own track table says. Disagreement is refused by
+  name (`rate`, `track-timeline`, `manifest-samples`) — §4.3 rule 1 and `ULI2.md`'s corpus rule
+  are the same discipline, and a shared stream makes drift *easier* to hide, so the check is
+  required, not optional.
+- **The tools are passed, never guessed.** The bake takes `ULI_ENC_BIN` and `ULI_PIN_BIN` and
+  refuses without them (`uli2-tool`) rather than probing cargo's host-triple target directory: an
+  encoder found by guessing is an encoder whose provenance is a guess, and the decode pins are a
+  claim about a specific build.
+- **The probe list is arm-specific.** `audit_mutations(rate_hz, backend_byte)` emits the *other*
+  arm's clock and the *other* arm's selector byte, and each host suite compares the list it applies
+  against `assets::AUDITED_MUTATIONS` byte for byte — three suites now do (`album_pack_host`,
+  `album_uli2_pack_host`, `album_seam_host`), and the length mismatch that catches a fourth is the
+  point of the comparison.
+
+**Gates.** `make album-uli2-bake` (fixture → `uli_prep.py` → `crates/uli-enc --rd` → one
+`assets/album.uli` + `ALBM1` + generated module), `make album-uli2-pack-check` (13 host tests under
+`--features geometry-uli2`; the encode half is deterministic across two bakes; the *arm leg* refuses
+a per-track `.gfp` that survived a `uli2` bake), and `make album-refusal-test`, the arm-independent
+register — every `Refusal` variant says which rule fired, the selector ↔ clock table is one table
+and matches `geometry.rs`, the table declares no third arm, and the two rate refusals name different
+repairs. Both pack gates depend on the register, because the two pack suites are `cfg`-gated apart
+by design (`album_pack_host.rs` restates a 16,384 Hz fixture, `album_uli2_pack_host.rs` a 32,768 Hz
+one) and a fact true of neither arm would otherwise be checked only by whichever arm someone
+happened to run. `make album-pack-check` gains the mirror-image leg (no `ULA2` stream survives a
+flac bake) and now depends on the register; `make clean` deletes `album.uli` and the two new logs.
+
+**What W3.2 does not do.** No `src/backend/uli2.rs`, no Cargo feature wiring, no ROM, no runtime
+use of the decode pins. And the fixture is a fixture: three entries, 1,572,864 samples = 48.0 s at
+32,768 Hz, one 611,432 B stream (3,073 frames) in 1.8 % of a 32 MiB cart. That is enough to make
+every rule above falsifiable and to keep the gate at a measured **448 s** on this host (two
+`uli-enc` passes over 48 s of audio) rather than an album-length encode of the same thing; it is
+**not** an album-length claim, and the census line it prints is arithmetic about a fixture — the
+album-length cost and rate claims stay W3.4/W3.5's, exactly as the ladder says.
 
 **Why Phase 2 is split in two (ruled 2026-11-20, and the reason is in the row itself).**
 The old row shipped "layout module, title card, now-playing, track list, pause menu,
