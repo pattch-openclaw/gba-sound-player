@@ -136,11 +136,17 @@ bar_cells = 18
 # hands out — the map entries themselves are the 2,048 B screenblock, a separate
 # term (§5.1). Enumerated so a reviewer can argue with the number: 4 backdrop
 # fills (one per band, one for the region's backing), one 8x8 tile per declared
-# control slot (5), and the `start` slot's **second** drawing — the play triangle
-# and the pause bars are two tiles in one slot, because that pair is the
-# play/pause indication (ruled 2026-11-27, §5.3; `chrome::transport_icon` swaps
-# them on a state change, it does not allocate a new slot).
-chrome_art_tiles = 10
+# **item** (3: `previous`, `play_pause`, `next`), and the `play_pause` item's
+# **second** drawing — the play triangle and the pause bars are two tiles in one
+# slot, because that pair is the play/pause indication (ruled 2026-11-27, §5.3;
+# `chrome::transport_icon` swaps them on a state change, it does not allocate a
+# new slot). `select` and `down` are retired (ALBUM-UI.md U4/U17), which is the
+# 10 -> 8 the pool moves by.
+chrome_art_tiles = 8
+# The focus indicator's authored tiles (ALBUM-UI.md §4.2, option A). **0 in UI-0**
+# and 1 when UI-1 draws the caret: the term is declared here so the pool audit can
+# see it, and its value tracks the tileset that exists rather than the design.
+focus_art_tiles = 0
 
 # 2a's baseline text mechanism (§5.5a): the static glyph atlas, addressed by index,
 # so a repeated letter is one tile. The alternative is today's
@@ -207,6 +213,7 @@ band = "scene"
 kind = "art"
 resident = false
 min_boxes = 1                # §5.2's art row: a box outside its own region, and nothing smaller than one box
+focus = "none"
 
 [[variant.scene]]
 name = "list"
@@ -215,6 +222,9 @@ band = "scene"
 kind = "text"
 resident = false
 min_visible_rows = 4         # §5.2: "a variant whose region holds under ~4 rows at its declared pitch, where a list has stopped being a list"
+focus = "items"
+enter = "now_playing"
+edge = "exit_to_chrome"
 
 [[variant.scene]]
 name = "title_card"
@@ -225,6 +235,7 @@ kind = "composite"
 # art + list + blank are them, so a card reachable mid-album is re-pointed or
 # uploaded on entry (2b's PR-(3) answers Q20(ii)/(iii)).
 resident = false
+focus = "none"
 # No element declared at 2a: 2a's ROM draws the chrome and `blank` and nothing
 # else, so there is no geometry here to derive. A `composite` scene's own term is
 # the image of the art elements it declares, of which there are none yet, so it
@@ -236,6 +247,7 @@ phase = "2a"
 band = "scene"
 kind = "fill"
 resident = true              # the one scene 2a's ROM actually holds: a flat region fill
+focus = "none"
 # §5.2's `blank` row: a flat fill of the region at a declared palette entry. Its
 # whole purpose is that 2a needs no asset, no art tool and no new font.
 
@@ -316,57 +328,57 @@ banks = [0]
 # fields, so the window is derived and refused at 2a and 2b builds into a rectangle
 # whose size is already settled (§11's note (i) on the 2a row).
 
-[[variant.control]]
-key = "select"               # §5.3: cycle the scene
+[[variant.item]]
+id = "previous"              # §1.2: an item is an *action*, never a button
 band = "chrome"
 slot = "keyart"
 x0 = 21
 y0 = 0
 x1 = 21
 y1 = 0
+activate = "track_prev"
 
-[[variant.control]]
-key = "start"                # §5.3: pause (equivalent to A)
-band = "chrome"
-slot = "keyart"
-x0 = 22
-y0 = 0
-x1 = 22
-y1 = 0
-
-[[variant.control]]
-key = "right"                # §5.3: next track (R)
+[[variant.item]]
+id = "play_pause"
 band = "chrome"
 slot = "keyart"
 x0 = 23
 y0 = 0
 x1 = 23
 y1 = 0
+activate = "transport_toggle"
 
-[[variant.control]]
-key = "left"                 # §5.3: previous track (L)
-band = "chrome"
-slot = "keyart"
-x0 = 24
-y0 = 0
-x1 = 24
-y1 = 0
-
-[[variant.control]]
-key = "down"                 # §5.3: restart the current track
+[[variant.item]]
+id = "next"
 band = "chrome"
 slot = "keyart"
 x0 = 25
 y0 = 0
 x1 = 25
 y1 = 0
+activate = "track_next"
 
-# Each control slot is one 8x8 authored tile inside the `keyart` element's box.
-# The one-row placement is a guess about vertical centring that 2a-3 (which draws
-# the chrome) may move within the band; the slot *count* and the columns are what
-# the art is authored against, and at a 16 px pitch a glyph 8-9 px tall is not
-# vertically centred by a one-row slot — said here rather than discovered on
-# hardware.
+# The chrome's focusable items (ALBUM-UI.md §1.2, §4.1 — ruled 2026-11-28). Three
+# things to read off the numbers rather than the prose:
+#
+# * **The order is declared and it is the ring's order**, `previous -> play_pause ->
+#   next`. `item-order-not-slot-order` refuses a declared order that is not the
+#   left-to-right order of the slots these items name, because a ring that moves
+#   backwards is exactly what the old button-derived row did (G1).
+# * **They are spaced, 21 / 23 / 25**, so a focus caret under one item has a blank
+#   cell beside it. A focus move is therefore two cell writes (clear + set), which
+#   is 4.5% of the commit it rides on.
+# * **`select` and `down` are retired** and nothing replaces them (ALBUM-UI.md U4,
+#   U17): `Select` is unbound, restart folded into `previous`, and `L`/`R`/`A`/`B`
+#   are not focusable, so they are not drawn. The `ITEMS` here and the authored
+#   tiles in `chrome.rs` are the same three drawings plus the play/pause pair.
+#
+# The caret itself is UI-1's, which is why `focus_art_tiles` is 0 in this PR: a
+# declared tile that no tileset has would be the unaudited tile G6 exists to stop.
+
+# Each item is one 8x8 authored tile inside the `keyart` element's box, on its upper
+# row; the band's lower row is where the focus indicator goes (UI-1). The columns
+# are what the art is authored against.
 
 [[variant]]
 id = "B"
@@ -404,7 +416,11 @@ image_tiles = 256
 # spec that owns the number, and recorded here rather than silently edited.
 bar_cells = 80
 
-chrome_art_tiles = 10        # as A: 4 backdrop fills + one tile per declared control slot + the start slot's play/pause pair
+chrome_art_tiles = 8         # as A: 4 backdrop fills + one tile per declared item (3) + the play_pause item's second drawing
+# The focus indicator's authored tiles (ALBUM-UI.md §4.2, option A). **0 in UI-0**
+# and 1 when UI-1 draws the caret: the term is declared here so the pool audit can
+# see it, and its value tracks the tileset that exists rather than the design.
+focus_art_tiles = 0
 glyph_atlas = "static"
 
 [[variant.palette]]
@@ -449,6 +465,7 @@ band = "scene"
 kind = "art"
 resident = false
 min_boxes = 1
+focus = "none"
 
 [[variant.scene]]
 name = "list"
@@ -457,6 +474,9 @@ band = "scene"
 kind = "text"
 resident = false
 min_visible_rows = 4
+focus = "items"
+enter = "now_playing"
+edge = "exit_to_chrome"
 
 [[variant.scene]]
 name = "title_card"
@@ -470,6 +490,7 @@ resident = false             # §5.1's cap is art + list + blank; a mid-album ca
 # derived ceiling; without the field the projection would sum 256 + 256 and refuse B
 # at 718/512 for an image the ROM only ever holds once.
 shares_image = "art"
+focus = "none"
 
 [[variant.scene]]
 name = "blank"
@@ -477,6 +498,7 @@ phase = "2a"
 band = "scene"
 kind = "fill"
 resident = true              # the one scene 2a actually holds: a flat region fill
+focus = "none"
 
 [[variant.element]]
 id = "clock"
@@ -634,47 +656,51 @@ x1 = 9
 y1 = 9
 banks = [3, 4, 5, 6]
 
-[[variant.control]]
-key = "select"
+[[variant.item]]
+id = "previous"              # §1.2: an item is an *action*, never a button
 band = "chrome"
 slot = "keyart"
 x0 = 21
 y0 = 0
 x1 = 21
 y1 = 0
+activate = "track_prev"
 
-[[variant.control]]
-key = "start"
-band = "chrome"
-slot = "keyart"
-x0 = 22
-y0 = 0
-x1 = 22
-y1 = 0
-
-[[variant.control]]
-key = "right"
+[[variant.item]]
+id = "play_pause"
 band = "chrome"
 slot = "keyart"
 x0 = 23
 y0 = 0
 x1 = 23
 y1 = 0
+activate = "transport_toggle"
 
-[[variant.control]]
-key = "left"
-band = "chrome"
-slot = "keyart"
-x0 = 24
-y0 = 0
-x1 = 24
-y1 = 0
-
-[[variant.control]]
-key = "down"
+[[variant.item]]
+id = "next"
 band = "chrome"
 slot = "keyart"
 x0 = 25
 y0 = 0
 x1 = 25
 y1 = 0
+activate = "track_next"
+
+# The chrome's focusable items (ALBUM-UI.md §1.2, §4.1 — ruled 2026-11-28). Three
+# things to read off the numbers rather than the prose:
+#
+# * **The order is declared and it is the ring's order**, `previous -> play_pause ->
+#   next`. `item-order-not-slot-order` refuses a declared order that is not the
+#   left-to-right order of the slots these items name, because a ring that moves
+#   backwards is exactly what the old button-derived row did (G1).
+# * **They are spaced, 21 / 23 / 25**, so a focus caret under one item has a blank
+#   cell beside it. A focus move is therefore two cell writes (clear + set), which
+#   is 4.5% of the commit it rides on.
+# * **`select` and `down` are retired** and nothing replaces them (ALBUM-UI.md U4,
+#   U17): `Select` is unbound, restart folded into `previous`, and `L`/`R`/`A`/`B`
+#   are not focusable, so they are not drawn. The `ITEMS` here and the authored
+#   tiles in `chrome.rs` are the same three drawings plus the play/pause pair.
+#
+# The caret itself is UI-1's, which is why `focus_art_tiles` is 0 in this PR: a
+# declared tile that no tileset has would be the unaudited tile G6 exists to stop.
+

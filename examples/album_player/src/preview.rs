@@ -185,14 +185,12 @@ pub fn cell_char(cell: Option<&Write>) -> char {
             chrome::FILL_SCENE => '_',
             chrome::FILL_CHROME => '=',
             chrome::FILL_TITLE => '-',
-            chrome::ICON_SELECT => 'S',
             chrome::ICON_PLAY => 'P',
             // The pause drawing is two bars; 'B' is the mnemonic the composite gives it, and it is
             // what makes the play/pause pair readable in the ASCII grid as well as on the tiles.
             chrome::ICON_PAUSE => 'B',
             chrome::ICON_PREV => '<',
             chrome::ICON_NEXT => '>',
-            chrome::ICON_RESTART => 'R',
             t if (chrome::BAR_FIRST..chrome::BAR_FIRST + chrome::BAR_TILES as u16).contains(&t) => {
                 match t - chrome::BAR_FIRST {
                     0 => ':',
