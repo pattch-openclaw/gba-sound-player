@@ -28,15 +28,16 @@ is left in 2b is the `PAUSED` badge's decision (still reserved, still undrawn), 
 path, PR-(6)'s list and PR-(7)'s productionization — and, ahead of PR-(5), the interaction ladder's
 **UI-0, which landed 2026-11-28**: the spec declares `[[variant.item]]` instead of `[[variant.control]]`,
 the chrome term is 8 (B's distinct sum 461), and the scene schema carries `focus`/`enter`/`edge`/`cycle`
-(§11's ladder note). **UI-1a, UI-1b (the caret is drawn, from a focus the shell supplies as `None`)
-and UI-1c (the map and the vocabulary moved to `ui.rs`, no behaviour change) have landed** — the
+(§11's ladder note). **UI-1a, UI-1b (the caret is drawn, from a focus the shell supplies as `None`),
+UI-1c (the map and the vocabulary moved to `ui.rs`, no behaviour change) and UI-1d-a (the focus
+model, with its host legs and the preview's focus instrument) have landed** — the
 ladder's own amendment
 (`ALBUM-UI.md` §9, 2026-11-28) says why that is four rungs and not one, and **§9.1 there records the
 finding UI-1b's first landing hit: the `reaction` term's pass bound was a steady-state model that a
-scene entry could exceed, which is now measured in two classes.** **UI-1d is what the layout waits on
-next** — the panes, the ring, the zero state, `L`/`R` with `Select` unbound, and the ISR posting masks —
-and **UI-5 (§10.6)** is scheduled before PR-(6) because the list is the first scene whose paint does not
-fit one pass.
+scene entry could exceed, which is now measured in two classes.** **UI-1d-b is what the layout waits on
+next** — the map flip: the ROM consuming the model, the ISR posting masks, the single commit site, and the
+two re-scripted arms — and **UI-5 (§10.6)** is scheduled before PR-(6) because the list is the first scene
+whose paint does not fit one pass.
 It is a plan to be argued with, a scope
 statement, and a budget the first probe ROM has to contradict usefully — and it did:
 AP-0 refuted one row of §4.4's observable table, and the fix is recorded there rather
@@ -1081,7 +1082,11 @@ nobody can use later.
 And one new Make target, because it is what makes taste cheap: **`make album-preview
 LAYOUT=A TITLE=… ART=cover.png`** — a host composite of one variant at 1× and 4× (ASCII +
 PNG) built by the same code that bakes, under §12.1's one-implementation rule, the same
-rule that makes A14's web UI a skin rather than a rewrite.
+rule that makes A14's web UI a skin rather than a rewrite. **From UI-1d-a it also takes
+`ALBUM_PREVIEW_FOCUS=<item id>`**, which draws the focus caret under that chrome item: until
+the shell has a focus of its own (R8's zero state is what it passes), that is the only way to
+see §4.2's indicator as pixels rather than as a test's ASCII row — `make album-preview
+ALBUM_PREVIEW_FOCUS=play_pause`.
 
 ### 5.1 Layer budget
 

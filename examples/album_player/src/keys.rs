@@ -31,7 +31,7 @@
 //! - **Nothing is time-dependent.** There is no "Left twice within 3 s" chord: §4.4 replaced it
 //!   with Down = restart precisely so no rule needs an audible-position ledger. The only frame
 //!   counts in this module are repeat and debounce, and neither changes *what* an edge means.
-//! - **L + R + Start is the BIOS's**, never the application's. There is no `Action` for the chord;
+//! - **L + R + Start is the BIOS's**, never the application's. There is no `NowPlaying` for the chord;
 //!   [`crate::ui::action_for`] cannot produce one, and while all three are held [`Keys`] reports no
 //!   events at all (see [`SOFT_RESET_CHORD`]). What this cannot do — and says so — is stop the
 //!   *component* edges of a chord that is being assembled one button at a time: pressing L, then R,
@@ -53,7 +53,7 @@
 //! 2026-12-01): the vocabulary and §5.3's map moved there as a declared table, and UI-1d gives it the
 //! panes. The two consequences predicted here are still the reason the split is where it is:
 //!
-//! - **No variant per screen.** [`crate::ui::Action`] is the now-playing map and stays that; a scene
+//! - **No variant per screen.** [`crate::ui::NowPlaying`] is the now-playing map and stays that; a scene
 //!   says what `Nav`/`Activate`/`Back` mean to *it* (ALBUM-UI.md §3) and never extends the transport
 //!   vocabulary. The vblank handler's job therefore does not depend on which screen is up.
 //! - **The halves stay separable.** What the UI layer needs from here is per-frame edges, repeat,
@@ -116,14 +116,14 @@ pub const BTN_L: u16 = 1 << 9;
 // The vocabulary and §5.3's map live in [`crate::ui`] (UI-1c). This module still *stamps* one mapped
 // action per frame — UI-1d changes the posting to masks so a repeat can reach a pane (G13) — so it
 // names the types and calls the two const lookups, and learns nothing else about a screen.
-use crate::ui::{Action, Cursor, action_for, cursor_for};
+use crate::ui::{Cursor, NowPlaying, cursor_for, now_playing_for};
 
 /// Every bit [`Keys`] will look at. `KEYINPUT`'s remaining bits are not buttons (the register is
 /// active-low and its top bits read as set), so a mask outside this set is a caller bug, not data.
 pub const BUTTON_MASK: u16 = 0x03FF;
 
 /// The BIOS soft-reset chord: L + R + Start (§5.3). Held as a whole, it is the console's, not
-/// ours: [`Keys`] reports nothing while it is down and no [`Action`] maps to it.
+/// ours: [`Keys`] reports nothing while it is down and no [`NowPlaying`] maps to it.
 pub const SOFT_RESET_CHORD: u16 = BTN_L | BTN_R | BTN_START;
 
 /// Frames a raw state must persist before it becomes the held set: **two**, i.e. one frame of
@@ -171,8 +171,8 @@ pub struct KeyFrame {
 impl KeyFrame {
     /// The now-playing action for this frame's press, if any.
     #[must_use]
-    pub const fn action(&self) -> Option<Action> {
-        action_for(self.pressed)
+    pub const fn action(&self) -> Option<NowPlaying> {
+        now_playing_for(self.pressed)
     }
 
     /// The track-list cursor step for this frame's press, if any.
@@ -335,7 +335,7 @@ pub struct Detected {
     /// The video frame the action was detected on (0 is the first frame after installation).
     pub frame: u32,
     /// §5.3's now-playing meaning of that frame's press, from [`crate::ui::action_for`].
-    pub action: Action,
+    pub action: NowPlaying,
 }
 
 /// The ISR half of the seam: run [`Keys`] once per video frame, and leave the newest action in a
