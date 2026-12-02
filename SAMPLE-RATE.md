@@ -1,6 +1,7 @@
 # Sample-rate configuration — findings, and the caller's stated preferences
 
-**Status: opened, nothing implemented.** This is a handoff document: it records what the code
+**Status: ruled, and the clock half is implemented** — §10 records what landed and what stays
+open. This remains a handoff document: it records what the code
 does today, and the ruling that opened it, so the work can be picked up in a fresh
 conversation without re-deriving either.
 
@@ -54,6 +55,29 @@ As rules, in the form this repo can test against:
    probably right for the shipped fixtures; there must also be a way to say the rate explicitly,
    and a path that works with **no** default.
 
+### 1b. The follow-up rulings (2026-12-01, the caller, in the same review)
+
+These answered the four questions §6 was waiting for, so they are stated in the same form.
+
+5. **One clock per album, ROM and build.** There is no runtime sample-rate change, so a manifest
+   and the binary that reads it are either at the same clock or they are not. The disagreement is
+   therefore **one** rule, stated by profile name — not the two W3.2 had (a manifest
+   contradicting itself, and a manifest built for the other arm).
+6. **A named clock profile is the declared object; a chain shape is a separate declaration.** A
+   profile's name corresponds to a known sample rate (`c16384`, `c32768`) and the number is
+   derived from the name on both sides of the seam. A chain — DMA period, decoder frame size,
+   lead and prefill depths — states no rate. What a build compiles is a **pair**, and only
+   pairings that have been measured are admissible.
+7. **A one-element admissible set is the honest answer today.** Both chains admit exactly one
+   clock right now. The set is the *shape* of the rule and is documented as able to grow; its
+   cardinality is a measurement claim, not a design limit.
+8. **No new default mechanism.** Requiring the declaration (`[out] clock`) is sufficient; the
+   build side keeps a default profile and that is the whole mechanism.
+9. **The FLAC chain's period is a known defect, not a fact to defend.** `chunk_samples = 560`
+   comes from `agb`'s `Frequency::buffer_size` table for 32,768 Hz while that chain plays at
+   16,384 Hz. Stating the goal of deriving a period from the declared clock and opening an issue
+   for it (**#218**) is what was asked for here, not a re-derivation inside this change.
+
 ## 2. What the code does today (measured 2026-12-01, at `97b4384`)
 
 No single source of truth exists. As rate constants, 16,384 Hz appears in **five code sites**
@@ -64,6 +88,10 @@ plus a shift form and a cycles form (`262_144`). The tables below are grouped by
 who merely assumes.
 
 ### 2a. Where the coupling is *decided* (the small set)
+
+> **Status of these rows:** they are what §10 replaces. They are kept as measured at `97b4384`,
+> because the table's point is the *shape* of the coupling — a reader comparing it against the
+> current tree should find nothing at those names.
 
 | site | what it decides |
 |---|---|
@@ -182,6 +210,11 @@ the player's clock.**
 
 ## 6. Questions for the caller (these are rulings, not engineering)
 
+**Answered 2026-12-01** — the answers are §1b's rules 5–8. What they chose is build-scope and
+named: one clock per ROM, declared by profile name in the album config, the chain shape a
+separate declaration, only measured pairs admissible, and no default mechanism beyond the build's
+own default profile.
+
 1. **Scope of the declaration.** Is the clock an album-scope field (`[out] rate_hz` honoured all
    the way into the generated chain geometry), or a build-scope selection (a named chain profile
    the ROM is compiled against, which the manifest then must match)? The current design is
@@ -245,11 +278,96 @@ path owes its own re-measurement (§5), not a re-used figure.
   `ALBUM-PLAYER.md`.
 - As of this writing the flac arm is the one whose assets are in the tree: `make album-pack-check`
   exit 0 (55 + 4 tests), after `make album-uli2-pack-check` exit 0 (13 + 4, 448 s),
-  `album-seam-test` 68, `album-geometry-test` 6, `make check` clean from both arms.
+  `album-seam-test` 68, `album-geometry-test` 6, `make check` clean from both arms. **§10 supersedes
+  that row** — it carries the 2026-12-01 numbers for the same gates after the clock split.
   `examples/album_player/assets/` holds one arm's output at a time (skill gotcha 12), so re-bake
   before measuring anything.
 - A fresh session starts the same way as any other here: `. .agents/env.sh && make toolchain-check`
   (AGENTS.md). Nothing in this document requires a code change to be true; the doc and the three
   index rows pointing at it are the whole change.
-- No code in this PR has been changed in response to the ruling; only this document and the
-  index rows that point to it.
+- No code in *that* PR was changed in response to the ruling; only this document and the index rows
+  that point to it. The code change the ruling asked for is §10, and it is a separate commit.
+
+---
+
+## 10. What landed on 2026-12-01 (the clock half of Q22)
+
+§2 is the tree at `97b4384`. This section is the map of the change that answers the review point
+("A backend byte names a stream clock"), written so a reader can find each rule by file name
+instead of re-deriving it. Two things are deliberately **not** here: a second ULI2 configuration,
+and the rest of §2b's assumed-rate tail. Both are listed under "Still open" below.
+
+### 10a. Four vocabularies, and which one owns what
+
+| layer | where it is declared | what it states | what it must never do |
+|---|---|---|---|
+| **Stream clock** (a play rate) | `examples/album_player/src/clock_profiles.rs` — `C16384` = `c16384` → 16,384 Hz, `C32768` = `c32768` → 32,768 Hz; `ALL`, `DEFAULT`, `by_name`, `ACTIVE` | a **name** and the rate it names; `log2()`, `ticks_per_sample()` derived from that rate | be chosen by a codec; be spelled as a bare number in a config |
+| **Chain shape** (a DMA/decoder contract) | `examples/album_player/src/geometry.rs` — `FLAC_SHAPE`, `ULI2_SHAPE` (`name`, `chunk_samples`, `frame_samples`, `lead_ms`, `prefill_ms`, `admissible_clocks`) | periods, frame size, lead and prefill depths, **and the clocks it has been measured at** — `&'static [&ClockProfile]` | state or imply a rate; admit a name that `clock_profiles::ALL` doesn't declare |
+| **A build** | the pair: `ACTIVE_SHAPE` (`shape-uli2`, default FLAC) × `clock_profiles::ACTIVE` (`clock-c32768`, default `c16384`) | which shape is compiled at which clock — `ACTIVE_SHAPE.at(clock_profiles::ACTIVE)` | compile an unmeasured pair: `ChainShape::admits` is a `const` assert, so it fails to link |
+| **Codec format profile** | `crates/uli-lite/src/format.rs` — `FormatProfile { name, sample_rate_hz, hop, seek_interval_frames }`, `DEFAULT_PROFILE` (`uli2-32768x512`), `PROFILES` | what *this codec build* decodes, and `describes(rate, hop)` for the check against a container | be the source of a container's rate field; be read as a claim that no other configuration is possible |
+| **Container field** | `ULA2` header (`album.rs`), `ALBM1` header (`meta.rs`), `GAFP` header | the rate the bytes were made at — **read**, echoed in a refusal, compared with the declaring side | be validated against a codec constant, or be inferred from a backend byte |
+
+The two admissible sets are one element each today (`FLAC_SHAPE` → `c16384`, `ULI2_SHAPE` →
+`c32768`), per ruling 7: the rule is "only measured pairings", and the measurement set is what it
+is. Growing it is a measurement, not an edit to a list — which is why the list is a list.
+
+### 10b. Refusals, both sides, by name
+
+| id | side | fires when | the repair the message names |
+|---|---|---|---|
+| `clock-missing` | bake | no `[out] clock` | declare a profile — the bake defaults nothing |
+| `clock-unknown` | bake | `[out] clock` names no declared profile | the profile table names what exists |
+| `clock-not-admissible` | bake | the declared clock exists but that chain never measured it | change the clock, or change the chain — the pairing table (`BACKEND_CLOCK_PROFILES`) names what is measured |
+| `clock-rate-key` | bake | `[out] rate_hz` used as a clock declaration | say the name, not the number |
+| (compile-time) | build | a shape paired with a clock it doesn't admit | *"...a chain shape with a clock that shape has never been measured at; the shape names the clocks it is admissible at, and `clock_profiles::ALL` names the clocks that exist"* |
+| `RateNotThisBuildProfile` | ROM, at parse | a manifest at a clock this binary doesn't play | re-bake for this profile, or build for that one — never a silent rate change |
+| `BadBackend` | ROM, at parse | a backend byte outside the codec vocabulary | codec identity only — a backend byte is no longer able to produce a clock refusal |
+
+`meta::stream_clock`, `RateNotProductClock`, `RateNotThisBuildClock` and the `[out] rate_hz` key are
+gone: they were the same rule written twice because a backend byte could *supply* a second clock,
+and ruling 5 removes that second clock. `ali2`-style self-contradiction
+The self-contradicting manifest the old `backend-clock` row caught did not lose its refusal — it
+moved to where the declaration is made, which is the only place a contradiction can be caught
+before any bytes exist.
+
+### 10c. What did not move
+
+- `format::RATE`, `format::M`, `format::SEEK_INTERVAL` are still the names every measured figure is
+  written against — they are now *projections* of `DEFAULT_PROFILE` rather than independent
+  literals, with `BANDW * NBANDS == M` asserted so the projection can't drift from its own
+  arithmetic. `uli-accept ULI_ACCEPT_ONLY=fast` byte-identical and `uli-frame-diff` identical on all
+  24 frozen codings after the change; `make uli-test` green.
+- Every product figure the geometry gate pins is unchanged: FLAC at `c16384` still derives
+  `ticks_per_sample = 1024`, `period_cycles = 573440`, `ring_chunks = 36`, `prefill_chunks = 16`;
+  ULI2 at `c32768` still `512 / 262144 / 16 / 8`. The chain shapes carry the same numbers as the old
+  arm constants — they were already written in samples and ms, so the shape split moved **no
+  arithmetic at all**.
+- Asset bytes: re-baking `album.toml` after the change left `albm1.bin`, `art1.bin` and every
+  `trackNN.gfp` byte-identical by SHA-256; the ULI2 bake still produces the same
+  611,432 B / 3,073-frame stream as the 2026-11-28 record. Only `src/assets.rs` changed, and only by
+  gaining `CLOCK_PROFILE` next to the same `RATE_HZ`.
+
+### 10d. Still open, deliberately
+
+- **§2b's tail, unchanged.** `examples/product_play_main.rs:216`, `examples/uli_player/main.rs:185`,
+  `examples/album_player/src/runtime.rs:61` (`PcmRing<65536>`, sized at 16,384 by a comment),
+  `src/sfx.rs`, `scripts/uli_prep.py:34`, the `agb` mixer table under `make album-rom BACKEND=flac`,
+  and every density/cycle figure in `RECORD.md`/`rd.rs`. §3's "the container already knows" test
+  still fails at those sites.
+- **Issue #218** — *derive the playback period from the declared clock*. `FLAC_SHAPE.chunk_samples =
+  560` is `agb`'s `Frequency::buffer_size` for **32,768 Hz** on a chain that plays at 16,384. Ruling
+  9 said stating the goal plus an issue is what was wanted; the number is kept, documented at its
+  definition, and the defect is tracked off this change.
+- **A second configuration for either chain.** `ChainShape::at()` already derives a well-formed
+  geometry for unmeasured pairs (the geometry gate proves it and asserts the result *differs* from
+  the measured one rather than pinning accidental numbers), but no pair joins an `admissible_clocks`
+  set until it has been measured on hardware.
+
+### 10e. Measured, 2026-12-01, this host
+
+`make check` clean (both feature configurations) · bake `--self-test` PASS incl. the four clock legs ·
+`make album-refusal-test` 6 · `make album-pack-check` **exit 0**, 56 + 6, all asset hashes unchanged ·
+`make album-geometry-test` 8, incl. the two half-pair negative controls · `make album-seam-test` 68 ·
+`make album-uli2-pack-check` **exit 0**, 6 + 13 under `--features shape-uli2,clock-c32768`, same
+`ULA2` bytes as before · `make uli-test`, `uli-accept ULI_ACCEPT_ONLY=fast`, `uli-frame-diff`
+unchanged. The skill's "What green looks like" carries the dated row.

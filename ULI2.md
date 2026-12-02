@@ -971,7 +971,9 @@ entry is kept for the decision and its reasoning, not for its numbers.**
   and produces one `ULA2` stream plus an `ALBM1` whose backend byte is 2, in the shape
   W3.1 chose (one album blob, not per-track blobs; every entry addresses the whole stream
   and keeps its own `start_sample`/`n_samples`). New gates: `make album-uli2-bake`,
-  `make album-uli2-pack-check` (13 host legs under `--features geometry-uli2`, and its
+  `make album-uli2-pack-check` (13 host legs under `--features geometry-uli2` as landed; since
+  Q22 that one flag is two — `shape-uli2` for the chain, `clock-c32768` for the stream clock —
+  see `SAMPLE-RATE.md` §10 — and its
   determinism leg now proves a *codec run* is deterministic, not only a packer) and
   `make album-refusal-test`, an arm-independent register the two pack gates both depend on,
   because the pack suites are `cfg`-gated apart by design. The rules that landed with it —

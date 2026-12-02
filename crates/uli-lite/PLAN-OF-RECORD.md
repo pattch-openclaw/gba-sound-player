@@ -131,7 +131,7 @@ Phase 5; this section is the index and the gate list.
 | step | scope | depends | gate |
 |---|---|---|---|
 | **W3.1 — backend geometry and rate** | Decide and record the `ALBM1`↔ULA2 asset model; parameterise `geometry.rs` for 32,768 Hz / 512-sample frames; make `meta::PRODUCT_RATE_HZ`, `nodiv::RATE_LOG2`, `playback_rate_for_stream`, period/ring/prefill and the compile-time pins per-backend. Keep FLAC as the only ROM backend. | W2's asset shape (the decision; geometry work can begin in parallel) | FLAC album unchanged; both geometry arms host-pinned; no 16,384 assumption left outside the FLAC arm; the ULA2/`ALBM1` decision is written down. |
-| **W3.2 — ULI2 bake and manifest** | Add `backend = "uli2"` to `album_bake.py` and `meta.rs`; add the ULA2 asset path (`scripts/uli_prep.py` + `crates/uli-enc` + Rust pin); emit `ALBM1` + generated assets/pins. No ROM playback yet. | W3.1's decision; W2's asset path | **done 2026-11-28.** A ULI2 bake produces a valid `ALBM1` + ULA2 asset; `make album-uli2-pack-check` (new) and the host reader accept it; the FLAC bake is unchanged and `make album-pack-check` still green. Field mapping recorded in `ALBUM-PLAYER.md` → "W3.2 decision" — **except its first rule ("a backend byte names a stream clock"), reopened 2026-12-01 by the caller: see Q22 in `ALBUM-PLAYER.md` §15 and [`../../SAMPLE-RATE.md`](../../SAMPLE-RATE.md).** |
+| **W3.2 — ULI2 bake and manifest** | Add `backend = "uli2"` to `album_bake.py` and `meta.rs`; add the ULA2 asset path (`scripts/uli_prep.py` + `crates/uli-enc` + Rust pin); emit `ALBM1` + generated assets/pins. No ROM playback yet. | W3.1's decision; W2's asset path | **done 2026-11-28.** A ULI2 bake produces a valid `ALBM1` + ULA2 asset; `make album-uli2-pack-check` (new) and the host reader accept it; the FLAC bake is unchanged and `make album-pack-check` still green. Field mapping recorded in `ALBUM-PLAYER.md` → "W3.2 decision" — **except its first rule ("a backend byte names a stream clock"), which the caller reopened and then re-ruled on 2026-12-01; the clock is declared by profile name since then — Q22 in `ALBUM-PLAYER.md` §15, rulings in `SAMPLE-RATE.md` §1b, what landed in §10.** |
 | **W3.3 — `backend-uli2` adapter** | Add the feature and `src/backend/uli2.rs`; link `uli-lite-gba`/`uli-playback`; wrap `UliSource` behind the app `PcmSource`; prove the three-arm seam. Stub-only still links no codec. | W3.1, W3.2 | `album-seam-test` compiles and runs `flac` + `uli2` + `stub`; host pin/decode parity; bounded buffers and no allocation. |
 | **W3.4 — ROM integration** | `make album-rom BACKEND=uli2`; output-stage/fused rounding, feeder/ring chunking, skip/preroll/reset, UI clock/position arithmetic. | W3.3 | `album-test` and `album-rom` under mGBA: zero underruns, period audit closed, UI redraw measured inside the margin; the `flac` arm stays green. |
 | **W3.5 — hardware and default switch** | Album-length ULI2 run on hardware; compare the UI budget; flip the default backend; keep FLAC as the A/B control and archive its product path as alternate. | W3.4 | Hardware run: zero underruns, clean period audit, visible UI; `BACKEND=uli2` builds from a fresh clone as the default; `BACKEND=flac` still passes. |
@@ -153,6 +153,20 @@ every number in `RECORD.md`, `crates/uli-enc/src/rd.rs:79` (`CYCLE_PERIOD`) and 
 density is stated at it. So W3.3–W3.5 may build on W3.2's shipped shape, but "ULI2 supports other
 rates" is a codec decision plus a measurement, not a config key — and no step in this ladder may
 assume it. `SAMPLE-RATE.md` holds the inventory and the four questions only the caller can answer.
+
+**Closed on this track's half (2026-12-01, the caller's follow-up rulings — `SAMPLE-RATE.md` §1b,
+and what landed in §10).** The four questions were answered: one clock per album/ROM/build, named
+profiles as the declared object with the chain shape a separate declaration, a one-element
+admissible set acceptable for now, and no default mechanism beyond requiring the declaration. On
+this side, `src/format.rs` now declares a `FormatProfile` (`uli2-32768x512`: rate, hop, seek
+interval) and `PROFILES` is the declared set — one member, documented as growing only by
+measurement — with `RATE`/`M`/`SEEK_INTERVAL` kept as projections of it so nothing measured moved;
+`FormatProfile::describes` is what the container parser checks, and a ULA2 header at any other
+rate or hop is refused as `Error::UnsupportedStream`, echoing the header's own numbers and naming
+the profile it was checked against rather than supplying a replacement. The header's rate field is
+therefore honoured rather than decorative. What is *not* claimed: any second ULI2 configuration —
+`RECORD.md`'s numbers, `uli-enc`'s `CYCLE_PERIOD` and the density constant are still stated at
+32,768 Hz / hop 512, and W3.3–W3.5 still may not assume otherwise.
 
 **Why not one PR.** A single PR can prove the adapter on a short album, but it cannot safely
 deliver W3's exit gate: it would mix a schema decision, a clock change, a decoder link and a

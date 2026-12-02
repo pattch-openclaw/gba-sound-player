@@ -61,8 +61,8 @@ make album-uli2-bake    # W3.2: the tracked album_uli2.toml through scripts/uli_
                    # crates/uli-enc (not gafp_pack.py) → ONE assets/album.uli + an ALBM1
                    # with backend byte 2. Builds and passes uli-enc / gen_album_pin by
                    # absolute path (ULI_ENC_BIN / ULI_PIN_BIN); ~40 s of encoding.
-make album-uli2-pack-check # the sibling of album-pack-check on the uli2 arm: 13 host legs
-                   # under --features geometry-uli2, two bakes byte-identical (the encode
+make album-uli2-pack-check # the sibling of album-pack-check on the uli2 arm: host legs
+                   # under --features shape-uli2,clock-c32768, two bakes byte-identical (the encode
                    # half included), and a leg refusing a stale .gfp. 448 s here, because
                    # it encodes 48 s of audio twice (ULI2_THREADS / ULI_ALBUM_THREADS).
 
@@ -101,7 +101,7 @@ build that reformatted your tree is fine — run `make check` before committing.
 | `make flac-gates`'s `gafp-pack-check` leg, and anything that runs `scripts/gafp_pack.py` / `gen_gafp_fixtures.py` | **`flac` + `metaflac` 1.5.0 on PATH** (libFLAC tools). The version is part of the witness: Ubuntu 24.04's 1.4.3 regenerates `p2_fixed0_stereo_16384_b2048.gfp` as different bytes and the leg fails with a `TypeError` in `gen_gafp_fixtures.py` (a pre-existing reporting bug), not a decoder error. 1.5.0 is what the setup script builds. `gafp-check` alone (byte-comparison of the committed blob) needs only Python. |
 | `make album-bake` / `make album-pack-check` | **`flac` 1.5.0 + `metaflac` 1.5.0 + `ffmpeg` + the venv `python3` on PATH.** `scripts/album_bake.py` shells to `scripts/gafp_pack.py` per distinct track and ffmpeg-normalises sources to 16,384 Hz stereo s16; `scripts/album_glyphs.py` needs `fontTools` + `Pillow`. `.agents/env.sh` puts the venv first. Run `make album-bake` once on a fresh clone before `album-pack-check` (see gotcha 10). |
 | `make uli-album-asset` / ULI2 album corpus | **`ffmpeg` + the venv `python3` (numpy/scipy).** The in-repo `scripts/uli_prep.py` decodes/resamples the tracked WAV; `crates/uli-enc` produces `biomaster.uli`; `crates/uli-lite/examples/gen_album_pin.rs` emits the pin. No `gba-audio` checkout is needed. |
-| `make album-uli2-bake` / `album-uli2-pack-check` (W3.2) | Same tools as the ULI2 corpus row, **plus the two binaries passed by path**: the target runs `uli-enc-build` + `uli-pin-tool` and exports `ULI_ENC_BIN`/`ULI_PIN_BIN`. `scripts/album_bake.py` refuses (`uli2-tool`) rather than guessing a cargo target dir — a guessed encoder is an unverifiable pin. Runs the host suite with `--features geometry-uli2`, so the crate is compiled for a second arm, which cargo caches separately from the default one. |
+| `make album-uli2-bake` / `album-uli2-pack-check` (W3.2) | Same tools as the ULI2 corpus row, **plus the two binaries passed by path**: the target runs `uli-enc-build` + `uli-pin-tool` and exports `ULI_ENC_BIN`/`ULI_PIN_BIN`. `scripts/album_bake.py` refuses (`uli2-tool`) rather than guessing a cargo target dir — a guessed encoder is an unverifiable pin. Runs the host suite with `--features shape-uli2,clock-c32768` (the chain shape and the stream clock are separate flags since Q22; the pair is what the ULI2 fixture declares), so the crate is compiled for a second configuration, which cargo caches separately from the default one. |
 | Rebuilding `mgba-test-runner` | `cmake`, `pkg-config`, zlib/libelf/libpng headers and libclang. The setup script supplies these root-free from `ports.ubuntu.com` into `~/.local/rootless` when the host lacks the `-dev` packages. |
 
 `make help` prints the resolved toolchain; `toolchain-check` fails fast with install
@@ -177,9 +177,19 @@ exports, so source it before `make`.
     album-pack-check` right after `make album-uli2-pack-check` is a legitimate run (it
     re-bakes and re-deletes), but **the tree you leave behind is the last gate you ran**,
     and a ROM built from a ULI2-baked tree is a ULI2 album. `make clean` drops both.
-    Neither arm is the default in code: `geometry.rs`'s `ACTIVE` is still FLAC, and the
-    uli2 arm only exists behind `--features geometry-uli2` (no `src/backend/uli2.rs`
-    until W3.3).
+    Neither arm is the default in code: the default build is the FLAC chain at the `c16384`
+    profile, and the ULI2 chain exists only behind `--features shape-uli2,clock-c32768` (no
+    `src/backend/uli2.rs` until W3.3). A half-pair — one of the two flags alone — does not link:
+    `album-geometry-test` asserts that, and says which rule refused.
+13. **An album config names its clock, and the last bake decides which clock the tree is on
+    (Q22, 2026-12-01).** `album.toml` says `[out] clock = "c16384"` and `album_uli2.toml` says
+    `"c32768"`; `[out] rate_hz` is not a key (refused as `clock-rate-key`) and no config defaults a
+    clock (`clock-missing`). Because `src/assets.rs` is written by whichever bake ran last, a
+    ULI2-baked tree leaves a `c32768` manifest that a **default** (FLAC/`c16384`) build refuses at
+    parse time with `RateNotThisBuildProfile` — a boot failure that reads like a codec bug and is
+    really a stale bake. Re-run `make album-bake` before any FLAC ROM or playback gate; the names
+    live in `examples/album_player/src/clock_profiles.rs` and `scripts/album_bake.py::CLOCK_PROFILES`,
+    and the pack gates hold the two tables together.
 
 ## What green looks like (re-measured 2026-11-14 on this host, after the FLAC Makefile simplification)
 
@@ -238,6 +248,16 @@ exports, so source it before `make`.
   (its mutation list is now 10 and is byte-compared with what the bake emits — that is how
   a fourth consumer of the list gets caught), `album-geometry-test` 6, `make check` clean.
   A ULI2 bake deletes the flac arm's `.gfp` set and vice versa (gotcha 12).
+- **2026-12-01, same host — Q22's clock split (`SAMPLE-RATE.md` §10), re-measured from a
+  flac-baked tree:** `make album-uli2-pack-check` **exit 0** (register **6** + self-test (four
+  clock legs) + **13** host legs under `--features shape-uli2,clock-c32768`; the same
+  **611,432 B** `ULA2` stream and the same frame count as the 2026-11-28 row — the encode did not
+  move, only the vocabulary did), `make album-pack-check` **exit 0** with **56 + 6** tests and every
+  `assets/*.gfp`/`albm1.bin`/`art1.bin` hash byte-identical to the pre-change bake (`assets.rs`
+  changes: it gained `CLOCK_PROFILE`), `album-geometry-test` **8** incl. the two half-pair
+  negative controls, `album-seam-test` 68, `make check` clean in both feature configurations, and
+  `make uli-test` / `uli-accept ULI_ACCEPT_ONLY=fast` / `uli-frame-diff` unchanged from the row
+  above. Album configs now require `[out] clock` (gotcha 13).
 
 Detail and the install failure modes: `references/native-toolchain-setup.md`.
 

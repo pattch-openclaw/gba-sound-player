@@ -67,7 +67,8 @@ Run with `. .agents/env.sh`:
 | `make flac-check` | pass (gates + overlay + product + playback + spike) |
 | `make gafp-pack-check` | 4 fixtures byte-identical, 9 host facts |
 | `make album-bake` then `make album-pack-check` | bake writes assets; gate passes 55 tests (flac arm), plus the 4-test `album-refusal-test` it now depends on |
-| `make album-uli2-bake` then `make album-uli2-pack-check` | **W3.2, added 2026-11-28.** Bakes the tracked `examples/album_player/album_uli2.toml` through `uli_prep.py` + `crates/uli-enc` (needs `ULI_ENC_BIN`/`ULI_PIN_BIN`, which the target builds and passes) into one `ULA2` stream + an `ALBM1` with backend byte 2; the gate runs 13 host legs under `--features geometry-uli2`, re-encodes and compares bytes, and refuses a stale `.gfp`. 448 s measured 2026-11-28 from a flac-baked tree (two encodes of 48 s of audio). ULI2 stays non-default: no ROM backend yet (W3.3/W3.4) |
+| `make album-uli2-bake` then `make album-uli2-pack-check` | **W3.2, added 2026-11-28; clock vocabulary changed 2026-12-01 (Q22, `SAMPLE-RATE.md` §10).** Bakes the tracked `examples/album_player/album_uli2.toml` through `uli_prep.py` + `crates/uli-enc` (needs `ULI_ENC_BIN`/`ULI_PIN_BIN`, which the target builds and passes) into one `ULA2` stream + an `ALBM1` with backend byte 2; the host half runs under `--features shape-uli2,clock-c32768` — a **chain shape** and a **clock profile** are separate flags since Q22, and a half-pair does not link — re-encodes and compares bytes, and refuses a stale `.gfp`. 448 s measured 2026-11-28, re-run exit 0 on 2026-12-01 (two encodes of 48 s of audio). ULI2 stays non-default: no ROM backend yet (W3.3/W3.4) |
+| `make album-geometry-test` | **Q22.** Pins both clock profiles and both chain shapes host-side, and asserts the two invalid pairings (`clock-c32768` alone, `shape-uli2` alone) *fail to link* with the pairing rule named — exit 0, 8 legs |
 | `make uli-album-asset ULI_ALBUM_PY="$ULI_ALBUM_PY"` | available (runs the local `scripts/uli_prep.py` + `crates/uli-enc` + the Rust pin tool; no `GBA_AUDIO`; W2 landed 2026-11-27) |
 
 `make uli-accept` (the full S7/S8 matrix) still needs the generated corpus
@@ -127,7 +128,14 @@ on a bare checkout.
    adds the fourth matrix slot, and `make uli-cross-asset` / `make uli-two-track-asset`
    the others. The assets and `src/album_pin*.rs` are gitignored. The full recipe is
    `ULI2.md` → "The measurement corpus".
-9. **`make clean` is shallow.** It removes ROMs/assets/logs but keeps every
+9. **An album config declares its clock by name.** `[out] clock = "c16384"` (FLAC) or `"c32768"`
+   (ULI2), since Q22 (`SAMPLE-RATE.md` §10); `[out] rate_hz` is not a key and is refused
+   (`clock-rate-key`), and a config with no clock is refused (`clock-missing`) — the bake defaults
+   none. The names live in `examples/album_player/src/clock_profiles.rs` and
+   `scripts/album_bake.py::CLOCK_PROFILES`; the two are held together by the pack gates, which
+   require `assets::CLOCK_PROFILE` and `assets::RATE_HZ` to agree with the profile the suite builds
+   for. A config copied from an older branch fails at the first refusal, not silently.
+10. **`make clean` is shallow.** It removes ROMs/assets/logs but keeps every
    workspace's `target/`. `make clean-deep` drops ~4.5 GB of caches and makes the
    next full build ~135 s (cold) instead of ~22 s (warm). Don't deep-clean to
    "make sure".
