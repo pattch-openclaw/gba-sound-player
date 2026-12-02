@@ -17,10 +17,8 @@ use album_player::keys::{
 };
 use album_player::layout;
 use album_player::surface::SceneId;
-use album_player::ui::{
-    Action, Command, Context, Edge, Focus, Nav, Pane, Ui, Verb, action_for, next_item, prev_item,
-    verb_for, verb_of_item,
-};
+use album_player::ui::chrome::{next_item, prev_item, verb_for, verb_of_item};
+use album_player::ui::{Action, Command, Context, Edge, Focus, Nav, Pane, Ui, Verb, action_for};
 
 /// A context for a scene with `items` rows and an edge policy.
 fn ctx(scene: SceneId, items: usize, edge: Edge) -> Context {

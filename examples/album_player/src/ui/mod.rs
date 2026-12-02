@@ -56,6 +56,19 @@ use crate::keys::{
     BTN_A, BTN_B, BTN_DOWN, BTN_L, BTN_LEFT, BTN_R, BTN_RIGHT, BTN_SELECT, BTN_START, BTN_UP,
 };
 
+// The two panes. **One file per pane, and one file per scene kind when scenes gain behaviour**
+// (UI-2): this module is the router and the vocabulary the panes share, so a new scene adds a file
+// under `ui/scene/` and an arm in the dispatcher's *kind* — never an arm here.
+//
+// `crate::chrome` is the band's *art* (the authored tiles); `chrome` here is the band's *interaction*
+// (its ring, its remembered item, and what its items do). The two are named for the same band, which
+// is the only thing they have in common.
+pub mod chrome;
+pub mod scene;
+
+use chrome::Chrome;
+use scene::Scene;
+
 /// One mapped verb while a track is playing (§5.3's "Now playing" column).
 ///
 /// **This is the now-playing map, and it does not grow a variant per screen.** Menus get
@@ -216,7 +229,6 @@ const _: () = {
 // "record of Phase 1's map" §10 C2 keeps; `action_for` below is the map that replaces it (§2.1),
 // and `Ui` is the state that reads it.
 
-use crate::layout;
 use crate::surface::SceneId;
 
 /// One direction of the pane model's navigation axis (§2.1's `Nav(…)`).
@@ -342,53 +354,8 @@ pub enum Verb {
     TrackNext,
 }
 
-/// The verb an item's declared `activate` names, at compile time.
-#[must_use]
-pub const fn verb_for(activate: &str) -> Option<Verb> {
-    if streq(activate, "track_prev") {
-        Some(Verb::TrackPrev)
-    } else if streq(activate, "transport_toggle") {
-        Some(Verb::TransportToggle)
-    } else if streq(activate, "track_next") {
-        Some(Verb::TrackNext)
-    } else {
-        None
-    }
-}
-
-/// The verb chrome item `slot` performs, from its declared `activate`.
-#[must_use]
-pub const fn verb_of_item(slot: usize) -> Option<Verb> {
-    verb_for(layout::ITEM_SLOTS[slot].activate)
-}
-
-const fn streq(a: &str, b: &str) -> bool {
-    let a = a.as_bytes();
-    let b = b.as_bytes();
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut i = 0;
-    while i < a.len() {
-        if a[i] != b[i] {
-            return false;
-        }
-        i += 1;
-    }
-    true
-}
-
-// Every declared item's verb must resolve, or `Activate` on it would be a dead press. This is the
-// same class of check as `chrome.rs`'s `every_slot_has_icon`: a build failure rather than a silence.
+// Every map row names a button: an empty mask would match every frame and swallow the rows after it.
 const _: () = {
-    let mut i = 0;
-    while i < layout::ITEM_SLOTS.len() {
-        assert!(
-            verb_of_item(i).is_some(),
-            "a declared chrome item names a verb outside the transport vocabulary"
-        );
-        i += 1;
-    }
     let mut j = 0;
     while j < MAP.len() {
         assert!(MAP[j].buttons != 0, "a map row has no buttons");
@@ -482,172 +449,6 @@ pub enum Handled {
     /// The pane reaches the transport. UI-2's `A` on a list row is the first producer of this; UI-1d's
     /// scenes never are.
     Command(Command),
-}
-
-/// The chrome pane (§4.1): its remembered item, its ring, and the verb its focused item performs.
-///
-/// **Why this is a type rather than three methods on [`Ui`].** Every pane-local decision the chrome
-/// makes — the ring step (R2), where `Activate` goes, what "remembered" means (R5) — lives here, and
-/// the same three questions are asked of a scene at [`Scene`]. `Ui` then has no per-pane branches
-/// beyond routing, which is what keeps the dispatcher from growing an arm per scene: a new scene
-/// fills in [`Scene`]'s bodies (UI-2's `SceneState`), it does not add a `match` arm here.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Chrome {
-    /// The remembered item (R5): where `Back` and a scene's `ExitToChrome` edge return to.
-    cursor: usize,
-}
-
-impl Chrome {
-    /// The ring at its first item, nothing remembered yet.
-    #[must_use]
-    pub const fn new() -> Self {
-        Self { cursor: 0 }
-    }
-
-    /// The remembered item (R5).
-    #[must_use]
-    pub const fn cursor(&self) -> usize {
-        self.cursor
-    }
-
-    /// Remember `item` as the chrome's position. **The one writer**, so "remembered" cannot drift
-    /// from "last focused" (R5) the way two hand-written assignments would.
-    pub fn remember(&mut self, item: usize) -> usize {
-        self.cursor = item;
-        item
-    }
-
-    /// One ring step (R2). The chrome has **no vertical axis** (R3): `Up`/`Down` are not this pane's
-    /// business, so they answer `None` and the shell decides (the transfer axis is §1.4's).
-    #[must_use]
-    pub fn nav(&self, nav: Nav) -> Option<usize> {
-        let n = layout::ITEM_SLOTS.len();
-        match nav {
-            Nav::Left => Some(prev_item(self.cursor, n)),
-            Nav::Right => Some(next_item(self.cursor, n)),
-            Nav::Up | Nav::Down => None,
-        }
-    }
-
-    /// `Activate`: the focused item's own verb, from its declared `activate` (§4.1, §6's closed
-    /// vocabulary). Nothing to activate in the zero state is the shell's check, not this pane's.
-    #[must_use]
-    pub fn activate(&self) -> Handled {
-        match verb_of_item(self.cursor) {
-            Some(verb) => Handled::Command(Command::Transport(verb)),
-            // Unreachable: the compile-time assert above refuses an item with no verb. `Ignored`
-            // rather than a panic, because a console has no handler for one.
-            None => Handled::Ignored,
-        }
-    }
-}
-
-impl Default for Chrome {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-/// The scene pane (§3): its remembered row, and the handler that owns its own navigation.
-///
-/// **This is the seam UI-2 fills.** Every implemented scene has `items() == 0` today (`art`,
-/// `title_card`, `blank`), so [`Scene::handle`] answers `Ignored` for everything and the *only*
-/// navigation it can express is the shell's: `Up` from the chrome enters at [`Scene::enter`]'s row and
-/// a step past the end leaves per the declared `edge`. When the list lands, `SceneState` replaces this
-/// struct's bodies — rows become real, `Activate` reaches the transport (`Handled::Command`), and a
-/// 2-D grid or a lyrics page says `Ignored` to axes it does not have. **A scene never gains an arm in
-/// [`Ui::dispatch`]**; that is the whole point of the split (§5.2's layer table, §12's no per-screen
-/// key maps).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Scene {
-    /// The remembered row (R5). A scene that declares `enter = "first"` still starts here on
-    /// re-entry — the policy is for a *cold* entry (§1.6), which is UI-2's.
-    item: usize,
-}
-
-impl Scene {
-    /// Row 0, nothing visited yet.
-    #[must_use]
-    pub const fn new() -> Self {
-        Self { item: 0 }
-    }
-
-    /// The remembered row (R5).
-    #[must_use]
-    pub const fn remembered(&self) -> usize {
-        self.item
-    }
-
-    /// §3's `enter`: the row that takes the focus when the pane is handed over. A **remembered** row
-    /// wins on re-entry (R5); the declared `enter` policy is what a cold entry uses, and that is UI-2's
-    /// (§1.6). Clamped, so a scene that shrank cannot focus a row that is not there.
-    pub fn enter(&mut self, ctx: &Context) -> usize {
-        self.item = clamp(self.item, ctx.items);
-        self.item
-    }
-
-    /// §1.6's `leave`: a notification, not a veto. The cursor is kept (R5) — a scene that wants
-    /// "`B` resets" declares it, and that observation is UI-2's.
-    pub const fn leave(&mut self) {}
-
-    /// §3's `handle`, for the pane-local actions the shell routes here: `Nav` and `Activate`.
-    ///
-    /// The scene owns its own navigation (R4): rows here, and a horizontal axis is `Ignored` rather
-    /// than being handed to the chrome (U11). `Back` is **not** routed: §1.4 makes it the shell's pane
-    /// handoff, and §1.6's "`B` resets" is an observation a scene declares (UI-2).
-    pub fn handle(&mut self, action: Action, ctx: &Context) -> Handled {
-        match action {
-            Action::Nav(nav) => self.step(nav, ctx),
-            // §1.6: the only activation that reaches the transport from a scene, and it is the list's
-            // row retarget (UI-2, F12/F14). No implemented scene has a row yet.
-            Action::Activate => Handled::Ignored,
-            // The shell routes the global keys itself; these never arrive, and answering `Ignored`
-            // rather than panicking keeps this a total function of the contract's inputs.
-            Action::Back | Action::TransportToggle | Action::ScenePrev | Action::SceneNext => {
-                Handled::Ignored
-            }
-        }
-    }
-
-    /// One row step, and R4's declared edge policy.
-    fn step(&mut self, nav: Nav, ctx: &Context) -> Handled {
-        if ctx.items == 0 {
-            return Handled::Ignored;
-        }
-        let last = ctx.items - 1;
-        let next = match nav {
-            // A 1-D list has no horizontal axis. The canonical `Ignored` (§3).
-            Nav::Left | Nav::Right => return Handled::Ignored,
-            Nav::Up => {
-                if self.item == 0 {
-                    match ctx.edge {
-                        Edge::Wrap => last,
-                        Edge::ExitToChrome => return Handled::Leave,
-                    }
-                } else {
-                    self.item - 1
-                }
-            }
-            Nav::Down => {
-                if self.item >= last {
-                    match ctx.edge {
-                        Edge::Wrap => 0,
-                        Edge::ExitToChrome => return Handled::Leave,
-                    }
-                } else {
-                    self.item + 1
-                }
-            }
-        };
-        self.item = next;
-        Handled::Handled(next)
-    }
-}
-
-impl Default for Scene {
-    fn default() -> Self {
-        Self::new()
-    }
 }
 
 /// The focus model (§1.1–§1.5): **one focus, two panes, and the global keys.**
@@ -826,38 +627,6 @@ impl Ui {
                 let _ = self.pane(Pane::Scene, Action::Nav(nav), ctx);
             }
         }
-    }
-}
-
-/// `i + 1` inside `n`, wrapping — the chrome ring's step (R2).
-#[must_use]
-pub const fn next_item(i: usize, n: usize) -> usize {
-    if n == 0 {
-        0
-    } else if i + 1 >= n {
-        0
-    } else {
-        i + 1
-    }
-}
-
-/// `i - 1` inside `n`, wrapping.
-#[must_use]
-pub const fn prev_item(i: usize, n: usize) -> usize {
-    if n == 0 {
-        0
-    } else if i == 0 {
-        n - 1
-    } else {
-        i - 1
-    }
-}
-
-const fn clamp(i: usize, n: usize) -> usize {
-    if i >= n {
-        if n == 0 { 0 } else { n - 1 }
-    } else {
-        i
     }
 }
 
