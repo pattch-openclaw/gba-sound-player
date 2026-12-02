@@ -130,9 +130,10 @@ impl core::fmt::Display for SourceError {
 /// across measurements, and integer because the GBA has no FPU and §6's arithmetic rule applies to
 /// every number the ROM carries: no float, no divide.
 ///
-/// A period is `geometry::PERIOD_CYCLES` (573,440 cycles at 16,384 Hz), so 237 permille is 23.7%
-/// of the period. The model is *declared* by the backend alongside the samples it produces, not
-/// measured by the app.
+/// A period is `geometry::PERIOD_CYCLES` — 573,440 cycles for the FLAC arm's 16,384 Hz, 262,144 for
+/// the ULI2 arm's 32,768 Hz, whichever pair this build compiled — so 237 permille is 23.7% of the
+/// period. The model is *declared* by the backend alongside the samples it produces, not measured by
+/// the app.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FrameCostModel {
     /// Decode alone, permille of one period.
@@ -161,6 +162,28 @@ impl FrameCostModel {
         decode_permille: 237,
         work_permille: 322,
         worst_frame_permille: 358,
+    };
+
+    /// The ULI2 arm's row: **the U4 gate total**, at the period this chain's clock defines.
+    ///
+    /// Source: `ULI2.md:18-19` (and `crates/uli-lite/PLAN-OF-RECORD.md` → "Current state", the same
+    /// two rows): over the 16,553-frame `biomaster` album corpus, the **decode wall** is 169,354
+    /// mean / 194,695 worst cycles and the **gate total** (decode + convert + IRQ + DMA) is 200,624
+    /// mean / 226,152 worst, against the **262,144-cycle period** that 32,768 Hz and a 512-sample
+    /// frame give — so 646 / 765 / 863 permille. `geometry::ULI2`'s own pin asserts that period is
+    /// still 262,144 cycles: this row is a percentage *of a derived number*, not a second copy of it.
+    ///
+    /// **What these numbers are not**, in the same words `ULI2.md` gives them: they are mGBA at
+    /// WAITCNT 4/2 with **no UI in that arm**, so they are not a hardware playback claim (U5's
+    /// hardware runs are a separate record), and they are means and one worst frame over one album
+    /// corpus, not a per-frame census — the same caveat as the FLAC row two above, and the reason
+    /// §10.2b's label travels with the figure. The 13.73 points of margin at the worst frame is
+    /// exactly the headroom an album UI has to fit inside, which is the question R1b names; a UI that
+    /// costs more than that on a period is not a configuration this row budgets.
+    pub const ULI2: FrameCostModel = FrameCostModel {
+        decode_permille: 646,
+        work_permille: 765,
+        worst_frame_permille: 863,
     };
 
     /// A backend that synthesises its samples and has nothing to measure: all three fields are 0

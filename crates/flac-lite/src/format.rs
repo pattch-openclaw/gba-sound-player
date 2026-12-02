@@ -561,6 +561,41 @@ pub const DEFAULT_PROFILE: EncodeProfile = EncodeProfile {
 };
 
 impl EncodeProfile {
+    /// Whether this profile would accept a stream declaring `sample_rate_hz` whose frames carry
+    /// `frame_samples` samples.
+    ///
+    /// A **query about a configuration someone else declared**, and deliberately not a function that
+    /// hands a caller a rate to play at (Q22, `SAMPLE-RATE.md` §10): the profile's
+    /// [`allowed_sample_rates_hz`](Self::allowed_sample_rates_hz) and
+    /// [`allowed_blocksizes`](Self::allowed_blocksizes) are the two sets, and the answer is their
+    /// product. [`validate`](Self::validate) asks the same question of a *manifest it has parsed*;
+    /// this asks it of a pair of numbers, which is what lets a caller find out before it has a
+    /// stream — a player, for instance, that is being asked whether a chain shape and a codec are a
+    /// buildable combination.
+    ///
+    /// `frame_samples` is the FLAC **block size** in samples: the unit a frame is coded at. A
+    /// profile that allows 1,024 and 2,048 does not decode a 512-sample frame, and saying so is a
+    /// fact about the profile rather than about any particular chain.
+    pub const fn admits_stream(&self, sample_rate_hz: u32, frame_samples: u32) -> bool {
+        let mut i = 0;
+        while i < self.allowed_sample_rates_hz.len() {
+            if self.allowed_sample_rates_hz[i] == sample_rate_hz {
+                let mut j = 0;
+                while j < self.allowed_blocksizes.len() {
+                    // ` as u32`, not `u32::from`: this is a const fn (a build asks it at compile
+                    // time), and `From` is not const-stable. Same widening, one lint apart.
+                    if (self.allowed_blocksizes[j] as u32) == frame_samples {
+                        return true;
+                    }
+                    j += 1;
+                }
+                return false;
+            }
+            i += 1;
+        }
+        false
+    }
+
     /// Check a parsed manifest against this profile.
     ///
     /// What a *manifest* can decide, and what it cannot, is worth stating: the
@@ -829,5 +864,37 @@ mod manifest_tests {
             Some(Error::Manifest),
             "0 Hz is not a rate, and refuses as a malformed blob"
         );
+    }
+
+    /// Q22's fourth term (`SAMPLE-RATE.md` §10): a caller that has **no stream yet** — a player being
+    /// asked whether a chain shape and this codec are a buildable combination — has to be able to ask
+    /// the codec. `admits_stream` is that question. The risk in having two entry points to one rule is
+    /// that they drift, so this test does not enumerate answers of its own: it walks a grid of
+    /// (rate, block size) twice and requires the pair-wise query to answer exactly what `validate`
+    /// answers for a manifest whose only varying fields are those two.
+    #[test]
+    fn the_profile_answers_a_configuration_question_exactly_as_it_answers_the_manifest_one() {
+        for &rate in &[PRODUCT_SAMPLE_RATE_HZ, 32_768u32, 32_000, 16_000, 48_000] {
+            for &block in &[512u16, 1024, 2048, 4096] {
+                let mut b = blob(2, 16, block, 4, &[32], 32, 40);
+                b[10..14].copy_from_slice(&rate.to_le_bytes());
+                let m = Manifest::parse(&b[..40])
+                    .unwrap_or_else(|e| panic!("{rate} Hz x {block} parses: {e:?}"));
+                let by_manifest = DEFAULT_PROFILE.validate(&m) == Ok(());
+                let by_question = DEFAULT_PROFILE.admits_stream(rate, u32::from(block));
+                assert_eq!(
+                    by_question, by_manifest,
+                    "{rate} Hz x {block} samples: the query and the manifest check disagree"
+                );
+            }
+        }
+        // The two configurations the album player holds, named: this profile's own pair is yes, and
+        // the ULI2 arm's pair (32,768 Hz, a 512-sample frame) is no on **both** counts. A `false`
+        // here is what makes `examples/album_player`'s compile-time pairing refusal a fact about the
+        // codec rather than about a flag someone could set either way.
+        assert!(DEFAULT_PROFILE.admits_stream(PRODUCT_SAMPLE_RATE_HZ, 2048));
+        assert!(!DEFAULT_PROFILE.admits_stream(32_768, 512));
+        assert!(!DEFAULT_PROFILE.admits_stream(PRODUCT_SAMPLE_RATE_HZ, 512));
+        assert!(!DEFAULT_PROFILE.admits_stream(32_768, 2048));
     }
 }

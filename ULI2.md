@@ -994,6 +994,37 @@ entry is kept for the decision and its reasoning, not for its numbers.**
   each pack gate now refuses the other arm's leftover blob. **W3.3 (`backend-uli2`
   wrapping `UliSource`) is next.**
 
+- **2026-12-02 — W3.3 landed: the ULI2 arm is a backend of the album app, and the codec is
+  asked rather than relied on.** `examples/album_player/src/backend/uli2.rs` translates
+  `uli-playback`'s `UliSource` into the app's `pcm::PcmSource`: one track at a time, lazy on the
+  first `start_track`, whole `M`-sample periods only, int8 widened into the app's int16 with the low
+  byte zeroed (the GBA FIFO byte *is* the high half, so this is exact rather than approximate), no
+  auto-advance at `end_of_track` (the app owns the hand-off), and `reset_decoder_state` = re-seek
+  rather than re-open, because the tables are per album. The new gate is
+  **`make album-uli2-seam-test`** — 11 host legs over the baked fixture, and its centre is a
+  sample-for-sample comparison of all three windows, in play order, against `uli-playback` over the
+  portable reference decoder, plus the whole-stream decode fold reproducing
+  `assets::ULI2_DECODE_PINS`. That answers the question W3.2 deferred in favour of this track's
+  bytes: the pin is folded **here**, by decoding, on the host; the ROM-side fold stays W3.5's
+  hardware instrument, because a 3,073-frame decode does not belong in a boot path.
+
+  **The codec-side half is Q22's fourth term**, and it is the only part of the ruling that needed
+  this crate to change: `format::admits_stream(sample_rate_hz, frame_samples)` is a `const fn` over
+  `PROFILES` (the same `describes` the container check uses), so a build deciding whether a chain
+  shape and this codec are a combination can *ask* before it has any bytes. It is a predicate and
+  nothing else — two numbers in, a bool out — which is what keeps it from becoming the rate supplier
+  Q22 §2 forbids. `crates/flac-lite` gained the same shape on `EncodeProfile`, and the two are held
+  together by tests that walk a (rate, block size) grid and require the *pair-wise query* to answer
+  exactly what `validate` answers for a manifest varying only in those two fields. The album player's
+  `src/backend/mod.rs` then asserts `codec_admits(clock_profiles::ACTIVE, geometry::FRAME_SAMPLES)`,
+  so `backend-uli2` at the FLAC chain and `backend-flac` at the ULI2 chain **fail to link**, in both
+  directions, naming the clock profile, the chain shape and the codec's set;
+  `make album-geometry-test` adds those two legs plus the leg that the coherent triple does link.
+  **This does not widen what ULI2 supports:** the admitted set is still one profile
+  (`uli2-32768x512`), `format_profile.rs`'s "one member today" assertion is untouched, and a second
+  configuration remains a measurement this track has not made. What changed is that the app can no
+  longer be built as if that were optional.
+
 - **2026-11-27 (later) — W2 landed: the asset path is in-repo, and the `gba-audio`
   build/asset dependency is gone.** The four asset targets now use `scripts/uli_prep.py` (the
   reference `prep.py` copied in, with `scripts/uli_resample.py`), `crates/uli-enc --rd`,

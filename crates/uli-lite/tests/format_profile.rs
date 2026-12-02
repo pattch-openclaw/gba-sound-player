@@ -1,6 +1,6 @@
 //! The stream configuration is declared once, by a profile (Q22, `SAMPLE-RATE.md`).
 //!
-//! Three rules, none of which needs a corpus:
+//! Four rules, none of which needs a corpus:
 //!
 //! 1. every rate-shaped constant in `format` is a **projection** of
 //!    [`format::DEFAULT_PROFILE`], so there is one place a sample rate is written;
@@ -10,6 +10,11 @@
 //! 3. the admissible set has exactly one member **today**, and the test says so without
 //!    forbidding it from growing, so a second configuration is a codec decision rather
 //!    than a change to a test.
+//!
+//! 4. added with Q22 §10 and W3.3: the set is **queryable without a stream**, so a caller that is
+//!    deciding whether a chain shape and this codec are a buildable combination can ask before it has
+//!    bytes. That is `format::admits_stream`, and the shape of it is the rule — a predicate over the
+//!    declared set, with nothing to hand back.
 //!
 //! `make uli-test` runs this with the rest of the uli-lite suite.
 
@@ -115,6 +120,54 @@ fn a_stream_the_profile_does_not_describe_is_refused_by_name() {
             other => panic!("expected UnsupportedStream, got {other:?}"),
         }
     }
+}
+
+#[test]
+fn the_set_is_queryable_without_a_stream_and_supplies_nothing() {
+    // `admits_stream` exists for one caller: a build deciding whether a backend, a chain shape and a
+    // clock are a combination (W3.3's compile-time pairing refusal in `examples/album_player`). What
+    // makes it Q22-compatible is its *type*: two numbers in, a bool out. It cannot name a clock, so
+    // it cannot become the thing that owns one — which is exactly the failure `SAMPLE-RATE.md` §2
+    // describes, where "ULI2" was a name for 32,768 Hz in three places that could disagree.
+    assert!(
+        format::admits_stream(32_768, 512),
+        "the one declared configuration"
+    );
+    for p in format::PROFILES {
+        assert!(
+            format::admits_stream(p.sample_rate_hz, p.hop),
+            "{} must answer yes to its own configuration",
+            p.name
+        );
+    }
+    // The other arm's pair, in both of its halves: the FLAC product clock, and the FLAC frame size.
+    // These are the two refusals the album player's guard depends on being about the *codec*.
+    assert!(!format::admits_stream(16_384, 512), "the FLAC arm's clock");
+    assert!(
+        !format::admits_stream(32_768, 2_048),
+        "the FLAC arm's frame"
+    );
+    assert!(
+        !format::admits_stream(16_384, 2_048),
+        "neither half of the other arm"
+    );
+    // And a rate that is not anyone's: not a rate the GBA divides exactly, not a rate in any table
+    // in this crate. Refusing it is the whole job — the caller writes its own refusal, and echoes the
+    // numbers it was asked about (`Error::UnsupportedStream` above), not ones this function chose.
+    for rate in [0u32, 1, 8_000, 44_100, 48_000, 96_000] {
+        assert!(
+            !format::admits_stream(rate, 512),
+            "{rate} Hz is in no declared profile"
+        );
+    }
+    // A frame size that is a profile's *window* rather than its hop: `describes` is the whole
+    // configuration, not a rate match.
+    assert_eq!(format::BANDW * format::NBANDS, 512);
+    assert!(!format::admits_stream(
+        32_768,
+        u32::try_from(format::BANDW).unwrap()
+    ));
+    assert!(!format::admits_stream(32_768, 0));
 }
 
 #[test]

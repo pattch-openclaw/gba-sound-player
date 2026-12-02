@@ -320,6 +320,7 @@ is. Growing it is a measurement, not an edit to a list — which is why the list
 | `clock-not-admissible` | bake | the declared clock exists but that chain never measured it | change the clock, or change the chain — the pairing table (`BACKEND_CLOCK_PROFILES`) names what is measured |
 | `clock-rate-key` | bake | `[out] rate_hz` used as a clock declaration | say the name, not the number |
 | (compile-time) | build | a shape paired with a clock it doesn't admit | *"...a chain shape with a clock that shape has never been measured at; the shape names the clocks it is admissible at, and `clock_profiles::ALL` names the clocks that exist"* |
+| (compile-time, codec) | build | the selected **backend's codec** does not name this chain's clock and frame size — Q22's fourth term, added by W3.3 | *"this build links a backend whose codec does not name this chain: the clock profile, the chain shape and the codec's own admitted set are three separate declarations … the repair is to change one of the three flags, not to make any of them supply the others"* |
 | `RateNotThisBuildProfile` | ROM, at parse | a manifest at a clock this binary doesn't play | re-bake for this profile, or build for that one — never a silent rate change |
 | `BadBackend` | ROM, at parse | a backend byte outside the codec vocabulary | codec identity only — a backend byte is no longer able to produce a clock refusal |
 
@@ -347,7 +348,46 @@ before any bytes exist.
   611,432 B / 3,073-frame stream as the 2026-11-28 record. Only `src/assets.rs` changed, and only by
   gaining `CLOCK_PROFILE` next to the same `RATE_HZ`.
 
-### 10d. Still open, deliberately
+### 10e. The fourth term: the codec is asked, not relied on (W3.3, 2026-12-02)
+
+§10a's table has five rows and no row for the codec's *answer* to a configuration question, which
+is why the defect this section records was invisible: until W3.3 there was only one codec in the
+app, so "the codec at this chain" could not be wrong. Adding a second backend made it expressible,
+and the mistake is a one-line feature change (`--features backend-uli2` on a tree whose chain is
+still FLAC's, or `--features backend-flac` on a tree whose chain is the ULI2 one).
+
+Two things were needed, and neither is a rate supplier:
+
+- **A queryable set.** `uli_lite::format::admits_stream(sample_rate_hz, frame_samples) -> bool` is a
+  `const fn` walking `PROFILES` with the same `FormatProfile::describes` the container check uses;
+  `flac_lite::format::EncodeProfile::admits_stream(&self, …)` is the same predicate over
+  `allowed_sample_rates_hz` × `allowed_blocksizes`. Both take two numbers and return a bool. No
+  signature of that shape can hand a caller a rate, which is the property ruling 3 asks for and the
+  reason `meta::stream_clock`/`BACKEND_CLOCK_HZ` had to go: they answered "what rate?" as well as
+  "is this allowed?". Each crate holds its pair-wise query to its own manifest check with a grid
+  test (rate × block size, five by four, comparing the two answers) rather than a table of expected
+  results, so the two entry points cannot drift apart.
+- **An assertion, not a selection.** `examples/album_player/src/backend/mod.rs` dispatches
+  `codec_admits(clock_profiles::ACTIVE, geometry::FRAME_SAMPLES)` to the selected arm and asserts it
+  as a `const _: ()`. Nothing consults the codec to *choose* the clock or the frame: those are
+  `clock_profiles::ACTIVE` and `geometry::ACTIVE_SHAPE`, selected by their own features, and the
+  codec is the fourth declaration that has to agree with them. `backend-stub` answers `true` and
+  says why — it has no decoder, so it makes no claim, and the pairing is still `geometry`'s to
+  refuse.
+
+So a buildable configuration is the intersection of four declarations: the declared clock profiles,
+the chain shape's admissible set, the codec's admitted set, and the hardware/playability rules the
+chain already encodes. `make album-geometry-test` witnesses it negatively in **both** directions
+(`--features backend-uli2` alone → the ULI2 codec at the FLAC chain; `--features
+backend-flac,shape-uli2,clock-c32768` → the FLAC codec at the ULI2 chain), requires each failure to
+name the rule, and requires the coherent triple (`backend-uli2,shape-uli2,clock-c32768`) to link,
+because that is the combination W3.4 builds a ROM from.
+
+**What this does not do.** The admitted sets are unchanged and still one member each: this is a
+refusal added around them, not a second configuration. §10f's tail and issue #218 are untouched, and
+no ROM is built from the triple yet (W3.4).
+
+### 10f. Still open, deliberately
 
 - **§2b's tail, unchanged.** `examples/product_play_main.rs:216`, `examples/uli_player/main.rs:185`,
   `examples/album_player/src/runtime.rs:61` (`PcmRing<65536>`, sized at 16,384 by a comment),
@@ -363,7 +403,7 @@ before any bytes exist.
   the measured one rather than pinning accidental numbers), but no pair joins an `admissible_clocks`
   set until it has been measured on hardware.
 
-### 10e. Measured, 2026-12-01, this host
+### 10g. Measured, 2026-12-01, this host
 
 `make check` clean (both feature configurations) · bake `--self-test` PASS incl. the four clock legs ·
 `make album-refusal-test` 6 · `make album-pack-check` **exit 0**, 56 + 6, all asset hashes unchanged ·
@@ -371,3 +411,16 @@ before any bytes exist.
 `make album-uli2-pack-check` **exit 0**, 6 + 13 under `--features shape-uli2,clock-c32768`, same
 `ULA2` bytes as before · `make uli-test`, `uli-accept ULI_ACCEPT_ONLY=fast`, `uli-frame-diff`
 unchanged. The skill's "What green looks like" carries the dated row.
+
+**Measured 2026-12-02, this host (W3.3, §10e above).** `make album-uli2-bake` → the same 611,432 B
+stream and 3,073-frame pin as 2026-11-28 (`int8=93cf196e`); `make album-uli2-seam-test` **exit 0, 11**
+(the new arm's host leg, no corpus, no oracle); `make album-uli2-pack-check` **exit 0, 6 + 13** now
+under `--no-default-features --features backend-uli2,shape-uli2,clock-c32768`;
+`make album-geometry-test` **exit 0, 8** with the two new backend/chain negative controls and the
+coherent-triple leg; `make album-seam-test` **69 + stub-only** (floor 68), `make album-pack-check` **exit 0,
+55 + 6**, `make uli-test`, `make flac-test`, `make check` unchanged and green. The two codec-side
+additions are covered where they live: `crates/uli-lite`'s `format_profile.rs` grew
+`the_set_is_queryable_without_a_stream_and_supplies_nothing` (5 tests total) and `crates/flac-lite`'s
+format module grew `the_profile_answers_a_configuration_question_exactly_as_it_answers_the_manifest_one`
+(152 lib tests total). The cost row the new arm reports is U4's recorded gate total, re-derived in
+the test from `geometry::PERIOD_CYCLES` rather than typed as a percentage.

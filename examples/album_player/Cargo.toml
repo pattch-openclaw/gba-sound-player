@@ -47,6 +47,14 @@ gba-art = { path = "../../crates/gba-art" }
 # is what lets the boot gate cross-check a container's frame count.
 flac-lite = { path = "../../crates/flac-lite", features = ["iwram-pin", "scan"], optional = true }
 
+# W3.3: the second backend, the same way the first is wired — optional, so a build that does not
+# select it does not link it. `src/backend/uli2.rs` is the only module that names these crates,
+# exactly as `flac.rs` is the only one that names `flac-lite`. `uli-playback::source::UliSource`
+# is the ULI2 track-table adapter the product player already uses; this module is the app's half
+# over it, so the seam above `backend/` still speaks `pcm::PcmSource` and no codec name.
+uli-lite = { path = "../../crates/uli-lite", optional = true }
+uli-playback = { path = "../../crates/uli-playback", optional = true }
+
 # The overlay's ARM-mode Rice kernel (feature `arm-kernel`), ARM-only by
 # construction: `flac-lite-gba`'s kernel is written over the core's
 # `residual::RiceKernel` seam for thumbv4t. Under the arm target block so a host
@@ -54,6 +62,10 @@ flac-lite = { path = "../../crates/flac-lite", features = ["iwram-pin", "scan"],
 # blobs through the core's default kernel.
 [target.'cfg(target_arch = "arm")'.dependencies]
 flac-lite-gba = { path = "../../crates/flac-lite-gba", optional = true }
+# The GBA-first ULI2 decoder (`GbaDecoder`), ARM-only by construction like the Rice kernel above.
+# A host build of `uli2.rs` links the portable `uli_lite::Decoder` instead — the bit-exact oracle,
+# which is what makes the host seam leg mean something about the bytes and not about the asm.
+uli-lite-gba = { path = "../../crates/uli-lite-gba", optional = true }
 # The ROM's bootstrap (PR-3a step iii): `agb` for the entry point, the timers and the
 # interrupt registry, and `gba-audio-hw` for the sound chain itself (§2.2's lift — the
 # app may not `#[path]`-include the spike or the probe). Both arm-only: the library
@@ -73,6 +85,12 @@ default = ["backend-flac", "backend-stub", "arm-kernel", "deep-audit", "state-wo
 backend-flac = ["dep:flac-lite"]
 # The synthetic backend: deterministic int16 stereo, no codec, no platform.
 backend-stub = []
+# W3.3: the ULI2 backend — `ULA2` through `uli-lite`/`uli-lite-gba` behind `uli-playback`'s seam.
+# A **codec** flag and nothing else, the third of the three independent flags Q22 asked for: it
+# selects no clock (`clock-c32768`) and no chain shape (`shape-uli2`), and pairing it with a
+# chain its codec does not name is refused at compile time in `src/backend/mod.rs`. Off by
+# default: ULI2 is not the product default until W3.5, and a default-on backend is a default ROM.
+backend-uli2 = ["dep:uli-lite", "dep:uli-playback", "dep:uli-lite-gba"]
 # Q22 (`SAMPLE-RATE.md`) split the old `geometry-uli2` flag in two, because one flag named after a
 # codec was selecting both a chain shape and a stream clock — the same coupling the PR #216 review
 # pointed at in the manifest's backend byte.
@@ -136,6 +154,13 @@ path = "tests/album_pack_host.rs"
 [[test]]
 name = "album_seam_host"
 path = "tests/album_seam_host.rs"
+
+# W3.3's ULI2 leg of the seam gate. Compiled only for the arm that has a ULI2 backend over a ULI2
+# chain at a clock that shape has been measured at, for the same reason the two pack suites are
+# arm-gated: the other arms have no such build to test.
+[[test]]
+name = "album_uli2_seam_host"
+path = "tests/album_uli2_seam_host.rs"
 
 [workspace]
 

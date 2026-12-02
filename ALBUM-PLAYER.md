@@ -495,7 +495,11 @@ different and none of them may be hardcoded in a screen**. So:
   — every constant traced to a hardware or backend fact, and the same class of
   `const` assertions. It is parameterised per *pair* at compile time, and a pair that has
   never been measured does not link, so the pins are still compile-time facts, not runtime
-  hopes. A backend adapter (W3.3) reports a clock; it does not select one.
+  hopes. A backend adapter (W3.3, `src/backend/uli2.rs`) reports a clock; it does not select one —
+  and since W3.3 the *codec* is a fourth term beside the shape and the clock: the selected backend
+  must name the chain's clock and frame size (`codec_admits`), or the build does not link. That is
+  Q22's fourth rule with its direction kept: a codec may say which configurations it can build and
+  refuse the rest, never supply the value.
 - The rules it re-derives, quoted from the shipped file so they are not lost:
   a chunk must be a multiple of **4 words** (the FIFO refills in 4-word requests);
   the ring depth is a **lead-time** decision (`RING_CHUNKS × CHUNK_SAMPLES`
@@ -3232,7 +3236,7 @@ as a pre-step and never gating on tests):
 | `make album-glyphs-test` | **§5.5a's atlas gate, 2a PR-(2).** The generator's own self-test at a leg floor; four of §9.0's five `atlas-*` ids fired by name on fixture specs, the fifth printed as named-not-fired with its reason; the generated `src/glyphs.rs` byte-identical across two emits and equal to what is on disk, with one flipped pixel as the negative control for that comparison; the module compiling for the host so its `const _: () = assert!` legs run and tie it to `src/layout.rs` (one face, one raster, one line box, one outlined count); and that module's **own floored suite** — the bit-order leg proved non-vacuous by its mirror failing to match, one cell per glyph, agb's blank tile used by nothing but space, no slot outside the cut, `measure` against `tilemap_px`, and §5.5's elision re-run against the answers the bake's Python copy derived. **Host-only, and not a prerequisite of `album-rom`**: the ROM gets the atlas through `album-bake`, and a ROM build should not depend on a font library | **2a PR-(2)** — a name this file proposes rather than one §9.1 planned, and deliberately **separate from `album-layout-test`**: §5.5a's critical path runs through fontTools, and a geometry-only layout refusal has no business depending on one |
 | `make album-preview LAYOUT=… TITLE=… ART=cover.png` | a **host composite** of one variant at 1× and 4× (ASCII + PNG), from the same code that bakes (§5.0, §12.1) — the tool that makes layout taste a config change instead of a rewrite, and the 1× image §5.6's legibility rule requires | **2a — the surface half landed 2026-11-23** (`album-preview-1x.png`, `-4x.png`, and a `.txt` grid beside each, from `src/preview.rs`: the same `Write` list the ROM's map takes, the same tile bytes both tilesets upload, the same palette table; `LAYOUT`/`TITLE`/`ART` arguments are 2b's, since 2a has no art and one variant's worth of text) — and at 2a it composites **the surface**: bands, chrome, control slots and the `blank` region, plus the declared art boxes and any `TITLE=` string as *host instruments* the 2a ROM never draws. That is deliberate, and it is the line §11's 2a note states: the preview checks the generated geometry, the fit boxes and the bands before any of them is on hardware, and a composite of region content 2a does not render is **an instrument, not a witness** — AP-3's variant snapshots are the geometry witness and AP-4's the art one |
 | `make album-art-check` / `album-bake-check` / `album-viz-test` | AP-4 / AP-5 / AP-6 | 2 / 3 / 4 |
-| `make album-geometry-test` / `album-refusal-test` / `album-uli2-bake` / `album-uli2-pack-check` | **W3, Phase 5's app-side switch** (§"W3.1 decision", §"W3.2 decision"), **with the clock half re-ruled by Q22 on 2026-12-01** (`SAMPLE-RATE.md` §1b, §10). *geometry-test*: the clock profiles and the chain shapes are pinned host-side as **two separate declarations** — `ChainShape` states no rate, `ChainGeometry` is a shape at a clock — the selected pair's figures, the unmeasured pairings' arithmetic, and the manifest clock following the selected profile; plus a **pairing leg that builds each half-flag alone and requires the link to fail** naming the pairing rule (`--features clock-c32768` alone and `--features shape-uli2` alone both refuse). *refusal-test*: the arm-independent register — every `Refusal` variant names its rule, no backend selector and no chain supplies a clock, the profile table is one table and every chain names only clocks it is measured at, an undeclared profile name refuses rather than defaulting, and the clock refusal names the profile and two different repairs; a **prerequisite of both pack gates**, because the pack suites are `cfg`-gated apart by design. *uli2-bake*: the tracked `album_uli2.toml` through `uli_prep.py` + `crates/uli-enc --rd` (tools passed as `ULI_ENC_BIN`/`ULI_PIN_BIN`, never guessed) → one `assets/album.uli` + `ALBM1` + generated module. *uli2-pack-check*: the same legs as `album-pack-check` for that pairing — host legs under `--features shape-uli2,clock-c32768`, two bakes byte-identical (manifest, **the encode**, and the generated module), a leg requiring `assets::CLOCK_PROFILE` to be the profile the suite declares, an arm leg refusing a per-track `.gfp` that survived a `uli2` bake, and the flipped-byte negative control | **5** — W3.1 landed 2026-11-27, W3.2 landed 2026-11-28, **Q22's clock split landed 2026-12-01**; `src/backend/uli2.rs` (W3.3) and `album-rom BACKEND=uli2` (W3.4) are not part of this row |
+| `make album-geometry-test` / `album-refusal-test` / `album-uli2-bake` / `album-uli2-pack-check` / `album-uli2-seam-test` | **W3, Phase 5's app-side switch** (§"W3.1 decision", §"W3.2 decision", §"W3.3 decision"), **with the clock half re-ruled by Q22 on 2026-12-01** (`SAMPLE-RATE.md` §1b, §10). *geometry-test*: the clock profiles and the chain shapes are pinned host-side as **two separate declarations** — `ChainShape` states no rate, `ChainGeometry` is a shape at a clock — the selected pair's figures, the unmeasured pairings' arithmetic, and the manifest clock following the selected profile; plus a **pairing leg that builds each half-flag alone and requires the link to fail** naming the pairing rule (`--features clock-c32768` alone and `--features shape-uli2` alone both refuse), and from W3.3 the **backend/chain pairing leg** — Q22's fourth term, the codec's own admitted set — which requires `--features backend-uli2` alone (the ULI2 codec at the FLAC chain) and `--features backend-flac,shape-uli2,clock-c32768` (the FLAC codec at the ULI2 chain) to fail to link naming the three declarations, and requires the coherent triple to link because W3.4 builds a ROM from exactly it. *refusal-test*: the arm-independent register — every `Refusal` variant names its rule, no backend selector and no chain supplies a clock, the profile table is one table and every chain names only clocks it is measured at, an undeclared profile name refuses rather than defaulting, and the clock refusal names the profile and two different repairs; a **prerequisite of both pack gates**, because the pack suites are `cfg`-gated apart by design. *uli2-bake*: the tracked `album_uli2.toml` through `uli_prep.py` + `crates/uli-enc --rd` (tools passed as `ULI_ENC_BIN`/`ULI_PIN_BIN`, never guessed) → one `assets/album.uli` + `ALBM1` + generated module. *uli2-pack-check*: the same legs as `album-pack-check` for that pairing — host legs under `--no-default-features --features backend-uli2,shape-uli2,clock-c32768` (from W3.3; `shape-uli2,clock-c32768` alone no longer links, since no backend means no codec), two bakes byte-identical (manifest, **the encode**, and the generated module), a leg requiring `assets::CLOCK_PROFILE` to be the profile the suite declares, an arm leg refusing a per-track `.gfp` that survived a `uli2` bake, and the flipped-byte negative control. *uli2-seam-test* (W3.3): the app's own `PcmSource` through `src/backend/uli2.rs` over that fixture — 11 host tests, no corpus and no oracle: the manifest clock reported rather than the codec's, `ALBM1`'s metadata and timeline with the `ULA2` table cross-checked beside it, frame-boundary alignment asserted for every entry, the buffer contract, all three windows in play order compared **sample for sample** against `uli-playback` over the reference decoder (seek into a middle track, rewind to a window already played), the zero-low-byte widening the FIFO byte makes exact, end-of-track/re-seek/cold-start (`reset_decoder_state` restarting the track as the FLAC arm's cold start does), `Unsupported(Seek)` for intra-track seek, the cost row recomputed from U4's cycle counts and `geometry::PERIOD_CYCLES`, and the whole-stream decode fold reproducing `assets::ULI2_DECODE_PINS` host-side | **5** — W3.1 landed 2026-11-27, W3.2 landed 2026-11-28, **Q22's clock split landed 2026-12-01**, **W3.3 landed 2026-12-02**; `album-rom BACKEND=uli2` (W3.4) and the on-target pin fold (W3.5) are not part of this row |
 | `make album-web` | AP-8's local config server (never a build dependency) | 6 |
 | **`make album-check`** | the app's aggregate, the way `flac-check` is the FLAC track's | grows with the phases |
 
@@ -3575,7 +3579,8 @@ arm; `meta::PRODUCT_RATE_HZ` follows the selected geometry; `nodiv` carries both
 `--features geometry-uli2` — that one flag is two since Q22 (`shape-uli2` for the chain, `clock-c32768`
 for the stream clock; `SAMPLE-RATE.md` §10), and the gate now also asserts the two half-pairs do not
 link. The default build is still the FLAC chain at the `c16384` profile and the FLAC album gate is unchanged.
-W3.2 implements the bake and the field mapping; W3.3 wraps `UliSource`; W3.4 takes the ROM/UI
+W3.2 implements the bake and the field mapping; **W3.3 landed 2026-12-02** (`src/backend/uli2.rs`,
+§"W3.3 decision"); W3.4 takes the ROM/UI
 behaviour.
 
 #### W3.2 decision: what a non-GAFP backend puts in an `ALBM1` entry (2026-11-28)
@@ -3639,7 +3644,11 @@ is written out here, field by field, and each rule below is a refusal or a test,
   what `crates/uli-lite/examples/gen_album_pin` emits for the S8 acceptance cells, so the witness
   is the same fold the codec's own gate uses. **Folding it at run time is W3.3's decision**
   (`verify_pins` is bounded, and a whole-stream decode is not); the field is generated now so the
-  *shape* is testable before anything decodes.
+  *shape* is testable before anything decodes. **Decided 2026-12-02:** not folded at run time. W3.3
+  folds it **host-side**, by decoding, in `make album-uli2-seam-test` (see §"W3.3 decision"), which
+  is what makes the pin a claim about these bytes and this decoder; folding it on a ROM would add a
+  3,073-frame decode to every boot and belongs to W3.5's hardware run, where it is one instrument
+  reading rather than a start-up cost.
 - **Three statements of a boundary have to agree:** what the config asked for, what the prepared
   sources actually are, and what the container's own track table says. Disagreement is refused by
   name (`rate`, `track-timeline`, `manifest-samples`) — §4.3 rule 1 and `ULI2.md`'s corpus rule
@@ -3657,8 +3666,10 @@ is written out here, field by field, and each rule below is a refusal or a test,
 
 **Gates.** `make album-uli2-bake` (fixture → `uli_prep.py` → `crates/uli-enc --rd` → one
 `assets/album.uli` + `ALBM1` + generated module), `make album-uli2-pack-check` (13 host tests under
-`--features shape-uli2,clock-c32768` (written
-`--features geometry-uli2` when this landed; Q22 split the flag — `SAMPLE-RATE.md` §10); the encode
+`--no-default-features --features backend-uli2,shape-uli2,clock-c32768` (written
+`--features shape-uli2,clock-c32768` when this landed and `--features geometry-uli2` before that;
+Q22 split the first flag — `SAMPLE-RATE.md` §10 — and W3.3 supplied the codec, without which the
+crate no longer links at a ULI2 chain); the encode
 half is deterministic across two bakes; the *arm leg* refuses a per-track `.gfp` that survived a
 `uli2` bake), and `make album-refusal-test`, the arm-independent register — every `Refusal` variant
 says which rule fired, no selector and no chain supplies a clock, the clock-profile table is one
@@ -3676,6 +3687,96 @@ every rule above falsifiable and to keep the gate at a measured **448 s** on thi
 `uli-enc` passes over 48 s of audio) rather than an album-length encode of the same thing; it is
 **not** an album-length claim, and the census line it prints is arithmetic about a fixture — the
 album-length cost and rate claims stay W3.4/W3.5's, exactly as the ladder says.
+
+#### W3.3 decision: the ULI2 arm is an adapter, and Q22's fourth term is a compile-time pairing (2026-12-02)
+
+W3.3 is the step that makes ULI2 a **backend** rather than a container reader, and it is deliberately
+smaller than the two before it: `crates/uli-playback/src/source.rs::UliSource` already owns the ULA2
+track seam, the preroll seek, the `skip` zero-fill and the end-of-track stamp, and both
+`uli_lite::Decoder` (portable, bit-exact) and `uli_lite_gba::GbaDecoder` (product) already implement
+its `FrameDecoder`. What W3.3 adds is the layer that turns those frames into the app's
+`pcm::PcmSource` — `examples/album_player/src/backend/uli2.rs` — plus the Cargo feature and the
+declaration that makes the three flags coherent.
+
+- **The adapter is a translator, not a second playback engine.** One `UliSource` per `Source`, built
+  lazily on the first `start_track` (the container parse and the decoder construction are both
+  expensive and neither belongs to `open()`), one track at a time. `UliSource` can auto-advance
+  across tracks; this arm never lets it, because `start_track` is the app's hand-off point (§4.4) and
+  auto-advance would move the boundary the session clock counts against. At `end_of_track` the
+  adapter returns `Ok(0)` and keeps answering it — the FLAC arm's behaviour, and the reason
+  §4.4's "the album's last track stops and starts nothing" is a property of the seam rather than of
+  one backend.
+- **int8 is the product path, widened exactly.** The decoder's product output is int8 and the GBA
+  FIFO byte *is* the high half of the sample (`gba_playback::playback::fifo_byte` is `>> 8`), so the
+  adapter widens with `i16::from(byte) << 8` and leaves the low byte zero. `uli-playback`'s optional
+  pre-DAC `l16` pair is **not** used: it is an instrument for measuring the output stage's rounding,
+  and taking it here would make the app's scale depend on which of two decoder paths a build chose.
+  The seam suite asserts the shape of that, not just the values — every sample it receives has a
+  zero low byte.
+- **Whole frames, always.** A track that does not start on a stream frame boundary is played with its
+  leading samples zero-filled and `Stamp::skipped` reporting how many; the adapter still returns the
+  full `M`-sample period, because the ring and the DMA are sized from `geometry` and a short period
+  is a gap in the output rather than a smaller frame. This fixture cannot exercise that path (all
+  three windows are whole seconds at a clock divisible by 512, `skip == 0` on every entry) and the
+  suite says so out loud: it *asserts* the alignment, so a future config that breaks it fails the
+  gate and asks the position question instead of meeting it on hardware.
+- **The clock is the manifest's, and the codec is only asked.** Q22's rules, run rather than
+  restated: `rate_hz()` answers `ALBM1`'s declared profile, which `meta` has already refused if it is
+  not this build's, and `uli-lite`'s own `sample_rate` reaches no caller. The codec gets a
+  *question* — `uli_lite::format::admits_stream(rate, frame)` and
+  `flac_lite::format::EncodeProfile::admits_stream(...)` — and never supplies a number; both are
+  predicates over declared sets (`PROFILES`, `allowed_sample_rates_hz` × `allowed_blocksizes`), which
+  is what keeps "ULI2 means 32,768 Hz" from being written anywhere.
+- **The fourth term: a build must be a combination all three declarations agree on.** W3.1 made
+  `geometry` refuse a chain at a clock it was never measured at (shape × clock). W3.2 made `meta`
+  refuse a manifest at a clock this binary does not play (manifest × build). Neither could express
+  the mistake W3.3 creates, because before W3.3 there was no second codec to get wrong: **a backend
+  linked against a chain its own codec does not name**. `src/backend/mod.rs` now dispatches
+  `codec_admits(clock, frame_samples)` to the selected arm and asserts it as a `const _: ()` — so
+  `--features backend-uli2` alone (ULI2 codec at the FLAC chain) and `--features backend-flac,
+  shape-uli2,clock-c32768` (the FLAC codec at the ULI2 chain) both **fail to link**, in both
+  directions, naming the clock profile, the chain shape and the codec's admitted set as the three
+  declarations that must agree. `backend-stub` answers `true` and says why: it has no decoder, so it
+  makes no claim — the pairing is still `clock_profiles`'s and `geometry`'s to refuse. The stub arm
+  stays the one that links no codec at all (§4.2b), and `album-seam-test` still builds it.
+- **No allocation, no per-track reset, one decoder state per image.** ARM state placement mirrors
+  `examples/uli_player` — `CodeTables` in `.ewram`, `ClassTables` and `HotState` in `.iwram` — and a
+  host build leaks one `DecoderState` because the host has no section attribute to honour. Cold start
+  (§4.4) is `reset_decoder_state`: reset the transform/FFT/overlap state and re-seek, not a re-open,
+  because the tables are per album and re-reading them is the part a cold start does not need. The
+  FLAC arm's cold start *is* a re-open, and §4.4 defines the contract by what both produce (the
+  current track, from its first sample, identically) rather than by how they get there — the seam
+  suite runs both readings against the same expectation.
+- **The cost row is declared, and priced against this chain's period.** `pcm::FrameCostModel::ULI2`
+  carries U4's recorded worst/mean gate totals (226,152 / 200,624 cycles, `ULI2.md:18-19`) and states
+  that they are mGBA at WAITCNT 4/2 with no UI — not a hardware playback claim. The suite
+  *recomputes* the permille from those cycle counts and `geometry::PERIOD_CYCLES` (262,144), so a row
+  that drifted from the clock it is priced at fails rather than being re-tuned by hand; and the
+  remaining 13.73 points of margin is stated as the budget an album UI has to fit inside, which is
+  R1b's question and W3.4's work.
+
+**Gates.** `make album-uli2-seam-test` (new) drives the app's own `PcmSource` over the baked ULI2
+fixture: 11 tests, host, under `--no-default-features --features
+backend-uli2,shape-uli2,clock-c32768` — the clock/manifest agreement, the app-visible metadata and
+timeline being `ALBM1`'s while the `ULA2` table is cross-checked beside it, frame boundary alignment
+for every entry, the buffer contract, **all three windows in play order compared sample-for-sample
+against `uli-playback` over the reference decoder** (including a seek into a middle track and a
+rewind to a window already played), the zero-low-byte widening, end-of-track/re-seek/cold-start,
+`Unsupported(Seek)` for intra-track seek, the cost row recomputed from cycles, and the whole-stream
+decode fold reproducing `assets::ULI2_DECODE_PINS`. It needs no corpus and no oracle: the fixture is
+generated from the tracked `album_uli2.toml`. `make album-geometry-test` grew the two **backend/chain
+pairing legs** (each a build that must fail, and must fail naming the codec's set) plus the leg that
+the coherent triple *does* link — the configuration W3.4 will build a ROM from. `make
+album-uli2-pack-check` now runs under the triple rather than `shape-uli2,clock-c32768`, because a
+crate with no codec selected no longer links at a ULI2 chain.
+
+**What W3.3 does not do.** No ROM, no UI, no default switch: `backend-uli2` is off in `default`, and
+`album-rom BACKEND=uli2` is W3.4. No on-target pin folding (W3.5's hardware leg reuses the same fold
+unchanged). No second ULI2 configuration and no `SAMPLE-RATE.md` §2b tail — issue #218 and the
+assumed-rate inventory are untouched, deliberately. And no claim about the *product* decoder from a
+host test: `crates/uli-lite-gba`'s `tests/product_twin.rs` is the file that says the GBA decoder and
+the reference agree frame for frame, and the seam suite says in its own header that it is a claim
+about the adapter, checked on the portable decoder.
 
 **Why Phase 2 is split in two (ruled 2026-11-20, and the reason is in the row itself).**
 The old row shipped "layout module, title card, now-playing, track list, pause menu,

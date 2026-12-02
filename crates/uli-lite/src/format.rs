@@ -66,6 +66,31 @@ pub const DEFAULT_PROFILE: FormatProfile = FormatProfile {
 /// inherit a single one of them. Nothing outside this list may assume a rate exists.
 pub const PROFILES: &[&FormatProfile] = &[&DEFAULT_PROFILE];
 
+/// Whether **any** declared profile is the configuration of a stream at `sample_rate_hz` whose
+/// frames carry `frame_samples` output samples.
+///
+/// A **query, not a supplier** (Q22, `SAMPLE-RATE.md` §10): it answers a question about a
+/// configuration someone else declared, and it is deliberately not a function that *returns* a
+/// rate for a caller to play at. That inversion is the whole ruling — a codec that names the one
+/// rate it supports hands every caller a reason to stop asking, which is how a codec ends up
+/// owning a clock it never measured. The set it searches is [`PROFILES`], so the answer and the
+/// container refusal in `album.rs` cannot drift: [`Album::parse`](crate::Album::parse) rejects a
+/// stream no profile describes, and this says the same thing *before* anyone reads a header.
+///
+/// `frame_samples` is the hop, not a caller's buffer size: a decoder that emits 512 samples per
+/// frame has no configuration in which a 2,048-sample frame exists, so asking about the pair is
+/// what makes a chain shape and a codec a checkable combination rather than a hope.
+pub const fn admits_stream(sample_rate_hz: u32, frame_samples: u32) -> bool {
+    let mut i = 0;
+    while i < PROFILES.len() {
+        if PROFILES[i].describes(sample_rate_hz, frame_samples) {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
 /// The sample rate of [`DEFAULT_PROFILE`], as a projection of the profile.
 ///
 /// Kept as a name because the whole tree uses it; it is not an independent statement of a rate,

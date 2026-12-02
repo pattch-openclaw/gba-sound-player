@@ -114,6 +114,9 @@ dependencies = [
  "gba-audio-hw",
  "gba-playback",
  "gba-scene",
+ "uli-lite",
+ "uli-lite-gba",
+ "uli-playback",
 ]
 
 [[package]]
@@ -693,6 +696,26 @@ name = "typewit_proc_macros"
 version = "1.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e36a83ea2b3c704935a01b4642946aadd445cea40b10935e3f8bd8052b8193d6"
+
+[[package]]
+name = "uli-lite"
+version = "0.1.0"
+
+[[package]]
+name = "uli-lite-gba"
+version = "0.1.0"
+dependencies = [
+ "uli-lite",
+]
+
+[[package]]
+name = "uli-playback"
+version = "0.1.0"
+dependencies = [
+ "gba-playback",
+ "uli-lite",
+ "uli-lite-gba",
+]
 
 [[package]]
 name = "unicode-ident"

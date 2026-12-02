@@ -19,9 +19,41 @@ use flac_lite::format::DEFAULT_PROFILE;
 use flac_lite::{DecodedFrame, Decoder, FrameBuffers, Manifest};
 
 use crate::assets;
+use crate::clock_profiles::ClockProfile;
 use crate::geometry;
 use crate::meta::Album;
 use crate::pcm::{AlbumMeta, FrameCostModel, PcmSource, SourceError, TrackMeta};
+
+/// Whether `flac-lite`, the codec this arm links, would decode a stream at `clock`'s rate with
+/// frames of `frame_samples` samples.
+///
+/// **A query, never a supplier** (Q22, `SAMPLE-RATE.md` §10). It answers a question about a pair of
+/// numbers someone else declared — the clock profile and the chain shape — and it is deliberately not
+/// `fn rate_hz() -> u32`, which is the shape that lets a codec own a clock. The set it consults is
+/// the profile's own ([`DEFAULT_PROFILE`]'s `allowed_sample_rates_hz` × `allowed_blocksizes`), so the
+/// answer is the same rule the boot gate applies to a real manifest at
+/// [`PcmSource::start_track`], asked before a manifest exists.
+pub const fn codec_admits(clock: &ClockProfile, frame_samples: u32) -> bool {
+    DEFAULT_PROFILE.admits_stream(clock.rate_hz, frame_samples)
+}
+
+/// The profile this arm's codec admits and refuses, pinned where the codec is named rather than in
+/// the selection module — the compile-time witness that the query in [`super`]'s guard actually
+/// discriminates. These do not depend on which clock this build plays: `c16384` at this chain's
+/// 2,048-sample frame is the shipped product configuration, and `c32768` is a rate the FLAC profile
+/// has never stated at any block size.
+const _: () = assert!(codec_admits(
+    &crate::clock_profiles::C16384,
+    geometry::FLAC_SHAPE.frame_samples
+));
+const _: () = assert!(!codec_admits(
+    &crate::clock_profiles::C32768,
+    geometry::FLAC_SHAPE.frame_samples
+));
+const _: () = assert!(!codec_admits(
+    &crate::clock_profiles::C32768,
+    geometry::ULI2_SHAPE.frame_samples
+));
 
 /// A [`PcmSource`] over the album's packed `FLAC` blobs.
 pub struct FlacSource {
