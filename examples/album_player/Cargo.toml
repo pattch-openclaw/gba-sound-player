@@ -73,9 +73,17 @@ default = ["backend-flac", "backend-stub", "arm-kernel", "deep-audit", "state-wo
 backend-flac = ["dep:flac-lite"]
 # The synthetic backend: deterministic int16 stereo, no codec, no platform.
 backend-stub = []
-# W3.1 host-only selection of the ULI2 geometry arm (32,768 Hz / 512 frames).
-# NOT a backend: the default build remains FLAC, and W3.3 adds `backend-uli2`.
-geometry-uli2 = []
+# Q22 (`SAMPLE-RATE.md`) split the old `geometry-uli2` flag in two, because one flag named after a
+# codec was selecting both a chain shape and a stream clock — the same coupling the PR #216 review
+# pointed at in the manifest's backend byte.
+# The stream clock this build plays at. With no clock feature the build gets
+# `clock_profiles::DEFAULT` (16,384 Hz), which is a default, not a derivation: `album.toml`'s
+# `[out] clock` is required, and a manifest for another clock is refused by profile name.
+clock-c32768 = []
+# The ULI2 chain shape (512-sample period and frame, 250/125 ms depths). A **playback shape**, not
+# a clock and not a backend: pairing it with a clock is refused unless `ChainShape::admissible_clocks`
+# says that pairing has been measured, and W3.3 adds `backend-uli2` for the decoder itself.
+shape-uli2 = []
 # Decode through the overlay's `ArmRiceKernel` instead of the core's
 # `TableCountKernel` — the same kernel A/B `examples/flac_integration` carries
 # (its Cargo.toml's `arm-kernel` block, mirrored).

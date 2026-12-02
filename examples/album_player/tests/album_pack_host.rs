@@ -1,6 +1,18 @@
-#![cfg(not(feature = "geometry-uli2"))]
+#![cfg(not(any(feature = "shape-uli2", feature = "clock-c32768")))]
 
-//! The Phase-1 pack gate: the packed album, read through the shipping parser.
+//! The pack gate for the **default build**: a `flac`-coded album at the `c16384` clock, read
+//! through the shipping parser.
+//!
+//! The attribute on the first line is this file's build. `album.toml` bakes a `flac` album whose
+//! `[out] clock` is `c16384`, and every literal below restates *that* config; built with
+//! `--features clock-c32768` the same reader expects the other profile's rate and refuses this
+//! fixture by name (`meta::Refusal::RateNotThisBuildProfile`) — correct behaviour, not a broken
+//! suite. So this file compiles out there, and `tests/album_uli2_pack_host.rs` is its sibling over
+//! `album_uli2.toml`. Two suites, because "which clock does this binary read" is a property of the
+//! build and not of the manifest alone — which is exactly why the two are named by a *clock*
+//! feature and not by a codec (Q22). Facts that do *not* depend on the build — the refusal
+//! register, the clock-profile table — live in `tests/album_refusal_register_host.rs`, which is
+//! gated on nothing.
 //!
 //! `scripts/album_bake.py` wrote `assets/albm1.bin` and `src/assets.rs`; this
 //! suite reads the finished blob through `Album::parse` and compares it with the
@@ -157,6 +169,19 @@ fn rate_is_the_product_clock() {
     let album = parsed();
     assert_eq!(album.rate_hz(), RATE_HZ);
     assert_eq!(assets::RATE_HZ, RATE_HZ);
+    // Q22: the generated module carries the clock **profile**, by name, and that name is the one
+    // this binary was linked with. The rate alone would not prove it: `c16384` and a hand-typed
+    // 16384 are the same number and different claims.
+    assert_eq!(assets::CLOCK_PROFILE, "c16384");
+    assert_eq!(
+        album_player::clock_profiles::by_name(assets::CLOCK_PROFILE).map(|p| p.rate_hz),
+        Some(assets::RATE_HZ)
+    );
+    assert_eq!(
+        album_player::clock_profiles::ACTIVE.name,
+        assets::CLOCK_PROFILE,
+        "the module this binary links names a different clock than this binary plays"
+    );
     assert_eq!(album.rate_hz(), meta::PRODUCT_RATE_HZ);
 }
 
@@ -669,9 +694,67 @@ fn refuses_more_than_32_tracks() {
 }
 
 #[test]
-fn refuses_a_rate_that_is_not_the_product_clock() {
-    let refusal = refuse_after(|blob| blob[8..12].copy_from_slice(&32_768u32.to_le_bytes()));
-    assert_eq!(refusal, Refusal::RateNotProductClock { rate_hz: 32_768 });
+fn refuses_a_manifest_for_another_clock_profile() {
+    // Q22: one clock rule, and it is the build's. The stamped rate is a *declared* profile — the
+    // test is about the pairing, not about a bogus number — and the refusal names the profile this
+    // binary was built for, because that is the string `album.toml` would have to carry instead.
+    let other = profile_rate("c32768");
+    let refusal = refuse_after(|blob| blob[8..12].copy_from_slice(&other.to_le_bytes()));
+    assert_eq!(
+        refusal,
+        Refusal::RateNotThisBuildProfile {
+            rate_hz: other,
+            build_rate_hz: RATE_HZ,
+            profile: "c16384",
+        }
+    );
+}
+
+#[test]
+fn a_backend_byte_change_is_not_a_clock_fact() {
+    // The review point this change exists for, as a test. Flipping the backend byte to the *other*
+    // codec while leaving this build's clock must not produce the clock refusal — it produces the
+    // codec one, because a selector byte now says only how the pool is coded. (What would catch a
+    // genuinely ULI2-coded asset in this ROM is the container's own header, refused where it is read
+    // by `crates/uli-lite`, and the bake; the manifest header has nothing to say about it.)
+    let refusal = refuse_after(|blob| blob[6] = meta::BACKEND_ULI2);
+    assert_eq!(
+        refusal,
+        Refusal::TrackBackendMismatch {
+            track: 0,
+            entry_backend: meta::BACKEND_FLAC,
+            album_backend: meta::BACKEND_ULI2,
+        }
+    );
+}
+
+#[test]
+fn a_manifest_for_the_other_build_is_refused_for_its_clock_not_its_backend() {
+    // A ULA2 album in this ROM: both bytes differ. Before Q22 this leg proved two rate refusals were
+    // distinguishable; now it proves the remaining one is the *clock* rule and that the backend byte
+    // contributes nothing to it — the refusal arrives with this build's profile name, before the
+    // track table is even indexed.
+    let other = profile_rate("c32768");
+    let refusal = refuse_after(|blob| {
+        blob[6] = meta::BACKEND_ULI2;
+        blob[8..12].copy_from_slice(&other.to_le_bytes());
+    });
+    assert_eq!(
+        refusal,
+        Refusal::RateNotThisBuildProfile {
+            rate_hz: other,
+            build_rate_hz: RATE_HZ,
+            profile: "c16384",
+        }
+    );
+}
+
+/// The rate of a named clock profile, from the app's declared set rather than a number copied into
+/// this file. The names are the vocabulary (Q22), so the mutations in this suite are by name.
+fn profile_rate(name: &str) -> u32 {
+    album_player::clock_profiles::by_name(name)
+        .unwrap_or_else(|| panic!("{name} is not a declared clock profile"))
+        .rate_hz
 }
 
 #[test]
@@ -713,6 +796,22 @@ fn the_pinned_album_and_the_generated_module_name_one_layout_variant() {
 fn refuses_an_unknown_backend() {
     let refusal = refuse_after(|blob| blob[6] = 7);
     assert_eq!(refusal, Refusal::BackendUnknown { backend: 7 });
+}
+
+#[test]
+fn refuses_a_track_entry_naming_the_other_backend() {
+    // One codec per ROM (§4.2b). With a second selector in the world, a row that
+    // names it is not a mixed album: it is a row from an album this build cannot
+    // play, and its sample/asset fields mean something else under that codec.
+    let refusal = refuse_after(|blob| blob[entry(0) + 28] = meta::BACKEND_ULI2);
+    assert_eq!(
+        refusal,
+        Refusal::TrackBackendMismatch {
+            track: 0,
+            entry_backend: meta::BACKEND_ULI2,
+            album_backend: meta::BACKEND_FLAC,
+        }
+    );
 }
 
 #[test]
@@ -929,10 +1028,14 @@ fn refuses_every_mutation_the_bake_self_test_feeds_to_audit_blob() {
         ("n_tracks", |blob| blob[5] = 0),
         ("reserved byte 7", |blob| blob[7] = 1),
         ("rate", |blob| {
-            blob[8..12].copy_from_slice(&32_768u32.to_le_bytes())
+            let other = profile_rate("c32768");
+            blob[8..12].copy_from_slice(&other.to_le_bytes())
         }),
         ("bar_cells", |blob| {
             blob[12..16].copy_from_slice(&64u32.to_le_bytes())
+        }),
+        ("track backend", |blob| {
+            blob[entry(0) + 28] = meta::BACKEND_ULI2
         }),
         ("structure checksum", |blob| blob[STRUCTURE_FNV_AT] ^= 0xFF),
         ("assets checksum", |blob| blob[ASSETS_FNV_AT] ^= 0xFF),
@@ -1060,82 +1163,9 @@ fn the_content_tripwire_pins_cover_the_bounded_spans() {
     }
 }
 
-#[test]
-fn every_refusal_names_its_rule() {
-    let refusals = [
-        Refusal::BadMagic,
-        Refusal::UnsupportedVersion { version: 3 },
-        Refusal::TrackCount { n_tracks: 0 },
-        Refusal::RateNotProductClock { rate_hz: 32_768 },
-        Refusal::BarCellsMismatch { bar_cells: 64 },
-        Refusal::BackendUnknown { backend: 7 },
-        Refusal::SectionOrder {
-            what: "string pool",
-            offset: 4,
-            expected: 0,
-        },
-        Refusal::LengthInconsistent {
-            have: 1,
-            expected: 64,
-        },
-        Refusal::PoolTooLarge {
-            pool_len: 0x1_0000,
-            limit: 0x1_0000,
-        },
-        Refusal::AssetRegionOverflow {
-            offset: 0xffff_fff0,
-            len: 0x20,
-        },
-        Refusal::PaddingNotZero {
-            offset: 0,
-            value: 0x41,
-        },
-        Refusal::NonZeroReserved {
-            offset: 7,
-            value: 1,
-        },
-        Refusal::PoolOffsetOutOfRange {
-            offset: 0xFFFF,
-            pool_len: 64,
-        },
-        Refusal::TitleNotAscii {
-            offset: 0,
-            byte: 0xC4,
-        },
-        Refusal::MissingTerminator { offset: 3 },
-        Refusal::TrackSampleRange {
-            track: 1,
-            start_sample: 0,
-            n_samples: 0,
-            album_samples: 1,
-        },
-        Refusal::AssetOutOfBounds {
-            track: 0,
-            offset: 0,
-            len: 0,
-            asset_len: 0,
-        },
-        Refusal::ReciprocalInconsistent {
-            track: 0,
-            n_samples: 1,
-            recip: 0,
-        },
-        Refusal::ChecksumMismatch {
-            stored: 0,
-            computed: 1,
-        },
-        Refusal::AssetsMismatch {
-            stored: 0,
-            computed: 1,
-        },
-    ];
-    for refusal in refusals {
-        let text = refusal.to_string();
-        assert!(!text.is_empty(), "{refusal:?} has no message");
-        assert_ne!(
-            text,
-            format!("{refusal:?}"),
-            "{refusal:?} fell back to Debug"
-        );
-    }
-}
+// The refusal register (`every_refusal_names_its_rule`) and the clock vocabulary
+// (`the_declared_clock_profiles_are_one_table`, `no_backend_selector_supplies_a_clock`,
+// `every_chain_shape_admits_only_declared_clocks_and_at_least_one`) live in
+// `tests/album_refusal_register_host.rs`, which no feature gates out: a `Refusal` variant with no
+// message, or a chain shape pointing at a rate nobody declared, is a defect whichever build someone
+// happened to make. `make album-refusal-test` runs that file; both pack gates depend on it.

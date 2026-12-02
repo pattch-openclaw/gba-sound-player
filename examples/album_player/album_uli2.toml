@@ -1,0 +1,97 @@
+# The Album Player's **ULI2 arm** fixture — W3.2.
+#
+# Same master, same `[art]` section, same cart, same four-kind track structure as
+# `album.toml`: several entries, unequal durations, one repeated window. It is not a copy of
+# `album.toml`'s track list, and that is the one place a deliberate difference is allowed —
+# see "why these windows" below. The point of the shape is that a ULI2 album is a *multi*-track
+# album: W3.1's asset decision put every track inside ONE `ULA2` stream, so the thing this
+# fixture has to prove is that the manifest's per-track boundaries, timeline and reciprocals
+# are still the config's, and still cross-checked against the container's own track table,
+# when there is no per-track blob to check them against.
+#
+# Like `album.toml`, this file is the only TRACKED artifact of the album it describes.
+# `assets/albm1.bin`, `assets/album.uli` (the one `ULA2` stream — §4.3's W3.1 note) and the
+# generated `src/assets.rs` are build output and gitignored; `make clean` removes them and
+# `.gitignore` already names the directory.
+#
+#   make album-uli2-bake       -> assets/albm1.bin + assets/album.uli + src/assets.rs
+#   make album-uli2-pack-check -> the above, twice, byte-identical, then the ULI2 host gate
+#
+# **Exactly one of the two configs is baked at a time.** Both write to the same generated
+# paths, because there is one crate and one ROM. Baking this one leaves the tree with a
+# manifest whose backend byte is `2`, whose clock is the profile named `c32768`, and whose asset
+# region is one `ULA2` blob; `meta::parse` then refuses a *default-featured* build of this crate
+# with `RateNotThisBuildProfile` — naming the profile and both repairs — which is why this arm's
+# host gate runs with `--features shape-uli2,clock-c32768` and the shipped gate runs without
+# them. Baking the other config restores the other pairing, and neither bake leaves the other
+# arm's blobs behind.
+
+[art]
+# Byte-for-byte the shipped fixture's art. Art has nothing to do with the audio arm, and two
+# fixtures that differ in an unrelated section would make the two reports incomparable.
+cover       = "assets/images/bioluminescent.jpeg"
+mode        = "cover"
+box         = "128x128"
+palette_max = 15
+bit_depth   = 4
+bleed       = false
+dither      = "bayer2"
+
+[album]
+title  = "Bioluminescent"
+artist = "unknown"
+year   = 2026
+
+[out]
+rom        = "album-player.gba"
+# The W3.2 selector: it picks the encoder (`crates/uli-enc`, driven through
+# `scripts/uli_prep.py` — not `scripts/gafp_pack.py`) and the shape of the asset region — one
+# continuous `ULA2` album addressed by sample range, not one blob per track — and it is the
+# backend byte `ALBM1` carries. It names a **codec**: since Q22 it is not what supplies the
+# clock below, and `meta::parse` never asks it what rate it implies.
+backend    = "uli2"
+# The stream clock, declared by name (Q22, `SAMPLE-RATE.md` §5). `c32768` is the profile
+# `clock_profiles::C32768` names, and it is the only profile the ULI2 chain's
+# `admissible_clocks` list holds today — because `crates/uli-lite/src/format.rs` declares its
+# profile at M = 32,768 and every ring, prefill and slice figure here is priced per period.
+# The refusal is doubled and neither side substitutes a value: the bake answers
+# `clock-not-admissible` for a pairing no chain was measured at, and the encoder cannot be
+# asked for another rate at all.
+clock      = "c32768"
+cart_bytes = 33554432         # 32 MiB, §10.1
+
+# Why these windows, and why so short. `crates/uli-enc --rd` at the product density costs
+# roughly the audio's own length in wall-clock on this host, and this gate bakes twice to prove
+# the encode is deterministic — so the whole of `make album-uli2-pack-check` measures **448 s**
+# for the 48 s encoded here (`--threads` comes from `ULI_ALBUM_THREADS`/`ULI2_THREADS`, default
+# 8). An album-length fixture would make it a many-minute gate, and a gate that long does not
+# get run after every change. The ULI2 asset path at *album* length is already generated and
+# measured by `make uli-album-asset` / `make uli-album-bench`, and W3.5 measures it on
+# hardware. What belongs here is the manifest seam, and that needs several entries of *unequal*
+# length, not one long one: two windows of different lengths, and a third entry repeating the
+# first window (same title, because it is the same thing a listener would read) so that two
+# entries over one stream are exercised — they share the blob locator and occupy different sample
+# ranges, which is the opposite of what sharing means under `flac`.
+#
+# `start_sample`/`end_sample` are samples at the SOURCE's own rate (probed, not assumed), and
+# `scripts/album_prep.py` resamples to *this backend's* clock — 32,768 Hz here, 16,384 Hz over
+# there. The windows are the quietest and loudest heads of the reference master that
+# `album.toml` already names, so the two arms' reports are comparable per second of audio.
+
+[[track]]
+file         = "assets/sound/bioluminescent.wav"
+title        = "Bioluminescent Window A"
+start_sample = 96000          # t = 1.0 s at the master's 96,000 Hz
+end_sample   = 2016000        # + 20 s
+
+[[track]]
+file         = "assets/sound/bioluminescent.wav"
+title        = "Bioluminescent Window B"
+start_sample = 5472000        # t = 57.0 s
+end_sample   = 6240000        # + 8 s — deliberately a different length
+
+[[track]]
+file         = "assets/sound/bioluminescent.wav"
+title        = "Bioluminescent Window A"
+start_sample = 96000          # the same window as track 0, a second time in the running order
+end_sample   = 2016000

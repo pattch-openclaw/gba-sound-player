@@ -15,10 +15,13 @@
 //! | [`MIXER_TICK_HZ`] = 16,777,216 | the GBA timer clock: 16.78 MHz / 16 exactly, i.e. `1 << 24` |
 //! | [`REARM_GRACE_SAMPLES`] = 16 | the sound FIFO refills at half of 32 bytes = 16 samples; a DMA re-arm inside that window swaps the source before the latched reload |
 //!
-//! The rest are *declared* per backend: its native rate, its DMA chunk, its decoder frame, and the
-//! two product choices expressed as durations (§4.2b: "ring depth is a lead-time decision expressed
-//! in seconds and then divided up"). Everything downstream — ticks per sample, the period in cycles,
-//! the DMA word count, the ring and prefill depths — is arithmetic on those five.
+//! The rest are *declared*, and Q22 (`SAMPLE-RATE.md`) split the declaration in two: a
+//! [`crate::clock_profiles::ClockProfile`] is a sample rate and nothing else, and a [`ChainShape`]
+//! is one backend's chain — its DMA period, its decoder frame, and the two product choices
+//! expressed as durations (§4.2b: "ring depth is a lead-time decision expressed in seconds and
+//! then divided up") — which states no rate at all. What a build compiles is the *pair*, and a
+//! pairing nothing has measured is refused here. Everything downstream — ticks per sample, the
+//! period in cycles, the DMA word count, the ring and prefill depths — is arithmetic on the two.
 //!
 //! ## Why the FLAC arm's figures must equal `examples/flac_integration/src/geometry.rs`'s
 //!
@@ -32,6 +35,8 @@
 //! The derivation is deliberately *not* a restatement of those figures: `RING_CHUNKS` is
 //! `ceil(lead × rate / chunk)`, and the fact that it lands on 36 is a consequence of the declared
 //! 1,230 ms lead and 560-sample chunk, not of a literal 36 sitting in this file.
+
+use crate::clock_profiles::{self, ClockProfile};
 
 /// The GBA timer clock: 16.78 MHz divided by 16 exactly, i.e. `2^24` Hz.
 ///
@@ -61,7 +66,9 @@ pub const REARM_GRACE_SAMPLES: u32 = 16;
 /// re-derived from the fields above it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ChainGeometry {
-    /// Backend-native sample rate, Hz. Declared fact.
+    /// The stream clock this geometry was derived at. **Supplied by a
+    /// [`crate::clock_profiles::ClockProfile`]** — a shape cannot state it, and this field is the
+    /// record of which profile a given configuration was derived from (Q22).
     pub rate_hz: u32,
     /// Samples per DMA buffer — one period of the consumer. Declared fact; must be a whole number
     /// of 4-sample FIFO words.
@@ -139,106 +146,152 @@ const fn ceil_div(n: u32, d: u32) -> u32 {
 }
 
 // -------------------------------------------------------------------------------------------------
-// The two backend arms, and the one this build selected
+// The two declared inputs: a clock profile, and a chain shape
 // -------------------------------------------------------------------------------------------------
 //
-// W3.1: the geometry was FLAC-shaped throughout. It is now one derivation with two declared arms:
-// `FLAC` keeps the shipped facts, `ULI2` declares the 32,768 Hz / 512-sample shape, and `ACTIVE` is
-// selected at compile time. The default is still FLAC; `geometry-uli2` is a host-only selection for
-// the W3.1 geometry gate, not a product backend (W3.3 adds `backend-uli2`).
+// Q22 (`SAMPLE-RATE.md`) split these apart, and the split is the point of this section. A
+// **clock** is a sample rate and nothing else (`src/clock_profiles.rs`); a **shape** is one
+// backend's chain — its DMA period, its decoder frame, its two lead-time depths — and states no
+// rate at all. What a build compiles is the *pair*, and a pairing nobody has measured is refused
+// here, at compile time.
+//
+// Before that ruling the two were one thing: `feature = "geometry-uli2"` selected an arm, i.e. a
+// Cargo flag named after a codec chose the clock, and the same flag carried both the 32,768 Hz
+// rate and the 512-sample shape. The two feature names now say which is which, and W3.3's
+// `backend-uli2` (the decoder) will be a third, also independent.
 
-/// FLAC playback rate. Declared fact: 16,384 Hz is `2^24 / 1024`, an exact integer number of timer
-/// ticks per sample (see `examples/flac_integration/src/geometry.rs:72`).
-pub const FLAC_RATE_HZ: u32 = 16_384;
-
-/// Samples per FLAC hardware buffer. Declared fact: 560 is the shipped period (`examples/
-/// flac_integration/src/geometry.rs:120`) and a whole number of 4-word FIFO requests.
-pub const FLAC_CHUNK_SAMPLES: u32 = 560;
-
-/// Samples per FLAC decoder frame: the packer's 2,048-sample block.
-pub const FLAC_FRAME_SAMPLES: u32 = 2_048;
-
-/// FLAC lead duration, in milliseconds — a **product** choice, not a hardware fact.
+/// One backend's chain shape, stated **without a sample rate**.
 ///
-/// 1,230 ms is the shipped ring depth expressed as time: 36 chunks of 560 samples is 20,160
-/// samples = 1.2305 s at 16,384 Hz. §4.2b's rule is that the depth is decided as a lead time and
-/// then divided into chunks.
-pub const FLAC_LEAD_MS: u32 = 1_230;
+/// The four numbers below are the shape's own facts: what its decoder emits, what the DMA hands
+/// over, and how much transient time the product wants (§4.2b: "ring depth is a lead-time decision
+/// expressed in seconds and then divided up" — which is why they are durations, and why a shape
+/// survives a clock change as a declaration even when its measurements do not).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChainShape {
+    /// Names the shape, for the compile-time refusal's message and for the host suites.
+    pub name: &'static str,
+    /// Samples per DMA buffer — one period of the consumer. Must be a whole number of 4-sample
+    /// FIFO words.
+    pub chunk_samples: u32,
+    /// Samples per decoder frame (the backend's own block size).
+    pub frame_samples: u32,
+    /// Lead-buffer depth, in milliseconds. A **product** choice, not a hardware fact.
+    pub lead_ms: u32,
+    /// Prefill depth, in milliseconds. A **product** choice.
+    pub prefill_ms: u32,
+    /// The clock profiles this shape has actually been measured at.
+    ///
+    /// A refusal set, not a supplier: it is the compile-time twin of the bake's
+    /// `clock-not-admissible` refusal, and it is the *only* place a shape mentions a rate. A
+    /// one-element set is the honest answer today — every ring, prefill, skip and slice figure in
+    /// `ALBUM-PLAYER.md` §7 and §10.2 is priced per period, so pairing a shape with a new clock
+    /// is a re-measurement, not a configuration. It is a set rather than a constant so that
+    /// widening it is an addition.
+    pub admissible_clocks: &'static [&'static ClockProfile],
+}
 
-/// FLAC prefill duration, in milliseconds — a **product** choice.
+impl ChainShape {
+    /// Whether this shape has been measured at `clock`.
+    pub const fn admits(&self, clock: &ClockProfile) -> bool {
+        let mut i = 0;
+        while i < self.admissible_clocks.len() {
+            if self.admissible_clocks[i].rate_hz == clock.rate_hz {
+                return true;
+            }
+            i += 1;
+        }
+        false
+    }
+
+    /// This shape, at `clock`: the derivation, with the clock supplied from outside.
+    pub const fn at(&self, clock: &ClockProfile) -> ChainGeometry {
+        ChainGeometry::derive(
+            clock.rate_hz,
+            self.chunk_samples,
+            self.frame_samples,
+            self.lead_ms,
+            self.prefill_ms,
+        )
+    }
+}
+
+/// The shipped FLAC chain: a 2,048-sample decoder frame (the packer's block), a 560-sample DMA
+/// period, and the 1,230 ms / 546 ms depths that are the shipped ring and prefill expressed as
+/// time (36 and 16 chunks of 560 at the clock they were taken at).
 ///
-/// 546 ms is the shipped prefill expressed as time: 16 chunks of 560 samples is 8,960 samples =
-/// 0.546875 s at 16,384 Hz.
-pub const FLAC_PREFILL_MS: u32 = 546;
+/// **`chunk_samples = 560` is the one number here without a stated reason, and that is a defect.**
+/// It is `agb` 0.25.0's `Frequency::buffer_size` for **32,768 Hz** (`examples/
+/// flac_integration/src/geometry.rs:102`), borrowed while playing at 16,384 — not a consequence of
+/// this clock, of the FIFO contract, or of the transient tolerance it happens to encode. Issue
+/// **#218** is the goal of deriving the period from the declared clock instead; until it lands,
+/// this shape is measured at exactly one clock, and that is what the set below records.
+pub const FLAC_SHAPE: ChainShape = ChainShape {
+    name: "flac-chain",
+    chunk_samples: 560,
+    frame_samples: 2_048,
+    lead_ms: 1_230,
+    prefill_ms: 546,
+    admissible_clocks: &[&clock_profiles::C16384],
+};
 
-/// The FLAC backend's geometry, derived from the declared facts above.
-pub const FLAC: ChainGeometry = ChainGeometry::derive(
-    FLAC_RATE_HZ,
-    FLAC_CHUNK_SAMPLES,
-    FLAC_FRAME_SAMPLES,
-    FLAC_LEAD_MS,
-    FLAC_PREFILL_MS,
-);
+/// The ULI2 chain: one 512-sample decoder frame is also the DMA period (`M` in
+/// `crates/uli-lite/src/format.rs`; `examples/uli_player/src/main.rs`'s `PERIOD = M`), with the
+/// depths that player carries — 16 chunks and 8 frames — expressed as 250 ms and 125 ms. Not a
+/// copy of FLAC's 1,230/546: the depths are per-shape product choices, and W3.3/W3.4 re-measure
+/// the UI and skip margins before any product default moves.
+pub const ULI2_SHAPE: ChainShape = ChainShape {
+    name: "uli2-chain",
+    chunk_samples: 512,
+    frame_samples: 512,
+    lead_ms: 250,
+    prefill_ms: 125,
+    admissible_clocks: &[&clock_profiles::C32768],
+};
 
-/// ULI2 playback rate. Declared fact: 32,768 Hz is `2^24 / 512`, an exact integer number of timer
-/// ticks per sample, and the codec's fixed product rate.
-pub const ULI2_RATE_HZ: u32 = 32_768;
+/// The FLAC chain at the clock it is shipped and measured at. Kept as a name because the host
+/// gate pins every derived figure in it against the shipped product path (`tests/
+/// album_seam_host.rs`); it is **not** what a build plays — [`ACTIVE`] is, and it is a pairing.
+pub const FLAC: ChainGeometry = FLAC_SHAPE.at(&clock_profiles::C16384);
 
-/// Samples per ULI2 hardware buffer. One ULI2 frame is 512 samples, and the product player uses a
-/// 512-sample period (`examples/uli_player/src/main.rs`: `PERIOD = M`).
-pub const ULI2_CHUNK_SAMPLES: u32 = 512;
+/// The ULI2 chain at the clock it has been measured at. Same caveat as [`FLAC`].
+pub const ULI2: ChainGeometry = ULI2_SHAPE.at(&clock_profiles::C32768);
 
-/// Samples per ULI2 decoder frame. Fixed by the format: `M = 512`.
-pub const ULI2_FRAME_SAMPLES: u32 = 512;
+/// The chain shape this build was compiled for. `shape-uli2` selects the ULI2 chain; the default
+/// is the shipped FLAC chain. **Independent of the clock feature** — which is exactly the point:
+/// the two are separate flags, and [`FLAC_SHAPE`]`::admissible_clocks` / [`ULI2_SHAPE`]`::…` are
+/// what decide whether a pairing is one anyone has measured.
+#[cfg(feature = "shape-uli2")]
+pub const ACTIVE_SHAPE: ChainShape = ULI2_SHAPE;
+#[cfg(not(feature = "shape-uli2"))]
+pub const ACTIVE_SHAPE: ChainShape = FLAC_SHAPE;
 
-/// ULI2 lead duration, in milliseconds. The product player carries 16 chunks (`RING_SAMPLES = 16 × M`
-/// in `examples/uli_player/src/main.rs`); 16 × 512 / 32,768 = 250 ms. This is a declared product
-/// choice, not a copy of FLAC's 1,230 ms; W3.3/W3.4 re-measure the UI and skip margins before the
-/// product default is switched.
-pub const ULI2_LEAD_MS: u32 = 250;
+/// What this build plays: the selected shape at the selected clock ([`clock_profiles::ACTIVE`],
+/// which the clock feature selects — this file does not name a clock).
+pub const ACTIVE: ChainGeometry = ACTIVE_SHAPE.at(clock_profiles::ACTIVE);
 
-/// ULI2 prefill duration, in milliseconds. The product player primes 8 frames
-/// (`PREFILL_FRAMES = 8` in `examples/uli_player/src/main.rs`); 8 × 512 / 32,768 = 125 ms.
-pub const ULI2_PREFILL_MS: u32 = 125;
-
-/// The ULI2 backend's geometry, derived from the same `ChainGeometry` code as FLAC's.
-pub const ULI2: ChainGeometry = ChainGeometry::derive(
-    ULI2_RATE_HZ,
-    ULI2_CHUNK_SAMPLES,
-    ULI2_FRAME_SAMPLES,
-    ULI2_LEAD_MS,
-    ULI2_PREFILL_MS,
-);
-
-/// The geometry this build plays. **FLAC is the default**; `geometry-uli2` selects the ULI2 arm for
-/// the W3.1 host gate only. W3.3 turns this into the real backend selection.
-#[cfg(feature = "geometry-uli2")]
-pub const ACTIVE: ChainGeometry = ULI2;
-#[cfg(not(feature = "geometry-uli2"))]
-pub const ACTIVE: ChainGeometry = FLAC;
-
-/// Playback rate for this build.
-pub const RATE_HZ: u32 = ACTIVE.rate_hz;
-/// log2 of [`RATE_HZ`], the §6 arithmetic shift.
-#[cfg(feature = "geometry-uli2")]
-pub const RATE_LOG2: u32 = 15;
-#[cfg(not(feature = "geometry-uli2"))]
-pub const RATE_LOG2: u32 = 14;
+/// Playback rate for this build — always the selected profile's, never a second copy.
+pub const RATE_HZ: u32 = clock_profiles::ACTIVE.rate_hz;
+/// log2 of [`RATE_HZ`], the §6 arithmetic shift, **computed** from the profile rather than
+/// declared per arm (the hand-written `15`/`14` this replaces were the same fact stated twice).
+pub const RATE_LOG2: u32 = match clock_profiles::ACTIVE.log2() {
+    Some(log) => log,
+    None => 0,
+};
 
 /// Samples per hardware buffer for this build.
 pub const CHUNK_SAMPLES: u32 = ACTIVE.chunk_samples;
 /// Samples per decoder frame for this build.
 pub const FRAME_SAMPLES: u32 = ACTIVE.frame_samples;
 /// Lead duration for this build, in milliseconds.
-#[cfg(feature = "geometry-uli2")]
-pub const LEAD_MS: u32 = ULI2_LEAD_MS;
-#[cfg(not(feature = "geometry-uli2"))]
-pub const LEAD_MS: u32 = FLAC_LEAD_MS;
+#[cfg(feature = "shape-uli2")]
+pub const LEAD_MS: u32 = ULI2_SHAPE.lead_ms;
+#[cfg(not(feature = "shape-uli2"))]
+pub const LEAD_MS: u32 = FLAC_SHAPE.lead_ms;
 /// Prefill duration for this build, in milliseconds.
-#[cfg(feature = "geometry-uli2")]
-pub const PREFILL_MS: u32 = ULI2_PREFILL_MS;
-#[cfg(not(feature = "geometry-uli2"))]
-pub const PREFILL_MS: u32 = FLAC_PREFILL_MS;
+#[cfg(feature = "shape-uli2")]
+pub const PREFILL_MS: u32 = ULI2_SHAPE.prefill_ms;
+#[cfg(not(feature = "shape-uli2"))]
+pub const PREFILL_MS: u32 = FLAC_SHAPE.prefill_ms;
 
 /// Ticks per sample for this build: 1,024 at 16,384 Hz, 512 at 32,768 Hz.
 pub const TICKS_PER_SAMPLE: u32 = ACTIVE.ticks_per_sample;
@@ -287,12 +340,53 @@ pub const fn playback_rate_for_stream(stream_rate_hz: u32) -> Option<u32> {
 }
 
 // -------------------------------------------------------------------------------------------------
-// Compile-time pins: both arms are checkable here, not only in the host gate
+// Compile-time pins: every declared profile and every declared shape is checkable here, not only
+// the pairing this build happens to have selected
 // -------------------------------------------------------------------------------------------------
 
 const _: () = assert!(MIXER_TICK_HZ == 1 << 24);
 
-// FLAC keeps the shipped figures.
+// Q22: the *pairing* is what a build chooses, so the pairing is what gets refused. This one line
+// is the compile-time form of the bake's `clock-not-admissible` refusal, and it is what lets
+// `clock-c32768` and `shape-uli2` be independent flags: `--features shape-uli2` on its own (the
+// ULI2 chain at the default 16,384 Hz clock) does not link. Widening a shape's
+// `admissible_clocks` without re-measuring it is the mistake this catches.
+const _: () = assert!(
+    ACTIVE_SHAPE.admits(clock_profiles::ACTIVE),
+    "this build pairs a chain shape with a clock that shape has never been measured at; the shape \
+     names the clocks it is admissible at, and clock_profiles::ALL names the clocks that exist"
+);
+
+// `ACTIVE` is a pairing, and `RATE_HZ`/`RATE_LOG2` are read from the clock half of it — never
+// re-derived from the shape, and never a second copy of the number.
+const _: () = assert!(ACTIVE.rate_hz == RATE_HZ);
+const _: () = assert!(ACTIVE.rate_hz == clock_profiles::ACTIVE.rate_hz);
+const _: () = assert!(
+    ACTIVE.ticks_per_sample
+        == match clock_profiles::ACTIVE.ticks_per_sample() {
+            Some(t) => t,
+            None => 0,
+        }
+);
+const _: () = assert!(RATE_HZ == 1 << RATE_LOG2);
+const _: () = assert!(MIXER_TICK_HZ % RATE_HZ == 0);
+const _: () = assert!(ACTIVE_SHAPE.chunk_samples == CHUNK_SAMPLES);
+const _: () = assert!(ACTIVE_SHAPE.frame_samples == FRAME_SAMPLES);
+const _: () = assert!(CHUNK_SAMPLES % 4 == 0);
+const _: () = assert!(DMA_WORDS * 4 == CHUNK_SAMPLES);
+const _: () = assert!(RING_SAMPLES > PREFILL_SAMPLES + FRAME_SAMPLES);
+const _: () = assert!(RING_SAMPLES >= FRAME_SAMPLES + CHUNK_SAMPLES);
+const _: () = assert!(PREFILL_FRAMES * FRAME_SAMPLES <= RING_SAMPLES);
+const _: () = assert!(
+    (PREFILL_SAMPLES + FRAME_SAMPLES - 1) / FRAME_SAMPLES == PREFILL_FRAMES
+        && (PREFILL_SAMPLES - (CHUNK_SAMPLES - 1) + FRAME_SAMPLES - 1) / FRAME_SAMPLES
+            == PREFILL_FRAMES
+);
+
+// The shipped figures. These are not the *inputs* — the inputs are the two declarations above —
+// they are the witness that the derivation still lands where the product path was measured. A
+// number moving here is a geometry change, and `tests/album_seam_host.rs` pins the same figures
+// against `examples/flac_integration`'s.
 const _: () = assert!(FLAC.rate_hz == 16_384);
 const _: () = assert!(FLAC.ticks_per_sample == 1_024);
 const _: () = assert!(FLAC.chunk_samples % 4 == 0);
@@ -306,7 +400,6 @@ const _: () = assert!(FLAC.ring_samples > FLAC.prefill_samples + FLAC.frame_samp
 const _: () = assert!(FLAC.ring_samples >= FLAC.frame_samples + FLAC.chunk_samples);
 const _: () = assert!((FLAC.prefill_samples + FLAC.frame_samples - 1) / FLAC.frame_samples == 5);
 
-// The ULI2 arm is derived from the codec's fixed 32,768 Hz / 512-sample shape.
 const _: () = assert!(ULI2.rate_hz == 32_768);
 const _: () = assert!(ULI2.ticks_per_sample == 512);
 const _: () = assert!(ULI2.chunk_samples % 4 == 0);
@@ -320,27 +413,59 @@ const _: () = assert!(ULI2.ring_samples > ULI2.prefill_samples + ULI2.frame_samp
 const _: () = assert!(ULI2.ring_samples >= ULI2.frame_samples + ULI2.chunk_samples);
 const _: () = assert!((ULI2.prefill_samples + ULI2.frame_samples - 1) / ULI2.frame_samples == 8);
 
-// The selected arm and the shared aliases are one fact.
-const _: () = assert!(ACTIVE.rate_hz == RATE_HZ);
-const _: () = assert!(RATE_HZ == 1 << RATE_LOG2);
-const _: () = assert!(MIXER_TICK_HZ % RATE_HZ == 0);
-const _: () = assert!(CHUNK_SAMPLES % 4 == 0);
-const _: () = assert!(DMA_WORDS * 4 == CHUNK_SAMPLES);
-const _: () = assert!(RING_SAMPLES > PREFILL_SAMPLES + FRAME_SAMPLES);
-const _: () = assert!(RING_SAMPLES >= FRAME_SAMPLES + CHUNK_SAMPLES);
-const _: () = assert!(PREFILL_FRAMES * FRAME_SAMPLES <= RING_SAMPLES);
-const _: () = assert!(
-    (PREFILL_SAMPLES + FRAME_SAMPLES - 1) / FRAME_SAMPLES == PREFILL_FRAMES
-        && (PREFILL_SAMPLES - (CHUNK_SAMPLES - 1) + FRAME_SAMPLES - 1) / FRAME_SAMPLES
-            == PREFILL_FRAMES
-);
+// Every declared shape names at least one clock, that clock is one of the *declared profiles*, and
+// the shape itself is arithmetically well-formed. A shape pointing at a rate that is not in
+// `clock_profiles::ALL` would be inventing a clock in the wrong file — the defect Q22 was raised
+// on — and a shape with no clocks is a shape nothing can build.
+const _: () = assert!(every_shape_admits_a_declared_clock());
+
+const fn every_shape_admits_a_declared_clock() -> bool {
+    let shapes = [FLAC_SHAPE, ULI2_SHAPE];
+    let mut i = 0;
+    while i < shapes.len() {
+        let s = &shapes[i];
+        if s.admissible_clocks.is_empty()
+            || s.chunk_samples == 0
+            || s.frame_samples == 0
+            || s.chunk_samples % 4 != 0
+            || s.lead_ms == 0
+            || s.prefill_ms == 0
+        {
+            return false;
+        }
+        let mut j = 0;
+        while j < s.admissible_clocks.len() {
+            // Compared by rate, because a `const` has no single address to compare and `ALL`
+            // declares distinct rates, so the rate *is* the identity of a profile here.
+            if !is_declared_clock(s.admissible_clocks[j])
+                || s.admissible_clocks[j].ticks_per_sample().is_none()
+            {
+                return false;
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    true
+}
+
+const fn is_declared_clock(clock: &ClockProfile) -> bool {
+    let mut i = 0;
+    while i < clock_profiles::ALL.len() {
+        if clock_profiles::ALL[i].rate_hz == clock.rate_hz {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
 
 // The identity rate resolves to itself, and only to itself.
 const _: () = assert!(matches!(
     playback_rate_for_stream(RATE_HZ),
     Some(rate) if rate == RATE_HZ
 ));
-#[cfg(feature = "geometry-uli2")]
+#[cfg(feature = "clock-c32768")]
 const _: () = assert!(matches!(playback_rate_for_stream(16_384), None));
-#[cfg(not(feature = "geometry-uli2"))]
+#[cfg(not(feature = "clock-c32768"))]
 const _: () = assert!(matches!(playback_rate_for_stream(32_768), None));

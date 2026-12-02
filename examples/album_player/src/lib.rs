@@ -85,8 +85,11 @@ extern crate alloc;
 pub use gba_playback::nodiv;
 
 pub mod assets;
+// The declared stream clocks (Q22). Listed before `geometry` for reading order only: a clock
+// profile is an input to `geometry`, and neither is an input to a backend.
 pub mod backend;
 pub mod chrome;
+pub mod clock_profiles;
 pub mod geometry;
 pub mod keys;
 // `layout.rs` is `make album-bake`'s output, not source (§2.3): its advance tables are packed

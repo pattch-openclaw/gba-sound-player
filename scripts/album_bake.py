@@ -12,7 +12,9 @@ is *inherited*, not reimplemented.
 Phase 1 (A3a) does exactly that and nothing else. The four refusals §9.0 names
 are the whole verdict set, and they fire before any write lands:
 
-  (a) a declared rate that is not the product clock (Q14);
+  (a) a clock that is not declared, not a declared profile, or not a clock the chosen
+      chain has been measured at (Q22 — the clock is declared, never derived from the
+      backend);
   (b) frames outside the encode profile — inherited from `gafp_pack.py`, which
       refuses LPC at the product block size and closes its own audit before it
       writes;
@@ -27,6 +29,14 @@ are the whole verdict set, and they fire before any write lands:
 Phase 3 grows the same file: budget arithmetic, minutes-per-cart, `[art]`/`[viz]`
 sections and the remaining §9 verdicts. It is never rewritten.
 
+W3.2 adds the second backend, and the same driver shape holds: for
+`backend = "uli2"` the child is `crates/uli-enc` (through `scripts/uli_prep.py`,
+the repo's own source preparer) instead of `scripts/gafp_pack.py`, and *one* `ULA2`
+album stream takes the place of N per-track blobs — W3.1's asset decision
+(§4.3's W3.1 note). Refusal (b) then belongs to that encoder, and (c) is held
+against the ULA2 container's own track table instead of a GAFP header. Neither path
+makes an encode decision here: this tool owns the manifest, not the codec.
+
     make album-bake                      bake the tracked fixture
     make album-pack-check                bake twice + the four refusals + the host gate
     python3 scripts/album_bake.py --self-test
@@ -37,6 +47,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import io
+import json
 import math
 import os
 import re
@@ -114,7 +125,83 @@ ASSETS_FNV_AT = 60
 #: reader are written against §4.3 independently.
 CONTENT_PREFIX_BYTES = 32 * 1024
 CONTENT_SUFFIX_BYTES = 4 * 1024
-BACKENDS = {"stub": 0, "flac": 1}
+ULI2_MAGIC = b"ULA2"
+
+# --- the clock vocabulary, and which chains are measured at each clock --------
+
+#: The clock profiles a config may declare, by name. These are the two profiles
+#: `src/clock_profiles.rs` declares, restated because this tool cannot read Rust: the
+#: names are what `[[out]] clock` takes and what `assets::CLOCK_PROFILE` carries, and
+#: both pack gates compare the emitted name against the rate beside it, so a name and a
+#: number cannot drift apart here (`the_generated_module_names_the_clock_it_baked_for`,
+#: and the `clock-missing` / `clock-unknown` legs below). A **name** is what the config
+#: speaks, because "16k" is ambiguous and a bare number invites the very inference Q22
+#: forbids — the number is derived from the name, exactly as it is on the ROM side.
+CLOCK_PROFILES = {"c16384": PRODUCT_CLOCK_HZ, "c32768": 32_768}
+BACKENDS = {"stub": 0, "flac": 1, "uli2": 2}
+BACKEND_BY_BYTE = {value: name for name, value in BACKENDS.items()}
+
+#: The clock profiles each backend's **chain** has been measured at — the bake-side twin
+#: of `ChainShape::admissible_clocks` in `src/geometry.rs`, and the same rule stated in
+#: the other direction: the config refuses a pairing here, the build refuses it at compile
+#: time. A decoder's rate capability is a constraint on the declaration and never a source
+#: of one (Q22), which is why this table holds *sets* rather than one clock per backend —
+#: and why each set has one member today: every ring, prefill, skip and slice figure in
+#: `ALBUM-PLAYER.md` §7 and §10.2 is priced per period, so a new pairing is a
+#: re-measurement. The set, not the member, is the shape of the rule.
+BACKEND_CLOCK_PROFILES = {
+    "stub": ("c16384",),
+    "flac": ("c16384",),
+    "uli2": ("c32768",),
+}
+
+# --- the ULI2 encode knobs (the encoder's contract, not the manifest's) --------
+
+#: The product density, in the unit the encoder's `--budget` takes: bytes per second
+#: of audio. `Makefile`'s `ULI_ALBUM_BUDGET` derives that figure once and for all —
+#: "the reference album's budget (33,292,288 B) over its 2,612.815 s is 12,742 B/s",
+#: scaled to whatever is being encoded — and every S8 acceptance cell was measured at
+#: it. `ULA2`'s budget is for the **whole album** and the encoder spends it across
+#: frames, so the bake states a density and derives the budget: an album of any length
+#: then encodes at the product's rate rather than at a byte count that would mean
+#: something different per album. (An earlier draft of this line carried `102_000` and
+#: fed it to a bytes-per-second division: 816 kbit/s, eight times the product's
+#: density, and the encode then saturated on the cycle cap instead of the budget. Same
+#: figure as the asset recipe, in the asset recipe's unit, is the fix.)
+ULI2_BYTES_PER_SECOND = 12_742
+#: The decode-cost ceiling the encoder's cycle model must stay under, as a
+#: percentage of one playback period (`ULI2.md` U3; every S8 acceptance cell runs
+#: `--cap 74`). It is an *estimate* the encoder reports, and this tool prints it —
+#: the hardware measurement is W3.5's, not the bake's.
+ULI2_CAP_PCT = 74
+#: The one `ULA2` blob's name under the crate's generated `assets/` dir. Generated,
+#: gitignored, and re-baked by the same command that writes `albm1.bin`.
+ULI2_BLOB_NAME = "album.uli"
+
+# --- ULA2, read back (never written by this tool) -----------------------------
+#
+#: Offsets as `crates/uli-lite/src/{format,album}.rs` parse them: an 88-byte album
+#: header, then 24-byte track entries. The bake reads only what `ALBM1` records or
+#: cross-checks — the same discipline as `read_container` for `GAFP`.
+ULA2_HEADER_BYTES = 88
+ULA2_TRACK_BYTES = 24
+ULA2_RATE_AT = 8
+ULA2_N_FRAMES_AT = 16
+ULA2_N_SAMPLES_AT = 20
+ULA2_N_TRACKS_AT = 24
+ULA2_TRACKS_OFF_AT = 28
+ULA2_EST_MAX_CYCLES_AT = 68
+ULA2_EST_MEAN_CYCLES_AT = 72
+ULA2_TRACK_START_AT = 0
+ULA2_TRACK_SAMPLES_AT = 4
+#: One playback period for the ULI2 chain at the clock it is measured at, derived the way
+#: `src/geometry.rs` derives it (`chunk_samples × MIXER_TICK_HZ / rate_hz`, and the chain
+#: declares a 512-sample chunk): the denominator the encoder's cycle estimate is a
+#: percentage *of*. Printed for the census, never written into the manifest.
+MIXER_TICK_HZ = 16_777_216
+ULI2_CHUNK_SAMPLES = 512
+ULI2_PERIOD_CYCLES = ULI2_CHUNK_SAMPLES * (MIXER_TICK_HZ // CLOCK_PROFILES["c32768"])
+
 FNV_OFFSET = 0x811C9DC5
 FNV_PRIME = 0x01000193
 MASK32 = 0xFFFFFFFF
@@ -270,7 +357,7 @@ class Config:
 
         self.rom = str(out.get("rom", ""))
         self.backend = str(out.get("backend", "flac"))
-        self.rate_hz = config_int(path, "[out] rate_hz", out.get("rate_hz", PRODUCT_CLOCK_HZ))
+        self.clock = str(out.get("clock", ""))
         self.cart_bytes = config_int(path, "[out] cart_bytes", out.get("cart_bytes", 33554432))
 
         if self.backend not in BACKENDS:
@@ -279,22 +366,51 @@ class Config:
                 f"{path}: backend {self.backend!r}, known selectors are "
                 f"{sorted(BACKENDS)} (§4.2b: one backend per ROM, chosen at build time)",
             )
-        if self.backend != "flac":
+        if self.backend == "stub":
             raise Refusal(
                 "backend",
-                f"{path}: backend {self.backend!r} has no bytes to pack in Phase 1; "
-                "§9.0's bake is the packed-GAFP path, and the stub arm lands with the app",
+                f"{path}: backend {self.backend!r} has no bytes to pack; the stub arm is "
+                "the app's synthetic source, not something a bake produces (§4.2b)",
             )
-        if self.rate_hz != PRODUCT_CLOCK_HZ:
-            # Refusal (a): Q14. The packer would refuse this too, from the WAV
-            # header; the config is where the *declaration* is wrong, so the
-            # message can name the config line instead of a file it produced.
+
+        # Q22: the clock is **declared**, and there is no default for it here (rule 4).
+        # `clock-missing` is the refusal that makes that true rather than a comment: a
+        # bake that quietly produced a 16,384 Hz album for a config that never named one
+        # would put this tool back in the position `SAMPLE-RATE.md` §1.3 describes —
+        # supplying the rate rather than recording one.
+        if "rate_hz" in out:
             raise Refusal(
-                "rate",
-                f"{path}: declared rate {self.rate_hz} Hz is not the product clock "
-                f"{PRODUCT_CLOCK_HZ} Hz (Q14: a stream is encoded at the rate it is played "
-                "at — 32,768 Hz against the 16,384 Hz clock is 1.024x, 41.06 cents sharp)",
+                "clock-rate-key",
+                f"{path}: [out] rate_hz is not a config key. Declare the clock by name — "
+                f"[out] clock = \"c16384\" or \"c32768\". A bare number is what let a clock be "
+                "inferred from a backend in the first place (Q22).",
             )
+        if not self.clock:
+            raise Refusal(
+                "clock-missing",
+                f"{path}: [out] clock is required. The clock is not derived from the "
+                f"{self.backend!r} backend, and this tool does not default one; the album "
+                "declares it by name.",
+            )
+        if self.clock not in CLOCK_PROFILES:
+            raise Refusal(
+                "clock-unknown",
+                f"{path}: clock {self.clock!r} is not a declared profile "
+                f"({sorted(CLOCK_PROFILES)}). A rate no part of the product was measured at is "
+                "not something a config line can invent (Q22).",
+            )
+        if self.clock not in BACKEND_CLOCK_PROFILES[self.backend]:
+            # The pairing refusal: a clock that exists, named by a chain that has never
+            # been run at it. Nothing here supplies what it *should* have been.
+            raise Refusal(
+                "clock-not-admissible",
+                f"{path}: clock {self.clock!r} ({CLOCK_PROFILES[self.clock]} Hz) is a declared "
+                f"profile, but the {self.backend!r} chain is measured at "
+                f"{list(BACKEND_CLOCK_PROFILES[self.backend])}. Ring, prefill, skip and slice "
+                "figures are priced per period, so a new pairing is a measurement, not a "
+                "configuration (Q22, `src/geometry.rs::ChainShape::admissible_clocks`).",
+            )
+        self.rate_hz = CLOCK_PROFILES[self.clock]
 
         tracks = doc.get("track") or []
         if not 1 <= len(tracks) <= MAX_TRACKS:
@@ -376,6 +492,223 @@ def check_sample_agreement(index: int, prepared_samples: int, container: dict) -
             f"container reports {container['total_samples']} — §4.3 rule 1 refuses on "
             "disagreement rather than letting the manifest and the blob drift",
         )
+
+
+# --- the other child: the ULI2 encoder (W3.2) --------------------------------
+#
+#: The two host binaries the ULI2 path drives are cargo build outputs. They are
+#: *resolved*, never copied into the tree, and the paths come from the same
+#: variables the ULI asset targets use — the Makefile knows the host triple, this
+#: file does not, and a Python guess at a `target/` directory is how a bake ends up
+#: reading a stale binary from another build.
+ULI_PREP = REPO / "scripts" / "uli_prep.py"
+
+
+def uli2_tools() -> tuple[Path, Path]:
+    """The encoder and the pin generator, refused by name if they are not built.
+
+    Same posture as `pack_track`: a missing or failing child is this tool's refusal
+    with the child's own words, not a silent fallback to another encoder.
+    """
+    enc = os.environ.get("ULI_ENC_BIN", "").strip()
+    pin = os.environ.get("ULI_PIN_BIN", "").strip()
+    if not enc or not pin:
+        raise Refusal(
+            "uli2-tool",
+            "ULI2 bake needs ULI_ENC_BIN and ULI_PIN_BIN in the environment — "
+            "`make uli-enc-build uli-pin-tool` builds both and `make album-uli2-bake` "
+            "passes them (the paths are cargo outputs under a host-triple target dir, "
+            "which this tool deliberately does not guess)",
+        )
+    resolved = {}
+    for name, value in (("ULI_ENC_BIN", enc), ("ULI_PIN_BIN", pin)):
+        # The Makefile's values are repo-relative (that is where it runs); a bake run
+        # from elsewhere should still find them, and a missing one is still a named
+        # refusal rather than a path guess.
+        path = Path(value)
+        if not path.is_absolute():
+            path = REPO / path
+        if not path.is_file():
+            raise Refusal(
+                "uli2-tool",
+                f"{name} = {value} is not a file — run `make uli-enc-build uli-pin-tool` first",
+            )
+        resolved[name] = path
+    return resolved["ULI_ENC_BIN"], resolved["ULI_PIN_BIN"]
+
+
+def _forward(cmd: list[str], what: str) -> str:
+    """Run a child, echo its report indented, and turn a non-zero exit into a refusal."""
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    detail = (proc.stdout or "") + (proc.stderr or "")
+    for line in detail.splitlines():
+        if line.strip():
+            print(f"  {what}: {line}")
+    if proc.returncode != 0:
+        raise Refusal(
+            "uli2-encode",
+            f"{what} exited {proc.returncode}: "
+            f"{(proc.stderr or proc.stdout).strip() or 'no output'}",
+        )
+    return detail
+
+
+def read_ula2_album(path: Path) -> dict:
+    """The finished `ULA2` album's own header and track table — re-read, never remembered.
+
+    `ULI2_MAGIC` and the offsets are `crates/uli-lite/src/{format,album}.rs`'s, and
+    the decoder refuses this blob too if it is malformed; reading it here is the
+    bake's half of §4.3 rule 1 (the cross-check is between two files, never between
+    the writer and itself). Only what `ALBM1` records or cross-checks is read back.
+    """
+    data = path.read_bytes()
+    if len(data) < ULA2_HEADER_BYTES:
+        raise Refusal(
+            "container",
+            f"{path}: {len(data)} bytes is shorter than a {ULA2_HEADER_BYTES}-byte ULA2 album header",
+        )
+    if data[0:4] != ULI2_MAGIC:
+        raise Refusal("container", f"{path}: magic is {data[0:4]!r}, not ULA2")
+    n_tracks = _word(data, ULA2_N_TRACKS_AT)
+    tracks_off = _word(data, ULA2_TRACKS_OFF_AT)
+    if tracks_off + n_tracks * ULA2_TRACK_BYTES > len(data):
+        raise Refusal(
+            "container",
+            f"{path}: {n_tracks} track entries at {tracks_off} are not inside {len(data)} bytes",
+        )
+    entries = [
+        (_word(data, tracks_off + i * ULA2_TRACK_BYTES + ULA2_TRACK_START_AT),
+         _word(data, tracks_off + i * ULA2_TRACK_BYTES + ULA2_TRACK_SAMPLES_AT))
+        for i in range(n_tracks)
+    ]
+    return {
+        "rate_hz": _word(data, ULA2_RATE_AT),
+        "n_frames": _word(data, ULA2_N_FRAMES_AT),
+        "total_samples": _word(data, ULA2_N_SAMPLES_AT),
+        "n_tracks": n_tracks,
+        "tracks": entries,
+        "est_max_cycles": _word(data, ULA2_EST_MAX_CYCLES_AT),
+        "est_mean_cycles": _word(data, ULA2_EST_MEAN_CYCLES_AT),
+        "bytes": len(data),
+    }
+
+
+def check_ula2_agreement(config: Config, prepared: list[int], ula2: dict) -> None:
+    """Refusal (c) for the one-stream backend: the container's table vs the prepared sources.
+
+    `ULI2.md`'s corpus rule and §4.3 rule 1 are the same discipline in two
+    documents: the track boundaries are what the *config* asked for, the prepared
+    WAVs are an independent statement of each length, and the container's own track
+    table is a third. All three have to say one thing, or the manifest is a story
+    about an album the blob does not contain.
+    """
+    if ula2["rate_hz"] != config.rate_hz:
+        raise Refusal(
+            "rate",
+            f"the ULA2 container declares {ula2['rate_hz']} Hz, the config declares "
+            f"{config.rate_hz} Hz for backend {config.backend!r} (Q14)",
+        )
+    if ula2["n_tracks"] != len(config.tracks):
+        raise Refusal(
+            "track-timeline",
+            f"the ULA2 container names {ula2['n_tracks']} tracks, the config names "
+            f"{len(config.tracks)} — the prepared album is not the album asked for",
+        )
+    if sum(prepared) != ula2["total_samples"]:
+        raise Refusal(
+            "manifest-samples",
+            f"the prepared sources are {sum(prepared)} samples, the ULA2 container reports "
+            f"{ula2['total_samples']} — §4.3 rule 1 refuses on disagreement rather than "
+            "letting the manifest and the blob drift",
+        )
+    cursor = 0
+    for index, want in enumerate(prepared):
+        got_start, got_len = ula2["tracks"][index]
+        if (got_start, got_len) != (cursor, want):
+            raise Refusal(
+                "manifest-samples",
+                f"track {index}: the ULA2 track table says {got_start}+{got_len} samples, the "
+                f"prepared source is {cursor}+{want} — one stream is not one album unless its "
+                "boundaries are the ones the config asked for",
+            )
+        cursor += want
+
+
+def encode_uli2_album(config: Config, wavs: list[Path], titles: list[tuple[str, str]],
+                      work: Path) -> tuple[bytes, dict, dict]:
+    """One `ULA2` album stream for the whole album (W3.1's asset decision).
+
+    The children are the product's own: `scripts/uli_prep.py` (resample to
+    32,768 Hz stereo and join the tracks gaplessly, writing the boundary table) and
+    `crates/uli-enc` (`--rd --budget … --cap …`, the same knobs every S8 acceptance
+    cell runs). The budget is derived from [`ULI2_BYTES_PER_SECOND`] so the album is
+    encoded at the product's *density* whatever its length.
+
+    `titles` are the config's names as written, not §5.5's fold: the strings inside
+    `ULA2` are the container's own and nothing reads them — `ALBM1` is the
+    album-structural thing the UI reads (§4.3 rule 1), and it carries the folded
+    text. Passing the raw names keeps the container from inventing its own from a
+    file name.
+
+    Returns the blob bytes, the re-read container facts, and the generated pin
+    module's facts (`N_FRAMES` / `EXPECTED_INT8`), the latter cross-checked against
+    the container's own frame count before anything is written.
+    """
+    enc, pin_tool = uli2_tools()
+    prep_dir = work / "uli2"
+    prep_dir.mkdir(parents=True, exist_ok=True)
+    total_samples = 0
+    entries = []
+    for spec, wav, (title, artist) in zip(config.tracks, wavs, titles):
+        total_samples += album_prep.frames(wav)
+        entries.append({
+            "file": str(wav),
+            "title": title or f"track {spec.index}",
+            "artist": artist or "",
+        })
+    budget = max(1, total_samples * ULI2_BYTES_PER_SECOND // config.rate_hz)
+    list_path = prep_dir / "tracklist.json"
+    list_path.write_text(json.dumps(entries) + "\n", encoding="utf-8")
+
+    print(
+        f"album_bake: uli2: {len(entries)} tracks, {dec(total_samples)} samples at "
+        f"{config.rate_hz} Hz ({config.clock}: the declared clock, not a rate this tool picks); "
+        f"budget {dec(budget)} B "
+        f"({ULI2_BYTES_PER_SECOND} B/s = "
+        f"{ULI2_BYTES_PER_SECOND * 8 / 1000:.1f} kbit/s, the product density scaled to this "
+        f"album), cap {ULI2_CAP_PCT}%"
+    )
+    _forward([sys.executable, str(ULI_PREP), "--tracklist", str(list_path),
+              "--root", str(REPO), "--out", str(prep_dir)], "uli_prep")
+    blob_path = prep_dir / "album.uli"
+    _forward([str(enc), "--album", str(prep_dir / "album.f32"),
+              "--tracks", str(prep_dir / "tracks.tsv"), "--out", str(blob_path),
+              "--rd", "--budget", str(budget), "--cap", str(ULI2_CAP_PCT),
+              "--threads", os.environ.get("ULI2_THREADS", "8")], "uli-enc")
+
+    ula2 = read_ula2_album(blob_path)
+    check_ula2_agreement(config, [album_prep.frames(w) for w in wavs], ula2)
+
+    # The pin is the *decoder's* answer, generated by the portable Rust decoder that
+    # ships in `uli-lite` — not a fold this tool could compute itself. `uli_bench`
+    # folds the same per-frame int8 hashes on the ROM, which is what makes the
+    # number comparable across the seam (and what W3.3's parity leg will re-use).
+    pin_path = prep_dir / "album_pin.rs"
+    _forward([str(pin_tool), str(blob_path), str(pin_path)], "gen_album_pin")
+    pin = read_gen_consts(pin_path, {"N_FRAMES", "EXPECTED_INT8"})
+    if pin["N_FRAMES"] != ula2["n_frames"]:
+        raise Refusal(
+            "manifest-samples",
+            f"the decoder's pin module says {pin['N_FRAMES']} frames, the container says "
+            f"{ula2['n_frames']}",
+        )
+    print(
+        f"album_bake: uli2: {dec(ula2['n_frames'])} frames, {blob_path.name} "
+        f"{dec(ula2['bytes'])} B; est. cycles mean {dec(ula2['est_mean_cycles'])} "
+        f"max {dec(ula2['est_max_cycles'])} of {dec(ULI2_PERIOD_CYCLES)} per period "
+        f"(the encoder's model, not a hardware measurement — that is W3.5)"
+    )
+    return blob_path.read_bytes(), ula2, pin
 
 
 # --- §6: the reciprocal, and the four bake-time assertions ------------------
@@ -497,6 +830,7 @@ def build_albm1(
     tracks: list[dict],
     asset_bytes: bytes,
     bar_cells: int,
+    rate_hz: int = PRODUCT_CLOCK_HZ,
 ) -> bytes:
     """Assemble the manifest: header ‖ track table ‖ string pool ‖ asset region."""
     strings = [album_title, album_artist]
@@ -551,7 +885,7 @@ def build_albm1(
     blob[5] = n_tracks
     blob[6] = backend
     blob[7] = 0
-    struct.pack_into("<I", blob, 8, PRODUCT_CLOCK_HZ)
+    struct.pack_into("<I", blob, 8, rate_hz)
     struct.pack_into("<I", blob, 12, bar_cells)
     struct.pack_into("<I", blob, 16, album_samples)
     struct.pack_into("<I", blob, 20, track_off)
@@ -621,17 +955,39 @@ def _pad_pool(bad: bytearray) -> None:
 #: same list to the shipping `meta::parse` instead of transcribing it a second
 #: time. A rule one side drops and the other keeps is then a test failure, not a
 #: silent divergence.
-AUDIT_MUTATIONS = {
-    "magic": _overwrite(0, b"X"),
-    "version": _overwrite(4, b"\x03"),
-    "n_tracks": _overwrite(5, b"\x00"),
-    "reserved byte 7": _overwrite(7, b"\x01"),
-    "rate": _overwrite(8, b"\x00\x80\x00\x00"),
-    "bar_cells": _overwrite(12, b"\x40\x00\x00\x00"),
-    "structure checksum": _xor(STRUCTURE_FNV_AT, 0xFF),
-    "assets checksum": _xor(ASSETS_FNV_AT, 0xFF),
-    "pool padding": _pad_pool,
-}
+#
+#: The list is a function of the clock this bake declares, because the realistic wrong
+#: rate is **another declared profile's** clock — 32,768 Hz in a `c16384` manifest,
+#: 16,384 Hz in a `c32768` one. One hard-coded number would have turned the second
+#: case's mutation into a no-op.
+def audit_mutations(rate_hz: int, backend_byte: int):
+    """The named set of defects this build's manifest is probed with.
+
+    Both arguments are what the bake wrote: its own clock, and its own selector byte.
+    A probe that used the same clock for both would be probing nothing, and the list of
+    names is emitted into `src/assets.rs` and applied byte-for-byte by the host gate, so
+    the pair has to be the pair this bake wrote.
+    """
+    other_hz = next(hz for hz in CLOCK_PROFILES.values() if hz != rate_hz)
+    other_backend = BACKENDS["flac"] if backend_byte != BACKENDS["flac"] else BACKENDS["uli2"]
+    return {
+        "magic": _overwrite(0, b"X"),
+        "version": _overwrite(4, b"\x03"),
+        "n_tracks": _overwrite(5, b"\x00"),
+        "reserved byte 7": _overwrite(7, b"\x01"),
+        "rate": _overwrite(8, struct.pack("<I", other_hz)),
+        "bar_cells": _overwrite(12, b"\x40\x00\x00\x00"),
+        # Track 0's own selector byte, set to the codec this album is *not*.
+        "track backend": _overwrite(HEADER_BYTES + 28, bytes([other_backend])),
+        "structure checksum": _xor(STRUCTURE_FNV_AT, 0xFF),
+        "assets checksum": _xor(ASSETS_FNV_AT, 0xFF),
+        "pool padding": _pad_pool,
+    }
+
+
+#: The defaults, for `--self-test` — which builds a synthetic `flac` manifest.
+#: A real bake emits `audit_mutations(config.rate_hz, …)`, the list for its own arm.
+AUDIT_MUTATIONS = audit_mutations(PRODUCT_CLOCK_HZ, BACKENDS["flac"])
 
 
 def audit_blob(blob: bytes, bar_cells: int) -> list[str]:
@@ -662,8 +1018,17 @@ def audit_blob(blob: bytes, bar_cells: int) -> list[str]:
     if backend not in BACKENDS.values():
         bad.append(f"backend {backend}")
     rate_hz = _word(blob, 8)
-    if rate_hz != PRODUCT_CLOCK_HZ:
-        bad.append(f"rate {rate_hz}")
+    # A clock and a codec byte are separate fields and neither one is checked alone: the
+    # pair has to be a pair the product was measured at, which is the same rule the
+    # reader states (`meta::Refusal::RateNotThisBuildProfile`) and the same set the
+    # config refused (`clock-not-admissible`). A blob naming an unknown selector has no
+    # chain to pair with, so the `backend` problem above is the one that gets reported.
+    admissible = [
+        CLOCK_PROFILES[name]
+        for name in BACKEND_CLOCK_PROFILES.get(BACKEND_BY_BYTE.get(backend, ""), ())
+    ]
+    if admissible and rate_hz not in admissible:
+        bad.append(f"rate {rate_hz}, the declared backend's chain is measured at {admissible}")
     if _word(blob, 12) != bar_cells:
         bad.append(f"bar_cells {_word(blob, 12)}")
 
@@ -701,6 +1066,22 @@ def audit_blob(blob: bytes, bar_cells: int) -> list[str]:
             if entry[offset] != 0:
                 bad.append(f"track {index} reserved byte {offset} is {entry[offset]}")
                 break
+        # One codec per ROM (§4.2b). The per-entry selector byte exists so a row is
+        # self-describing, not so rows may disagree — and with two selectors in the
+        # world, a row naming the other one is a row from a different album. Same
+        # rule, same name on both sides: `meta::Refusal::TrackBackendMismatch`.
+        if entry[28] != backend:
+            bad.append(
+                f"track {index} declares backend {entry[28]}, the album declares {backend}"
+            )
+        # `max_fixed_order` (byte 29) is a GAFP sub-block fact. ULA2 declares no
+        # FIXED predictor, so for that selector the field is unused, and an unused
+        # field is a reserved one — the same rule `meta.rs` applies, which is what
+        # stops one byte meaning two different things in one layout.
+        if backend == BACKENDS["uli2"] and entry[29] != 0:
+            bad.append(
+                f"track {index} max_fixed_order {entry[29]}, the uli2 backend has no FIXED predictor"
+            )
         start, length = _word(entry, 0), _word(entry, 4)
         if length == 0 or start != cursor or start + length > album_samples:
             bad.append(f"track {index} covers {start}+{length} of {album_samples}")
@@ -773,12 +1154,12 @@ def _string_problem(pool: bytes, offset: int) -> list[str]:
 # --- generated Rust ---------------------------------------------------------
 
 
-def read_pin_module(path: Path) -> dict:
-    """The child's `--emit-pin` module, read as facts (never re-derived).
+def read_gen_consts(path: Path, required: set[str]) -> dict:
+    """A generated Rust pin module, read as facts (never re-derived).
 
-    The values are what `gafp_pack.py` measured on the blob it wrote, so the pin
-    module is the third file the bake cross-checks rather than a second writer
-    with opinions: FRAMES/SAMPLES are held to the container header it just read.
+    The values are what the tool that wrote the file measured on the blob it was
+    given, so a pin module is a third file the bake cross-checks rather than a
+    second writer with opinions.
     """
     facts: dict[str, int] = {}
     for line in path.read_text().splitlines():
@@ -788,12 +1169,22 @@ def read_pin_module(path: Path) -> dict:
         name = line[len("pub const ") : line.index(":")].strip()
         value = line.split("=", 1)[1].strip().rstrip(";").strip()
         facts[name] = int(value, 0)
-    missing = {
-        "FRAMES", "SAMPLES", "FNV_PCM", "FNV_FIFO_L", "FNV_FIFO_R", "MAX_FIXED_ORDER",
-    } - set(facts)
+    missing = required - set(facts)
     if missing:
         raise Refusal("pin", f"{path}: generated pin module is missing {sorted(missing)}")
     return facts
+
+
+def read_pin_module(path: Path) -> dict:
+    """The child's `--emit-pin` module, read as facts (never re-derived).
+
+    The values are what `gafp_pack.py` measured on the blob it wrote, so the pin
+    module is the third file the bake cross-checks rather than a second writer
+    with opinions: FRAMES/SAMPLES are held to the container header it just read.
+    """
+    return read_gen_consts(path, {
+        "FRAMES", "SAMPLES", "FNV_PCM", "FNV_FIFO_L", "FNV_FIFO_R", "MAX_FIXED_ORDER",
+    })
 
 
 def assets_rs(config: Config, tracks: list[dict], album_samples: int,
@@ -805,6 +1196,11 @@ def assets_rs(config: Config, tracks: list[dict], album_samples: int,
     `layout::` side — so that a host test can compare a pixel width against a
     pixel box rather than a character count against a character constant.
     """
+    # The probe set belongs to the arm being baked: its "other clock" and "other
+    # selector byte" are the bytes the host gate writes into this blob. A list carried
+    # over from the other arm would probe a defect this build cannot have — and miss
+    # the one it can.
+    AUDITED = audit_mutations(config.rate_hz, BACKENDS[config.backend])
     if facts.title_element is not None:
         fit_note = (
             f"/// Measured at {facts.title_element.face}, the face variant "
@@ -821,7 +1217,38 @@ def assets_rs(config: Config, tracks: list[dict], album_samples: int,
             "/// carries its title band as art. Said in the module instead of assumed by a test."
         )
     pins = []
+    # Which witness fields the backend this album was baked with can actually produce.
+    # A `uli2` album has no `GAFP` sub-block to fold, so those fields are emitted as
+    # declared zeros with the reason next to them — the alternative (omitting them,
+    # or filling them with a fold of the container's bytes) would make one field mean
+    # two different things depending on a byte in a header, which is how the manifest
+    # stops being self-describing.
+    gafp_witness = config.backend != "uli2"
     for track in tracks:
+        if gafp_witness:
+            witness = [
+                f'        blob_sha256: "{track["blob_sha256"]}",',
+                f"        fnv_pcm: {hex64(track['pin']['FNV_PCM'])},",
+                f"        fnv_fifo_l: {hex64(track['pin']['FNV_FIFO_L'])},",
+                f"        fnv_fifo_r: {hex64(track['pin']['FNV_FIFO_R'])},",
+                f"        prefix_fnv: {hex32(track['prefix_fnv'])},",
+                f"        suffix_fnv: {hex32(track['suffix_fnv'])},",
+                f"        max_fixed_order: {track['pin']['MAX_FIXED_ORDER']},",
+            ]
+        else:
+            witness = [
+                f'        blob_sha256: "{track["blob_sha256"]}",',
+                "        // Reserved for this backend: `uli2` has no `GAFP` sub-block, so there is no",
+                "        // reference-PCM or 8-bit-FIFO fold and no FIXED order. The witnesses this",
+                "        // container does offer are the decoder pair in [`ULI2_DECODE_PINS`]; the",
+                "        // content tripwire below is the same prefix/suffix rule on the same bytes.",
+                "        fnv_pcm: 0,",
+                "        fnv_fifo_l: 0,",
+                "        fnv_fifo_r: 0,",
+                f"        prefix_fnv: {hex32(track['prefix_fnv'])},",
+                f"        suffix_fnv: {hex32(track['suffix_fnv'])},",
+                "        max_fixed_order: 0,",
+            ]
         pins.append(
             "\n".join(
                 [
@@ -833,17 +1260,37 @@ def assets_rs(config: Config, tracks: list[dict], album_samples: int,
                     f"        recip: {hex32(track['recip'])},",
                     f"        asset_off: {dec(track['asset_off'])},",
                     f"        asset_len: {dec(track['asset_len'])},",
-                    f'        blob_sha256: "{track["blob_sha256"]}",',
-                    f"        fnv_pcm: {hex64(track['pin']['FNV_PCM'])},",
-                    f"        fnv_fifo_l: {hex64(track['pin']['FNV_FIFO_L'])},",
-                    f"        fnv_fifo_r: {hex64(track['pin']['FNV_FIFO_R'])},",
-                    f"        prefix_fnv: {hex32(track['prefix_fnv'])},",
-                    f"        suffix_fnv: {hex32(track['suffix_fnv'])},",
-                    f"        max_fixed_order: {track['pin']['MAX_FIXED_ORDER']},",
+                    *witness,
                     "    },",
                 ]
             )
         )
+        if config.backend == "uli2":
+            uli2_pins = f'''/// The `ULA2` witnesses, one pair per track in play order.
+///
+/// `N_FRAMES` is the container's own frame count — of the whole stream, because a
+/// `uli2` album *is* one stream: there is no per-track frame count to invent, and the
+/// decoder's work per period is a frame of that stream regardless of which track's
+/// samples it lands in. `EXPECTED_INT8` is the fold `uli-lite`'s portable decoder
+/// computes over the decoded output (FNV-1a 32 over the little-endian per-frame `int8`
+/// hashes, in frame order, frame 0 being the preroll), generated by
+/// `crates/uli-lite/examples/gen_album_pin` off the encoded bytes — the same instrument
+/// `uli_bench` folds on the ROM, which is what makes the pair a seam leg rather than a
+/// checksum of the container: a ROM that decoded different samples would fold a
+/// different value ([`crate::geometry`]'s ULI2 arm is the shape that decides, and
+/// W3.3 is the leg that folds it live).
+pub const ULI2_DECODE_PINS: [[u32; 2]; {len(tracks)}] = [
+{chr(10).join(line for index, track in enumerate(tracks) for line in (
+    f"    // track {index} — {track['title']!r}. One stream, so this is the stream's pair",
+    "    // whatever track is playing; the entries differ only in which samples of it they do.",
+    f"    [{track['pin']['N_FRAMES']}, {track['pin']['EXPECTED_INT8']:#010x}],",
+))}
+];
+
+'''
+        else:
+            uli2_pins = ""
+
     if art is None:
         art_consts = f'''/// 2b PR-(4): no art in this album (`[art]` absent or `mode = "none"`). The art
 /// scene draws nothing and the card has no picture; the variant's ceiling still bounds
@@ -911,10 +1358,17 @@ const _: () = assert!(
     return f'''//! Generated by `scripts/album_bake.py` — do not edit.
 //!
 //! The packed album this crate reads: `assets/albm1.bin` (ALBM1, the manifest
-//! §4.3 makes authoritative) plus the per-track pins the bake read back from
-//! each packed `GAFP` container. `make album-bake` rewrites this file;
+//! §4.3 makes authoritative) plus the per-track pins the bake read back from the
+//! encoded bytes behind it. `make album-bake` rewrites this file;
 //! `make album-pack-check` bakes twice and compares bytes, which is the evidence
 //! these are *generated* rather than "whatever is lying around" (§2.3, §9.0).
+//!
+//! The asset region behind the manifest depends on [`BACKEND`]: a `flac` album is one
+//! `GAFP` blob per track (aliased tracks share one), a `uli2` album is ONE `ULA2`
+//! stream that every track addresses by a sample range inside it (W3.1's asset
+//! decision, §4.3's W3.1 note). The manifest's shape is the same either way —
+//! `(offset, len)` per track plus the timeline — and which one it is, is the header's
+//! backend byte, never an inference from the sizes.
 //!
 //! Nothing here is tracked and nothing here is hand-edited. A fresh clone has no
 //! `assets/albm1.bin`, so this module only exists after a bake — `make check`
@@ -928,10 +1382,24 @@ pub const ALBUM1: &[u8] = include_bytes!("../assets/albm1.bin");
 /// Tracks in the album (`ALBM1`'s header `n_tracks`).
 pub const N_TRACKS: u32 = {len(tracks)};
 
-/// The product clock every track is encoded and read at (Q14).
-pub const RATE_HZ: u32 = {PRODUCT_CLOCK_HZ};
+/// The clock profile this album was baked for — `[out] clock`, a **name**, because the
+/// rate is derived from it rather than typed in (`scripts/album_bake.py::CLOCK_PROFILES`
+/// is this string's table, and `clock_profiles::by_name` is the ROM's).
+///
+/// Q22: a sample rate is a declared property, not a consequence of [`BACKEND`]. A build
+/// selects its own clock with a `clock-*` feature, and `meta::parse` refuses a manifest
+/// whose rate is not that build's clock — by profile name, not by "the clock that backend
+/// would want".
+pub const CLOCK_PROFILE: &str = "{config.clock}";
 
-/// `[out] backend`.
+/// The stream clock every track is encoded and read at: [`CLOCK_PROFILE`]'s rate, from
+/// the config's declaration. `meta::parse` refuses a manifest whose rate is not this
+/// build's declared profile.
+pub const RATE_HZ: u32 = {config.rate_hz};
+
+/// `[out] backend`: the **codec** byte. It names a decoder and nothing else — not a
+/// clock (Q22); `meta::parse` validates it as codec vocabulary and never asks it what
+/// rate it implies.
 pub const BACKEND: &str = "{config.backend}";
 
 /// Album length in samples at [`RATE_HZ`].
@@ -962,6 +1430,14 @@ pub const TITLE_LONGEST: &str = {rust_str(longest_title[1])};
 pub const TITLE_LONGEST_PX: u32 = {round(longest_title[0])};
 
 /// What a track's packed blob must say, as the bake read it back.
+///
+/// The shape is the same for both backends because `ALBM1`'s track entry is the same
+/// for both (§4.3). What differs is which of these fields a backend can produce: for a
+/// `uli2` album the three `GAFP` folds and `max_fixed_order` are reserved (zero) —
+/// `ULA2` has no reference-PCM fold, no 8-bit FIFO, no FIXED sub-block — and the
+/// witnesses that do exist are the decoder pair in [`ULI2_DECODE_PINS`]. A field that
+/// means nothing for the baked backend says so in the emitted text rather than being
+/// filled with something that happens to be the same width.
 #[derive(Debug, Clone, Copy)]
 pub struct TrackPin {{
     /// Frames in the packed blob (the container's own count).
@@ -1002,13 +1478,15 @@ pub const TRACKS: [TrackPin; {len(tracks)}] = [
 {chr(10).join(pins)}
 ];
 
-/// The named mutations `scripts/album_bake.py --self-test` feeds to its own audit,
-/// in the order it applies them. The host suite applies this same list to
-/// `meta::parse`, so a rule the Python audit still applies and the reader no
-/// longer applies — or the reverse — is a test failure rather than a silent
-/// divergence.
-pub const AUDITED_MUTATIONS: [&str; {len(AUDIT_MUTATIONS)}] = [
-{chr(10).join(f'    {rust_str(name)},' for name in AUDIT_MUTATIONS)}
+{uli2_pins}/// The named mutations `scripts/album_bake.py --self-test` feeds to its own audit,
+/// in the order it applies them — this arm's list: the `rate` probe names the other
+/// arm's clock, the `track backend` probe names the other arm's selector byte. The
+/// host suite for this arm (`tests/album_pack_host.rs`, or
+/// `tests/album_uli2_pack_host.rs` when `backend = "uli2"`) applies the same list to
+/// `meta::parse`, so a rule the Python audit still applies and the reader no longer
+/// applies — or the reverse — is a test failure rather than a silent divergence.
+pub const AUDITED_MUTATIONS: [&str; {len(AUDITED)}] = [
+{chr(10).join(f'    {rust_str(name)},' for name in AUDITED)}
 ];
 '''
 
@@ -1117,6 +1595,34 @@ def prepare_art(config: Config, facts: "VariantFacts", assets_dir: Path) -> dict
     }
 
 
+def prepare_track(
+    track: TrackConfig, work: Path, cache: dict, rate_hz: int
+) -> tuple[Path, int]:
+    """One track's product-profile WAV, prepared once per (source, window).
+
+    The prepared file is not an intermediate the album keeps: it is the bake's
+    independent statement of the track's length — the number both a packed `GAFP`
+    container's `total_samples` and a `ULA2` track entry's `(start, len)` are held
+    to (§4.3 rule 1). `rate_hz` is the *backend's* stream clock, because "the
+    product profile" means the profile of the backend being baked (Q14): a ULI2
+    source prepared at 16,384 Hz would be resampled twice before it reached the
+    encoder, and the second resample would be the one nobody documented.
+    """
+    source = track.source()
+    if not source.exists():
+        raise Refusal("source", f"track {track.index}: {source} does not exist")
+    key = (str(source), *track.window())
+    if key not in cache:
+        wav = work / f"track{track.index:02d}.wav"
+        start, end = track.window()
+        if start is None:
+            normalise(source, wav, rate_hz)
+        else:
+            extract(source, start, end, wav, rate_hz)
+        cache[key] = (wav, album_prep.frames(wav))
+    return cache[key]
+
+
 def bake(config_path: Path) -> int:
     config = Config(config_path)
     crate_dir = config_path.parent
@@ -1150,8 +1656,9 @@ def bake(config_path: Path) -> int:
 
     print(f"album_bake: {config_path.relative_to(REPO) if config_path.is_relative_to(REPO) else config_path}")
     print(
-        f"album_bake: {len(config.tracks)} tracks, {config.backend} backend, "
-        f"{PRODUCT_CLOCK_HZ} Hz stereo, cart {dec(config.cart_bytes)} B"
+        f"album_bake: {len(config.tracks)} tracks, {config.backend} backend "
+        f"({'one ULA2 album stream' if config.backend == 'uli2' else 'one GAFP blob per track'}), "
+        f"{dec(config.rate_hz)} Hz stereo, cart {dec(config.cart_bytes)} B"
     )
     print(
         f"album_bake: layout: variant {variant.id} from "
@@ -1175,20 +1682,44 @@ def bake(config_path: Path) -> int:
         asset_region = bytearray()
         tracks: list[dict] = []
         cursor = 0
+
+        # W3.1's asset shape: a `uli2` album is ONE continuous `ULA2` stream, so the
+        # encode is one call for the whole album and it happens *before* the track
+        # loop. The loop then addresses those bytes per track, and each track's
+        # boundary is cross-checked against the container's own track table — the
+        # same three-way agreement (config / prepared source / container) the per-blob
+        # path does. `flac` packs one blob per track inside the loop, unchanged.
+        uli2_shared: dict | None = None
+        if config.backend == "uli2":
+            for track in config.tracks:
+                prepare_track(track, work, prepared_cache, config.rate_hz)
+            wavs = [prepared_cache[(str(t.source()), *t.window())][0] for t in config.tracks]
+            blob, ula2, uli_pin = encode_uli2_album(
+                config,
+                wavs,
+                [(t.title or "", t.artist or "") for t in config.tracks],
+                work,
+            )
+            prefix_fnv, suffix_fnv = content_pins(blob)
+            uli2_shared = {
+                # The blob-level facts. `frames` is the album stream's frame count
+                # because that is the blob these tracks draw from; there is no
+                # per-track frame count in a single stream, and inventing one here
+                # would be the app doing the backend's geometry for it.
+                "frames": ula2["n_frames"],
+                "max_fixed_order": 0,
+                "pin": uli_pin,
+                "blob_sha256": hashlib.sha256(blob).hexdigest(),
+                "fnv": fnv1a32_parts(blob),
+                "prefix_fnv": prefix_fnv,
+                "suffix_fnv": suffix_fnv,
+                "asset_off": 0,
+                "asset_len": len(blob),
+            }
+            asset_region += blob
+
         for track in config.tracks:
-            source = track.source()
-            if not source.exists():
-                raise Refusal("source", f"track {track.index}: {source} does not exist")
-            key = (str(source), *track.window())
-            if key not in prepared_cache:
-                wav = work / f"track{track.index:02d}.wav"
-                start, end = track.window()
-                if start is None:
-                    normalise(source, wav)
-                else:
-                    extract(source, start, end, wav)
-                prepared_cache[key] = (wav, album_prep.frames(wav))
-            wav, prepared_samples = prepared_cache[key]
+            wav, prepared_samples = prepare_track(track, work, prepared_cache, config.rate_hz)
             if prepared_samples == 0:
                 raise Refusal("manifest-samples", f"track {track.index}: the prepared source is empty")
             digest = hashlib.sha256(wav.read_bytes()).hexdigest()
@@ -1199,6 +1730,18 @@ def bake(config_path: Path) -> int:
                     f"album_bake: track {track.index}: same source bytes as track "
                     f"{entry['index']} (sha256 {digest[:12]}) — one blob, aliased"
                 )
+            elif uli2_shared is not None:
+                # Every track of a one-stream album addresses the same bytes; the fact
+                # that differs per track is its range inside them, and that range is
+                # the container's own statement, already held to the config and to the
+                # prepared source above.
+                n_samples = ula2["tracks"][track.index][1]
+                recip = bar_recip(n_samples, facts.variant.bar_cells)
+                assert_bar_reciprocal(track.index, n_samples, recip, facts.variant.bar_cells)
+                entry = dict(
+                    uli2_shared, index=track.index, recip=recip, n_samples=n_samples
+                )
+                packed_cache[digest] = entry
             else:
                 gfp = work / f"track{track.index:02d}.gfp"
                 pin = work / f"track{track.index:02d}_pin.rs"
@@ -1206,11 +1749,11 @@ def bake(config_path: Path) -> int:
                 container = read_container(gfp)
                 # Refusal (c): the two files' own headers must agree.
                 check_sample_agreement(track.index, prepared_samples, container)
-                if container["rate_hz"] != PRODUCT_CLOCK_HZ:
+                if container["rate_hz"] != config.rate_hz:
                     raise Refusal(
                         "rate",
                         f"track {track.index}: the packed container declares {container['rate_hz']} Hz, "
-                        f"not the product clock {PRODUCT_CLOCK_HZ} Hz",
+                        f"not the clock this album declares ({config.clock}, {config.rate_hz} Hz)",
                     )
                 recip = bar_recip(container["total_samples"], facts.variant.bar_cells)
                 assert_bar_reciprocal(track.index, container["total_samples"], recip,
@@ -1219,7 +1762,7 @@ def bake(config_path: Path) -> int:
                 prefix_fnv, suffix_fnv = content_pins(blob)
                 entry = {
                     "index": track.index,
-                    "container_samples": container["total_samples"],
+                    "n_samples": container["total_samples"],
                     "frames": container["frames"],
                     "max_fixed_order": container["max_fixed_order"],
                     "recip": recip,
@@ -1255,6 +1798,10 @@ def bake(config_path: Path) -> int:
                 packed_cache[digest] = entry
                 asset_region += blob
 
+            # The tags belong to the *source*, not the prepared clip: two tracks that
+            # window the same file must not disagree about its title. (`prepare_track`
+            # is the one that says whether the source exists.)
+            source = track.source()
             if str(source) not in tags_cache:
                 tags_cache[str(source)] = read_tags(source)
             tags = tags_cache[str(source)] if track.title is None or track.artist is None else {}
@@ -1297,7 +1844,7 @@ def bake(config_path: Path) -> int:
             tracks.append(
                 {
                     "start_sample": cursor,
-                    "n_samples": entry["container_samples"],
+                    "n_samples": entry["n_samples"],
                     "recip": entry["recip"],
                     "asset_off": entry["asset_off"],
                     "asset_len": entry["asset_len"],
@@ -1314,7 +1861,7 @@ def bake(config_path: Path) -> int:
                     "pin": entry["pin"],
                 }
             )
-            cursor += entry["container_samples"]
+            cursor += entry["n_samples"]
 
         album_title = fold(config.title)
         album_artist = fold(config.artist)
@@ -1347,6 +1894,7 @@ def bake(config_path: Path) -> int:
             tracks,
             bytes(asset_region),
             bar_cells=facts.variant.bar_cells,
+            rate_hz=config.rate_hz,
         )
 
         # Refusal (d): the writer's output, re-read structurally, before any
@@ -1355,7 +1903,10 @@ def bake(config_path: Path) -> int:
         if problems:
             raise Refusal("audit", "; ".join(problems))
 
-        written = {f"track{entry['index']:02d}.gfp" for entry in packed_cache.values()}
+        packed_names = (
+            set() if config.backend == "uli2"
+            else {f"track{entry['index']:02d}.gfp" for entry in packed_cache.values()}
+        )
         # 2b PR-(1)'s cart verdict, asked before the artifacts land: the code reserve is
         # reserved *before* the encoder sizes the audio (§10.1), so the only honest moment
         # to say "this album does not fit" is after the manifest's size is known and before
@@ -1363,8 +1914,15 @@ def bake(config_path: Path) -> int:
         # (§9.0's register row, re-homed from Phase 3 by the same PR).
         budget = rom_budget(facts, albm1_bytes=len(blob), audio_bytes=len(asset_region),
                             cart_bytes=config.cart_bytes)
-        for entry in packed_cache.values():
-            write_atomic(assets_dir / f"track{entry['index']:02d}.gfp", entry["blob"])
+        if config.backend == "uli2":
+            # One blob, one name (W3.1's shape). It is build output like every other
+            # byte here, and it is the file the two-bake leg of the pack gate compares
+            # byte for byte — an encoder that is not deterministic is a product defect,
+            # not a bake detail.
+            write_atomic(assets_dir / ULI2_BLOB_NAME, bytes(asset_region))
+        else:
+            for entry in packed_cache.values():
+                write_atomic(assets_dir / f"track{entry['index']:02d}.gfp", entry["blob"])
         write_atomic(assets_dir / "albm1.bin", blob)
         # Generated in the same pass, from the same derivation, as the manifest:
         # there is deliberately no window in which a tree carries a manifest whose
@@ -1373,17 +1931,17 @@ def bake(config_path: Path) -> int:
         # the pair; `meta.rs`'s boot refusal stays as the backstop for a module
         # that went stale by some route this tool does not control (R11).
         write_atomic(layout_rs_path, layout_rs_text(facts).encode("utf-8"))
-        written = read_layout_module(layout_rs_path)
+        layout_facts = read_layout_module(layout_rs_path)
         assert_bar_grid_agrees(
             facts.variant.bar_cells,
             bar_albm1_value(blob),
-            int(written["BAR_CELLS"]),
+            int(layout_facts["BAR_CELLS"]),
             f"{_relative(DEFAULT_LAYOUT_SPEC)} variant {facts.variant.id}",
         )
-        if written["LAYOUT_ID"] != facts.variant.id:
+        if layout_facts["LAYOUT_ID"] != facts.variant.id:
             raise Refusal(
                 "audit",
-                f"{_relative(layout_rs_path)} declares variant {written['LAYOUT_ID']!r}, this bake selected "
+                f"{_relative(layout_rs_path)} declares variant {layout_facts['LAYOUT_ID']!r}, this bake selected "
                 f"{facts.variant.id!r} — the module that would compile is not the one this manifest was "
                 "written for (§5.0)",
             )
@@ -1393,11 +1951,17 @@ def bake(config_path: Path) -> int:
         # A track that left the config leaves its blob behind otherwise, and the
         # determinism leg would then be comparing a directory that carries a
         # track the manifest no longer names. `assets/` is generated (§2.3), so
-        # this deletes only bytes a previous bake of this tool wrote.
+        # this deletes only bytes a previous bake of this tool wrote. The other
+        # backend's shape is included: switching an album from `flac` to `uli2`
+        # (or back) must not leave a stale blob in the directory that the next
+        # bake's file list will still show.
         for stale in sorted(assets_dir.glob("track*.gfp")):
-            if stale.name not in written:
+            if stale.name not in packed_names:
                 stale.unlink()
                 print(f"album_bake: removed stale {stale.name} — no track in the config addresses it")
+        if config.backend != "uli2" and (assets_dir / ULI2_BLOB_NAME).exists():
+            (assets_dir / ULI2_BLOB_NAME).unlink()
+            print(f"album_bake: removed stale {ULI2_BLOB_NAME} — this album's backend is {config.backend!r}")
 
         print(
             f"album_bake: layout audit — {_relative(DEFAULT_LAYOUT_SPEC)} declares "
@@ -1459,10 +2023,23 @@ def print_census(
     track's to close, and §10.2b says so. What the app can hand across is what a
     real pack of real music actually cost.
     """
-    seconds_total = album_samples / PRODUCT_CLOCK_HZ
+    seconds_total = album_samples / config.rate_hz
     print("album_bake: Q16 census (asset-level mean, not a worst-frame decode row)")
+    one_stream = len({track["asset_off"] for track in tracks}) == 1
     for index, track in enumerate(tracks):
-        seconds = track["n_samples"] / PRODUCT_CLOCK_HZ
+        seconds = track["n_samples"] / config.rate_hz
+        if one_stream:
+            # Every track addresses the same bytes, so a per-track "kbit/s" would be
+            # the album's rate divided by the track's length — a number about the
+            # address, not about the cost. The range is the honest per-track fact.
+            print(
+                f"  track {index}: "
+                f"{track['title']!r} "
+                f"{dec(track['n_samples'])} samples, bytes "
+                f"{dec(track['asset_off'])}..{dec(track['asset_off'] + track['asset_len'])} "
+                f"of one stream, recip 0x{track['recip']:08x}"
+            )
+            continue
         kbit_s = track["asset_len"] * 8 / seconds / 1000 if seconds else 0.0
         print(
             f"  track {index}: "
@@ -1475,7 +2052,11 @@ def print_census(
     # the minutes-per-cart figure as a *duration-weighted* mean so aliasing — a
     # fixture device, not a codec property — cannot make the cart look bigger
     # than it is. Both numbers are printed, labelled, for the same reason.
-    encoded_bytes = sum(track["asset_len"] for track in tracks)
+    # Bytes actually encoded, for the cart figure. With one blob per track the
+    # duration-weighted sum counts a played blob per play, which is the formula the
+    # R2 record's ~12.3 min figure came from — it stays. A one-stream album has one
+    # blob for the whole album, so its cost is the region, once.
+    encoded_bytes = len(asset_bytes) if one_stream else sum(track["asset_len"] for track in tracks)
     mean_kbit_s = encoded_bytes * 8 / seconds_total / 1000 if seconds_total else 0.0
     minutes_per_cart = (
         config.cart_bytes / (mean_kbit_s * 1000 / 8) / 60 if mean_kbit_s else 0.0
@@ -1491,7 +2072,13 @@ def print_census(
         f"~{minutes_per_cart:.1f} min/cart "
         f"(R2 measured ~{R2_MINUTES_PER_CART} min of real music; the region is "
         f"{'smaller than' if len(asset_bytes) < encoded_bytes else 'equal to'} the sum of the "
-        f"tracks because an aliased pair shares one blob)"
+        f"tracks because "
+        + (
+            "every track addresses the same stream, and the region is the stream once"
+            if one_stream
+            else "an aliased pair shares one blob"
+        )
+        + ")"
     )
     print(f"album_bake: wrote {assets_dir}/albm1.bin, {blobs} blob(s), {assets_rs_path}")
 
@@ -5877,9 +6464,11 @@ def layout_self_test() -> int:
 
 
 def _write_config(
-    path: Path, *, rate_hz: int = PRODUCT_CLOCK_HZ, year: str = "2026", sections: str = ""
+    path: Path, *, clock: str | None = "c16384", year: str = "2026", sections: str = "",
+    out_extra: str = "",
 ) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
+    clock_line = f'clock      = "{clock}"\n' if clock is not None else ""
     path.write_text(
         f"""{sections}
 [album]
@@ -5890,8 +6479,7 @@ year   = {year}
 [out]
 rom        = "album-player.gba"
 backend    = "flac"
-rate_hz    = {rate_hz}
-cart_bytes = 33554432
+{clock_line}{out_extra}cart_bytes = 33554432
 
 [[track]]
 file  = "assets/sound/bioluminescent.wav"
@@ -5956,17 +6544,57 @@ def self_test() -> int:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
 
-        def declared_rate_refused() -> None:
-            album = _write_config(root / "rate" / "album.toml", rate_hz=32768)
+        def clock_must_be_declared() -> None:
+            # Q22 rule 4, made real: a config that names no clock is refused rather than
+            # quietly baked at the default. This is the leg that keeps "defaults are
+            # allowed" from meaning "the tool supplies the rate".
+            album = _write_config(root / "clock" / "album.toml", clock=None)
             try:
                 bake(album)
             except Refusal as exc:
-                assert exc.rule == "rate", f"expected rule 'rate', got {exc.rule!r}"
+                assert exc.rule == "clock-missing", f"expected 'clock-missing', got {exc.rule!r}"
                 print(f"  refused — {exc.rule}: {exc.detail}")
             else:
-                raise AssertionError("a 32,768 Hz declaration was accepted")
-            assert not (root / "rate" / "assets").exists(), "a refused bake wrote assets"
-            assert not (root / "rate" / "src").exists(), "a refused bake wrote a pin module"
+                raise AssertionError("a config with no [out] clock was accepted")
+            assert not (root / "clock" / "assets").exists(), "a refused bake wrote assets"
+            assert not (root / "clock" / "src").exists(), "a refused bake wrote a pin module"
+
+        def undeclared_clock_profile_refused() -> None:
+            album = _write_config(root / "profile" / "album.toml", clock="c44100")
+            try:
+                bake(album)
+            except Refusal as exc:
+                assert exc.rule == "clock-unknown", f"expected 'clock-unknown', got {exc.rule!r}"
+                print(f"  refused — {exc.rule}: {exc.detail}")
+            else:
+                raise AssertionError("a clock no profile declares was accepted")
+
+        def clock_not_admissible_refused() -> None:
+            # The pairing refusal: a declared profile, a chain that has never run at it.
+            # Note what the message does not do — it does not substitute the clock it
+            # thinks was meant (Q22 rule 5).
+            album = _write_config(root / "pairing" / "album.toml", clock="c32768")
+            try:
+                bake(album)
+            except Refusal as exc:
+                assert exc.rule == "clock-not-admissible", (
+                    f"expected 'clock-not-admissible', got {exc.rule!r}"
+                )
+                print(f"  refused — {exc.rule}: {exc.detail}")
+            else:
+                raise AssertionError("a chain at an unmeasured clock was accepted")
+
+        def rate_hz_key_refused() -> None:
+            album = _write_config(
+                root / "ratekey" / "album.toml", out_extra="rate_hz    = 16384\n"
+            )
+            try:
+                bake(album)
+            except Refusal as exc:
+                assert exc.rule == "clock-rate-key", f"expected 'clock-rate-key', got {exc.rule!r}"
+                print(f"  refused — {exc.rule}: {exc.detail}")
+            else:
+                raise AssertionError("[out] rate_hz was accepted as a clock declaration")
 
         def unknown_section_refused() -> None:
             album = _write_config(root / "section" / "album.toml", sections="[viz]\nstreams = []")
@@ -6146,7 +6774,10 @@ def self_test() -> int:
             print("  bounded — a LIST body past the end of the file is clamped")
 
         # (b) needs the flac CLI; (c)/(d) need the shipped packer.
-        check("(a) declared rate 32,768 Hz refused before any write", declared_rate_refused)
+        check("(a) a clock that is missing, unknown, or unmeasured is refused", clock_must_be_declared)
+        check("(a) an undeclared clock profile refused", undeclared_clock_profile_refused)
+        check("(a) a declared clock the chain is not measured at refused", clock_not_admissible_refused)
+        check("(a) [out] rate_hz refused: the clock is a name, not a number", rate_hz_key_refused)
         check("D2 unknown section refused by name", unknown_section_refused)
         check("(b) LPC blob refused by the real gafp_pack.py", lpc_refused_by_the_child)
         check("(c) container total_samples -2,048 refused", sample_disagreement_refused)

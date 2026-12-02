@@ -44,11 +44,17 @@ year   = 2026
 
 # One backend per ROM, chosen at build time (§4.2b). `stub` is the silent
 # backend the layout tests use; `flac` is the packed `GAFP` path — the only one
-# `scripts/gafp_pack.py` can produce today.
+# `scripts/gafp_pack.py` can produce today. The backend names a **codec** and nothing else.
 [out]
 rom        = "album-player.gba"
 backend    = "flac"
-rate_hz    = 16384            # the packer's rate contract: identity or refusal (Q14)
+# The stream clock, **declared by name** (Q22, `SAMPLE-RATE.md` §5). It is not derived from
+# `backend` and this file has no default for it — omit the key and the bake refuses with
+# `clock-missing`. A name rather than a number because the number follows from the name on both
+# sides of the seam: `clock_profiles::C16384` in `src/clock_profiles.rs`, `CLOCK_PROFILES` in
+# `scripts/album_bake.py`. This is the clock the encoder is asked for and the clock
+# `meta::parse` compares this ROM's own build against.
+clock      = "c16384"
 cart_bytes = 33554432         # 32 MiB, §10.1
 
 # Play order. Titles are exactly what §15's Q15 ruling names — "Bioluminescent 1",

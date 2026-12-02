@@ -17,6 +17,7 @@
         uli-overlay-test uli-kernel-twin \
         album-probe-art album-probe-test album-probe-rom album-probe \
         album-bake album-pack-check album-seam-test album-geometry-test album-layout-test album-glyphs-test album-rom album-player-rom album-test album-card-test album-art-check \
+        album-refusal-test album-uli2-bake album-uli2-pack-check \
         album-preview album-diff-rom \
         clean clean-cache check help toolchain-check target-spec-check
 
@@ -228,6 +229,14 @@ ALBUM_PREVIEW := album-preview
 ALBUM_GATE_LOG := album-pack-check.log
 ALBUM_SEAM_GATE_LOG := album-seam-test.log
 ALBUM_GEOMETRY_GATE_LOG := album-geometry-test.log
+# W3.2's ULI2-arm fixture and its two host gates. `album_uli2.toml` is tracked input
+# (the only tracked artifact of that album); its blobs and generated modules go to the
+# same gitignored paths the flac fixture uses, because there is one crate and one ROM —
+# so exactly one arm is baked at a time, and each gate bakes what it reads.
+ALBUM_ULI2 := examples/album_player/album_uli2.toml
+ALBUM_ULI2_BLOB := $(ALBUM_ASSETS_DIR)/album.uli
+ALBUM_ULI2_GATE_LOG := album-uli2-pack-check.log
+ALBUM_REFUSAL_GATE_LOG := album-refusal-test.log
 # The playback ROM (PR-3a step iii): the binary cargo writes, and the fixed image
 # `agb-gbafix` makes of it. Both are build output — `*.gba` at the root is already
 # cleaned by `clean`'s output pass.
@@ -1555,7 +1564,7 @@ album-bake: toolchain-check format
 # run's own bytes, and `cmp` of a file against itself is green whatever the bake does — the
 # layout leg was written that way for one revision and reported a determinism it never
 # measured. Both are compared run-1 against run-2, and each comparison is witnessed negatively.
-album-pack-check: toolchain-check
+album-pack-check: toolchain-check album-refusal-test
 	@test -f "$(ALBUM)" || { echo "album-pack-check: $(ALBUM) is missing — the tracked fixture config is this gate's input"; exit 1; }
 	@test $$(find $(ALBUM_CRATE_DIR)/tests -name 'album_pack_host.rs' | wc -l) -eq 1 \
 	  || { echo "album-pack-check: $(ALBUM_CRATE_DIR)/tests/album_pack_host.rs is missing — the ALBM1 host half has to exist before a blob can be believed"; exit 1; }
@@ -1594,6 +1603,9 @@ album-pack-check: toolchain-check
 	    && { echo "album-pack-check: the layout comparison passed two files that differ by one byte — that leg is not witnessing anything"; rm -rf $$first; exit 1; } \
 	    || echo "  layout determinism leg: one flipped byte is reported as a difference (negative control)"; \
 	  rm -rf $$first
+	@test ! -f $(ALBUM_ULI2_BLOB) \
+	  || { echo "album-pack-check: a flac bake left the other arm's ULA2 stream behind — one manifest names one asset shape, and a blob no entry addresses is R11's stale-blob defect one layer down"; exit 1; }
+	@echo "  arm leg: no ULA2 stream survives a flac bake (the bake deletes the other arm's blob)"
 	python3 scripts/album_bake.py --self-test
 	@mkdir -p $(GATE_NEUTRAL_CWD)
 	@cd $(GATE_NEUTRAL_CWD) && \
@@ -1603,29 +1615,133 @@ album-pack-check: toolchain-check
 	  [ $$status -eq 0 ] && grep -q '^test result: ok\.' $(abspath $(ALBUM_GATE_LOG)) \
 	    || { echo "album-pack-check: the host suite did not pass — see $(ALBUM_GATE_LOG)"; exit 1; }; \
 	  n=$$(sed -n 's/^test result: ok\. \([0-9][0-9]*\) passed.*/\1/p' $(abspath $(ALBUM_GATE_LOG))); \
-	  [ -n "$$n" ] && [ "$$n" -ge 51 ] || { echo "album-pack-check: collected '$$n' tests, needs >= 51 — a green that names nothing is not a green (the suite is 54 since 2a PR-(2) added the elided-title cross-check; three may vanish before this floor speaks, the same margin the 48 → 50 raise used)"; exit 1; }
-	@echo "album-pack-check passed: the four §9.0 Phase-1 refusals fired — (a) declared rate != product clock,"
-	@echo "  (b) frames outside the encode profile (inherited from gafp_pack.py), (c) ALBM1 n_samples vs the"
+	  [ -n "$$n" ] && [ "$$n" -ge 51 ] || { echo "album-pack-check: collected '$$n' tests, needs >= 51 — a green that names nothing is not a green (the flac-arm suite is 55 since W3.2 added the per-entry selector cross-check and moved the arm-independent register tests to `album-refusal-test`; three may vanish before this floor speaks, the same margin the 48 → 50 raise used)"; exit 1; }
+	@echo "album-pack-check passed: the four §9.0 Phase-1 refusals fired — (a) a clock that is missing,"
+	@echo "  unknown, or not measured for this chain (Q22), (b) frames outside the encode profile"
+	@echo "  (inherited from gafp_pack.py), (c) ALBM1 n_samples vs the"
 	@echo "  container's total_samples, (d) the writer's output re-read through meta.rs — plus two bakes"
 	@echo "  byte-identical and the ALBM1 host suite green."
 
-# W3.1's geometry gate: the ULI2 arm is selected for this host binary only, and both
-# arms are pinned. It needs no ULI2 bake and no backend module; those are W3.2/W3.3.
+# Q22's geometry gate: this host binary pairs the ULI2 **chain** with the `c32768` **clock**, and
+# both declarations are pinned. It needs no ULI2 bake and no backend module; those are W3.2/W3.3.
 album-geometry-test: album-bake toolchain-check
 	@test $$(find $(ALBUM_CRATE_DIR)/tests -name 'album_geometry_host.rs' | wc -l) -eq 1 \
 	  || { echo "album-geometry-test: $(ALBUM_CRATE_DIR)/tests/album_geometry_host.rs is missing"; exit 1; }
 	@mkdir -p $(GATE_NEUTRAL_CWD)
+	@for half in clock-c32768 shape-uli2; do \
+	  out=$$(cd $(GATE_NEUTRAL_CWD) && $(CARGO) check --manifest-path $(ALBUM_MANIFEST) \
+	    --target $(HOST_TRIPLE) --features $$half --lib 2>&1); \
+	  if echo "$$out" | grep -q '^error'; then \
+	    echo "$$out" | grep -q 'never been measured at' \
+	      || { echo "album-geometry-test: --features $$half does not link, but not for the pairing rule — that is a different breakage"; exit 1; }; \
+	    echo "  pairing leg: --features $$half alone does not link, and says why (an unmeasured pairing is a build error, not a runtime surprise)"; \
+	  else \
+	    echo "album-geometry-test: --features $$half links — a chain at a clock nothing measured it got through, which is the Q22 defect"; exit 1; \
+	  fi; \
+	done
 	@cd $(GATE_NEUTRAL_CWD) && \
 	  $(CARGO) test --release --manifest-path $(ALBUM_MANIFEST) --target $(HOST_TRIPLE) \
-	    --features geometry-uli2 --test album_geometry_host > $(abspath $(ALBUM_GEOMETRY_GATE_LOG)) 2>&1; \
+	    --features shape-uli2,clock-c32768 --test album_geometry_host > $(abspath $(ALBUM_GEOMETRY_GATE_LOG)) 2>&1; \
 	  status=$$?; \
 	  cat $(abspath $(ALBUM_GEOMETRY_GATE_LOG)); \
 	  [ $$status -eq 0 ] && grep -q '^test result: ok\.' $(abspath $(ALBUM_GEOMETRY_GATE_LOG)) \
 	    || { echo "album-geometry-test: the host suite did not pass — see $(ALBUM_GEOMETRY_GATE_LOG)"; exit 1; }; \
 	  n=$$(sed -n 's/^test result: ok\. \([0-9][0-9]*\) passed.*/\1/p' $(abspath $(ALBUM_GEOMETRY_GATE_LOG))); \
 	  [ -n "$$n" ] && [ "$$n" -ge 6 ] || { echo "album-geometry-test: collected '$$n' tests, needs >= 6"; exit 1; }
-	@echo "album-geometry-test passed: the ULI2 geometry arm is selected host-side, both arms are pinned,"
-	@echo "  the manifest clock follows the selected geometry, and the ULI2 rate contract is identity-or-refusal."
+	@echo "album-geometry-test passed: the ULI2 chain paired with the c32768 profile is selected host-side,"
+	@echo "  both declarations are pinned, no chain names a clock it has not been measured at, the manifest"
+	@echo "  clock follows the selected profile, and the rate contract is identity-or-refusal."
+
+# W3.2's refusal register: the `Refusal` messages and the backend-selector ↔ stream-clock
+# table, in a suite no geometry arm gates out. The two pack suites are arm-gated on purpose
+# (`album_pack_host.rs` restates a 16,384 Hz fixture, `album_uli2_pack_host.rs` a 32,768 Hz
+# one), so a fact that is true of neither arm — a variant with no message, a selector byte
+# with no clock — would otherwise be checked by whichever suite someone happened to run.
+# Both pack gates depend on this one, so it cannot be skipped by running one arm.
+album-refusal-test: toolchain-check
+	@test $$(find $(ALBUM_CRATE_DIR)/tests -name 'album_refusal_register_host.rs' | wc -l) -eq 1 \
+	  || { echo "album-refusal-test: $(ALBUM_CRATE_DIR)/tests/album_refusal_register_host.rs is missing"; exit 1; }
+	@mkdir -p $(GATE_NEUTRAL_CWD)
+	@cd $(GATE_NEUTRAL_CWD) && \
+	  $(CARGO) test --release --manifest-path $(ALBUM_MANIFEST) --target $(HOST_TRIPLE) \
+	    --test album_refusal_register_host > $(abspath $(ALBUM_REFUSAL_GATE_LOG)) 2>&1; \
+	  status=$$?; \
+	  cat $(abspath $(ALBUM_REFUSAL_GATE_LOG)); \
+	  [ $$status -eq 0 ] && grep -q '^test result: ok\.' $(abspath $(ALBUM_REFUSAL_GATE_LOG)) \
+	    || { echo "album-refusal-test: the host suite did not pass — see $(abspath $(ALBUM_REFUSAL_GATE_LOG))"; exit 1; }; \
+	  n=$$(sed -n 's/^test result: ok\. \([0-9][0-9]*\) passed.*/\1/p' $(abspath $(ALBUM_REFUSAL_GATE_LOG))); \
+	  [ -n "$$n" ] && [ "$$n" -ge 4 ] || { echo "album-refusal-test: collected '$$n' tests, needs >= 4 — a green that names nothing is not a green"; exit 1; }
+	@echo "album-refusal-test passed: every Refusal variant says which rule fired, no backend selector or"
+	@echo "  geometry arm supplies a clock, the clock profiles and chain shapes are each one declaration and"
+	@echo "  every chain names only clocks it is measured at, and the clock refusal names the profile and both"
+	@echo "  repairs (re-bake for this profile, or build the ROM for that one)."
+
+# Q22's bake: the ULI2 chain's fixture through `scripts/uli_prep.py` and `crates/uli-enc`
+# instead of `scripts/gafp_pack.py`, producing `ALBM1` whose backend byte is 2, whose declared
+# clock is the `c32768` profile, and whose asset region is ONE `ULA2` stream — plus
+# `assets/album.uli`, the same bytes as a file, which is what the pin tool is run over.
+#
+# The two tools are passed by absolute path. The bake refuses without them rather than
+# guessing cargo's host-triple target directory: an encoder found by guessing is an encoder
+# whose provenance is a guess, and the decode pins are a claim about a specific build.
+album-uli2-bake: toolchain-check format uli-enc-build uli-pin-tool
+	@test -f "$(ALBUM_ULI2)" || { echo "album-uli2-bake: $(ALBUM_ULI2) does not exist — check the tracked ULI2 fixture is present"; exit 1; }
+	ULI_ENC_BIN=$(abspath $(ULI_ENC_BIN)) ULI_PIN_BIN=$(abspath $(ULI_PIN_BIN)) \
+	ULI2_THREADS=$(ULI_ALBUM_THREADS) python3 scripts/album_bake.py "$(ALBUM_ULI2)"
+	python3 scripts/album_glyphs.py
+
+# W3.2's ULI2 pack gate, the sibling of `album-pack-check`. Same five legs, with two
+# differences that are the whole point of the target:
+#   - the encode half is `uli-enc`, so the determinism leg is a claim about a codec run
+#     (`--rd`'s search is deterministic given the same input), not only about a packer;
+#   - the host half runs with `--features shape-uli2,clock-c32768`, because the manifest declares
+#     the `c32768` profile and a default-featured build of this crate refuses it by name.
+# The register gate is a prerequisite, so running one arm still checks the register.
+album-uli2-pack-check: toolchain-check album-refusal-test
+	@test -f "$(ALBUM_ULI2)" || { echo "album-uli2-pack-check: $(ALBUM_ULI2) is missing — the tracked ULI2 fixture config is this gate's input"; exit 1; }
+	@test $$(find $(ALBUM_CRATE_DIR)/tests -name 'album_uli2_pack_host.rs' | wc -l) -eq 1 \
+	  || { echo "album-uli2-pack-check: $(ALBUM_CRATE_DIR)/tests/album_uli2_pack_host.rs is missing — the ULI2 host half has to exist before a ULA2 region can be believed"; exit 1; }
+	@for tool in python3 flac metaflac ffmpeg; do command -v $$tool >/dev/null 2>&1 \
+	  || { echo "album-uli2-pack-check: '$$tool' is not on PATH — the bake (or its host gate) shells to it"; exit 1; }; done
+	@$(MAKE) --no-print-directory album-uli2-bake
+	@first=$$(mktemp -d); \
+	  cp $(ALBUM_BLOB) $$first/albm1.bin || { echo "album-uli2-pack-check: $(ALBUM_BLOB) is missing — the bake writes the manifest first"; rm -rf $$first; exit 1; }; \
+	  cp $(ALBUM_ULI2_BLOB) $$first/album.uli || { echo "album-uli2-pack-check: $(ALBUM_ULI2_BLOB) is missing — a uli2 bake writes one ULA2 stream, and this gate cannot call an album packed without it"; rm -rf $$first; exit 1; }; \
+	  cp $(ALBUM_ASSETS_RS) $$first/assets.rs || { echo "album-uli2-pack-check: $(ALBUM_ASSETS_RS) is missing"; rm -rf $$first; exit 1; }; \
+	  cp $(ALBUM_LAYOUT_RS) $$first/layout.rs || { echo "album-uli2-pack-check: $(ALBUM_LAYOUT_RS) is missing"; rm -rf $$first; exit 1; }; \
+	  $(MAKE) --no-print-directory album-uli2-bake; \
+	  cmp -s $$first/albm1.bin $(ALBUM_BLOB) \
+	    || { echo "album-uli2-pack-check: the bake is not deterministic — albm1.bin differs between two runs"; rm -rf $$first; exit 1; }; \
+	  cmp -s $$first/album.uli $(ALBUM_ULI2_BLOB) \
+	    || { echo "album-uli2-pack-check: the encode is not deterministic — album.uli differs between two runs of the same album_uli2.toml"; rm -rf $$first; exit 1; }; \
+	  cmp -s $$first/assets.rs $(ALBUM_ASSETS_RS) \
+	    || { echo "album-uli2-pack-check: the bake is not deterministic — src/assets.rs differs between two runs"; rm -rf $$first; exit 1; }; \
+	  cmp -s $$first/layout.rs $(ALBUM_LAYOUT_RS) \
+	    || { echo "album-uli2-pack-check: the bake is not deterministic — src/layout.rs differs between two runs"; rm -rf $$first; exit 1; }; \
+	  ls $(ALBUM_ASSETS_DIR)/*.gfp >/dev/null 2>&1 \
+	    && { echo "album-uli2-pack-check: a uli2 bake left a .gfp blob behind — one ULA2 stream and the flac arm's per-track blobs cannot share a region, and a leftover file next to a manifest that does not name it is R11's stale-blob defect one layer down"; rm -rf $$first; exit 1; } \
+	    || echo "  arm leg: no per-track .gfp survives a uli2 bake (the bake deletes the other arm's blobs)"; \
+	  cp $$first/assets.rs $$first/assets.mutant.rs; \
+	  python3 -c 'import sys; p = sys.argv[1]; d = bytearray(open(p, "rb").read()); d[0] ^= 0xFF; open(p, "wb").write(d)' $$first/assets.mutant.rs; \
+	  cmp -s $$first/assets.mutant.rs $(ALBUM_ASSETS_RS) \
+	    && { echo "album-uli2-pack-check: the determinism comparison passed two files that differ by one byte — the byte leg is not witnessing anything"; rm -rf $$first; exit 1; } \
+	    || echo "  determinism leg: one flipped byte is reported as a difference (negative control)"; \
+	  rm -rf $$first
+	python3 scripts/album_bake.py --self-test
+	@mkdir -p $(GATE_NEUTRAL_CWD)
+	@cd $(GATE_NEUTRAL_CWD) && \
+	  $(CARGO) test --release --manifest-path $(ALBUM_MANIFEST) --target $(HOST_TRIPLE) \
+	    --features shape-uli2,clock-c32768 --test album_uli2_pack_host > $(abspath $(ALBUM_ULI2_GATE_LOG)) 2>&1; \
+	  status=$$?; \
+	  cat $(abspath $(ALBUM_ULI2_GATE_LOG)); \
+	  [ $$status -eq 0 ] && grep -q '^test result: ok\.' $(abspath $(ALBUM_ULI2_GATE_LOG)) \
+	    || { echo "album-uli2-pack-check: the host suite did not pass — see $(abspath $(ALBUM_ULI2_GATE_LOG))"; exit 1; }; \
+	  n=$$(sed -n 's/^test result: ok\. \([0-9][0-9]*\) passed.*/\1/p' $(abspath $(ALBUM_ULI2_GATE_LOG))); \
+	  [ -n "$$n" ] && [ "$$n" -ge 12 ] || { echo "album-uli2-pack-check: collected '$$n' tests, needs >= 12 — a green that names nothing is not a green"; exit 1; }
+	@echo "album-uli2-pack-check passed: the ULI2 fixture baked to one ULA2 stream; its ALBM1 parses under"
+	@echo "  this arm at the c32768 profile; the container's header and track table agree with the manifest on every"
+	@echo "  boundary; the GAFP-only fields are reserved at zero and the ULA2 decode pins are the container's"
+	@echo "  own frame count; both cross-arm mismatches are refused by name; two bakes byte-identical."
 
 # The app seam's host gate (PR-3a steps ii and iii-A, extended by PR-3b-i): the derived geometry
 # pinned to the shipped FLAC figures, the manifest/pin cross-check for every track, both backend arms
@@ -2397,7 +2513,7 @@ clean-outputs:
 	@rm -f $(SPIKE_CRATE_DIR)/assets/rate_*.bin
 	@rm -f uli-bench*.log uli-attrib*.log
 	@rm -f album-probe*.log album-art-test.log
-	@rm -f $(ALBUM_BLOB) $(ALBUM_ASSETS_DIR)/art1.bin $(ALBUM_ASSETS_DIR)/*.gfp $(ALBUM_ASSETS_RS) $(ALBUM_LAYOUT_RS) $(ALBUM_LAYOUT_REPORT) $(ALBUM_GLYPHS_RS) $(ALBUM_GATE_LOG) $(ALBUM_SEAM_GATE_LOG) $(ALBUM_LAYOUT_GATE_LOG) $(ALBUM_GLYPHS_GATE_LOG) $(ALBUM_ROM_RUN_LOG) $(ALBUM_TEST_LOG) $(ALBUM_CARD_LOG) $(ALBUM_ART_LOG)
+	@rm -f $(ALBUM_BLOB) $(ALBUM_ULI2_BLOB) $(ALBUM_ASSETS_DIR)/art1.bin $(ALBUM_ASSETS_DIR)/*.gfp $(ALBUM_ASSETS_RS) $(ALBUM_LAYOUT_RS) $(ALBUM_LAYOUT_REPORT) $(ALBUM_GLYPHS_RS) $(ALBUM_GATE_LOG) $(ALBUM_SEAM_GATE_LOG) $(ALBUM_LAYOUT_GATE_LOG) $(ALBUM_GLYPHS_GATE_LOG) $(ALBUM_ULI2_GATE_LOG) $(ALBUM_REFUSAL_GATE_LOG) $(ALBUM_ROM_RUN_LOG) $(ALBUM_TEST_LOG) $(ALBUM_CARD_LOG) $(ALBUM_ART_LOG)
 	@rm -f $(ALBUM_PREVIEW)-*.png $(ALBUM_PREVIEW)-*.png.txt
 	@find . -name __pycache__ -type d -not -path './.git/*' -prune -exec rm -rf {} + 2>/dev/null || true
 
@@ -2545,7 +2661,7 @@ help:
 	@echo "      album-seam-test (the seam's host gate: derived geometry vs the shipped figures, both"
 	@echo "      backend arms, the FLAC arm's fnv_pcm and fnv_fifo_l/fnv_fifo_r pins, and a stub-only"
 	@echo "      build with no decoder linked),"
-	@echo "      album-geometry-test (W3.1: both geometry arms pinned under --features geometry-uli2),"
+	@echo "      album-geometry-test (Q22: the ULI2 chain at the c32768 profile, both declarations pinned),"
 	@echo "      album-art-check (2b PR-(4): the art tool's self-test, two byte-identical runs,"
 	@echo "      and the generated ART1 re-read through crates/gba-art — AP-4's host half),"
 	@echo "      album-card-test (2b PR-(3): the gate script plus one Select edge — the title"

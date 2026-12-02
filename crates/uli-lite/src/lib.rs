@@ -104,4 +104,19 @@ pub enum Error {
     /// `u16` stream loads would be unsound. Embed it with [`Aligned`]. The
     /// portable core does not need this; only `uli_lite_gba` does.
     UnalignedStream,
+    /// The container declares a stream configuration this build was not compiled for.
+    ///
+    /// A **named** refusal rather than `BadAlbum` (Q22 rule 3): a rate that is well-formed and
+    /// merely unsupported must not come back as "malformed", because the reader's next question
+    /// is "then which one is supported", and a parse error cannot answer it. It reports what
+    /// was declared and what this build is configured for; it deliberately does **not** suggest
+    /// a rate to use instead — a codec may refuse, it may not supply the caller's clock.
+    UnsupportedStream {
+        /// The sample rate the container declared.
+        sample_rate_hz: u32,
+        /// The hop the container declared.
+        hop: u32,
+        /// The profile this build validates against ([`crate::format::DEFAULT_PROFILE`] today).
+        profile: &'static format::FormatProfile,
+    },
 }
