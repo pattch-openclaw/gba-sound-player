@@ -400,20 +400,19 @@ pub enum Edge {
 pub struct Context {
     /// The scene on screen.
     pub scene: SceneId,
-    /// Its item count — runtime data for the list, a constant for the rest (§6's
-    /// `scene-items-not-derived` refusal is about the *declaration*, not this value).
-    pub items: usize,
-    /// Its declared edge policy.
+    /// Its declared edge policy (R4). The *item count* is deliberately not here: §3 makes `items()` the
+    /// scene's own, so the pane's kind holds it and there is one source of truth for "does this scene
+    /// have rows" — which is the question `Up` asks before it enters (§1.4).
     pub edge: Edge,
 }
 
 impl Context {
-    /// The context UI-1d's ROM can produce: every implemented scene has no items yet.
+    /// The context UI-1d's ROM can produce: every implemented scene declares `focus = "none"`, so the
+    /// pane holds [`scene::SceneState::Unfocusable`] and no scene can take the focus yet (§9's leg map).
     #[must_use]
     pub const fn empty(scene: SceneId) -> Self {
         Self {
             scene,
-            items: 0,
             edge: Edge::ExitToChrome,
         }
     }
@@ -511,6 +510,19 @@ impl Ui {
     #[must_use]
     pub const fn scene_item(&self) -> usize {
         self.scene.remembered()
+    }
+
+    /// The shell's scene change: the pane now holds this kind. Called from the place that paints the new
+    /// scene, so the pane and the region cannot disagree about what is up. Neither pane's remembered
+    /// position is touched (§1.5).
+    pub fn show_scene(&mut self, state: scene::SceneState) {
+        self.scene.show(state);
+    }
+
+    /// The kind the pane holds — the shell's and the host legs' witness.
+    #[must_use]
+    pub const fn scene_state(&self) -> scene::SceneState {
+        self.scene.state()
     }
 
     /// Focus chrome item `item`, remembering it (R5).
@@ -617,7 +629,9 @@ impl Ui {
                 // R3: the chrome has no vertical axis — `Up` is the transfer axis and `Down` is a
                 // no-op, because there is nothing below the bottom pane (§1.4).
                 None => {
-                    if nav == Nav::Up && ctx.items > 0 {
+                    // §1.4: `Up` is the only way in, and only when the scene has something to hand
+                    // the focus to — the kind's own `items()`, not a count the shell passed in.
+                    if nav == Nav::Up && self.scene.items() > 0 {
                         let row = self.scene.enter(ctx);
                         self.focus_scene(row);
                     }

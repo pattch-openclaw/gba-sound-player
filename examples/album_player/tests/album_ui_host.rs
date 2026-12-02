@@ -18,11 +18,23 @@ use album_player::keys::{
 use album_player::layout;
 use album_player::surface::SceneId;
 use album_player::ui::chrome::{next_item, prev_item, verb_for, verb_of_item};
+use album_player::ui::scene::SceneState;
+use album_player::ui::scene::list::List;
 use album_player::ui::{Action, Command, Context, Edge, Focus, Nav, Pane, Ui, Verb, action_for};
 
-/// A context for a scene with `items` rows and an edge policy.
-fn ctx(scene: SceneId, items: usize, edge: Edge) -> Context {
-    Context { scene, items, edge }
+/// A context for the scene on screen and its declared edge policy. The **row count is the kind's**
+/// (§3's `items()`), so it is installed on the pane, not passed here.
+fn ctx(scene: SceneId, edge: Edge) -> Context {
+    Context { scene, edge }
+}
+
+/// A `Ui` whose scene pane holds a list of `rows` rows — the kind every scene leg below drives. The
+/// ROM cannot produce this yet (`layout_spec.toml` declares `list` with `focus = "items"`, and PR-(6)
+/// implements it), which is why §9's leg map gives the pane handoff to UI-2 and these legs to the host.
+fn ui_with_list(rows: usize) -> Ui {
+    let mut ui = Ui::new();
+    ui.show_scene(SceneState::List(List::with_rows(rows)));
+    ui
 }
 
 /// The chrome's item ids, in the order the ring walks them — asserted against the generated table so a
@@ -100,13 +112,44 @@ fn f1_the_chrome_ring_wraps_in_both_directions() {
     assert_eq!(ui.focus_item(), Some(0));
 }
 
+/// **The pane takes its item count from the scene's kind** (§3). This is the shape UI-2 fills: a `Ui`
+/// whose pane holds the list has rows, and the *same* `Ui` told that an item-less scene is up has none —
+/// which is the difference between `Up` entering and `Up` staying in the chrome (§1.4).
+#[test]
+fn the_pane_takes_its_item_count_from_the_scene_kind() {
+    let c = Context::empty(SceneId::Art);
+    let mut ui = ui_with_list(3);
+    assert_eq!(ui.scene_state(), SceneState::List(List::with_rows(3)));
+    ui.dispatch(Action::Nav(Nav::Down), &c);
+    ui.dispatch(Action::Nav(Nav::Up), &c);
+    assert_eq!(
+        ui.focus(),
+        Some(Focus {
+            pane: Pane::Scene,
+            item: 0
+        }),
+        "Up did not enter a list with rows"
+    );
+    // The same `Ui`, told an item-less scene is up: `art`/`title_card`/`blank`/`boot` declare
+    // `focus = "none"`, so there is nothing to hand the focus to and no file for that kind.
+    ui.show_scene(SceneState::Unfocusable);
+    ui.dispatch(Action::Back, &c);
+    ui.dispatch(Action::Nav(Nav::Up), &c);
+    assert_eq!(
+        ui.focus().map(|f| f.pane),
+        Some(Pane::Chrome),
+        "Up entered a scene that declares focus = none"
+    );
+    assert_eq!(ui.scene_state(), SceneState::Unfocusable);
+}
+
 /// **F2 — one owner, no fall-through** (R1, U11). A navigation action moves the focus and never
 /// reaches the transport; an activation never moves the focus; and a scene's `Ignored` horizontal step
 /// stays in the scene rather than being handed to the chrome.
 #[test]
 fn f2_each_action_has_exactly_one_owner() {
-    let items3 = ctx(SceneId::Art, 3, Edge::ExitToChrome);
-    let mut ui = Ui::new();
+    let items3 = ctx(SceneId::Art, Edge::ExitToChrome);
+    let mut ui = ui_with_list(3);
     ui.dispatch(Action::Nav(Nav::Down), &items3); // R8 entry: chrome, item 0
 
     // In the chrome: Down is a no-op, Left/Right ring, and none of them is a transport command.
@@ -179,8 +222,8 @@ fn f2_each_action_has_exactly_one_owner() {
 /// policy's first item.
 #[test]
 fn f4_both_panes_remember_their_positions() {
-    let items = ctx(SceneId::Art, 4, Edge::ExitToChrome);
-    let mut ui = Ui::new();
+    let items = ctx(SceneId::Art, Edge::ExitToChrome);
+    let mut ui = ui_with_list(4);
     ui.dispatch(Action::Nav(Nav::Right), &items); // the zero state's entry: chrome item 0
     ui.dispatch(Action::Nav(Nav::Right), &items); // chrome: 0 -> 1
     ui.dispatch(Action::Nav(Nav::Right), &items); // chrome: 1 -> 2
@@ -224,7 +267,7 @@ fn f4_both_panes_remember_their_positions() {
         "a re-entry did not restore the scene's remembered row"
     );
     // A scene change does not reset either pane (the shell re-enters with the new context).
-    let other = ctx(SceneId::Art, 4, Edge::ExitToChrome);
+    let other = ctx(SceneId::Art, Edge::ExitToChrome);
     assert!(matches!(
         ui.dispatch(Action::SceneNext, &other),
         Command::Scene(SceneId::TitleCard)
@@ -263,8 +306,8 @@ fn the_transfer_axis_and_the_scene_edge_are_declared() {
     );
 
     // With items: Up enters, Down at the last row exits to the chrome's remembered item.
-    let items = ctx(SceneId::Art, 2, Edge::ExitToChrome);
-    let mut ui = Ui::new();
+    let items = ctx(SceneId::Art, Edge::ExitToChrome);
+    let mut ui = ui_with_list(2);
     ui.dispatch(Action::Nav(Nav::Right), &items); // entry: chrome item 0
     ui.dispatch(Action::Nav(Nav::Right), &items); // chrome: 1
     ui.dispatch(Action::Nav(Nav::Up), &items);
@@ -300,8 +343,8 @@ fn the_transfer_axis_and_the_scene_edge_are_declared() {
         assert_eq!(ui.focus(), before, "{nav:?} moved a 1-D list");
     }
     // The other edge policy wraps instead of leaving.
-    let wrap = ctx(SceneId::Art, 2, Edge::Wrap);
-    let mut ui = Ui::new();
+    let wrap = ctx(SceneId::Art, Edge::Wrap);
+    let mut ui = ui_with_list(2);
     ui.dispatch(Action::Nav(Nav::Up), &wrap); // entry: chrome item 0
     ui.dispatch(Action::Nav(Nav::Up), &wrap); // Up enters the scene at the remembered row (0)
     assert_eq!(
@@ -334,8 +377,8 @@ fn the_transfer_axis_and_the_scene_edge_are_declared() {
 /// indicator reads only the chrome's index, so a scene focus cannot also draw the chrome's caret (U7).
 #[test]
 fn f5_the_model_can_hold_only_one_focus() {
-    let items = ctx(SceneId::Art, 3, Edge::ExitToChrome);
-    let mut ui = Ui::new();
+    let items = ctx(SceneId::Art, Edge::ExitToChrome);
+    let mut ui = ui_with_list(3);
     assert_eq!(ui.focus(), None);
     assert_eq!(ui.focus_item(), None);
     ui.dispatch(Action::Nav(Nav::Down), &items);
