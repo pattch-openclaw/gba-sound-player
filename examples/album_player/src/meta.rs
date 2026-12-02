@@ -35,16 +35,18 @@
 //!
 //! Host-pure: no `agb`, no registers, no allocation, no unsafe.
 
+use crate::clock_profiles;
 use crate::layout;
 use crate::nodiv;
 
-/// The product clock this reader accepts, and the one every track is encoded and
-/// read at (Q14: a stream is encoded at the rate it is played at, so an album
-/// declaring another rate is not playable at this one).
+/// The clock this reader accepts, and the clock every track of this album is encoded and read at
+/// (Q14: a stream is encoded at the rate it is played at, so an album declaring another rate is not
+/// playable at this one).
 ///
-/// W3.1: this is the selected [`crate::geometry::RATE_HZ`] — FLAC by default, the
-/// ULI2 geometry arm when `geometry-uli2` selects it — so the manifest's accepted
-/// clock and the audio chain's derived clock cannot drift apart.
+/// **Q22** (`SAMPLE-RATE.md`) decided where this number may come from: a
+/// [`crate::clock_profiles::ClockProfile`] the build selected — never a backend byte, and never a
+/// codec. `crate::geometry::RATE_HZ` is that profile's rate, so the manifest's accepted clock and
+/// the audio chain's derived clock are one declaration read twice, not two declarations.
 pub const PRODUCT_RATE_HZ: u32 = crate::geometry::RATE_HZ;
 
 // §6's arithmetic and this crate's clock are the same power of two. The tie is
@@ -52,18 +54,20 @@ pub const PRODUCT_RATE_HZ: u32 = crate::geometry::RATE_HZ;
 // imports no clock, and this is the line that would fail if either moved.
 const _: () = assert!(PRODUCT_RATE_HZ == 1 << crate::geometry::RATE_LOG2);
 
-/// Two rules, both about the rate field, and they are different repairs:
-///
-/// - **The backend byte owns the clock.** A manifest declares one backend selector
-///   and one rate, and §4.3 rule 1 makes that pair authoritative for what the ROM
-///   plays — so the rate is not a free field. [`stream_clock`] is the mapping; a
-///   manifest whose rate contradicts its own backend is `RateNotProductClock`.
-/// - **The selected geometry arm owns what this binary can read.** W3.1 made
-///   [`PRODUCT_RATE_HZ`] the *selected* arm's clock, so a manifest that is
-///   internally consistent for the other arm — a FLAC album in a `geometry-uli2`
-///   ROM, or a ULA2 album in the shipped FLAC ROM — is `RateNotThisBuildClock`, by
-///   name, rather than a stream that gets resampled wrong at play time.
-///
+// One rule about the rate field, and it is Q22's rule:
+//
+// - **The clock this binary was built for owns what it can read.** A manifest carries a rate, and
+//   that rate is compared against the selected [`clock_profiles::ClockProfile`] — [`PRODUCT_RATE_HZ`].
+//   A manifest for another clock is a correct manifest in the wrong ROM, and
+//   [`Refusal::RateNotThisBuildProfile`] says so *by profile name*, because that is the string both
+//   files carry, rather than leaving it as audio that plays 1.024× too fast.
+//
+// There used to be a second rule beside this one: "the rate must match the clock the blob's own
+// backend selector declares". It was this comparison read from the other side, and it could only
+// exist because a backend byte named a clock. A backend byte now names a codec and nothing else; a
+// codec's own view of which clocks it can carry is enforced where the container is opened
+// (`crates/uli-lite`'s `Error::UnsupportedStream`), not here.
+
 /// A blob that failed validation, by rule. The payload is what the rule was
 /// checked against, so a log line or a screen can say *which* field was wrong.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,23 +84,19 @@ pub enum Refusal {
         /// The count the blob declared.
         n_tracks: u8,
     },
-    /// The declared rate is not the clock the blob's **own backend selector**
-    /// declares — Q14: a stream is encoded at the rate it is played at, and the
-    /// backend byte, not this field, is what fixes that rate ([`stream_clock`]).
-    RateNotProductClock {
+    /// The rate the blob declared is not the clock this binary was built for. **One refusal, not
+    /// two:** a second variant used to cover "the rate contradicts the blob's own backend
+    /// selector", which existed only because a backend byte named a clock (Q22 removed that
+    /// coupling). This is a correct manifest in the wrong ROM; the repair is the other build or the
+    /// other bake, never an edit to the number.
+    RateNotThisBuildProfile {
         /// The rate the blob declared.
         rate_hz: u32,
-    },
-    /// The rate agrees with the blob's backend selector but not with the geometry
-    /// arm this binary was built with: the manifest describes a stream the ROM it
-    /// is packed into cannot read. W3.1's arm selection is the reason this is a
-    /// separate refusal — it names "you built the other arm" (build the matching
-    /// one, or re-bake) instead of leaving it as wrong-pitched audio.
-    RateNotThisBuildClock {
-        /// The rate the blob declared.
-        rate_hz: u32,
-        /// [`PRODUCT_RATE_HZ`] for the arm this reader was compiled for.
+        /// [`PRODUCT_RATE_HZ`] for the profile this reader was compiled for.
         build_rate_hz: u32,
+        /// The name of that profile — the string `album.toml`'s `[out] clock` and the generated
+        /// `assets::CLOCK_PROFILE` both carry.
+        profile: &'static str,
     },
     /// The bar grid in the manifest is not the one this ROM was built to draw:
     /// [`layout::BAR_CELLS`], the selected variant's declared count, generated
@@ -256,16 +256,14 @@ impl core::fmt::Display for Refusal {
             Refusal::TrackCount { n_tracks } => {
                 write!(f, "n_tracks {n_tracks}, the range is 1..={MAX_TRACKS}")
             }
-            Refusal::RateNotProductClock { rate_hz } => write!(
-                f,
-                "rate {rate_hz} Hz is not the clock the declared backend plays at (Q14)"
-            ),
-            Refusal::RateNotThisBuildClock {
+            Refusal::RateNotThisBuildProfile {
                 rate_hz,
                 build_rate_hz,
+                profile,
             } => write!(
                 f,
-                "rate {rate_hz} Hz is not this ROM's clock {build_rate_hz} Hz: the manifest is for the other geometry arm"
+                "rate {rate_hz} Hz is not this ROM's clock {build_rate_hz} Hz (profile {profile}): \
+                 the manifest is for another clock — bake it for this profile, or build for that one"
             ),
             Refusal::BarCellsMismatch { bar_cells } => write!(
                 f,
@@ -429,24 +427,12 @@ pub const BACKEND_FLAC: u8 = 1;
 /// blob, identically, in every entry.
 pub const BACKEND_ULI2: u8 = 2;
 
-/// The stream clock a backend selector declares, and therefore the only rate a
-/// manifest with that selector may carry. The two numbers are the geometry arms'
-/// declared rates ([`crate::geometry::FLAC_RATE_HZ`],
-/// [`crate::geometry::ULI2_RATE_HZ`]) — the same figures the audio chain derives
-/// its DMA and ring sizes from, and for ULI2 the rate the `ULA2` container itself
-/// carries in its header (`crates/uli-lite/src/format.rs::RATE`). `None` is not a
-/// clock, it is an unknown selector.
-///
-/// Kept as a function of the byte rather than inline in `parse` so the pair is
-/// readable as the rule it is: W3.2 does not let a backend byte and a rate be
-/// chosen independently.
-pub const fn stream_clock(backend: u8) -> Option<u32> {
-    match backend {
-        BACKEND_STUB | BACKEND_FLAC => Some(crate::geometry::FLAC_RATE_HZ),
-        BACKEND_ULI2 => Some(crate::geometry::ULI2_RATE_HZ),
-        _ => None,
-    }
-}
+/// The clock a `ULA2` album stream declares in its own header is **read from the container**, at
+/// the asset seam (`crates/uli-lite::album`), and compared against that container's own profile of
+/// record (`crates/uli-lite::format::FormatProfile`). Nothing in this module maps a backend byte to
+/// a rate any more — that mapping was the coupling Q22 was raised on (rule 1: a backend names a
+/// codec; a codec does not own a clock). Where the *album's* rate matters it is compared against
+/// [`PRODUCT_RATE_HZ`], which is a declared [`clock_profiles::ClockProfile`]'s.
 
 const FNV_OFFSET_BASIS: u32 = 0x811c_9dc5;
 const FNV_PRIME: u32 = 0x0100_0193;
@@ -664,20 +650,17 @@ impl<'a> Album<'a> {
         if !(1..=MAX_TRACKS).contains(&n_tracks) {
             return Err(Refusal::TrackCount { n_tracks });
         }
-        // The clock follows from the backend byte, then from the arm this binary
-        // was built for. Two names, because the repairs differ: the first is a
-        // manifest that contradicts itself, the second is a correct manifest in the
-        // wrong ROM.
-        let Some(backend_clock) = stream_clock(backend) else {
+        // Q22: the backend byte says how the pool is coded and nothing about a clock, so the two
+        // rate checks that used to run here are one. The selector is still validated — it is a
+        // declared vocabulary — but it is never consulted for a rate.
+        if !matches!(backend, BACKEND_STUB | BACKEND_FLAC | BACKEND_ULI2) {
             return Err(Refusal::BackendUnknown { backend });
-        };
-        if rate_hz != backend_clock {
-            return Err(Refusal::RateNotProductClock { rate_hz });
         }
         if rate_hz != PRODUCT_RATE_HZ {
-            return Err(Refusal::RateNotThisBuildClock {
+            return Err(Refusal::RateNotThisBuildProfile {
                 rate_hz,
                 build_rate_hz: PRODUCT_RATE_HZ,
+                profile: clock_profiles::ACTIVE.name,
             });
         }
         if bar_cells != layout::BAR_CELLS {

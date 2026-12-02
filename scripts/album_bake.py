@@ -12,7 +12,9 @@ is *inherited*, not reimplemented.
 Phase 1 (A3a) does exactly that and nothing else. The four refusals §9.0 names
 are the whole verdict set, and they fire before any write lands:
 
-  (a) a declared rate that is not the product clock (Q14);
+  (a) a clock that is not declared, not a declared profile, or not a clock the chosen
+      chain has been measured at (Q22 — the clock is declared, never derived from the
+      backend);
   (b) frames outside the encode profile — inherited from `gafp_pack.py`, which
       refuses LPC at the product block size and closes its own audit before it
       writes;
@@ -125,25 +127,32 @@ CONTENT_PREFIX_BYTES = 32 * 1024
 CONTENT_SUFFIX_BYTES = 4 * 1024
 ULI2_MAGIC = b"ULA2"
 
-# --- backends, and the clock each one declares --------------------------------
+# --- the clock vocabulary, and which chains are measured at each clock --------
 
-#: The ULI2 arm's stream clock. It is the rate the `ULA2` container carries in its
-#: own header (`crates/uli-lite/src/format.rs::RATE`) and the rate the audio chain
-#: derives its DMA/ring geometry from (`src/geometry.rs`'s `ULI2` arm, W3.1) — the
-#: same number from three places, which is why `tests/album_uli2_pack_host.rs` compares
-#: all three rather than trusting one.
-ULI2_CLOCK_HZ = 32_768
+#: The clock profiles a config may declare, by name. These are the two profiles
+#: `src/clock_profiles.rs` declares, restated because this tool cannot read Rust: the
+#: names are what `[[out]] clock` takes and what `assets::CLOCK_PROFILE` carries, and
+#: both pack gates compare the emitted name against the rate beside it, so a name and a
+#: number cannot drift apart here (`the_generated_module_names_the_clock_it_baked_for`,
+#: and the `clock-missing` / `clock-unknown` legs below). A **name** is what the config
+#: speaks, because "16k" is ambiguous and a bare number invites the very inference Q22
+#: forbids — the number is derived from the name, exactly as it is on the ROM side.
+CLOCK_PROFILES = {"c16384": PRODUCT_CLOCK_HZ, "c32768": 32_768}
 BACKENDS = {"stub": 0, "flac": 1, "uli2": 2}
 BACKEND_BY_BYTE = {value: name for name, value in BACKENDS.items()}
-#: Q14 in table form: a backend byte names a clock, so `[out] rate_hz` is not free
-#: — it may only agree with the selector. `src/meta.rs`'s `stream_clock` is the
-#: reader's half of this mapping, and the two are held to the same numbers by
-#: `refuses_a_manifest_built_for_the_other_geometry_arm` (here the config line is
-#: wrong; there the ROM was built for the other arm).
-BACKEND_CLOCK_HZ = {
-    "stub": PRODUCT_CLOCK_HZ,
-    "flac": PRODUCT_CLOCK_HZ,
-    "uli2": ULI2_CLOCK_HZ,
+
+#: The clock profiles each backend's **chain** has been measured at — the bake-side twin
+#: of `ChainShape::admissible_clocks` in `src/geometry.rs`, and the same rule stated in
+#: the other direction: the config refuses a pairing here, the build refuses it at compile
+#: time. A decoder's rate capability is a constraint on the declaration and never a source
+#: of one (Q22), which is why this table holds *sets* rather than one clock per backend —
+#: and why each set has one member today: every ring, prefill, skip and slice figure in
+#: `ALBUM-PLAYER.md` §7 and §10.2 is priced per period, so a new pairing is a
+#: re-measurement. The set, not the member, is the shape of the rule.
+BACKEND_CLOCK_PROFILES = {
+    "stub": ("c16384",),
+    "flac": ("c16384",),
+    "uli2": ("c32768",),
 }
 
 # --- the ULI2 encode knobs (the encoder's contract, not the manifest's) --------
@@ -185,13 +194,13 @@ ULA2_EST_MAX_CYCLES_AT = 68
 ULA2_EST_MEAN_CYCLES_AT = 72
 ULA2_TRACK_START_AT = 0
 ULA2_TRACK_SAMPLES_AT = 4
-#: One playback period at the ULI2 arm, derived the way `src/geometry.rs` derives it
-#: (`chunk_samples × MIXER_TICK_HZ / rate_hz`, and the arm declares a 512-sample
-#: chunk): the denominator the encoder's cycle estimate is a percentage *of*. Printed
-#: for the census, never written into the manifest.
+#: One playback period for the ULI2 chain at the clock it is measured at, derived the way
+#: `src/geometry.rs` derives it (`chunk_samples × MIXER_TICK_HZ / rate_hz`, and the chain
+#: declares a 512-sample chunk): the denominator the encoder's cycle estimate is a
+#: percentage *of*. Printed for the census, never written into the manifest.
 MIXER_TICK_HZ = 16_777_216
 ULI2_CHUNK_SAMPLES = 512
-ULI2_PERIOD_CYCLES = ULI2_CHUNK_SAMPLES * (MIXER_TICK_HZ // ULI2_CLOCK_HZ)
+ULI2_PERIOD_CYCLES = ULI2_CHUNK_SAMPLES * (MIXER_TICK_HZ // CLOCK_PROFILES["c32768"])
 
 FNV_OFFSET = 0x811C9DC5
 FNV_PRIME = 0x01000193
@@ -348,7 +357,7 @@ class Config:
 
         self.rom = str(out.get("rom", ""))
         self.backend = str(out.get("backend", "flac"))
-        self.rate_hz = config_int(path, "[out] rate_hz", out.get("rate_hz", PRODUCT_CLOCK_HZ))
+        self.clock = str(out.get("clock", ""))
         self.cart_bytes = config_int(path, "[out] cart_bytes", out.get("cart_bytes", 33554432))
 
         if self.backend not in BACKENDS:
@@ -363,18 +372,45 @@ class Config:
                 f"{path}: backend {self.backend!r} has no bytes to pack; the stub arm is "
                 "the app's synthetic source, not something a bake produces (§4.2b)",
             )
-        want_hz = BACKEND_CLOCK_HZ[self.backend]
-        if self.rate_hz != want_hz:
-            # Refusal (a): Q14. The packer/encoder would refuse this too, from the
-            # file header; the config is where the *declaration* is wrong, so the
-            # message can name the config line instead of a file it produced.
+
+        # Q22: the clock is **declared**, and there is no default for it here (rule 4).
+        # `clock-missing` is the refusal that makes that true rather than a comment: a
+        # bake that quietly produced a 16,384 Hz album for a config that never named one
+        # would put this tool back in the position `SAMPLE-RATE.md` §1.3 describes —
+        # supplying the rate rather than recording one.
+        if "rate_hz" in out:
             raise Refusal(
-                "rate",
-                f"{path}: declared rate {self.rate_hz} Hz is not the clock the "
-                f"{self.backend!r} backend plays at ({want_hz} Hz) (Q14: a stream is "
-                "encoded at the rate it is played at — 32,768 Hz against the 16,384 Hz "
-                "clock is 1.024x, 41.06 cents sharp)",
+                "clock-rate-key",
+                f"{path}: [out] rate_hz is not a config key. Declare the clock by name — "
+                f"[out] clock = \"c16384\" or \"c32768\". A bare number is what let a clock be "
+                "inferred from a backend in the first place (Q22).",
             )
+        if not self.clock:
+            raise Refusal(
+                "clock-missing",
+                f"{path}: [out] clock is required. The clock is not derived from the "
+                f"{self.backend!r} backend, and this tool does not default one; the album "
+                "declares it by name.",
+            )
+        if self.clock not in CLOCK_PROFILES:
+            raise Refusal(
+                "clock-unknown",
+                f"{path}: clock {self.clock!r} is not a declared profile "
+                f"({sorted(CLOCK_PROFILES)}). A rate no part of the product was measured at is "
+                "not something a config line can invent (Q22).",
+            )
+        if self.clock not in BACKEND_CLOCK_PROFILES[self.backend]:
+            # The pairing refusal: a clock that exists, named by a chain that has never
+            # been run at it. Nothing here supplies what it *should* have been.
+            raise Refusal(
+                "clock-not-admissible",
+                f"{path}: clock {self.clock!r} ({CLOCK_PROFILES[self.clock]} Hz) is a declared "
+                f"profile, but the {self.backend!r} chain is measured at "
+                f"{list(BACKEND_CLOCK_PROFILES[self.backend])}. Ring, prefill, skip and slice "
+                "figures are priced per period, so a new pairing is a measurement, not a "
+                "configuration (Q22, `src/geometry.rs::ChainShape::admissible_clocks`).",
+            )
+        self.rate_hz = CLOCK_PROFILES[self.clock]
 
         tracks = doc.get("track") or []
         if not 1 <= len(tracks) <= MAX_TRACKS:
@@ -630,13 +666,14 @@ def encode_uli2_album(config: Config, wavs: list[Path], titles: list[tuple[str, 
             "title": title or f"track {spec.index}",
             "artist": artist or "",
         })
-    budget = max(1, total_samples * ULI2_BYTES_PER_SECOND // ULI2_CLOCK_HZ)
+    budget = max(1, total_samples * ULI2_BYTES_PER_SECOND // config.rate_hz)
     list_path = prep_dir / "tracklist.json"
     list_path.write_text(json.dumps(entries) + "\n", encoding="utf-8")
 
     print(
         f"album_bake: uli2: {len(entries)} tracks, {dec(total_samples)} samples at "
-        f"{ULI2_CLOCK_HZ} Hz; budget {dec(budget)} B "
+        f"{config.rate_hz} Hz ({config.clock}: the declared clock, not a rate this tool picks); "
+        f"budget {dec(budget)} B "
         f"({ULI2_BYTES_PER_SECOND} B/s = "
         f"{ULI2_BYTES_PER_SECOND * 8 / 1000:.1f} kbit/s, the product density scaled to this "
         f"album), cap {ULI2_CAP_PCT}%"
@@ -919,19 +956,19 @@ def _pad_pool(bad: bytearray) -> None:
 #: time. A rule one side drops and the other keeps is then a test failure, not a
 #: silent divergence.
 #
-#: The list is a function of the clock the blob's backend declares, because the
-#: realistic wrong rate is the **other arm's** clock — 32,768 Hz in a `flac`
-#: manifest, 16,384 Hz in a `uli2` one. W3.2 made the rate a two-arm question; one
-#: hard-coded number would have turned the `uli2` mutation into a no-op.
+#: The list is a function of the clock this bake declares, because the realistic wrong
+#: rate is **another declared profile's** clock — 32,768 Hz in a `c16384` manifest,
+#: 16,384 Hz in a `c32768` one. One hard-coded number would have turned the second
+#: case's mutation into a no-op.
 def audit_mutations(rate_hz: int, backend_byte: int):
     """The named set of defects this build's manifest is probed with.
 
-    Both arguments are the *arm*: the other arm's clock and the other arm's selector
-    byte. A probe that used the same clock for both would be probing nothing on the
-    `uli2` side, and the list of names is emitted into `src/assets.rs` and applied
-    byte-for-byte by the host gate, so the pair has to be the pair this bake wrote.
+    Both arguments are what the bake wrote: its own clock, and its own selector byte.
+    A probe that used the same clock for both would be probing nothing, and the list of
+    names is emitted into `src/assets.rs` and applied byte-for-byte by the host gate, so
+    the pair has to be the pair this bake wrote.
     """
-    other_hz = ULI2_CLOCK_HZ if backend_byte != BACKENDS["uli2"] else PRODUCT_CLOCK_HZ
+    other_hz = next(hz for hz in CLOCK_PROFILES.values() if hz != rate_hz)
     other_backend = BACKENDS["flac"] if backend_byte != BACKENDS["flac"] else BACKENDS["uli2"]
     return {
         "magic": _overwrite(0, b"X"),
@@ -981,13 +1018,17 @@ def audit_blob(blob: bytes, bar_cells: int) -> list[str]:
     if backend not in BACKENDS.values():
         bad.append(f"backend {backend}")
     rate_hz = _word(blob, 8)
-    # The clock is not an independent field: it follows from the declared selector,
-    # exactly as `meta::stream_clock` rules on the reader's side. A blob naming an
-    # unknown selector has no clock to compare against, so the `backend` problem
-    # above is the one that gets reported.
-    want_hz = BACKEND_CLOCK_HZ.get(BACKEND_BY_BYTE.get(backend, ""))
-    if want_hz is not None and rate_hz != want_hz:
-        bad.append(f"rate {rate_hz}, the declared backend plays at {want_hz}")
+    # A clock and a codec byte are separate fields and neither one is checked alone: the
+    # pair has to be a pair the product was measured at, which is the same rule the
+    # reader states (`meta::Refusal::RateNotThisBuildProfile`) and the same set the
+    # config refused (`clock-not-admissible`). A blob naming an unknown selector has no
+    # chain to pair with, so the `backend` problem above is the one that gets reported.
+    admissible = [
+        CLOCK_PROFILES[name]
+        for name in BACKEND_CLOCK_PROFILES.get(BACKEND_BY_BYTE.get(backend, ""), ())
+    ]
+    if admissible and rate_hz not in admissible:
+        bad.append(f"rate {rate_hz}, the declared backend's chain is measured at {admissible}")
     if _word(blob, 12) != bar_cells:
         bad.append(f"bar_cells {_word(blob, 12)}")
 
@@ -1341,13 +1382,24 @@ pub const ALBUM1: &[u8] = include_bytes!("../assets/albm1.bin");
 /// Tracks in the album (`ALBM1`'s header `n_tracks`).
 pub const N_TRACKS: u32 = {len(tracks)};
 
-/// The stream clock every track is encoded and read at (Q14) — `[out] rate_hz`, which
-/// is the clock [`BACKEND`]'s arm declares: 16,384 Hz for `flac`, 32,768 Hz for
-/// `uli2`. `meta::parse` refuses a manifest whose rate does not match its own backend
-/// byte, and refuses one that matches its backend but not this build's geometry arm.
+/// The clock profile this album was baked for — `[out] clock`, a **name**, because the
+/// rate is derived from it rather than typed in (`scripts/album_bake.py::CLOCK_PROFILES`
+/// is this string's table, and `clock_profiles::by_name` is the ROM's).
+///
+/// Q22: a sample rate is a declared property, not a consequence of [`BACKEND`]. A build
+/// selects its own clock with a `clock-*` feature, and `meta::parse` refuses a manifest
+/// whose rate is not that build's clock — by profile name, not by "the clock that backend
+/// would want".
+pub const CLOCK_PROFILE: &str = "{config.clock}";
+
+/// The stream clock every track is encoded and read at: [`CLOCK_PROFILE`]'s rate, from
+/// the config's declaration. `meta::parse` refuses a manifest whose rate is not this
+/// build's declared profile.
 pub const RATE_HZ: u32 = {config.rate_hz};
 
-/// `[out] backend`, which selects the codec arm *and* the stream clock ([`RATE_HZ`]).
+/// `[out] backend`: the **codec** byte. It names a decoder and nothing else — not a
+/// clock (Q22); `meta::parse` validates it as codec vocabulary and never asks it what
+/// rate it implies.
 pub const BACKEND: &str = "{config.backend}";
 
 /// Album length in samples at [`RATE_HZ`].
@@ -1697,11 +1749,11 @@ def bake(config_path: Path) -> int:
                 container = read_container(gfp)
                 # Refusal (c): the two files' own headers must agree.
                 check_sample_agreement(track.index, prepared_samples, container)
-                if container["rate_hz"] != PRODUCT_CLOCK_HZ:
+                if container["rate_hz"] != config.rate_hz:
                     raise Refusal(
                         "rate",
                         f"track {track.index}: the packed container declares {container['rate_hz']} Hz, "
-                        f"not the product clock {PRODUCT_CLOCK_HZ} Hz",
+                        f"not the clock this album declares ({config.clock}, {config.rate_hz} Hz)",
                     )
                 recip = bar_recip(container["total_samples"], facts.variant.bar_cells)
                 assert_bar_reciprocal(track.index, container["total_samples"], recip,
@@ -6412,9 +6464,11 @@ def layout_self_test() -> int:
 
 
 def _write_config(
-    path: Path, *, rate_hz: int = PRODUCT_CLOCK_HZ, year: str = "2026", sections: str = ""
+    path: Path, *, clock: str | None = "c16384", year: str = "2026", sections: str = "",
+    out_extra: str = "",
 ) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
+    clock_line = f'clock      = "{clock}"\n' if clock is not None else ""
     path.write_text(
         f"""{sections}
 [album]
@@ -6425,8 +6479,7 @@ year   = {year}
 [out]
 rom        = "album-player.gba"
 backend    = "flac"
-rate_hz    = {rate_hz}
-cart_bytes = 33554432
+{clock_line}{out_extra}cart_bytes = 33554432
 
 [[track]]
 file  = "assets/sound/bioluminescent.wav"
@@ -6491,17 +6544,57 @@ def self_test() -> int:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
 
-        def declared_rate_refused() -> None:
-            album = _write_config(root / "rate" / "album.toml", rate_hz=32768)
+        def clock_must_be_declared() -> None:
+            # Q22 rule 4, made real: a config that names no clock is refused rather than
+            # quietly baked at the default. This is the leg that keeps "defaults are
+            # allowed" from meaning "the tool supplies the rate".
+            album = _write_config(root / "clock" / "album.toml", clock=None)
             try:
                 bake(album)
             except Refusal as exc:
-                assert exc.rule == "rate", f"expected rule 'rate', got {exc.rule!r}"
+                assert exc.rule == "clock-missing", f"expected 'clock-missing', got {exc.rule!r}"
                 print(f"  refused — {exc.rule}: {exc.detail}")
             else:
-                raise AssertionError("a 32,768 Hz declaration was accepted")
-            assert not (root / "rate" / "assets").exists(), "a refused bake wrote assets"
-            assert not (root / "rate" / "src").exists(), "a refused bake wrote a pin module"
+                raise AssertionError("a config with no [out] clock was accepted")
+            assert not (root / "clock" / "assets").exists(), "a refused bake wrote assets"
+            assert not (root / "clock" / "src").exists(), "a refused bake wrote a pin module"
+
+        def undeclared_clock_profile_refused() -> None:
+            album = _write_config(root / "profile" / "album.toml", clock="c44100")
+            try:
+                bake(album)
+            except Refusal as exc:
+                assert exc.rule == "clock-unknown", f"expected 'clock-unknown', got {exc.rule!r}"
+                print(f"  refused — {exc.rule}: {exc.detail}")
+            else:
+                raise AssertionError("a clock no profile declares was accepted")
+
+        def clock_not_admissible_refused() -> None:
+            # The pairing refusal: a declared profile, a chain that has never run at it.
+            # Note what the message does not do — it does not substitute the clock it
+            # thinks was meant (Q22 rule 5).
+            album = _write_config(root / "pairing" / "album.toml", clock="c32768")
+            try:
+                bake(album)
+            except Refusal as exc:
+                assert exc.rule == "clock-not-admissible", (
+                    f"expected 'clock-not-admissible', got {exc.rule!r}"
+                )
+                print(f"  refused — {exc.rule}: {exc.detail}")
+            else:
+                raise AssertionError("a chain at an unmeasured clock was accepted")
+
+        def rate_hz_key_refused() -> None:
+            album = _write_config(
+                root / "ratekey" / "album.toml", out_extra="rate_hz    = 16384\n"
+            )
+            try:
+                bake(album)
+            except Refusal as exc:
+                assert exc.rule == "clock-rate-key", f"expected 'clock-rate-key', got {exc.rule!r}"
+                print(f"  refused — {exc.rule}: {exc.detail}")
+            else:
+                raise AssertionError("[out] rate_hz was accepted as a clock declaration")
 
         def unknown_section_refused() -> None:
             album = _write_config(root / "section" / "album.toml", sections="[viz]\nstreams = []")
@@ -6681,7 +6774,10 @@ def self_test() -> int:
             print("  bounded — a LIST body past the end of the file is clamped")
 
         # (b) needs the flac CLI; (c)/(d) need the shipped packer.
-        check("(a) declared rate 32,768 Hz refused before any write", declared_rate_refused)
+        check("(a) a clock that is missing, unknown, or unmeasured is refused", clock_must_be_declared)
+        check("(a) an undeclared clock profile refused", undeclared_clock_profile_refused)
+        check("(a) a declared clock the chain is not measured at refused", clock_not_admissible_refused)
+        check("(a) [out] rate_hz refused: the clock is a name, not a number", rate_hz_key_refused)
         check("D2 unknown section refused by name", unknown_section_refused)
         check("(b) LPC blob refused by the real gafp_pack.py", lpc_refused_by_the_child)
         check("(c) container total_samples -2,048 refused", sample_disagreement_refused)

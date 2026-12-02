@@ -1,17 +1,19 @@
-#![cfg(feature = "geometry-uli2")]
+#![cfg(all(feature = "shape-uli2", feature = "clock-c32768"))]
 
-//! The pack gate for the **ULI2 arm** (W3.2): the packed album, read through the
-//! shipping parser.
+//! The pack gate for the **ULI2 chain shape at the `c32768` clock** (W3.2): the packed
+//! album, read through the shipping parser.
 //!
 //! `make album-uli2-bake` wrote `assets/albm1.bin`, `assets/album.uli` and
 //! `src/assets.rs` from `album_uli2.toml`; this suite reads the finished manifest
 //! through `Album::parse` and compares it with the config restated here as literals —
 //! config → reader, never writer → writer. It is the sibling of
 //! `tests/album_pack_host.rs`, and the two cannot both apply: `meta::parse` refuses a
-//! manifest whose clock is not the one the *compiled* geometry arm reads, so this file
-//! exists only under `--features geometry-uli2` and that one only without it. Facts that
-//! hold for neither arm specifically (the refusal register, the selector ↔ clock table)
-//! are in `tests/album_refusal_register_host.rs`.
+//! manifest whose clock is not the one the *compiled* build reads, so this file exists
+//! only with both of those features and that one only without them. The pairing is not a
+//! coincidence — `geometry::ULI2_SHAPE.admissible_clocks` is what makes `shape-uli2`
+//! without `clock-c32768` fail to link at all (Q22). Facts that hold for neither build
+//! specifically (the refusal register, the clock-profile table) are in
+//! `tests/album_refusal_register_host.rs`.
 //!
 //! What is claimed, each with its own test so a failure names one:
 //!
@@ -49,10 +51,12 @@ const TRACK_BYTES: usize = 40;
 
 /// `album_uli2.toml`, restated: three windows over the tracked reference master.
 const N_TRACKS: u32 = 3;
-/// `[out] rate_hz`, which is also `crates/uli-lite/src/format.rs`'s `RATE` and this
-/// arm's `geometry::ULI2_RATE_HZ`. Restated from the config; the tests compare the
-/// manifest against it, not against itself.
+/// `[out] clock = "c32768"`, restated. It is also `crates/uli-lite/src/format.rs`'s
+/// profile rate and this build's `clock_profiles::ACTIVE`. Restated from the config; the tests
+/// compare the manifest against it, not against itself.
 const RATE_HZ: u32 = 32_768;
+/// The profile that name means, from the app's declared set rather than a number typed here.
+const CLOCK_PROFILE: &str = "c32768";
 /// 20 s and 8 s at the stream clock: the config's windows, at the clock its backend
 /// declares (`album_prep.py` resamples the master to that clock, not to a default).
 const WINDOW_A_SAMPLES: u32 = 655_360;
@@ -108,9 +112,12 @@ fn entry(track: u32) -> usize {
     HEADER_BYTES + track as usize * TRACK_BYTES
 }
 
-/// The clock of the *other* geometry arm, from the app's own declared facts.
-fn other_arm_rate() -> u32 {
-    album_player::geometry::FLAC_RATE_HZ
+/// The rate of a named clock profile, from the app's own declared set (Q22: names are the
+/// vocabulary, so the mutations in this suite are by name).
+fn profile_rate(name: &str) -> u32 {
+    album_player::clock_profiles::by_name(name)
+        .unwrap_or_else(|| panic!("{name} is not a declared clock profile"))
+        .rate_hz
 }
 
 #[test]
@@ -122,7 +129,7 @@ fn the_uli2_manifest_parses_and_declares_the_uli2_arm() {
     assert_eq!(
         album.track(0).backend,
         meta::BACKEND_ULI2,
-        "the backend byte is what selects the codec and its clock"
+        "the backend byte selects the codec, and nothing else (Q22)"
     );
     assert_eq!(
         word(BLOB, 6) as u8,
@@ -131,10 +138,18 @@ fn the_uli2_manifest_parses_and_declares_the_uli2_arm() {
     );
     assert_eq!(word(BLOB, 8), RATE_HZ);
     // The clock this build reads, the clock the manifest declares, and the clock the
-    // bake wrote into the generated module are one number. W3.1 made `PRODUCT_RATE_HZ`
-    // the selected arm's; under this feature it is 32,768, and nothing else is allowed
-    // to disagree.
-    assert_eq!(meta::PRODUCT_RATE_HZ, album_player::geometry::ULI2_RATE_HZ);
+    // bake wrote into the generated module are one profile, named. Q22: the *name* is the
+    // claim — a matching number would not distinguish a declared profile from a typed one.
+    assert_eq!(
+        meta::PRODUCT_RATE_HZ,
+        album_player::clock_profiles::ACTIVE.rate_hz
+    );
+    assert_eq!(album_player::clock_profiles::ACTIVE.name, CLOCK_PROFILE);
+    assert_eq!(assets::CLOCK_PROFILE, CLOCK_PROFILE);
+    assert_eq!(
+        album_player::clock_profiles::by_name(assets::CLOCK_PROFILE).map(|p| p.rate_hz),
+        Some(assets::RATE_HZ)
+    );
     assert_eq!(assets::RATE_HZ, RATE_HZ);
     assert_eq!(assets::BACKEND, "uli2");
     assert_eq!(album.album_title(), "Bioluminescent");
@@ -395,31 +410,39 @@ fn refuses_a_track_entry_naming_the_other_backend() {
 }
 
 #[test]
-fn refuses_a_uli2_manifest_at_the_other_arm_clock() {
-    // The mirror of the `flac` suite's test: a `flac`-clock manifest is internally
-    // consistent for its own selector, and this binary reads 32,768 Hz. Saying so is
-    // the point — the repair is "build the other arm", not "re-encode".
-    let other = other_arm_rate();
+fn refuses_a_manifest_for_another_clock_profile() {
+    // The mirror of the `flac` suite's test: the stamped rate is the *other declared profile*, and
+    // this build reads `c32768`. Saying so by name is the point — the repair is "build that
+    // profile" or "bake for this one", never "edit the number".
+    let other = profile_rate("c16384");
     let refusal = refuse_after(|blob| {
         blob[6] = meta::BACKEND_FLAC;
         blob[8..12].copy_from_slice(&other.to_le_bytes());
     });
     assert_eq!(
         refusal,
-        Refusal::RateNotThisBuildClock {
+        Refusal::RateNotThisBuildProfile {
             rate_hz: other,
             build_rate_hz: RATE_HZ,
+            profile: CLOCK_PROFILE,
         }
     );
 }
 
 #[test]
-fn refuses_a_rate_that_is_not_the_one_the_backend_declares() {
-    // Same selector, wrong clock: the manifest now contradicts itself, which is a
-    // different refusal with a different repair.
-    let other = other_arm_rate();
-    let refusal = refuse_after(|blob| blob[8..12].copy_from_slice(&other.to_le_bytes()));
-    assert_eq!(refusal, Refusal::RateNotProductClock { rate_hz: other });
+fn a_backend_byte_change_is_not_a_clock_fact() {
+    // Q22, mirrored onto this build: flipping the album's backend byte to the *other* codec, at
+    // this build's clock, is refused as a codec disagreement and never as a clock one. Before the
+    // change this leg and the one above were two different rate refusals.
+    let refusal = refuse_after(|blob| blob[6] = meta::BACKEND_FLAC);
+    assert_eq!(
+        refusal,
+        Refusal::TrackBackendMismatch {
+            track: 0,
+            entry_backend: meta::BACKEND_ULI2,
+            album_backend: meta::BACKEND_FLAC,
+        }
+    );
 }
 
 #[test]
@@ -429,8 +452,8 @@ fn refuses_every_mutation_the_bake_self_test_feeds_to_audit_blob() {
     // anything and emits them into `src/assets.rs`; this test applies the same list to
     // the shipping parser. A rule the Python audit still applies and `meta.rs` no longer
     // applies (or the reverse) stops being silent. The list is arm-specific by
-    // construction: its `rate` probe is the *other* arm's clock and its `track backend`
-    // probe is the *other* arm's selector byte.
+    // construction: its `rate` probe is the *other* profile's rate and its `track backend`
+    // probe is the *other* backend's selector byte.
     const MUTATIONS: usize = assets::AUDITED_MUTATIONS.len();
     let mutations: [(&str, fn(&mut Vec<u8>)); MUTATIONS] = [
         ("magic", |blob| blob[0] = b'X'),
@@ -438,7 +461,7 @@ fn refuses_every_mutation_the_bake_self_test_feeds_to_audit_blob() {
         ("n_tracks", |blob| blob[5] = 0),
         ("reserved byte 7", |blob| blob[7] = 1),
         ("rate", |blob| {
-            let other = other_arm_rate();
+            let other = profile_rate("c16384");
             blob[8..12].copy_from_slice(&other.to_le_bytes())
         }),
         ("bar_cells", |blob| {

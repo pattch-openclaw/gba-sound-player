@@ -19,11 +19,12 @@
 #
 # **Exactly one of the two configs is baked at a time.** Both write to the same generated
 # paths, because there is one crate and one ROM. Baking this one leaves the tree with a
-# manifest whose backend byte is `2`, whose rate is 32,768 Hz and whose asset region is one
-# `ULA2` blob; `meta::parse` then refuses a *default-featured* build of this crate with
-# `RateNotThisBuildClock` — loudly, by name — which is why this arm's host gate runs with
-# `--features geometry-uli2` and the shipped gate runs without it. Baking the other config
-# restores the other arm, and neither bake leaves the other arm's blobs behind.
+# manifest whose backend byte is `2`, whose clock is the profile named `c32768`, and whose asset
+# region is one `ULA2` blob; `meta::parse` then refuses a *default-featured* build of this crate
+# with `RateNotThisBuildProfile` — naming the profile and both repairs — which is why this arm's
+# host gate runs with `--features shape-uli2,clock-c32768` and the shipped gate runs without
+# them. Baking the other config restores the other pairing, and neither bake leaves the other
+# arm's blobs behind.
 
 [art]
 # Byte-for-byte the shipped fixture's art. Art has nothing to do with the audio arm, and two
@@ -43,16 +44,20 @@ year   = 2026
 
 [out]
 rom        = "album-player.gba"
-# The W3.2 selector. It picks the encoder (`crates/uli-enc`, driven through
-# `scripts/uli_prep.py` — not `scripts/gafp_pack.py`), the stream clock below, the backend
-# byte `ALBM1` carries, and the shape of the asset region: one continuous `ULA2` album
-# addressed by sample range, not one blob per track.
+# The W3.2 selector: it picks the encoder (`crates/uli-enc`, driven through
+# `scripts/uli_prep.py` — not `scripts/gafp_pack.py`) and the shape of the asset region — one
+# continuous `ULA2` album addressed by sample range, not one blob per track — and it is the
+# backend byte `ALBM1` carries. It names a **codec**: since Q22 it is not what supplies the
+# clock below, and `meta::parse` never asks it what rate it implies.
 backend    = "uli2"
-# 32,768 Hz — `crates/uli-lite/src/format.rs`'s `RATE`, which is also what
-# `src/geometry.rs`'s ULI2 arm declares. Q14's contract is unchanged and is enforced twice:
-# the bake refuses a `[out] rate_hz` that disagrees with the backend's clock, and the encoder
-# cannot be asked for any other rate at all.
-rate_hz    = 32768
+# The stream clock, declared by name (Q22, `SAMPLE-RATE.md` §5). `c32768` is the profile
+# `clock_profiles::C32768` names, and it is the only profile the ULI2 chain's
+# `admissible_clocks` list holds today — because `crates/uli-lite/src/format.rs` declares its
+# profile at M = 32,768 and every ring, prefill and slice figure here is priced per period.
+# The refusal is doubled and neither side substitutes a value: the bake answers
+# `clock-not-admissible` for a pairing no chain was measured at, and the encoder cannot be
+# asked for another rate at all.
+clock      = "c32768"
 cart_bytes = 33554432         # 32 MiB, §10.1
 
 # Why these windows, and why so short. `crates/uli-enc --rd` at the product density costs
