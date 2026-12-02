@@ -61,6 +61,57 @@ fn the_ring_is_the_declared_items_in_order() {
     assert_eq!(prev_item(1, 3), 0);
 }
 
+/// **The ring's arithmetic, enumerated.** `next_item`/`prev_item` are the only place the chrome's wrap
+/// lives, so the property is checked at every ring size the model can see rather than spot-checked: a
+/// step stays in range, the two directions are inverses, `n` steps close the ring, and — the case this
+/// leg exists for — **from item 0, `next` is 1 and `prev` is `n - 1` for any `n > 1`**. `0` is the
+/// answer for a ring of one (or none), which is the only state in which there is nothing to step to.
+#[test]
+fn the_ring_steps_are_inverses_and_leave_item_zero_in_both_directions() {
+    for n in 0..=5 {
+        let span = if n == 0 { 1 } else { n };
+        for i in 0..span {
+            let next = next_item(i, n);
+            let prev = prev_item(i, n);
+            assert!(
+                next < span && prev < span,
+                "n={n} i={i} left the ring: next={next} prev={prev}"
+            );
+            if n <= 1 {
+                assert_eq!(
+                    (next, prev),
+                    (0, 0),
+                    "a ring of {n} has no neighbour, so both steps must be 0"
+                );
+                continue;
+            }
+            assert_eq!(next, if i + 1 == n { 0 } else { i + 1 }, "n={n} i={i} next");
+            assert_eq!(prev, if i == 0 { n - 1 } else { i - 1 }, "n={n} i={i} prev");
+            assert_eq!(
+                prev_item(next, n),
+                i,
+                "n={n}: next then prev did not return to {i}"
+            );
+            assert_eq!(
+                next_item(prev, n),
+                i,
+                "n={n}: prev then next did not return to {i}"
+            );
+        }
+        if n > 1 {
+            assert_eq!(next_item(0, n), 1, "n={n}: next from item 0 is stuck");
+            assert_eq!(prev_item(0, n), n - 1, "n={n}: prev from item 0 is stuck");
+        }
+        if n > 0 {
+            let mut k = 0;
+            for _ in 0..n {
+                k = next_item(k, n);
+            }
+            assert_eq!(k, 0, "n={n}: {n} steps did not close the ring");
+        }
+    }
+}
+
 /// **F1 — the ring wraps.** `Right` past the last chrome item is the first, `Left` past the first is
 /// the last, and `n` presses return to where they started (R2).
 #[test]

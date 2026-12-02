@@ -84,25 +84,30 @@ impl Default for Chrome {
 /// `i + 1` inside `n`, wrapping — the chrome ring's step (R2).
 #[must_use]
 pub const fn next_item(i: usize, n: usize) -> usize {
-    if n == 0 {
-        0
-    } else if i + 1 >= n {
-        0
-    } else {
-        i + 1
+    // A ring of one (or none) has no neighbour, so every step is 0 — and that is the only case in
+    // which the answer for item 0 is 0.
+    if n <= 1 {
+        return 0;
     }
+    // Past the last item wraps **forwards** to the first: i == n - 1 -> 0.
+    if i + 1 >= n {
+        return 0;
+    }
+    i + 1
 }
 
-/// `i - 1` inside `n`, wrapping.
+/// `i - 1` inside `n`, wrapping: **from the first item this is `n - 1`, not 0** (R2's backwards wrap).
 #[must_use]
 pub const fn prev_item(i: usize, n: usize) -> usize {
-    if n == 0 {
-        0
-    } else if i == 0 {
-        n - 1
-    } else {
-        i - 1
+    // A ring of one (or none) has no neighbour, so every step is 0.
+    if n <= 1 {
+        return 0;
     }
+    // The first item wraps **backwards** to the last: i == 0 -> n - 1.
+    if i == 0 {
+        return n - 1;
+    }
+    i - 1
 }
 
 /// The verb an item's declared `activate` names, at compile time.
