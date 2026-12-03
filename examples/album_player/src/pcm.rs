@@ -83,7 +83,13 @@ pub enum SourceError {
     Manifest(Refusal),
     /// A backend container was refused (a bad `GAFP` header, a stream outside the profile, …).
     Asset(&'static str),
-    /// A generated pin and the manifest disagree. Never resolved by picking one (§4.3 rule 1).
+    /// Two of the three readers of one boundary disagree: `ALBM1`'s `Track`, the generated
+    /// `assets::TRACKS` pin, and a backend container. Never resolved by picking one (§4.3 rule 1).
+    ///
+    /// Which pair disagreed travels in the `field`: a bare name is the manifest against its pin
+    /// (`backend::verify_pins`), and a `container_…` name is a container against the manifest or the
+    /// pin (`src/backend/`). The message itself cannot say, because the rule is a three-way one and
+    /// the readers differ by arm.
     PinMismatch {
         /// Track index the disagreement is on.
         track: usize,
@@ -113,7 +119,8 @@ impl core::fmt::Display for SourceError {
             SourceError::PinMismatch { track, field } => {
                 write!(
                     f,
-                    "track {track}: the generated pin and the manifest disagree on {field}"
+                    "track {track}: the manifest, its generated pin and the container disagree on \
+                     {field}"
                 )
             }
             SourceError::BufferTooSmall { have, need } => write!(

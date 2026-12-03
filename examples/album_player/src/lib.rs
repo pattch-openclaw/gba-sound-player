@@ -10,7 +10,7 @@
 //! | [`layout`] | generated: the selected variant's geometry — bands, region, elements, the bar grid, and every number derived from them (ALBUM-PLAYER.md §5, §5.1, §6) |
 //! | [`pcm`] | [`pcm::PcmSource`], the codec seam (§4.2): nine methods, album samples across the boundary, no codec name |
 //! | [`geometry`] | the app's audio-chain geometry (§4.2b), derived per backend from declared facts rather than transcribed |
-//! | [`backend`] | the only module that knows an implementor exists — `flac` (shipped) or `stub` (synthetic, codec-free) |
+//! | [`backend`] | the only module that knows an implementor exists — `flac` (shipped), `uli2` (W3.3, off by default) or `stub` (synthetic, codec-free) |
 //! | [`nodiv`] | `crates/gba-playback` (path dependency) — §6's no-divide arithmetic, the same implementation the probe and its host gate paint from |
 //! | [`text`] | the verdict screen — two words, the tracked OFL font, one commit (§4.1) |
 //! | [`chrome`] | §5.1's BG0: the band fills, §5.3's authored control art, §6's bar patterns |

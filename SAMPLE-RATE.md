@@ -381,7 +381,8 @@ chain already encodes. `make album-geometry-test` witnesses it negatively in **b
 (`--features backend-uli2` alone → the ULI2 codec at the FLAC chain; `--features
 backend-flac,shape-uli2,clock-c32768` → the FLAC codec at the ULI2 chain), requires each failure to
 name the rule, and requires the coherent triple (`backend-uli2,shape-uli2,clock-c32768`) to link,
-because that is the combination W3.4 builds a ROM from.
+because that is the combination W3.4 builds a ROM from — `--lib` only, and see §10g's note on the red
+ROM main.
 
 **What this does not do.** The admitted sets are unchanged and still one member each: this is a
 refusal added around them, not a second configuration. §10f's tail and issue #218 are untouched, and
@@ -413,7 +414,7 @@ no ROM is built from the triple yet (W3.4).
 unchanged. The skill's "What green looks like" carries the dated row.
 
 **Measured 2026-12-02, this host (W3.3, §10e above).** `make album-uli2-bake` → the same 611,432 B
-stream and 3,073-frame pin as 2026-11-28 (`int8=93cf196e`); `make album-uli2-seam-test` **exit 0, 11**
+stream and 3,073-frame pin as 2026-11-28 (`int8=93cf196e`); `make album-uli2-seam-test` **exit 0, 12**
 (the new arm's host leg, no corpus, no oracle); `make album-uli2-pack-check` **exit 0, 6 + 13** now
 under `--no-default-features --features backend-uli2,shape-uli2,clock-c32768`;
 `make album-geometry-test` **exit 0, 8** with the two new backend/chain negative controls and the
@@ -432,5 +433,11 @@ in its target list — `album-uli2-seam-test` beside `album-snapshots`/`album-pr
 as a union. Every gate above re-ran green on the merged tree with the same `611,432 B` /
 3,073-frame / `int8=93cf196e` bake. Two counts move with the merge, and the numbers in this section
 are the merged tree's: `album-seam-test` now runs a second suite (`album_ui_host`, 12 legs, joined to
-that gate by UI-1d-a), and `album-pack-check` collects **56**; the 55 in `AGENTS.md`'s summary row and
-in that gate's floor message is stale text, not what the suite runs.
+that gate by UI-1d-a), and `album-pack-check` collects **56** (its floor message still says 55).
+
+**Also recorded here because it is a build-state fact, not a codec fact:** `make album-rom` is **red**
+on `main` and on this branch — `Input::note_pass_cycles` (`album_play_main.rs:1028`, from `18c0dab0`)
+reads three `#[cfg(feature = "input-replay")]` fields from an ungated method, and no album host gate
+builds the bin, only `--lib`/`--test`. So "the coherent triple links" above means the *library* links;
+the ROM main is W3.4 step 0 in `crates/uli-lite/PLAN-OF-RECORD.md`, listed there as blocking the phase
+rather than as one of its steps.

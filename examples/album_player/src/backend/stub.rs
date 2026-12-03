@@ -10,21 +10,8 @@
 //! distinguishable by eye in a ledger and by value in a test, and nothing about it depends on
 //! wall-clock time or on a random source. Positions are album samples, like every other arm.
 
-use crate::clock_profiles::ClockProfile;
 use crate::geometry;
 use crate::pcm::{AlbumMeta, FrameCostModel, PcmSource, SourceError, TrackMeta};
-
-/// Whether this arm links a codec that could decode `clock` at `frame_samples`. It links none, so
-/// there is nothing to refuse — and that is stated as a function rather than as an absence, because
-/// the guard in [`super`] asks the same question of every arm and a stub arm has to answer it.
-///
-/// The `true` is about *a decoder's* constraints, not about the build: this arm still plays at the
-/// clock the build declares (its own `rate_hz`, taken from [`geometry`]), and whether that clock may
-/// be paired with a chain at all is still decided by [`crate::clock_profiles`] and
-/// [`crate::geometry::ChainShape::admits`] — the two halves Q22 keeps apart.
-pub const fn codec_admits(_clock: &ClockProfile, _frame_samples: u32) -> bool {
-    true
-}
 
 /// One track's boundaries and labels, supplied by the caller (there is no container to read).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

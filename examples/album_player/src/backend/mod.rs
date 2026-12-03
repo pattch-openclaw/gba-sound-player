@@ -13,8 +13,9 @@
 //! ```
 //!
 //! `stub.rs` is platform-free and codec-free so the host suite and AP-9's stub arm can drive the
-//! whole seam without a decoder; `flac.rs` is the shipped arm. Both are first-class: neither is the
-//! app's owner, and the ROM's `main` must never need to change between them.
+//! whole seam without a decoder; `flac.rs` is the shipped arm and `uli2.rs` the second codec arm
+//! (W3.3, off by default until W3.5 flips the product default). All three are first-class: none is
+//! the app's owner, and the ROM's `main` must never need to change between them.
 //!
 //! ## The third flag, and the fourth term of the pairing (Q22)
 //!
@@ -66,15 +67,21 @@ pub type Source = stub::StubSource;
 
 /// Whether the codec this build links can produce frames of `frame_samples` at `clock`.
 ///
-/// **The question Q22 leaves open until a backend exists**: `ChainShape::admits` (crate-internal:
+/// **The question Q22 left open until a second backend existed**: `ChainShape::admits` (crate-internal:
 /// [`crate::geometry`]) already refuses a shape at an unmeasured clock, and `meta` refuses a manifest
 /// for another profile, but nothing yet refused *a decoder paired with a chain it cannot feed* —
-/// `backend-uli2` at the FLAC chain, or the FLAC decoder under a 512-sample period. Each arm answers
-/// for its own codec, from that codec's own declared set; this module only dispatches and asserts.
+/// `backend-uli2` at the FLAC chain, or the FLAC decoder under a 512-sample period. Each codec arm
+/// answers for its own codec, from that codec's own declared set; this module only dispatches and
+/// asserts.
 ///
-/// The stub arm's `true` is the absence of a decoder, not a claim about the clock: a stub image still
-/// has a clock and a chain, and they are still refused by [`clock_profiles`] and by
-/// [`crate::geometry`].
+/// The two declared sets are not the same *kind* of set, and the guard's strength differs accordingly.
+/// `uli_lite::format::PROFILES` is a set of whole configurations, so the ULI2 answer is about a
+/// *(rate, hop)* pair — `32,768 × 512` and nothing else. `flac_lite`'s is the **product** of
+/// `allowed_sample_rates_hz × allowed_blocksizes`, so the FLAC answer is "this codec could code frames
+/// of that size at that rate", which is weaker than "someone measured this pairing": today it answers
+/// yes to `16,384 × 1,024`, a combination no album chain has ever run. Both refusals this gate
+/// witnesses are true of both sets; a second FLAC block size or clock would have to be measured before
+/// it joined either list, exactly as `geometry`'s `admissible_clocks` says of a shape.
 #[cfg(feature = "backend-uli2")]
 pub const fn codec_admits(clock: &ClockProfile, frame_samples: u32) -> bool {
     uli2::codec_admits(clock, frame_samples)
@@ -86,30 +93,37 @@ pub const fn codec_admits(clock: &ClockProfile, frame_samples: u32) -> bool {
     flac::codec_admits(clock, frame_samples)
 }
 
-/// [`codec_admits`]'s arm for a build that links no codec (the stub image, or a build with no
-/// backend at all, which has no `Source` to ask about).
+/// [`codec_admits`]'s arm for a build that links **no codec** — the stub image, or a build with no
+/// backend at all (which has no `Source` to ask about).
+///
+/// There is no per-arm function to dispatch to here: the stub module answers `true` at the level of
+/// this module because it has no decoder whose declared set could disagree, not because its clock and
+/// chain are unmeasured — `clock_profiles` and [`crate::geometry`] keep refusing those, and
+/// `--features backend-stub,shape-uli2` still fails to link for the pairing rule. The consequence is
+/// worth stating plainly rather than rounding off: **a build with no codec selected does link at a
+/// ULI2 chain** (`--no-default-features --features shape-uli2,clock-c32768`), because the fourth term
+/// is a question about a codec and there is none to ask. What no longer links is the *default* build
+/// at that chain, which selects `backend-flac` and so does have a codec to disagree with.
 #[cfg(not(any(feature = "backend-uli2", feature = "backend-flac")))]
 pub const fn codec_admits(_clock: &ClockProfile, _frame_samples: u32) -> bool {
     true
 }
 
 /// The pairing rule's fourth term, and the reason `backend-uli2`, `shape-uli2` and `clock-c32768` can
-/// be three independent flags: a build is only coherent if all three name the same configuration.
+/// be three independent flags: a build that links a codec is only coherent if the codec, the chain and
+/// the clock all name the same configuration.
 ///
 /// [`crate::geometry`] holds the shape×clock half with its own message; this one fires only when the
-/// *codec* is the term that disagrees, so the failure says which of the three to go and change. Every
-/// combination the flags can spell is refused except a measured one: `backend-uli2` alone (a ULI2
-/// decoder under the shipped FLAC chain), `backend-flac` under `shape-uli2` + `clock-c32768`, and the
-/// halves each refused in their own module.
+/// *codec* is the term that disagrees, so the failure says which of the three to go and change. Both
+/// wrong-direction pairings are refused and witnessed by `make album-geometry-test`: `backend-uli2`
+/// alone (a ULI2 decoder under the shipped FLAC chain, which is the mistake a default build plus one
+/// flag makes) and `backend-flac` under `shape-uli2` + `clock-c32768` (a FLAC decoder asked for
+/// 512-sample periods). The half-pairings are refused in their own modules. A build that links no
+/// codec is the one combination this guard cannot speak about — see the arm above.
 const _: () = assert!(
     codec_admits(clock_profiles::ACTIVE, geometry::FRAME_SAMPLES),
     "this build links a backend whose codec does not name this chain: the clock profile, the chain \n     shape and the codec's own admitted set are three separate declarations, and a build has to be a \n     combination all three agree on. geometry::ACTIVE_SHAPE names the clocks its shape has been \n     measured at; the arm in src/backend/ names the configurations its codec names; the repair is to \n     change one of the three flags, not to make any of them supply the others (Q22)"
 );
-
-/// The three flags are independent, and the guard above is the only thing that pairs them: enabling a
-/// backend must not have quietly moved the clock or the chain, or the guard would be vacuous.
-const _: () = assert!(geometry::ACTIVE_SHAPE.frame_samples == geometry::FRAME_SAMPLES);
-const _: () = assert!(clock_profiles::ACTIVE.rate_hz == geometry::RATE_HZ);
 
 /// Open the album this image carries: parse `ALBM1`, cross-check every generated pin against the
 /// manifest, and return the arm's source. The caller names the track it wants — neither arm starts

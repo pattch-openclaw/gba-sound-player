@@ -18,8 +18,11 @@
 //! 1. the arm opens the baked album and reports the **manifest's** clock, and none of its own (Q22);
 //! 2. the track table, the titles and the album metadata the app sees are the `ALBM1` manifest's, not
 //!    the `ULA2` container's — even though both carry them;
-//! 3. the container and the manifest name the same stream, and every track in this fixture starts on
-//!    a stream frame boundary, which is what makes the arm's position bookkeeping exact (§5's note);
+//! 3. the container and the manifest name the same stream, and every track occupies a whole number
+//!    of stream periods — which is now an enforced invariant, not a fixture coincidence: the bake
+//!    pads each track to a period and the arm refuses a track that does not begin and end on one, so
+//!    the arm's position bookkeeping is exact and no frame of another track's audio can be handed
+//!    over (§5's note, and `a_track_that_does_not_occupy_whole_periods_is_refused_by_name`);
 //! 4. one frame is one chain frame: the buffer contract is the chain's, not the codec's;
 //! 5. for every track, in play order, the samples the adapter hands over are the samples the
 //!    reference decoder decodes — planar to interleaved, int8 widened into int16, nothing else;
@@ -283,15 +286,22 @@ fn the_container_and_the_manifest_name_the_same_stream() {
 
 #[test]
 fn every_track_starts_on_a_stream_frame_boundary() {
-    // The arm keeps whole frames: a track that starts mid-frame is played with its leading samples
-    // zero-filled (`uli-playback`'s `skip`), so the DMA period stays one frame and the app's position
-    // runs that many samples long. This fixture never exercises that — every window is whole seconds
-    // at a clock that divides by the frame — and saying so is what stops the zero-fill path being an
-    // unmeasured corner of the seam. If a future config makes a window start off-boundary, this test
-    // fails and the position question is asked out loud rather than discovered on hardware.
+    // The arm keeps whole frames, and a track that starts or ends mid-frame would therefore either
+    // open with the silence the seam wrote over `skip` or close with the *next* track's opening
+    // audio. Both are refused rather than played (`uli2::track_occupies_whole_periods`), and the bake
+    // is what makes the refusal unreachable for a baked album: `scripts/album_bake.py` pads each
+    // `uli2` track up to a whole period of silence. This leg is the witness that the padding landed
+    // where the arm requires it — the container's own boundaries, not the config's intentions.
     let uli = container();
     for i in 0..uli.n_tracks() {
         let entry = uli.track(i).unwrap();
+        assert!(
+            album_player::backend::uli2::track_occupies_whole_periods(entry),
+            "track {i} is not a whole number of periods: start={} n={} skip={}",
+            entry.start_sample,
+            entry.n_samples,
+            entry.skip
+        );
         assert_eq!(entry.skip, 0, "track {i} starts mid-frame");
         assert_eq!(
             entry.start_sample % FRAME_SAMPLES as u32,
@@ -304,6 +314,148 @@ fn every_track_starts_on_a_stream_frame_boundary() {
             "track {i} is not a whole number of frames"
         );
     }
+}
+
+#[test]
+fn a_track_that_does_not_occupy_whole_periods_is_refused_by_name() {
+    // The other half of the rule: a container whose boundary is *not* a period must be refused, not
+    // played. This is the defect whole-period delivery would otherwise ship — a track that ends
+    // mid-period hands over the following track's first samples, and the next `start_track` re-seeks
+    // and plays them again. Reproduced here on the baked bytes by moving two fields of the container's
+    // own track table: track 0 loses 100 samples of declared length (so it ends 100 samples short of
+    // its period, and its last frame would carry 412 samples of track 1's opening audio) and track 1
+    // starts 100 samples later with the `skip` the encoder would have written (so its own first frame
+    // would open on 100 samples of silence). Every count the arm cross-checks against the manifest is
+    // left consistent, so what fails is the boundary and nothing else.
+    //
+    // The predicate is tested against synthetic boundaries too, because the arithmetic (a mid-frame
+    // *end* is as much a refusal as a mid-frame start) has exactly the case one aligned fixture
+    // cannot show.
+    struct Case {
+        start: u32,
+        n: u32,
+        skip: u16,
+        whole: bool,
+        why: &'static str,
+    }
+    let m = FRAME_SAMPLES as u32;
+    for case in [
+        Case {
+            start: 0,
+            n: m,
+            skip: 0,
+            whole: true,
+            why: "one period",
+        },
+        Case {
+            start: 1280 * m,
+            n: 655_360,
+            skip: 0,
+            whole: true,
+            why: "the fixture's track 0",
+        },
+        Case {
+            start: 0,
+            n: m - 1,
+            skip: 0,
+            whole: false,
+            why: "ends mid-frame",
+        },
+        Case {
+            start: 100,
+            n: 2 * m,
+            skip: 100,
+            whole: false,
+            why: "starts mid-frame",
+        },
+        Case {
+            start: 0,
+            n: 2 * m + 1,
+            skip: 0,
+            whole: false,
+            why: "one sample into the next period",
+        },
+        Case {
+            start: 100,
+            n: 2 * m,
+            skip: 0,
+            whole: false,
+            why: "skip left stale while the start moved",
+        },
+    ] {
+        let entry = uli_lite::TrackEntry {
+            start_sample: case.start,
+            n_samples: case.n,
+            preroll_frame: case.start / m,
+            bitpos: 0,
+            g_prev: 0,
+            skip: case.skip,
+            title_off: 0,
+            artist_off: 0,
+        };
+        assert_eq!(
+            album_player::backend::uli2::track_occupies_whole_periods(entry),
+            case.whole,
+            "{}",
+            case.why
+        );
+    }
+
+    // End to end, on the real container: move track 1's start 100 samples into its own first frame
+    // (with the `skip` the encoder would have written — `crates/uli-enc/src/plan.rs`'s
+    // `start_sample % M`), and shorten track 0's declared length by the same 100 so its **end** lands
+    // mid-frame. Each entry keeps its preroll frame, its bit position and the counts the arm
+    // cross-checks against the manifest, so the container still parses and still agrees on every
+    // crossing except the boundary — which is exactly the case that must never reach the DMA.
+    let bundle_bytes = assets::ALBUM1;
+    let region = manifest().asset_region();
+    let off = bundle_bytes
+        .windows(4)
+        .position(|w| w == b"ULA2")
+        .expect("the bundle carries its ULA2 region");
+    assert_eq!(
+        &bundle_bytes[off..off + region.len()],
+        region,
+        "the scan found the region `meta` addresses"
+    );
+    let mut bytes = bundle_bytes.to_vec();
+    let tracks_off = u32::from_le_bytes(bytes[off + 28..off + 32].try_into().unwrap()) as usize;
+    let entry_at = |index: usize| off + tracks_off + 24 * index; // `ULA2`'s track stride
+
+    let t0 = entry_at(0);
+    let n0 = u32::from_le_bytes(bytes[t0 + 4..t0 + 8].try_into().unwrap());
+    bytes[t0 + 4..t0 + 8].copy_from_slice(&(n0 - 100).to_le_bytes());
+    let t1 = entry_at(1);
+    let s1 = u32::from_le_bytes(bytes[t1..t1 + 4].try_into().unwrap());
+    bytes[t1..t1 + 4].copy_from_slice(&(s1 + 100).to_le_bytes());
+    bytes[t1 + 18..t1 + 20].copy_from_slice(&100u16.to_le_bytes());
+
+    let bundle: &'static [u8] = Box::leak(bytes.into_boxed_slice());
+    let album = Album::parse(bundle).expect(
+        "the doctored ALBM1 still parses: `meta` folds the table and pool, not the asset region",
+    );
+    let mut src = album_player::backend::uli2::Uli2Source::new(album).expect("open");
+    assert_eq!(
+        src.start_track(0),
+        Err(SourceError::Asset(
+            album_player::backend::uli2::UNALIGNED_TRACK
+        )),
+        "track 0 ends mid-frame, so it is refused rather than closed with track 1's opening audio"
+    );
+    assert_eq!(
+        src.start_track(1),
+        Err(SourceError::Asset(
+            album_player::backend::uli2::UNALIGNED_TRACK
+        )),
+        "and so is the track that starts mid-frame, whose period would open on silence"
+    );
+
+    // The refusal is specific, not a blanket failure: the untouched third track still occupies whole
+    // periods, still crosses the manifest, and still starts.
+    src.start_track(2)
+        .expect("the third track is untouched and plays");
+    let mut frame = vec![0i16; 2 * FRAME_SAMPLES];
+    assert_eq!(src.pull_frame(&mut frame), Ok(FRAME_SAMPLES));
 }
 
 #[test]

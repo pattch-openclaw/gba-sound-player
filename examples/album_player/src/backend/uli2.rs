@@ -6,7 +6,7 @@
 //! list; `ULA2` is **one stream for the whole album** with its own track table, seek table and
 //! titles inside it. This module reads the manifest, and hands the container to
 //! `uli-playback`'s [`UliSource`], which is the adapter the ULI2 product player already uses — so
-//! the prerell frame, the `skip` at a track that does not start on a frame boundary, and the seek
+//! the preroll frame, the `skip` at a track that does not start on a frame boundary, and the seek
 //! table are handled by the same code that is measured on hardware, not by a second implementation
 //! of them here.
 //!
@@ -17,6 +17,42 @@
 //! frame     UliSource::pull → planar int8 ×512 → interleaved int16 (see "Why int8, widened")
 //! cost      FrameCostModel::ULI2 — the U4 gate row, at the 262,144-cycle period
 //! ```
+//!
+//! ## One track occupies a whole number of periods, or it is refused
+//!
+//! `ULA2` is one stream and its track table may cut a track at any *sample*: the container carries
+//! `skip` precisely so that a track can start mid-frame (`crates/uli-enc/src/plan.rs` computes it as
+//! `start_sample % M`), and the seam answers a mid-frame start by zero-filling the head of the first
+//! frame and reporting the count in `Stamp::skipped`. That is what `examples/uli_player` does, and it
+//! costs that player nothing because it counts samples, not positions.
+//!
+//! The album app cannot copy it, because the app's contract is in album samples: `pull_frame` says how
+//! many samples of *this track* it wrote, and §4.2 rule 1 makes that number the session clock. A
+//! whole period handed over at a track's end is not `n_samples` of this track — it is
+//! `M − (end mod M)` samples of the **next** track's opening audio, which the following `start_track`
+//! then re-seeks and plays a second time. Measured with the guard absent, on the baked fixture's own
+//! bytes with one field of the container's track table moved: a track declared 655,460 samples handed
+//! over 655,872, and the 412-sample excess was byte-identical to the next track's first 412 samples.
+//! `tests/album_uli2_seam_host.rs::a_track_that_does_not_occupy_whole_periods_is_refused_by_name`
+//! re-creates that doctored container and requires the refusal instead.
+//!
+//! So this arm **refuses** a track that does not begin and end on a stream frame boundary — see
+//! `Uli2Source`'s `start_track` — and the silence is baked instead: `scripts/album_bake.py` pads each
+//! `uli2` track up to a whole number of periods, so a baked album's boundaries are periods by
+//! construction and the ROM carries no boundary arithmetic at all. `skip` stays what it is for the
+//! codec: a capability of the container that this chain chooses not to use.
+//!
+//! **The deficiency that decision buys, stated here rather than discovered later:** padding each
+//! track to a period inserts up to 511 samples (15.6 ms) of silence at the end of every track, so an
+//! album whose tracks are *meant* to run into each other — a crossfade, a live segue, a concept
+//! record's joined movements — cannot be represented through the app's ULI2 asset path, even though
+//! `uli_prep.py` joins the stream gaplessly and `ULA2` carries the boundaries to play it gaplessly.
+//! The container supports gapless; this chain does not. The bake prints the pad it applied
+//! (`+N samples of silence over M of audio`) so the cost is visible in the report rather than hidden,
+//! and refuses nothing — a pad of a few samples is legitimate — so reopening this means either a
+//! ROM-side boundary trim (the logic the pad avoids) or a per-album `gapless` switch that decides
+//! which side pays. `ALBUM-PLAYER.md` §"W3.3 decision" carries that as the open half; issue #218 is
+//! unrelated and stays open.
 //!
 //! ## Why the app's track, not the container's
 //!
@@ -40,10 +76,10 @@
 //!
 //! ## What this module does *not* decide
 //!
-//! No clock and no chain. `rate_hz()` reports what the **manifest** declares, the frame size comes
-//! from the chain shape this build compiled ([`crate::geometry`]), and the pairing of the two with
-//! *this* codec is decided once, at compile time, in [`super`] — see `Q22` there. Nothing here asks
-//! a codec what rate it wants.
+//! No clock and no chain. `rate_hz()` reports what the **manifest** declares, the period the arm
+//! fills is the chain's — held to the codec's hop by the `const` assert beside the `left`/`right`
+//! buffers — and the pairing of the two with *this* codec is decided once, at compile time, in
+//! [`super`] — see `Q22` there. Nothing here asks a codec what rate it wants.
 
 use crate::clock_profiles::ClockProfile;
 use crate::geometry;
@@ -87,6 +123,33 @@ const _: () = assert!(!codec_admits(
     geometry::FLAC_SHAPE.frame_samples
 ));
 
+/// The hop of the one stream configuration this build's codec declares, as the arm uses it: one
+/// frame in, one period out. `geometry::FRAME_SAMPLES` is the *chain's* period, and
+/// [`super::codec_admits`] asks the codec whether it names that period — which is a question about
+/// `PROFILES`, never about this constant. Nothing else in the tree relates the two, so it is related
+/// here: with one profile they are the same number by construction, and a second profile is exactly
+/// the change that could make them differ while the guard still answered yes. This assert can only
+/// fire on a build the guard already passed, so it never pre-empts the pairing message in [`super`].
+const _: () = assert!(M == geometry::FRAME_SAMPLES as usize);
+
+/// The refusal for a track the app's chain cannot host: its first or last sample is not on a stream
+/// frame boundary, so whole periods would carry another track's audio (the end) or silence (the
+/// start) into this one's position. See the module header's "One track occupies a whole number of
+/// periods, or it is refused".
+pub const UNALIGNED_TRACK: &str = "this track does not begin and end on a ULA2 frame boundary; the app's chain plays whole \
+     periods, so the bake pads each track to one (scripts/album_bake.py) — a container with a \
+     mid-frame boundary is refused rather than played with another track's samples in it";
+
+/// Whether `entry`'s span is a whole number of `M`-sample periods on the stream's own numbering.
+///
+/// Public and separate from [`Uli2Source::start_track`] so the seam suite can test the arithmetic
+/// against the boundaries the bake is required to produce, and the refusal site stays one line.
+pub const fn track_occupies_whole_periods(entry: uli_lite::TrackEntry) -> bool {
+    entry.skip == 0
+        && entry.start_sample % M as u32 == 0
+        && (entry.start_sample + entry.n_samples) % M as u32 == 0
+}
+
 /// The decoder this build links.
 ///
 /// `GbaDecoder` is the product path — the ARM-mode hot path whose numbers `FrameCostModel::ULI2`
@@ -99,6 +162,13 @@ const _: () = assert!(!codec_admits(
 type Decoder<'a> = uli_lite_gba::GbaDecoder<'a, 'static>;
 
 /// [`Decoder`]'s host arm.
+///
+/// Both arms are named by a host build regardless of which one this module *calls*: `uli-playback`
+/// depends on `uli-lite-gba` for its `FrameDecoder` impl over the product decoder, so a host build
+/// of the triple compiles that crate too (`cargo tree` shows it). Unlike the FLAC arm, where
+/// `flac-lite-gba` genuinely never enters a host graph, the split here is about which decoder this
+/// module **drives** — the portable reference, so the host seam leg is a claim about the bytes and
+/// not about the asm — and not about what the linker is offered.
 #[cfg(not(target_arch = "arm"))]
 type Decoder<'a> = uli_lite::Decoder<'a, 'static>;
 
@@ -111,6 +181,10 @@ pub struct Uli2Source {
     /// nobody asked for, and building this one decodes a preroll frame.
     source: Option<UliSource<'static, Decoder<'static>>>,
     /// Decode scratch: the decoder's own frame, planar int8. Owned once, never reallocated.
+    ///
+    /// Sized by the codec's hop because the seam's `Frame` is; the chain's period is the same number
+    /// by the `M == geometry::FRAME_SAMPLES` assert above, which is what lets the arm fill exactly
+    /// one DMA period per pull.
     left: [i8; M],
     right: [i8; M],
     /// The track this source is positioned on, as the app named it.
@@ -218,11 +292,25 @@ impl Uli2Source {
         let bytes = self.stream()?;
         let album = match uli_lite::Album::parse(bytes) {
             Ok(album) => album,
-            // `uli_lite::Album::parse` refuses by profile (`UnsupportedStream` names the declared
-            // rate and hop and the profile that rejects it) or by structure. Which one is the
-            // codec's answer, in the codec's words; this arm adds no second rate of its own.
+            // `uli_lite::Album::parse` refuses either by profile or by structure, and the two are
+            // different answers to different questions; [`ulp_reason`] names each one the arm can
+            // reach. This arm adds no second rate of its own and invents no second message: where
+            // the codec's refusal carries numbers (`UnsupportedStream`'s declared rate and hop), the
+            // string says which rule fired and points at the codec's type for the numbers, because
+            // the seam carries `&'static str` and cannot carry them.
             Err(err) => return Err(SourceError::Asset(ulp_reason(err))),
         };
+        // The chain's own precondition, before anything is paid for it — no table parse, no preroll
+        // frame, no seek. Whole periods only, so the samples `pull_frame` commits to the session clock
+        // are this track's and nobody else's: a track that starts mid-frame would open with silence
+        // and one that ends mid-frame would close with the **next** track's opening audio (the seam
+        // hands over whole frames either way). A baked album satisfies this because
+        // `scripts/album_bake.py` pads each `uli2` track up to a whole period; a container that does
+        // not is refused by name. See the module header's "One track occupies a whole number of
+        // periods, or it is refused".
+        if !album.track(track).is_some_and(track_occupies_whole_periods) {
+            return Err(SourceError::Asset(UNALIGNED_TRACK));
+        }
         // The container's track count against the manifest's before anything is positioned: a
         // one-stream container and an N-entry manifest are two writers of the same timeline, and
         // the first disagreement is a named refusal rather than a seek that lands somewhere odd.
@@ -232,10 +320,14 @@ impl Uli2Source {
                 field: "container_track_count",
             });
         }
+        // Container against manifest — `backend::open()` has already compared the manifest against
+        // the generated pin, so this is the third reader of the same number, and the `field` names
+        // it. A `uli2` entry's `frames` is frames *of the addressed stream*, so the value to match is
+        // the container's whole-stream count, not a per-track one.
         if album.n_frames() != self.album.track(track as u32).frames {
             return Err(SourceError::PinMismatch {
                 track,
-                field: "frames",
+                field: "container_frames",
             });
         }
         let source = {
@@ -318,6 +410,15 @@ impl PcmSource for Uli2Source {
         if self.source.is_none() {
             self.open_at(i)?;
         } else if let Some(source) = self.source.as_mut() {
+            // Already open, so the container is in hand: the chain's whole-period precondition is
+            // asked before the seek, exactly as [`Self::open_at`] asks it before the table parse.
+            if !source
+                .album()
+                .track(i)
+                .is_some_and(track_occupies_whole_periods)
+            {
+                return Err(SourceError::Asset(UNALIGNED_TRACK));
+            }
             source
                 .seek_track(i)
                 .map_err(|_| SourceError::Asset("the seek failed"))?;
@@ -326,10 +427,10 @@ impl PcmSource for Uli2Source {
         self.eos = false;
         self.resync = false;
 
-        // The container against the manifest and the generated pin, for the track about to play —
-        // the same crossing the FLAC arm makes at its `start_track` (§4.3 rule 1, D-C rule 2). A
-        // `uli2` entry's `frames` is frames *of the addressed stream*, and the lengths are the
-        // stream's sample positions, so this is where a re-encoded or stale blob is caught.
+        // The container against the manifest, for the track about to play: the same crossing the
+        // FLAC arm makes at its `start_track` (§4.3 rule 1, D-C rule 2), with the generated pin
+        // already compared by `backend::open()` and the stream's frame count compared in
+        // [`Self::open_at`].
         let source = self.source.as_ref().expect("just opened or seeked");
         if source.track_samples() != self.album.track(i as u32).n_samples {
             return Err(SourceError::PinMismatch {
@@ -358,9 +459,15 @@ impl PcmSource for Uli2Source {
         }
 
         if self.resync {
-            // §4.4's cold start: re-seek to the current track's first sample. The seek resets the
-            // overlap state and decodes the preroll, which is exactly "drop every bit of decoded
-            // state" for this codec; no table is re-parsed, which is why this is not a rebuild.
+            // §4.4's cold start: re-seek to the current track's first sample. The seek re-positions
+            // the bit reader, restores the frame's `g` state from the track entry, clears the
+            // **overlap** buffer (`p`) and decodes the preroll. It does not clear the transform and
+            // FFT buffers (`x`, `buf`) — only `Decoder::new`/`HotState::reset` does that — and it does
+            // not need to: the band loop writes every one of the `M` coefficients per frame and per
+            // channel, so no stale word reaches the output. That is what makes a re-seek equal
+            // "drop every bit of *decoded* state" for this codec; `tests/album_uli2_seam_host.rs`
+            // witnesses the equality on the portable decoder, byte for byte. No table is re-parsed,
+            // which is why this is not a rebuild.
             let track = self.track;
             let source = self
                 .source
@@ -400,13 +507,11 @@ impl PcmSource for Uli2Source {
         if stamp.end_of_track {
             self.eos = true;
         }
-        // The whole frame, including the `skip` samples the seek asked to drop: the DMA period is
-        // one frame and the samples at a non-frame-aligned track start are played as the silence the
-        // seam wrote over them — the measured behaviour of `examples/uli_player`, which reports the
-        // same figure as `skipped_samples` rather than shortening a period. `stamp.skipped` is
-        // therefore 0 for a track that starts on a frame boundary, and this arm's position runs
-        // exactly that many samples long when one does not; `tests/album_uli2_seam_host.rs` says so
-        // about the fixture instead of leaving it implied.
+        // Always a whole period. `start_track` refused any track that does not begin and end on a
+        // stream frame boundary, so `stamp.skipped` is 0 here and every sample in this frame belongs
+        // to the track the session clock is counting: the silence a mid-frame boundary would need is
+        // baked (see the module header), not carried per playback. `examples/uli_player` can use the
+        // `skip` path because it counts samples rather than owning an album timeline.
         Ok(M)
     }
 
@@ -419,21 +524,18 @@ impl PcmSource for Uli2Source {
 
     fn reset_decoder_state(&mut self) {
         // Not a rebuild: the tables are per-album and the cost of re-parsing ~100 KiB of Huffman
-        // tables is the part of a cold start this codec does not need. The seek that the next pull
-        // runs resets the transform, FFT and overlap state and re-positions the bit reader.
+        // tables is the part of a cold start this codec does not need. The seek the next pull runs
+        // re-positions the bit reader, restores `g` from the track entry and clears the overlap
+        // buffer — see the longer note in `pull_frame`, and the seam suite's cold-start leg for the
+        // byte-for-byte equality this claims with the FLAC arm's rebuild-from-frame-0.
         self.resync = true;
         self.eos = false;
     }
 }
 
-// The frame this arm produces is the frame the DMA hands over, and the codec's constant (`M`) is the
-// same number — but that pairing is exactly what [`super`]'s guard decides, so it is not restated
-// here as a second `const _`. A local assert with a generic message would fire first and be the one a
-// repairer read, instead of `codec_admits(clock_profiles::ACTIVE, geometry::FRAME_SAMPLES)`, which is
-// the same check phrased as the question they can answer: which of the three flags is wrong.
-
 /// Map the seam's error onto the app's. `End` is handled by the caller as `Ok(0)`; everything else
-/// is the decoder refusing something, which is a named asset refusal, never a silent retry.
+/// is the decoder refusing something, which is a named asset refusal, never a silent retry. The
+/// `End` arm below exists to keep the match total — this arm never reaches it.
 fn ulp_error(error: uli_playback::source::SourceError) -> SourceError {
     match error {
         uli_playback::source::SourceError::End => SourceError::Asset("the stream ended"),
@@ -449,15 +551,42 @@ fn ulp_error(error: uli_playback::source::SourceError) -> SourceError {
 
 /// The codec's own reason, as a static string.
 ///
-/// `uli_lite::Error` is `Display`, not `'static`; the app's seam carries `&'static str` for asset
-/// refusals (it is what a boot log prints), so each variant this arm can reach gets a sentence here
-/// and the codec's name travels in it. Anything not listed says so explicitly rather than reporting
-/// the last one again.
+/// `uli_lite::Error` is `Display`, not `'static`, and the app's seam carries `&'static str` for asset
+/// refusals (it is what a boot log prints), so every variant of the codec's error gets its own
+/// sentence here — a named one, not a shared shrug. The match is **deliberately exhaustive with no
+/// wildcard**: a variant added to `uli_lite::Error` is a compile error in this arm rather than a new
+/// failure mode that reports the last message again. What the seam cannot carry is the codec's
+/// *numbers* (`UnsupportedStream`'s declared rate, hop and profile), so those strings say which rule
+/// fired and name the type that holds the numbers, and this arm invents no rate of its own.
 fn ulp_reason(error: uli_lite::Error) -> &'static str {
     match error {
+        uli_lite::Error::BadAlbum => {
+            "the ULA2 header, a section bound or a track/seek entry is invalid (uli_lite::Error::BadAlbum)"
+        }
+        uli_lite::Error::BadTables => {
+            "the ULA2 tables blob is truncated or unsupported-shaped (uli_lite::Error::BadTables)"
+        }
+        uli_lite::Error::BadBitstream => {
+            "the ULA2 bitstream is truncated or ran out of padding (uli_lite::Error::BadBitstream)"
+        }
+        uli_lite::Error::BadFrame => {
+            "a ULA2 frame broke a format invariant (uli_lite::Error::BadFrame)"
+        }
+        uli_lite::Error::OutputTooSmall => {
+            "the decode buffers are shorter than one frame (uli_lite::Error::OutputTooSmall)"
+        }
+        uli_lite::Error::EndOfStream => {
+            "the decoder ran past the album's last frame (uli_lite::Error::EndOfStream)"
+        }
+        uli_lite::Error::BadSeek => {
+            "the track or seek index is outside the album (uli_lite::Error::BadSeek)"
+        }
         uli_lite::Error::UnalignedStream => {
             "the ULA2 stream is not halfword-aligned (GbaDecoder's reader); W3.4 owns the placement"
         }
-        _ => "the container was refused (see uli_lite::Album::parse)",
+        uli_lite::Error::UnsupportedStream { .. } => {
+            "the stream declares a rate and hop outside the codec's declared profile set \
+             (uli_lite::Error::UnsupportedStream names both and the profile that refused them)"
+        }
     }
 }

@@ -162,24 +162,25 @@ impl PcmSource for FlacSource {
 
         // The container against the pin the bake wrote down (§4.3 rule 1, D-C rule 2). The bake has
         // already compared these; the ROM re-checks the pair rather than trusting whichever file it
-        // read last, exactly as product_play_main.rs:1095-1101 does.
+        // read last, exactly as product_play_main.rs:1095-1101 does. Each `field` names the container
+        // as one reader, so a log says which pair disagreed (`pcm::SourceError::PinMismatch`).
         let pin = &assets::TRACKS[i];
         if manifest.frame_count() != pin.frames as usize {
             return Err(SourceError::PinMismatch {
                 track: i,
-                field: "frames",
+                field: "container_frames",
             });
         }
         if manifest.total_samples() != pin.samples {
             return Err(SourceError::PinMismatch {
                 track: i,
-                field: "samples",
+                field: "container_samples",
             });
         }
         if manifest.max_fixed_order() != pin.max_fixed_order {
             return Err(SourceError::PinMismatch {
                 track: i,
-                field: "max_fixed_order",
+                field: "container_max_fixed_order",
             });
         }
 
