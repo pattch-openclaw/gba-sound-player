@@ -40,6 +40,9 @@ fn main() {
     // name is resolved against `layout::ITEM_SLOTS`, so a typo is an error rather than a picture with
     // no caret in it.
     let focus = match std::env::var("ALBUM_PREVIEW_FOCUS") {
+        // An empty value is the default, not a typo: the snapshot loop sets the variable for every
+        // state and has no item to name for the zero state.
+        Ok(wanted) if wanted.is_empty() => None,
         Ok(wanted) => match album_player::layout::ITEM_SLOTS
             .iter()
             .position(|slot| slot.id == wanted)
