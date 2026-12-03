@@ -28,15 +28,16 @@ is left in 2b is the `PAUSED` badge's decision (still reserved, still undrawn), 
 path, PR-(6)'s list and PR-(7)'s productionization — and, ahead of PR-(5), the interaction ladder's
 **UI-0, which landed 2026-11-28**: the spec declares `[[variant.item]]` instead of `[[variant.control]]`,
 the chrome term is 8 (B's distinct sum 461), and the scene schema carries `focus`/`enter`/`edge`/`cycle`
-(§11's ladder note). **UI-1a, UI-1b (the caret is drawn, from a focus the shell supplies as `None`)
-and UI-1c (the map and the vocabulary moved to `ui.rs`, no behaviour change) have landed** — the
+(§11's ladder note). **UI-1a, UI-1b (the caret is drawn, from a focus the shell supplies as `None`),
+UI-1c (the map and the vocabulary moved to `ui.rs`, no behaviour change) and UI-1d-a (the focus
+model, with its host legs and the preview's focus instrument) have landed** — the
 ladder's own amendment
 (`ALBUM-UI.md` §9, 2026-11-28) says why that is four rungs and not one, and **§9.1 there records the
 finding UI-1b's first landing hit: the `reaction` term's pass bound was a steady-state model that a
-scene entry could exceed, which is now measured in two classes.** **UI-1d is what the layout waits on
-next** — the panes, the ring, the zero state, `L`/`R` with `Select` unbound, and the ISR posting masks —
-and **UI-5 (§10.6)** is scheduled before PR-(6) because the list is the first scene whose paint does not
-fit one pass.
+scene entry could exceed, which is now measured in two classes.** **UI-1d-b is what the layout waits on
+next** — the map flip: the ROM consuming the model, the ISR posting masks, the single commit site, and the
+two re-scripted arms — and **UI-5 (§10.6)** is scheduled before PR-(6) because the list is the first scene
+whose paint does not fit one pass.
 It is a plan to be argued with, a scope
 statement, and a budget the first probe ROM has to contradict usefully — and it did:
 AP-0 refuted one row of §4.4's observable table, and the fix is recorded there rather
@@ -1096,7 +1097,11 @@ nobody can use later.
 And one new Make target, because it is what makes taste cheap: **`make album-preview
 LAYOUT=A TITLE=… ART=cover.png`** — a host composite of one variant at 1× and 4× (ASCII +
 PNG) built by the same code that bakes, under §12.1's one-implementation rule, the same
-rule that makes A14's web UI a skin rather than a rewrite.
+rule that makes A14's web UI a skin rather than a rewrite. **From UI-1d-a it also takes
+`ALBUM_PREVIEW_FOCUS=<item id>`**, which draws the focus caret under that chrome item: until
+the shell has a focus of its own (R8's zero state is what it passes), that is the only way to
+see §4.2's indicator as pixels rather than as a test's ASCII row — `make album-preview
+ALBUM_PREVIEW_FOCUS=play_pause`.
 
 ### 5.1 Layer budget
 
@@ -4608,7 +4613,7 @@ the rule that a gate touching a non-default configuration runs as its own target
 | **AP-8** | Reach: the web config produces an `album.toml` the CLI bakes unchanged; the game under the watermark rule never admits an underrun | `make album-web-check` (headless, config diff) + AP-6's arms with `game = on` |
 | **AP-9** | **The seam holds:** the same screen/layout suite passes against `backend-flac`, `backend-uli2` and `stub`; no module outside `src/backend/` names a codec crate (a build-time fact, not a code-review hope). **Phase 1 read this as: all three arms compile, and the suite *runs* on `stub` + `flac`, with three-way runtime parity deferred because the lossy backend had no real-time decode (U4) and no in-tree encoder (R7). Half of that deferral lapsed on 2026-11-19: U4 and U5 are met (§2), so what still keeps the `uli2` arm from *running* is this app's own `src/backend/uli2.rs` (W3) — Phase 5's work, not a decoder/encoder fault: the asset path and encoder are now local (W2/S8). The arms that cannot have assets still cannot be blamed for it; from here the excuse is the asset wiring and our own adapter, never the codec's real-time budget** | three `cargo` arms + a dependency check on the app crate's module graph |
 
-| **AP-10** | **The focus model holds** ([`ALBUM-UI.md`](ALBUM-UI.md), ruled 2026-11-27; **none of these legs exists yet**): the chrome is a ring that wraps; exactly one pane owns an action and there is no fall-through; `Up` enters a scene only when that scene has items, and `Down` in the chrome does nothing; `B` and the scene's own declared edge both return the focus to the chrome's **remembered** item; a scene cycle preserves both panes' cursors; at most one **shape-bearing** indicator is ever visible; and the caller's journey is one replay script whose every focus transition the log names. The model's own contracts are `ALBUM-UI.md` §1–§3, its schema gaps §6 (G1–G17) and its refusal set §6's table | host legs in `ui.rs`'s suite plus the journey replay (`ALBUM-UI.md` §8.1's **F1–F14**: F1 ring wrap, F2 one owner, F3 transfer, F4 state survives, F5 indicator, F6 cost, F7 the journey, F8 refusals, F9 no audio regressions, F10 unstarted, F11 the split boot ledger, F12 the `previous` rule, **F13 the delivery** — a held direction's repeats actually reach the pane with `dropped = 0`, and do not cross the boot edge — **F14 the paused transport**), and the refusals by id inside `make album-layout-test`'s register. **This row replaces no other gate**: AP-1's boot term, AP-3's snapshots and AP-7a's hardware witness keep their claims and are re-baselined only where `ALBUM-UI.md` §8.2 says so. **F13 is the leg the 2026-11-28 review added, and it is not bookkeeping:** the ISR posts one mapped action today and delivers no repeats, so without F13 every "hold to walk the list" claim (F6's cadence included) would be a claim about a path the ROM does not have |
+| **AP-10** | **The focus model holds** ([`ALBUM-UI.md`](ALBUM-UI.md), ruled 2026-11-27; **none of these legs exists yet**): the chrome is a ring that wraps; exactly one pane owns an action and there is no fall-through; `Up` enters a scene only when that scene has items, and `Down` in the chrome does nothing; `B` and the scene's own declared edge both return the focus to the chrome's **remembered** item; a scene cycle preserves both panes' cursors; at most one **shape-bearing** indicator is ever visible; and the caller's journey is one replay script whose every focus transition the log names. The model's own contracts are `ALBUM-UI.md` §1–§3, its schema gaps §6 (G1–G17) and its refusal set §6's table | host legs in `ui/`'s suite (`tests/album_ui_host.rs`) plus the journey replay (`ALBUM-UI.md` §8.1's **F1–F14**: F1 ring wrap, F2 one owner, F3 transfer, F4 state survives, F5 indicator, F6 cost, F7 the journey, F8 refusals, F9 no audio regressions, F10 unstarted, F11 the split boot ledger, F12 the `previous` rule, **F13 the delivery** — a held direction's repeats actually reach the pane with `dropped = 0`, and do not cross the boot edge — **F14 the paused transport**), and the refusals by id inside `make album-layout-test`'s register. **This row replaces no other gate**: AP-1's boot term, AP-3's snapshots and AP-7a's hardware witness keep their claims and are re-baselined only where `ALBUM-UI.md` §8.2 says so. **F13 is the leg the 2026-11-28 review added, and it is not bookkeeping:** the ISR posts one mapped action today and delivers no repeats, so without F13 every "hold to walk the list" claim (F6's cadence included) would be a claim about a path the ROM does not have |
 
 Aggregate: **`make album-check`** = AP-0…AP-6 plus AP-9 and AP-10 on host+target, mirroring
 `make flac-check`; the codec tracks' gates (`flac-check`, `uli-*`) stay the
@@ -4803,7 +4808,8 @@ asset path for it (Phase 5, R7) — with every target number in §10 replaced by
   bullet is a signpost and nothing more.
 - [`ALBUM-UI.md`](ALBUM-UI.md) — **the interaction spec** (ruled 2026-11-27): the two panes and
   their focus rules, the button→action map that supersedes §5.3's table, the scene contract's
-  interaction half, the architecture (`ui.rs` above `keys.rs`, scenes as stateful structs), the
+  interaction half, the architecture (`ui/` above `keys.rs` — one file per pane, `ui/chrome.rs` and
+  `ui/scene.rs`, scenes as stateful structs), the
   schema this needs from `layout_spec.toml` (its G1–G12 gap register), AP-10's legs, and the
   questions it deliberately leaves to the caller (its U1–U12). Read it before changing any input,
   scene or focus behaviour; it is the authority for behaviour in the same way this file is for

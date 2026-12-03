@@ -30,6 +30,36 @@ fn main() {
         .nth(1)
         .unwrap_or_else(|| "album-preview".to_string());
 
+    // `ALBUM_PREVIEW_FOCUS=<item id>` draws the focus caret under that chrome item (ALBUM-UI.md §4.2).
+    //
+    // **Why the instrument needs this before the product has it** (UI-1d, 2026-12-01): the ROM's shell
+    // passes `focus: None` — R8's zero state — until the focus model lands, so no picture made from the
+    // product's own path can show the indicator, and §4.2's claim that a spaced caret is legible is
+    // otherwise only an ASCII grid in a test. This is the same `View` field the shell will fill, from
+    // the same item table, so the pixels are the product's; only the *value* is an instrument's. The
+    // name is resolved against `layout::ITEM_SLOTS`, so a typo is an error rather than a picture with
+    // no caret in it.
+    let focus = match std::env::var("ALBUM_PREVIEW_FOCUS") {
+        Ok(wanted) => match album_player::layout::ITEM_SLOTS
+            .iter()
+            .position(|slot| slot.id == wanted)
+        {
+            Some(index) => Some(index),
+            None => {
+                eprintln!(
+                    "album-preview: ALBUM_PREVIEW_FOCUS={wanted} names no declared item (the items are {})",
+                    album_player::layout::ITEM_SLOTS
+                        .iter()
+                        .map(|slot| slot.id)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+                std::process::exit(1);
+            }
+        },
+        Err(_) => None,
+    };
+
     let album = match Album::parse(assets::ALBUM1) {
         Ok(album) => album,
         Err(refusal) => {
@@ -80,10 +110,10 @@ fn main() {
         bar_cell: surface::BarCell::new(0),
         paused: false,
         state_word: "PLAYING",
-        // The instrument renders what the product renders, and the product's shell passes `None`
-        // until UI-1d (ALBUM-UI.md §9). `make album-print`'s third frame in the host gate draws the
-        // caret for a human instead — this picture stays the screen the ROM shows.
-        focus: None,
+        // `None` unless `ALBUM_PREVIEW_FOCUS` asked for an item: the product's shell passes `None`
+        // until the focus model lands (ALBUM-UI.md §9), so the default picture is the screen the ROM
+        // shows and the focus arm is the instrument's own.
+        focus,
     };
     ui.update(&boot, &mut writes);
     canvas.apply_layer(preview::LAYER_TEXT, &writes);
@@ -100,7 +130,7 @@ fn main() {
         bar_cell: surface::BarCell::from_samples(elapsed, track.recip),
         paused: true,
         state_word: "PAUSED",
-        focus: None,
+        focus,
     };
     ui.update(&later, &mut writes);
     canvas.apply_layer(preview::LAYER_TEXT, &writes);
@@ -109,6 +139,13 @@ fn main() {
     println!();
     println!(
         "wrote {out}-1x.png (1x, 240x160), {out}-4x.png (4x, 960x640) and a .txt grid beside each"
+    );
+    println!(
+        "focus: {}",
+        match focus {
+            Some(index) => album_player::layout::ITEM_SLOTS[index].id,
+            None => "none (ALBUM_PREVIEW_FOCUS=<id> draws the caret)",
+        }
     );
     println!(
         "album: {} tracks, track {START_TRACK} \"{title}\" {total_samples} samples; palette: bank 0/1 = navy/white/slate/amber (§5.4's four roles), tiles = atlas 188 + chrome {}",

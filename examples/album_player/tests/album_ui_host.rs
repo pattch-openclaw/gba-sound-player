@@ -1,0 +1,580 @@
+//! `ui.rs`'s own host gate: the focus model (ALBUM-UI.md §1–§2, UI-1d's AP-10 legs F1/F2/F4/F5).
+//!
+//! **What this file is, and what it is not.** It drives the *model* — panes, the ring, the zero state,
+//! the transfer axis, the remembered positions — against contexts the ROM cannot produce yet, because
+//! every scene this ROM implements has `items() == 0` (`SceneId::IMPLEMENTED` is `art`, `title_card`,
+//! `blank` until PR-(6)). So the scene-pane legs here use two and three items the list will have, and
+//! they are honest as *model* legs: the rules are `ALBUM-UI.md` §1.3–§1.5's, and the rung's ROM legs
+//! are the chrome's alone (§9's leg map: F3/F7 belong to UI-2).
+//!
+//! What this file deliberately does **not** do: press a button, or assert anything about how a press is
+//! *delivered*. The delivery half (an ISR-posted mask reaching a pane, with `dropped = 0`) is F13's and
+//! needs the posting change that lands with the map flip; the call sites here are the same
+//! `Ui::dispatch` the ROM will call, with the action the map produces.
+
+use album_player::keys::{
+    BTN_A, BTN_B, BTN_DOWN, BTN_L, BTN_LEFT, BTN_R, BTN_RIGHT, BTN_SELECT, BTN_START, BTN_UP,
+};
+use album_player::layout;
+use album_player::surface::SceneId;
+use album_player::ui::chrome::{next_item, prev_item, verb_for, verb_of_item};
+use album_player::ui::scene::SceneState;
+use album_player::ui::scene::list::List;
+use album_player::ui::{Action, Command, Context, Edge, Focus, Nav, Pane, Ui, Verb, action_for};
+
+/// A context for the scene on screen and its declared edge policy. The **row count is the kind's**
+/// (§3's `items()`), so it is installed on the pane, not passed here.
+fn ctx(scene: SceneId, edge: Edge) -> Context {
+    Context { scene, edge }
+}
+
+/// A `Ui` whose scene pane holds a list of `rows` rows — the kind every scene leg below drives. The
+/// ROM cannot produce this yet (`layout_spec.toml` declares `list` with `focus = "items"`, and PR-(6)
+/// implements it), which is why §9's leg map gives the pane handoff to UI-2 and these legs to the host.
+fn ui_with_list(rows: usize) -> Ui {
+    let mut ui = Ui::new();
+    ui.show_scene(SceneState::List(List::with_rows(rows)));
+    ui
+}
+
+/// The chrome's item ids, in the order the ring walks them — asserted against the generated table so a
+/// re-layout that changes the order fails here rather than in a picture.
+const RING: [&str; 3] = ["previous", "play_pause", "next"];
+
+#[test]
+fn the_ring_is_the_declared_items_in_order() {
+    assert_eq!(layout::ITEM_SLOTS.len(), RING.len());
+    for (slot, id) in layout::ITEM_SLOTS.iter().zip(RING) {
+        assert_eq!(
+            slot.id, id,
+            "the ring's order is not the declared item order"
+        );
+    }
+    // The step functions are the ring's arithmetic, and they are the ones `dispatch` uses.
+    assert_eq!(next_item(0, 3), 1);
+    assert_eq!(next_item(2, 3), 0, "R2: the last item's next is the first");
+    assert_eq!(
+        prev_item(0, 3),
+        2,
+        "R2: the first item's previous is the last"
+    );
+    assert_eq!(prev_item(1, 3), 0);
+}
+
+/// **The ring's arithmetic, enumerated.** `next_item`/`prev_item` are the only place the chrome's wrap
+/// lives, so the property is checked at every ring size the model can see rather than spot-checked: a
+/// step stays in range, the two directions are inverses, `n` steps close the ring, and — the case this
+/// leg exists for — **from item 0, `next` is 1 and `prev` is `n - 1` for any `n > 1`**. `0` is the
+/// answer for a ring of one (or none), which is the only state in which there is nothing to step to.
+#[test]
+fn the_ring_steps_are_inverses_and_leave_item_zero_in_both_directions() {
+    for n in 0..=5 {
+        let span = if n == 0 { 1 } else { n };
+        for i in 0..span {
+            let next = next_item(i, n);
+            let prev = prev_item(i, n);
+            assert!(
+                next < span && prev < span,
+                "n={n} i={i} left the ring: next={next} prev={prev}"
+            );
+            if n <= 1 {
+                assert_eq!(
+                    (next, prev),
+                    (0, 0),
+                    "a ring of {n} has no neighbour, so both steps must be 0"
+                );
+                continue;
+            }
+            assert_eq!(next, if i + 1 == n { 0 } else { i + 1 }, "n={n} i={i} next");
+            assert_eq!(prev, if i == 0 { n - 1 } else { i - 1 }, "n={n} i={i} prev");
+            assert_eq!(
+                prev_item(next, n),
+                i,
+                "n={n}: next then prev did not return to {i}"
+            );
+            assert_eq!(
+                next_item(prev, n),
+                i,
+                "n={n}: prev then next did not return to {i}"
+            );
+        }
+        if n > 1 {
+            assert_eq!(next_item(0, n), 1, "n={n}: next from item 0 is stuck");
+            assert_eq!(prev_item(0, n), n - 1, "n={n}: prev from item 0 is stuck");
+        }
+        if n > 0 {
+            let mut k = 0;
+            for _ in 0..n {
+                k = next_item(k, n);
+            }
+            assert_eq!(k, 0, "n={n}: {n} steps did not close the ring");
+        }
+    }
+}
+
+/// **F1 — the ring wraps.** `Right` past the last chrome item is the first, `Left` past the first is
+/// the last, and `n` presses return to where they started (R2).
+#[test]
+fn f1_the_chrome_ring_wraps_in_both_directions() {
+    let c = Context::empty(SceneId::Art);
+    let mut ui = Ui::new();
+    // R8's zero state: the first D-pad press gives the chrome its first item, whatever the direction.
+    for entry in [Nav::Up, Nav::Down, Nav::Left, Nav::Right] {
+        let mut zero = Ui::new();
+        assert_eq!(zero.dispatch(Action::Nav(entry), &c), Command::None);
+        assert_eq!(
+            zero.focus(),
+            Some(Focus {
+                pane: Pane::Chrome,
+                item: 0
+            }),
+            "R8/U13: {entry:?} from the zero state did not enter at the first item"
+        );
+    }
+    // The first press is the zero state's entry and is *consumed* by it (R8/U13), whichever direction
+    // it was — so the ring starts walking on the second press.
+    ui.dispatch(Action::Nav(Nav::Right), &c);
+    assert_eq!(
+        ui.focus_item(),
+        Some(0),
+        "the entry press moved the ring as well as entering"
+    );
+    ui.dispatch(Action::Nav(Nav::Right), &c);
+    assert_eq!(ui.focus_item(), Some(1));
+    ui.dispatch(Action::Nav(Nav::Right), &c);
+    assert_eq!(ui.focus_item(), Some(2));
+    ui.dispatch(Action::Nav(Nav::Right), &c);
+    assert_eq!(
+        ui.focus_item(),
+        Some(0),
+        "Right past the last item did not wrap"
+    );
+    ui.dispatch(Action::Nav(Nav::Left), &c);
+    assert_eq!(
+        ui.focus_item(),
+        Some(2),
+        "Left past the first item did not wrap"
+    );
+    // n presses return to the start, for any n (the entry is one of the n).
+    let mut ui = Ui::new();
+    for _ in 0..7 {
+        ui.dispatch(Action::Nav(Nav::Right), &c);
+    }
+    assert_eq!(ui.focus_item(), Some(0));
+}
+
+/// **The pane takes its item count from the scene's kind** (§3). This is the shape UI-2 fills: a `Ui`
+/// whose pane holds the list has rows, and the *same* `Ui` told that an item-less scene is up has none —
+/// which is the difference between `Up` entering and `Up` staying in the chrome (§1.4).
+#[test]
+fn the_pane_takes_its_item_count_from_the_scene_kind() {
+    let c = Context::empty(SceneId::Art);
+    let mut ui = ui_with_list(3);
+    assert_eq!(ui.scene_state(), SceneState::List(List::with_rows(3)));
+    ui.dispatch(Action::Nav(Nav::Down), &c);
+    ui.dispatch(Action::Nav(Nav::Up), &c);
+    assert_eq!(
+        ui.focus(),
+        Some(Focus {
+            pane: Pane::Scene,
+            item: 0
+        }),
+        "Up did not enter a list with rows"
+    );
+    // The same `Ui`, told an item-less scene is up: `art`/`title_card`/`blank`/`boot` declare
+    // `focus = "none"`, so there is nothing to hand the focus to and no file for that kind.
+    ui.show_scene(SceneState::Unfocusable);
+    ui.dispatch(Action::Back, &c);
+    ui.dispatch(Action::Nav(Nav::Up), &c);
+    assert_eq!(
+        ui.focus().map(|f| f.pane),
+        Some(Pane::Chrome),
+        "Up entered a scene that declares focus = none"
+    );
+    assert_eq!(ui.scene_state(), SceneState::Unfocusable);
+}
+
+/// **F2 — one owner, no fall-through** (R1, U11). A navigation action moves the focus and never
+/// reaches the transport; an activation never moves the focus; and a scene's `Ignored` horizontal step
+/// stays in the scene rather than being handed to the chrome.
+#[test]
+fn f2_each_action_has_exactly_one_owner() {
+    let items3 = ctx(SceneId::Art, Edge::ExitToChrome);
+    let mut ui = ui_with_list(3);
+    ui.dispatch(Action::Nav(Nav::Down), &items3); // R8 entry: chrome, item 0
+
+    // In the chrome: Down is a no-op, Left/Right ring, and none of them is a transport command.
+    for nav in [Nav::Down, Nav::Right, Nav::Left] {
+        assert_eq!(
+            ui.dispatch(Action::Nav(nav), &items3),
+            Command::None,
+            "a Nav reached the transport or the cycle: {nav:?}"
+        );
+        assert_eq!(
+            ui.focus().map(|f| f.pane),
+            Some(Pane::Chrome),
+            "{nav:?} left the chrome"
+        );
+    }
+    // Activate performs the item's verb and leaves the focus where it was.
+    let before = ui.focus();
+    assert_eq!(
+        ui.dispatch(Action::Activate, &items3),
+        Command::Transport(Verb::TrackPrev),
+        "A on `previous` is not the declared `track_prev` verb"
+    );
+    assert_eq!(ui.focus(), before, "an activation moved the focus");
+    // `Back` in the chrome is a no-op (§1.4), and it is not a scene cycle either.
+    assert_eq!(ui.dispatch(Action::Back, &items3), Command::None);
+    assert_eq!(ui.focus(), before);
+
+    // Up is the one Nav that changes pane, and only because the scene has items.
+    assert_eq!(ui.dispatch(Action::Nav(Nav::Up), &items3), Command::None);
+    assert_eq!(
+        ui.focus(),
+        Some(Focus {
+            pane: Pane::Scene,
+            item: 0
+        })
+    );
+
+    // In the scene: Nav never transports, Activate is the scene's business (UI-2), Back returns to the
+    // chrome's remembered item, and a horizontal step is `Ignored` rather than falling through.
+    for action in [
+        Action::Nav(Nav::Down),
+        Action::Nav(Nav::Right),
+        Action::Activate,
+    ] {
+        assert_eq!(
+            ui.dispatch(action, &items3),
+            Command::None,
+            "{action:?} left the scene"
+        );
+    }
+    ui.dispatch(Action::Back, &items3);
+    assert_eq!(
+        ui.focus(),
+        Some(Focus {
+            pane: Pane::Chrome,
+            item: 0
+        })
+    );
+    // Nothing but the scene cycle produces a scene command.
+    for action in [Action::Activate, Action::Back, Action::Nav(Nav::Right)] {
+        assert!(
+            !matches!(ui.dispatch(action, &items3), Command::Scene(_)),
+            "{action:?} produced a scene change"
+        );
+    }
+}
+
+/// **F4 — state survives** (§1.7, R5). Both panes remember their position across a scene excursion and
+/// across the zero state's one-way entry, and a re-entry restores the remembered row rather than the
+/// policy's first item.
+#[test]
+fn f4_both_panes_remember_their_positions() {
+    let items = ctx(SceneId::Art, Edge::ExitToChrome);
+    let mut ui = ui_with_list(4);
+    ui.dispatch(Action::Nav(Nav::Right), &items); // the zero state's entry: chrome item 0
+    ui.dispatch(Action::Nav(Nav::Right), &items); // chrome: 0 -> 1
+    ui.dispatch(Action::Nav(Nav::Right), &items); // chrome: 1 -> 2
+    assert_eq!(ui.focus_item(), Some(2));
+    assert_eq!(ui.chrome_item(), 2);
+    // Into the scene, two rows down.
+    ui.dispatch(Action::Nav(Nav::Up), &items);
+    assert_eq!(
+        ui.focus(),
+        Some(Focus {
+            pane: Pane::Scene,
+            item: 0
+        })
+    );
+    ui.dispatch(Action::Nav(Nav::Down), &items);
+    ui.dispatch(Action::Nav(Nav::Down), &items);
+    assert_eq!(
+        ui.focus(),
+        Some(Focus {
+            pane: Pane::Scene,
+            item: 2
+        })
+    );
+    // Out with `B`: the chrome's *remembered* item, not its first.
+    assert_eq!(ui.dispatch(Action::Back, &items), Command::None);
+    assert_eq!(
+        ui.focus(),
+        Some(Focus {
+            pane: Pane::Chrome,
+            item: 2
+        })
+    );
+    // Back in: the scene's remembered row wins on re-entry (R5).
+    ui.dispatch(Action::Nav(Nav::Up), &items);
+    assert_eq!(
+        ui.focus(),
+        Some(Focus {
+            pane: Pane::Scene,
+            item: 2
+        }),
+        "a re-entry did not restore the scene's remembered row"
+    );
+    // A scene change does not reset either pane (the shell re-enters with the new context).
+    let other = ctx(SceneId::Art, Edge::ExitToChrome);
+    assert!(matches!(
+        ui.dispatch(Action::SceneNext, &other),
+        Command::Scene(SceneId::TitleCard)
+    ));
+    assert_eq!(
+        ui.focus(),
+        Some(Focus {
+            pane: Pane::Scene,
+            item: 2
+        })
+    );
+}
+
+/// **R3/R4 — the transfer axis is spatial, and the scene declares its own edge.** `Up` is the only way
+/// in and only when the scene has items; `Down` in the chrome is a no-op; a scene's last row leaves or
+/// wraps as it declares.
+#[test]
+fn the_transfer_axis_and_the_scene_edge_are_declared() {
+    let empty = Context::empty(SceneId::Art);
+    let mut ui = Ui::new();
+    ui.dispatch(Action::Nav(Nav::Down), &empty);
+    ui.dispatch(Action::Nav(Nav::Up), &empty);
+    assert_eq!(
+        ui.focus(),
+        Some(Focus {
+            pane: Pane::Chrome,
+            item: 0
+        }),
+        "Up entered a scene with no items (§1.4)"
+    );
+    ui.dispatch(Action::Nav(Nav::Down), &empty);
+    assert_eq!(
+        ui.focus_item(),
+        Some(0),
+        "Down in the chrome moved the focus"
+    );
+
+    // With items: Up enters, Down at the last row exits to the chrome's remembered item.
+    let items = ctx(SceneId::Art, Edge::ExitToChrome);
+    let mut ui = ui_with_list(2);
+    ui.dispatch(Action::Nav(Nav::Right), &items); // entry: chrome item 0
+    ui.dispatch(Action::Nav(Nav::Right), &items); // chrome: 1
+    ui.dispatch(Action::Nav(Nav::Up), &items);
+    assert_eq!(
+        ui.focus(),
+        Some(Focus {
+            pane: Pane::Scene,
+            item: 0
+        })
+    );
+    ui.dispatch(Action::Nav(Nav::Down), &items);
+    assert_eq!(
+        ui.focus(),
+        Some(Focus {
+            pane: Pane::Scene,
+            item: 1
+        })
+    );
+    ui.dispatch(Action::Nav(Nav::Down), &items);
+    assert_eq!(
+        ui.focus(),
+        Some(Focus {
+            pane: Pane::Chrome,
+            item: 1
+        }),
+        "the scene's last row did not exit to the chrome's remembered item"
+    );
+    // A 1-D list ignores the horizontal axis, in the scene (R1: it never falls through).
+    ui.dispatch(Action::Nav(Nav::Up), &items);
+    let before = ui.focus();
+    for nav in [Nav::Left, Nav::Right] {
+        assert_eq!(ui.dispatch(Action::Nav(nav), &items), Command::None);
+        assert_eq!(ui.focus(), before, "{nav:?} moved a 1-D list");
+    }
+    // The other edge policy wraps instead of leaving.
+    let wrap = ctx(SceneId::Art, Edge::Wrap);
+    let mut ui = ui_with_list(2);
+    ui.dispatch(Action::Nav(Nav::Up), &wrap); // entry: chrome item 0
+    ui.dispatch(Action::Nav(Nav::Up), &wrap); // Up enters the scene at the remembered row (0)
+    assert_eq!(
+        ui.focus(),
+        Some(Focus {
+            pane: Pane::Scene,
+            item: 0
+        })
+    );
+    ui.dispatch(Action::Nav(Nav::Up), &wrap); // a *step* up from row 0 wraps to the last
+    assert_eq!(
+        ui.focus(),
+        Some(Focus {
+            pane: Pane::Scene,
+            item: 1
+        }),
+        "Wrap did not roll the first row to the last"
+    );
+    ui.dispatch(Action::Nav(Nav::Down), &wrap);
+    assert_eq!(
+        ui.focus(),
+        Some(Focus {
+            pane: Pane::Scene,
+            item: 0
+        })
+    );
+}
+
+/// **F5's model half — exactly one indicator** (R6). The focus is one `Option`, and the surface's
+/// indicator reads only the chrome's index, so a scene focus cannot also draw the chrome's caret (U7).
+#[test]
+fn f5_the_model_can_hold_only_one_focus() {
+    let items = ctx(SceneId::Art, Edge::ExitToChrome);
+    let mut ui = ui_with_list(3);
+    assert_eq!(ui.focus(), None);
+    assert_eq!(ui.focus_item(), None);
+    ui.dispatch(Action::Nav(Nav::Down), &items);
+    assert_eq!(
+        ui.focus_item(),
+        Some(0),
+        "the chrome's focus is not the indicator's index"
+    );
+    ui.dispatch(Action::Nav(Nav::Up), &items);
+    assert_eq!(
+        ui.focus_item(),
+        None,
+        "a scene focus still handed the chrome's caret index to the surface"
+    );
+    assert!(matches!(
+        ui.focus(),
+        Some(Focus {
+            pane: Pane::Scene,
+            ..
+        })
+    ));
+}
+
+/// **R8's zero state and the global keys.** Before any D-pad press: no focus, `A` and `B` are ignored,
+/// `Start` is not, and neither `L` nor `R` disturbs the state (they cycle the scene, which is not a
+/// pane).
+#[test]
+fn r8_the_zero_state_ignores_everything_but_start_and_the_cycle() {
+    let c = Context::empty(SceneId::Art);
+    let mut ui = Ui::new();
+    for action in [Action::Activate, Action::Back] {
+        assert_eq!(ui.dispatch(action, &c), Command::None);
+        assert_eq!(ui.focus(), None, "{action:?} gave the zero state a focus");
+    }
+    assert_eq!(
+        ui.dispatch(Action::TransportToggle, &c),
+        Command::Transport(Verb::TransportToggle),
+        "Start is not global (it must work before anything is focused, R9's one key)"
+    );
+    assert_eq!(ui.focus(), None, "Start moved the focus");
+    assert!(matches!(
+        ui.dispatch(Action::SceneNext, &c),
+        Command::Scene(SceneId::TitleCard)
+    ));
+    assert_eq!(ui.focus(), None, "the scene cycle moved the focus");
+}
+
+/// **The scene cycle is the registry's, both ways** (§1.5). `R`/`L` walk `SceneId::IMPLEMENTED` and
+/// wrap, and `prev` is derived from `next` rather than written twice.
+#[test]
+fn the_scene_cycle_walks_the_implemented_registry_both_ways() {
+    for scene in SceneId::IMPLEMENTED {
+        assert_eq!(
+            scene.prev().next(),
+            scene,
+            "prev/next disagree at {}",
+            scene.id()
+        );
+        assert_eq!(scene.next().prev(), scene);
+    }
+    let mut ui = Ui::new();
+    let mut scene = SceneId::Art;
+    for _ in 0..SceneId::IMPLEMENTED.len() {
+        let c = Context::empty(scene);
+        scene = match ui.dispatch(Action::SceneNext, &c) {
+            Command::Scene(s) => s,
+            other => panic!("SceneNext produced {other:?}"),
+        };
+    }
+    assert_eq!(scene, SceneId::Art, "R did not wrap the registry");
+    let c = Context::empty(SceneId::Art);
+    assert!(matches!(
+        ui.dispatch(Action::ScenePrev, &c),
+        Command::Scene(SceneId::Blank)
+    ));
+}
+
+/// **§2.1's map, and §2.2's precedence.** One row per button, `Select` unbound, and a frame carrying two
+/// edges resolves to the earlier row — `Start` before the cycle before the pane's own actions.
+#[test]
+fn the_map_is_the_tables_and_precedence_is_its_order() {
+    assert_eq!(action_for(BTN_START), Some(Action::TransportToggle));
+    assert_eq!(action_for(BTN_L), Some(Action::ScenePrev));
+    assert_eq!(action_for(BTN_R), Some(Action::SceneNext));
+    assert_eq!(action_for(BTN_UP), Some(Action::Nav(Nav::Up)));
+    assert_eq!(action_for(BTN_DOWN), Some(Action::Nav(Nav::Down)));
+    assert_eq!(action_for(BTN_LEFT), Some(Action::Nav(Nav::Left)));
+    assert_eq!(action_for(BTN_RIGHT), Some(Action::Nav(Nav::Right)));
+    assert_eq!(action_for(BTN_A), Some(Action::Activate));
+    assert_eq!(action_for(BTN_B), Some(Action::Back));
+    assert_eq!(action_for(BTN_SELECT), None, "Select is unbound (U5)");
+    assert_eq!(action_for(0), None);
+
+    // Precedence, in §2.2's order: Start > L/R > the pane-local rows.
+    assert_eq!(
+        action_for(BTN_START | BTN_RIGHT),
+        Some(Action::TransportToggle)
+    );
+    assert_eq!(action_for(BTN_START | BTN_A), Some(Action::TransportToggle));
+    assert_eq!(action_for(BTN_L | BTN_RIGHT), Some(Action::ScenePrev));
+    assert_eq!(action_for(BTN_R | BTN_A), Some(Action::SceneNext));
+    assert_eq!(action_for(BTN_A | BTN_RIGHT), Some(Action::Nav(Nav::Right)));
+    assert_eq!(action_for(BTN_B | BTN_DOWN), Some(Action::Nav(Nav::Down)));
+    // The map's rows are all inside the button bits the seam can report.
+    for row in album_player::ui::MAP {
+        assert_ne!(row.buttons, 0);
+        assert_eq!(row.buttons & !album_player::keys::BUTTON_MASK, 0);
+    }
+}
+
+/// **§6's closed verb vocabulary, read from the declaration.** Each chrome item's `activate` resolves,
+/// and it names the verb rather than its position — so a re-layout cannot silently change what a press
+/// on `previous` does.
+#[test]
+fn the_chrome_items_verbs_come_from_the_declaration() {
+    assert_eq!(verb_for("track_prev"), Some(Verb::TrackPrev));
+    assert_eq!(verb_for("transport_toggle"), Some(Verb::TransportToggle));
+    assert_eq!(verb_for("track_next"), Some(Verb::TrackNext));
+    assert_eq!(verb_for("teleport"), None, "an unknown verb resolved");
+    for (slot, id) in layout::ITEM_SLOTS.iter().zip(RING) {
+        assert_eq!(slot.id, id);
+    }
+    for slot in 0..layout::ITEM_SLOTS.len() {
+        assert!(
+            verb_of_item(slot).is_some(),
+            "{} names no verb from §6's vocabulary",
+            layout::ITEM_SLOTS[slot].id
+        );
+    }
+    // And the model performs it, one item at a time.
+    let c = Context::empty(SceneId::Art);
+    let mut ui = Ui::new();
+    ui.dispatch(Action::Nav(Nav::Down), &c);
+    assert_eq!(
+        ui.dispatch(Action::Activate, &c),
+        Command::Transport(Verb::TrackPrev)
+    );
+    ui.dispatch(Action::Nav(Nav::Right), &c);
+    assert_eq!(
+        ui.dispatch(Action::Activate, &c),
+        Command::Transport(Verb::TransportToggle)
+    );
+    ui.dispatch(Action::Nav(Nav::Right), &c);
+    assert_eq!(
+        ui.dispatch(Action::Activate, &c),
+        Command::Transport(Verb::TrackNext)
+    );
+}

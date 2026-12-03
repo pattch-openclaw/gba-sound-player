@@ -1804,6 +1804,13 @@ album-seam-test: toolchain-check
 	  n=$$(sed -n 's/^test result: ok\. \([0-9][0-9]*\) passed.*/\1/p' $(abspath $(ALBUM_SEAM_GATE_LOG))); \
 	  [ -n "$$n" ] && [ "$$n" -ge 68 ] || { echo "album-seam-test: collected '$$n' tests, needs >= 68 — a green that names nothing is not a green"; exit 1; }
 	@cd $(GATE_NEUTRAL_CWD) && \
+	  $(CARGO) test --release --manifest-path $(ALBUM_MANIFEST) --target $(HOST_TRIPLE) --test album_ui_host >> $(abspath $(ALBUM_SEAM_GATE_LOG)) 2>&1; \
+	  status=$$?; \
+	  [ $$status -eq 0 ] \
+	    || { tail -n 40 $(abspath $(ALBUM_SEAM_GATE_LOG)); echo "album-seam-test: ui.rs's focus-model legs (album_ui_host) did not pass — see $(abspath $(ALBUM_SEAM_GATE_LOG))"; exit 1; }; \
+	  u=$$(sed -n 's/^test result: ok\. \([0-9][0-9]*\) passed.*/\1/p' $(abspath $(ALBUM_SEAM_GATE_LOG)) | tail -1); \
+	  [ -n "$$u" ] && [ "$$u" -ge 12 ] || { echo "album-seam-test: collected '$$u' focus-model tests, needs >= 12 — the ring, one owner, state survival, the transfer axis, the zero state, the cycle, the map and the verb table are the whole of what ALBUM-UI.md §1-§2 can be witnessed against until the list lands"; exit 1; }
+	@cd $(GATE_NEUTRAL_CWD) && \
 	  $(CARGO) build --release --manifest-path $(ALBUM_MANIFEST) --target $(HOST_TRIPLE) \
 	    --no-default-features --features backend-stub >> $(abspath $(ALBUM_SEAM_GATE_LOG)) 2>&1 \
 	    || { cat $(abspath $(ALBUM_SEAM_GATE_LOG)); echo "album-seam-test: the stub-only build failed — a stub image must link no codec at all (--no-default-features --features backend-stub)"; exit 1; }
@@ -1812,6 +1819,10 @@ album-seam-test: toolchain-check
 	@echo "  track decodes to its fnv_pcm pin on the host, its FIFO bytes fold to the bake's fnv_fifo_l/fnv_fifo_r"
 	@echo "  as the ROM will push them, a stub-only build links no decoder, the input seam's edges/debounce/"
 	@echo "  autorepeat/control-map/chord rules hold and the REPLAY script lands on its own frames, the"
+	@echo "  focus model's own legs hold (ALBUM-UI.md §1-§2, UI-1d: the chrome ring wraps, one action has one"
+	@echo "  owner, both panes remember their positions, Up is the transfer axis and a scene's edge is its"
+	@echo "  own, R8's zero state ignores everything but Start and the cycle, and §2.1's map is §5.3's table"
+	@echo "  plus the precedence order), the"
 	@echo "  painted position obeys §4.4's three invariants with a saturating lead, the hand-off gain"
 	@echo "  and §4.4's pause contract hold: a fade is monotone to silence and back, applied to the DMA slot"
 	@echo "  and never the ring, and a pause/resume keeps the position exact with no underflow, and §4.4's"
@@ -2720,6 +2731,13 @@ help:
 # It is an *instrument*, not a witness: §5.6's rule is judged on a real screen by a colourblind
 # reader, and AP-3's host snapshot remains the geometry leg. What it shares with the ROM is the code
 # that decides the cells, so a picture that is wrong here is wrong on hardware for the same reason.
+#
+# **`ALBUM_PREVIEW_FOCUS=<item id>` draws the focus caret** (ALBUM-UI.md §4.2, UI-1d). It is the only
+# way to *see* the indicator until the shell has a focus of its own: the ROM passes `focus: None`,
+# R8's zero state, so the default picture is that screen. The value is resolved against
+# `layout::ITEM_SLOTS`, and the same `View` field the shell fills is what it sets, so the pixels are the
+# product's and only the value is an instrument's. Example:
+#   make album-preview ALBUM_PREVIEW_FOCUS=play_pause
 album-preview: album-bake
 	@cd $(GATE_NEUTRAL_CWD) && $(CARGO) run --quiet --release --manifest-path $(ALBUM_MANIFEST) \
 	  --target $(HOST_TRIPLE) --bin album-preview -- $(abspath $(ALBUM_PREVIEW))

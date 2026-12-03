@@ -1229,18 +1229,18 @@ mod rom {
                 } else {
                     // Which action acts is a property of this build, so it is stated per edge rather
                     // than left to a reader's memory.
-                    let action = ui::action_for(event.mask);
+                    let action = ui::now_playing_for(event.mask);
                     agb::println!(
                         "[album-rom] input edge: video={} pressed=0x{:04X} action={:?} ({})",
                         event.frame,
                         event.mask,
                         action,
                         match action {
-                            Some(ui::Action::PauseToggle) => "acts: pause⇄resume",
-                            Some(ui::Action::NextTrack) => "acts: next track",
-                            Some(ui::Action::PrevTrack) => "acts: previous track",
-                            Some(ui::Action::RestartTrack) => "acts: restart track",
-                            Some(ui::Action::SelectScene) => "acts: cycle scene",
+                            Some(ui::NowPlaying::PauseToggle) => "acts: pause⇄resume",
+                            Some(ui::NowPlaying::NextTrack) => "acts: next track",
+                            Some(ui::NowPlaying::PrevTrack) => "acts: previous track",
+                            Some(ui::NowPlaying::RestartTrack) => "acts: restart track",
+                            Some(ui::NowPlaying::SelectScene) => "acts: cycle scene",
                             None => "no action",
                         }
                     );
@@ -1835,13 +1835,13 @@ mod rom {
     ///
     /// No modulo: §6's rule is "no divide on any path", and two compares are cheaper than the divide
     /// the ring's own code refuses at the same size.
-    fn neighbour(track: usize, action: ui::Action, n_tracks: usize) -> usize {
+    fn neighbour(track: usize, action: ui::NowPlaying, n_tracks: usize) -> usize {
         match action {
-            ui::Action::NextTrack => {
+            ui::NowPlaying::NextTrack => {
                 let next = track + 1;
                 if next == n_tracks { 0 } else { next }
             }
-            ui::Action::PrevTrack => {
+            ui::NowPlaying::PrevTrack => {
                 if track == 0 {
                     n_tracks - 1
                 } else {
@@ -4456,7 +4456,7 @@ mod rom {
                 idle = 0;
             }
             if let Some(detected) = detected
-                && detected.action == ui::Action::SelectScene
+                && detected.action == ui::NowPlaying::SelectScene
             {
                 // §5.3's Select: one step through the implemented scenes, in the order the
                 // generated registry declares them (§5.2). The paint is deferred to the
@@ -4467,8 +4467,8 @@ mod rom {
                 last_scene = scene;
             }
             if let Some(detected) = detected
-                && detected.action != ui::Action::PauseToggle
-                && detected.action != ui::Action::SelectScene
+                && detected.action != ui::NowPlaying::PauseToggle
+                && detected.action != ui::NowPlaying::SelectScene
             {
                 // A skip's first step only: the transport issues the ramp-out and the track's
                 // arithmetic is kept here. A command the state machine will not take (paused, or a
@@ -4484,7 +4484,7 @@ mod rom {
                 }
             }
             if let Some(detected) = detected
-                && detected.action == ui::Action::PauseToggle
+                && detected.action == ui::NowPlaying::PauseToggle
             {
                 // The ring's answer, read before the state machine's: PR-3c routes a resume by it, and
                 // `Transport::toggle`'s doc says why the caller cannot ask afterwards.
