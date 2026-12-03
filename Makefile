@@ -18,7 +18,7 @@
         album-probe-art album-probe-test album-probe-rom album-probe \
         album-bake album-pack-check album-seam-test album-geometry-test album-layout-test album-glyphs-test album-rom album-player-rom album-test album-card-test album-art-check \
         album-refusal-test album-uli2-bake album-uli2-pack-check \
-        album-preview album-diff-rom \
+        album-preview album-snapshots album-preview-check album-diff-rom \
         clean clean-cache check help toolchain-check target-spec-check
 
 # ===========================================================================
@@ -2744,3 +2744,61 @@ album-preview: album-bake
 	@ls -l $(abspath $(ALBUM_PREVIEW))-1x.png $(abspath $(ALBUM_PREVIEW))-4x.png
 	@echo "  look: 1x is the screen as a person sees it (240x160); 4x is the same frame for judging"
 	@echo "  a glyph. The .txt beside each is the map, one character per cell. Not tracked, not gated."
+	@echo "  The tracked set a reviewer can see in the diff is $(SNAPSHOT_DIR) (make album-snapshots)."
+
+# §9.1's tracked previews, and their gate (2026-12-01).
+#
+# **Why these are inventory rather than build output.** §2.3's rule is that a *per-album* asset is
+# generated and never committed — the ROM, the packs, `layout.rs`. A preview is not that: it is the
+# instrument's answer for one declared variant, made from tracked inputs only (the spec, the face, the
+# chrome art), so a change to it means a change to *declared geometry or drawing* — exactly the class a
+# golden image should catch. That is the same reasoning the tracked `gfp` fixtures and the tracked face
+# carry, and the reason the 4x files stay out of the tree: they are for a person's eyes, not a diff.
+#
+# One snapshot per state the instrument can show, at **1x**, beside the character grid the same run
+# writes. The PNG is what a reviewer looks at; the grid is what a diff can read (a changed cell is one
+# character, not a byte offset in a binary). Both are compared byte-for-byte by
+# `make album-preview-check`, which regenerates into a temp directory and also refuses a snapshot set
+# that is not the one the states list declares — a picture added without the gate seeing it would be a
+# green that names nothing.
+SNAPSHOT_DIR := $(ALBUM_CRATE_DIR)/tests/snapshots
+SNAPSHOT_STATES := boot focus-previous focus-play_pause focus-next
+
+album-snapshots: album-bake
+	@mkdir -p $(abspath $(SNAPSHOT_DIR))
+	@for state in $(SNAPSHOT_STATES); do \
+	  case $$state in boot) want="";; focus-*) want="$${state#focus-}";; esac; \
+	  ( cd $(GATE_NEUTRAL_CWD) && ALBUM_PREVIEW_FOCUS="$$want" $(CARGO) run --quiet --release \
+	      --manifest-path $(ALBUM_MANIFEST) --target $(HOST_TRIPLE) --bin album-preview -- \
+	      $(abspath $(SNAPSHOT_DIR))/$$state ) || exit 1; \
+	done
+	@rm -f $(abspath $(SNAPSHOT_DIR))/*-4x.png $(abspath $(SNAPSHOT_DIR))/*-4x.png.txt
+	@ls -l $(abspath $(SNAPSHOT_DIR))
+
+# The screendiff gate: the tracked snapshots must be the ones this tree generates.
+album-preview-check: album-bake
+	@tmp=$$(mktemp -d); \
+	  for state in $(SNAPSHOT_STATES); do \
+	    case $$state in boot) want="";; focus-*) want="$${state#focus-}";; esac; \
+	    ( cd $(GATE_NEUTRAL_CWD) && ALBUM_PREVIEW_FOCUS="$$want" $(CARGO) run --quiet --release \
+	        --manifest-path $(ALBUM_MANIFEST) --target $(HOST_TRIPLE) --bin album-preview -- \
+	        $$tmp/$$state ) || { echo "album-preview-check: the instrument failed on $$state"; rm -rf $$tmp; exit 1; }; \
+	  done; \
+	  tracked=$$(ls $(abspath $(SNAPSHOT_DIR))/*-1x.png $(abspath $(SNAPSHOT_DIR))/*-1x.png.txt 2>/dev/null | wc -l); \
+	  fresh=$$(ls $$tmp/*-1x.png $$tmp/*-1x.png.txt 2>/dev/null | wc -l); \
+	  [ "$$tracked" -eq "$$fresh" ] && [ "$$tracked" -gt 0 ] \
+	    || { echo "album-preview-check: the tracked set ($$tracked files) is not the generated set ($$fresh) — a snapshot was added or removed without the states list in the Makefile"; rm -rf $$tmp; exit 1; }; \
+	  bad=0; \
+	  for f in $(abspath $(SNAPSHOT_DIR))/*-1x.png $(abspath $(SNAPSHOT_DIR))/*-1x.png.txt; do \
+	    cmp -s "$$f" "$$tmp/$${f##*/}" || { echo "album-preview-check: $${f##*/} differs from what this tree draws"; bad=1; }; \
+	  done; \
+	  [ $$bad -eq 0 ] \
+	    || { echo "album-preview-check: the picture moved. If that is intended, run 'make album-snapshots' and commit"; rm -rf $$tmp; exit 1; }; \
+	  cp $(abspath $(SNAPSHOT_DIR))/boot-1x.png $$tmp/mutant.png; \
+	  python3 -c 'import sys; p = sys.argv[1]; d = bytearray(open(p, "rb").read()); d[len(d) // 2] ^= 0xFF; open(p, "wb").write(d)' $$tmp/mutant.png; \
+	  cmp -s $$tmp/mutant.png "$$tmp/boot-1x.png" \
+	    && { echo "album-preview-check: the comparison passed two files that differ by one byte — that leg is not witnessing anything"; rm -rf $$tmp; exit 1; } \
+	    || echo "  byte leg: one flipped byte in a snapshot is reported as a difference (negative control)"; \
+	  rm -rf $$tmp
+	@echo "album-preview-check passed: the tracked 1x previews and their character grids are byte-identical"
+	@echo "  to what this tree generates for the declared states, and the comparison is witnessed negatively."
