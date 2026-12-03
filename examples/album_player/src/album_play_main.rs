@@ -1050,14 +1050,24 @@ mod rom {
             if cycles > self.pass_max_cycles {
                 self.pass_max_cycles = cycles;
             }
-            if scene_entry {
-                self.event_passes = self.event_passes.saturating_add(1);
-                if cycles > self.event_max_cycles {
-                    self.event_max_cycles = cycles;
+            // The two-class split is the **REPLAY arm's** (`reaction`'s cost leg reads it), and those
+            // three counters are compiled out with the feature. The pass *maximum* above is not:
+            // every arm measures it, because a cartridge's skip bound derives from it — which is why
+            // this writer could not simply be gated whole (the player arm stopped linking when it
+            // was, 2026-12-03).
+            #[cfg(feature = "input-replay")]
+            {
+                if scene_entry {
+                    self.event_passes = self.event_passes.saturating_add(1);
+                    if cycles > self.event_max_cycles {
+                        self.event_max_cycles = cycles;
+                    }
+                } else if cycles > self.steady_max_cycles {
+                    self.steady_max_cycles = cycles;
                 }
-            } else if cycles > self.steady_max_cycles {
-                self.steady_max_cycles = cycles;
             }
+            #[cfg(not(feature = "input-replay"))]
+            let _ = scene_entry;
         }
 
         /// One producer frame's cost, in cycles of the audio clock — the measured half of
