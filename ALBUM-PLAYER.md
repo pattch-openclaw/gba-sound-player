@@ -1101,7 +1101,12 @@ rule that makes A14's web UI a skin rather than a rewrite. **From UI-1d-a it als
 `ALBUM_PREVIEW_FOCUS=<item id>`**, which draws the focus caret under that chrome item: until
 the shell has a focus of its own (R8's zero state is what it passes), that is the only way to
 see §4.2's indicator as pixels rather than as a test's ASCII row — `make album-preview
-ALBUM_PREVIEW_FOCUS=play_pause`.
+ALBUM_PREVIEW_FOCUS=play_pause`. **The set a reviewer can see is tracked**:
+`examples/album_player/tests/snapshots/` holds one 1x render per state the instrument can show, beside
+its character grid, and `make album-preview-check` regenerates into a temp directory and compares
+byte-for-byte (with a flipped-byte negative control, and a refusal if the tracked set is not the one
+`SNAPSHOT_STATES` declares). §2.3's "assets are build output" rule is about *per-album* assets — these are
+made from tracked inputs only, which is why they are inventory rather than output.
 
 ### 5.1 Layer budget
 

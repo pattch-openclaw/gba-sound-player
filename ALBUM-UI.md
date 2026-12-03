@@ -412,6 +412,14 @@ over it.** Option C (sprite) leaves 8 and spends an OAM entry instead, from AP-6
 found in headroom nobody had counted, so **G6 is a declaration gap rather than a budget gap**: the
 measured sum does not move, but no gate would notice if it did.
 
+**Where a person actually looks at it (2026-12-01).** The caret is drawn by `surface::draw_focus` from
+`View.focus`, which the shell passes as `None` until UI-1d-b — so the picture a human can inspect comes
+from the instrument, not the cart: `make album-preview ALBUM_PREVIEW_FOCUS=<item id>` renders it, and the
+**tracked** set in `examples/album_player/tests/snapshots/` is the one a reviewer sees in a diff (four
+states at 1x, each beside its character grid, byte-compared by `make album-preview-check`). That is
+deliberately not "the ROM, and a screenshot somebody took": a golden image regenerates from tracked
+inputs, so it can be *refused* when the drawing moves.
+
 ### 4.3 The freed cells, and the L/R affordances
 
 Two layout facts follow from this model:
