@@ -780,6 +780,9 @@ mod rom {
     /// on the audio path and *printed* after the teardown, which is the same discipline the two
     /// content folds follow for a cost reason and this follows for a latency reason.
     const EDGE_LOG: usize = 16;
+    /// Focus changes recorded for the end-of-run report. Bounded for [`EDGE_LOG`]'s reason: a print
+    /// in the loop is a semihosting trap, so the rows are kept here and printed after the drain.
+    const FOCUS_LOG: usize = 24;
 
     /// One recorded input event: the video frame it landed on, the mask, and whether it was a
     /// repeat rather than an edge.
@@ -789,8 +792,18 @@ mod rom {
         repeat: bool,
     }
 
+    /// One focus change, recorded with the cells it cost and printed after the drain (ALBUM-UI.md
+    /// §8.1 F6/F7's `focus:` row).
+    #[derive(Clone, Copy)]
+    struct FocusEvent {
+        frame: u32,
+        pane: ui::Pane,
+        item: usize,
+        cells: usize,
+    }
+
     /// The input seam's ROM half as the vblank handler sees it: a source, the platform-free
-    /// [`keys::Sampler`] (machine + pending action + frame stamp), the frame accounting, and the
+    /// [`keys::Sampler`] (machine + pending event + frame stamp), the frame accounting, and the
     /// measurements the log prints.
     ///
     /// **Inert by design.** PR-3b-ii-B1 has no playback state machine, so a [`ui::Action`] here is
@@ -924,33 +937,41 @@ mod rom {
             let raw = self.source.sample();
             let events = self.sampler.sample(raw);
 
-            if events.action().is_some() {
+            // A press **or a repeat** is an event (ALBUM-UI.md §2.1, G13): the repeat is the whole
+            // reason the machine exists, and the old single-`action` slot could not carry it.
+            if events.pressed != 0 || events.repeated != 0 {
                 #[cfg(feature = "input-replay")]
                 {
                     self.posted_latch = latch;
                 }
-                // What is left of the current period, in audio cycles: timer1's counter runs up from
-                // `TM1_RELOAD` to its overflow, so `TM1_DATA − TM1_RELOAD` is the samples elapsed and
-                // the rest of the chunk is the wait. `TICKS_PER_SAMPLE` is a constant, so the
-                // multiply is a shift.
-                // SAFETY: fixed I/O address, read only.
-                let elapsed =
-                    u32::from(unsafe { io_read_u16(regs::REG_TM1_DATA) }.wrapping_sub(TM1_RELOAD));
-                let remaining = (CHUNK as u32).saturating_sub(elapsed);
-                let boundary = frames_to_boundary(remaining * geometry::TICKS_PER_SAMPLE);
-                if boundary > self.boundary_max {
-                    self.boundary_max = boundary;
-                }
-                // From the scripted mask transition to the frame its press was detected on. The
-                // press is `DEBOUNCE_FRAMES - 1` after the transition, which is the bound this is
-                // measured against.
-                #[cfg(feature = "input-replay")]
-                {
-                    let detected = self.sampler.sampled().saturating_sub(1);
-                    if let Some(scripted) = self.source.mask_changed() {
-                        let latency = detected.saturating_sub(scripted);
-                        if latency > self.detect_max {
-                            self.detect_max = latency;
+                // The period-boundary wait is the *press's*: a repeat is a navigation step and has no
+                // transport constraint (ALBUM-UI.md §5.3's second half). A repeat posts, is taken and
+                // is dispatched — it is simply not priced against the boundary.
+                if events.pressed != 0 {
+                    // What is left of the current period, in audio cycles: timer1's counter runs up
+                    // from `TM1_RELOAD` to its overflow, so `TM1_DATA − TM1_RELOAD` is the samples
+                    // elapsed and the rest of the chunk is the wait. `TICKS_PER_SAMPLE` is a
+                    // constant, so the multiply is a shift.
+                    // SAFETY: fixed I/O address, read only.
+                    let elapsed = u32::from(
+                        unsafe { io_read_u16(regs::REG_TM1_DATA) }.wrapping_sub(TM1_RELOAD),
+                    );
+                    let remaining = (CHUNK as u32).saturating_sub(elapsed);
+                    let boundary = frames_to_boundary(remaining * geometry::TICKS_PER_SAMPLE);
+                    if boundary > self.boundary_max {
+                        self.boundary_max = boundary;
+                    }
+                    // From the scripted mask transition to the frame its press was detected on. The
+                    // press is `DEBOUNCE_FRAMES - 1` after the transition, which is the bound this is
+                    // measured against.
+                    #[cfg(feature = "input-replay")]
+                    {
+                        let detected = self.sampler.sampled().saturating_sub(1);
+                        if let Some(scripted) = self.source.mask_changed() {
+                            let latency = detected.saturating_sub(scripted);
+                            if latency > self.detect_max {
+                                self.detect_max = latency;
+                            }
                         }
                     }
                 }
@@ -1219,32 +1240,15 @@ mod rom {
                 self.sampler.dropped()
             );
             for event in &self.log[..self.logged] {
-                if event.repeat {
-                    agb::println!(
-                        "[album-rom] input edge: video={} repeated=0x{:04X} cursor={:?} (list cursor only: a repeat posts no now-playing action)",
-                        event.frame,
-                        event.mask,
-                        ui::cursor_for(event.mask)
-                    );
-                } else {
-                    // Which action acts is a property of this build, so it is stated per edge rather
-                    // than left to a reader's memory.
-                    let action = ui::now_playing_for(event.mask);
-                    agb::println!(
-                        "[album-rom] input edge: video={} pressed=0x{:04X} action={:?} ({})",
-                        event.frame,
-                        event.mask,
-                        action,
-                        match action {
-                            Some(ui::NowPlaying::PauseToggle) => "acts: pause⇄resume",
-                            Some(ui::NowPlaying::NextTrack) => "acts: next track",
-                            Some(ui::NowPlaying::PrevTrack) => "acts: previous track",
-                            Some(ui::NowPlaying::RestartTrack) => "acts: restart track",
-                            Some(ui::NowPlaying::SelectScene) => "acts: cycle scene",
-                            None => "no action",
-                        }
-                    );
-                }
+                // The *map* is `ui::action_for`'s and is pane-independent; which item acts is the
+                // model's answer, and it is printed on the `focus:` lines beside this log.
+                agb::println!(
+                    "[album-rom] input edge: video={} {}={:04X} action={:?}",
+                    event.frame,
+                    if event.repeat { "repeated" } else { "pressed" },
+                    event.mask,
+                    ui::action_for(event.mask)
+                );
             }
         }
     }
@@ -1436,12 +1440,12 @@ mod rom {
         album: &Album<'static>,
         track: usize,
         state: State,
-        ui: &mut surface::Surface,
+        focus: Option<usize>,
+        screen: &mut surface::Surface,
         writes: &mut surface::Writes,
         ui_bg: &mut surface::Painted,
-        gfx: &mut Graphics<'_>,
         tiles: &surface::Tilesets,
-    ) {
+    ) -> usize {
         let view = surface::View {
             title: album.track_title(track as u32),
             elapsed_samples: paint.visit,
@@ -1449,30 +1453,42 @@ mod rom {
             bar_cell: surface::BarCell::from_samples(paint.last, album.track(track as u32).recip),
             paused: matches!(state, State::Paused),
             state_word: transport_word(state),
-            // R8's zero state (ALBUM-UI.md §1.3): no pane holds the focus until the first D-pad press,
-            // so no indicator is drawn. UI-1b ships the drawing and this supplies its value; UI-1d is
-            // the rung that gives the shell a cursor to put here.
-            focus: None,
+            // R8's zero state (ALBUM-UI.md §1.3) is `None` — no pane holds the focus until the first
+            // D-pad press, so no indicator is drawn. UI-1d-b is the rung that gives the shell a focus
+            // to put here: `panes.focus_item()`, and `None` for a scene, which draws its own.
+            focus,
         };
-        if ui.update(&view, writes) {
+        if screen.update(&view, writes) {
             ui_bg.apply(writes, tiles);
-            ui_bg.commit(gfx);
+            // The **cells**, not the commit: the pass presents once (ALBUM-UI.md §4.2, F6).
+            writes.len()
+        } else {
+            0
         }
     }
 
-    /// Paint one scene into the region and present it (2b PR-(3)).
+    /// The pass's **one** commit site (ALBUM-UI.md §4.2's invariant; F6's `commits=`).
     ///
-    /// This is a **separate commit from the chrome's**, taken on the `Select` event rather
-    /// than waiting for `paint.due()`: a card that appeared on the next whole second would
-    /// be up to a second late, and a press is judged by what happens next. It is still one
-    /// commit per pass — the caller suppresses the chrome refresh on the same pass — so
-    /// §5.7's at-most-one-commit invariant holds.
+    /// Three writers can want the screen in one pass — the clock/bar reader, a scene entry, and a
+    /// focus move — and two `commit()` calls in one pass is exactly what F6 cannot survive. So the
+    /// writers only apply their cells, and the pass calls this once, after all of them.
+    fn present(ui_bg: &mut surface::Painted, gfx: &mut Graphics<'_>) {
+        ui_bg.commit(gfx);
+    }
+
+    /// Paint one scene into the region, **without presenting it** (2b PR-(3); UI-1d-b moved the commit
+    /// to the pass's one site).
+    ///
+    /// A scene entry is painted on its own pass rather than waiting for `paint.due()`: a card that
+    /// appeared on the next whole second would be up to a second late, and a press is judged by what
+    /// happens next. The caller presents it at [`present`] and suppresses the chrome refresh on that
+    /// pass, so §5.7's at-most-one-commit invariant holds by construction rather than by three
+    /// writers agreeing.
     fn paint_scene(
         scene: surface::SceneId,
         album: &Album<'static>,
         writes: &mut surface::Writes,
         ui_bg: &mut surface::Painted,
-        gfx: &mut Graphics<'_>,
         tiles: &surface::Tilesets,
     ) {
         // §5.2's backing rule, and the reason it is a *scene* rule rather than a style note:
@@ -1506,7 +1522,7 @@ mod rom {
             }
             ui_bg.apply_scene(writes, tiles);
         }
-        ui_bg.commit(gfx);
+        // Presented by the caller's single site, not here.
     }
 
     /// The title card's strings, from the album's own manifest (2b PR-(3)).
@@ -1528,6 +1544,14 @@ mod rom {
             year: album.year(),
             n_tracks: album.n_tracks(),
             seconds: samples / geometry::RATE_HZ,
+        }
+    }
+
+    /// The focus's pane as the log spells it (`pane=chrome`/`pane=scene`, ALBUM-UI.md §8.1 F7).
+    fn pane_name(pane: ui::Pane) -> &'static str {
+        match pane {
+            ui::Pane::Chrome => "chrome",
+            ui::Pane::Scene => "scene",
         }
     }
 
@@ -1558,24 +1582,26 @@ mod rom {
     /// frame `n` is the `n`th one after it, exactly as the host twin counts it. The ROM prints the
     /// measured detection latency against these frames (`detect_latency max=…`), so the claim is
     /// checked rather than assumed. The *sequence* of transitions is fixed regardless, and it is what
-    /// the ROM's end line can be read against: **14 edges and 7 autorepeats**, by the host twin's own
+    /// the ROM's end line can be read against: **23 edges and 7 autorepeats**, by the host twin's own
     /// arithmetic (`tests/album_seam_host.rs` drives this same shape).
     ///
     /// What it covers, and every row is a §5.3 control the gate has to see:
     ///
     /// | frames | input | what it witnesses |
     /// |---|---|---|
-    /// | 8–66 | A, then Start | one pause/resume pair — Start and A are the same action, so this is also the control map |
-    /// | 120–200 | Right, **held** 80 frames | next (1 → 2) and the autorepeat burst: 7 repeats, and they post no action, so a held direction skips once |
-    /// | 240 | Left | prev (2 → 1) |
-    /// | 300 | Down | restart the current track (1 → 1) — §4.4's replacement for a time-dependent chord |
-    /// | 360–480 | Start, Right, Start | a skip **while paused** is refused and counted, then the resume |
-    /// | 540 | Left | prev (1 → 0) |
-    /// | 600 | Left | **wrap at the album's start** (0 → 3) |
-    /// | 660 | Right | **wrap at the album's end** (3 → 0) |
-    /// | 720 | Right | back onto a clip (0 → 1) |
-    /// | 2470 | Right | a skip **near the end** of that clip's visit (29.2 s into 30 s), with the ring nearly a full queue deep |
-    /// | 2510 | Left | and straight back; that visit then plays the clip out and the album **auto-advances** 1 → 2 → 3 to its end |
+    /// | 8–88 | Right, **held** 80 frames | R8's entry (`previous`) and then the burst: 7 autorepeats walk the ring `previous → play_pause → next → …` and land on `play_pause`. This is G13's delivery half — the repeats reach the pane (UI-1d-b) |
+    /// | 110 | A | `play_pause` activated: one pause (no `A` ≡ `Start` alias any more) |
+    /// | 160 | Start | the global toggle: one resume, from wherever the focus is |
+    /// | 200–230 | Right, A | focus `next`, activate: skip 1 → 2 |
+    /// | 260–320 | Left, Left, A | focus `previous`, activate: skip 2 → 1 |
+    /// | 350, 380 | A | `previous` again: 1 → 0, then the wrap 0 → 3 |
+    /// | 410–470 | Right, Right, A | focus `next`, activate: the wrap 3 → 0 |
+    /// | 500 | A | 0 → 1 — the visit the near-end skip is measured on |
+    /// | 530–560 | Left, A | `play_pause` activated: the second pause |
+    /// | 590–620 | Right, A | a skip **while paused** is refused and counted |
+    /// | 650 | Start | the resume (and the visit's audio clock restarts) |
+    /// | 2260 | A | a skip **near the end** of that clip's visit (~28 s of 30 s), with the ring nearly a full queue deep |
+    /// | 2300–2360 | Left, Left, A | and straight back; that visit then plays the clip out and the album **auto-advances** 1 → 2 → 3 to its end |
     ///
     /// The last two rows used to be discarded: the old loop broke as soon as the producer finished and
     /// its drain served no actions. The loop now stays alive through the drain (it has to — that is
@@ -1596,65 +1622,87 @@ mod rom {
     /// minutes-long pause would only cost the gate wall-clock, since the audio clock is stopped for the
     /// whole frozen span.
     #[cfg(feature = "input-replay")]
-    const GATE_REPLAY_SCRIPT: [(u32, u16); 28] = [
-        (8, keys::BTN_A),
-        (14, 0),
-        (60, keys::BTN_START),
-        (66, 0),
-        (120, keys::BTN_RIGHT),
-        (200, 0),
-        (240, keys::BTN_LEFT),
-        (246, 0),
-        (300, keys::BTN_DOWN),
-        (306, 0),
-        (360, keys::BTN_START),
-        (366, 0),
-        (390, keys::BTN_RIGHT),
-        (396, 0),
-        (480, keys::BTN_START),
-        (486, 0),
-        (540, keys::BTN_LEFT),
-        (546, 0),
-        (600, keys::BTN_LEFT),
-        (606, 0),
-        (660, keys::BTN_RIGHT),
-        (666, 0),
-        (720, keys::BTN_RIGHT),
-        (726, 0),
-        (2470, keys::BTN_RIGHT),
-        (2476, 0),
-        (2510, keys::BTN_LEFT),
-        (2516, 0),
+    const GATE_REPLAY_SCRIPT: [(u32, u16); 46] = [
+        // R8's entry, then one held direction: the burst walks the ring and the repeats reach the
+        // pane (G13). It ends on `play_pause`, which is why the next press is the pause.
+        (8, keys::BTN_RIGHT),
+        (88, 0),
+        (110, keys::BTN_A),
+        (116, 0),
+        (160, keys::BTN_START),
+        (166, 0),
+        (200, keys::BTN_RIGHT),
+        (206, 0),
+        (230, keys::BTN_A),
+        (236, 0),
+        (260, keys::BTN_LEFT),
+        (266, 0),
+        (290, keys::BTN_LEFT),
+        (296, 0),
+        (320, keys::BTN_A),
+        (326, 0),
+        (350, keys::BTN_A),
+        (356, 0),
+        (380, keys::BTN_A),
+        (386, 0),
+        (410, keys::BTN_RIGHT),
+        (416, 0),
+        (440, keys::BTN_RIGHT),
+        (446, 0),
+        (470, keys::BTN_A),
+        (476, 0),
+        (500, keys::BTN_A),
+        (506, 0),
+        (530, keys::BTN_LEFT),
+        (536, 0),
+        (560, keys::BTN_A),
+        (566, 0),
+        (590, keys::BTN_RIGHT),
+        (596, 0),
+        (620, keys::BTN_A),
+        (626, 0),
+        (650, keys::BTN_START),
+        (656, 0),
+        (2260, keys::BTN_A),
+        (2266, 0),
+        (2300, keys::BTN_LEFT),
+        (2306, 0),
+        (2330, keys::BTN_LEFT),
+        (2336, 0),
+        (2360, keys::BTN_A),
+        (2366, 0),
     ];
 
-    /// The gate script plus one `Select` edge, for 2b PR-(3)'s card arm.
+    /// The gate script plus the card arm's two scene edges (2b PR-(3); UI-1d-b moved the cycle from
+    /// `Select` to the `R` shoulder, ALBUM-UI.md §1.5).
     ///
-    /// Built from [`GATE_REPLAY_SCRIPT`] by a `const fn` rather than copied, so the card
-    /// arm cannot drift from the run every other term is measured on. The two new entries
-    /// sit between the pause's release (66) and the first skip (120) — the quietest stretch
-    /// in the script, where a scene change cannot change the skip arithmetic the gate reads.
+    /// Built from [`GATE_REPLAY_SCRIPT`] by a `const fn` rather than copied, so the card arm cannot
+    /// drift from the run every other term is measured on. The two edges sit between the resume's
+    /// release (166) and the first focus press (200) — the quietest stretch in the script, where a
+    /// scene change cannot change the skip arithmetic the gate reads.
     #[cfg(feature = "input-replay")]
-    const CARD_REPLAY_SCRIPT: [(u32, u16); 32] = card_replay_script();
+    const CARD_REPLAY_SCRIPT: [(u32, u16); 50] = card_replay_script();
 
     #[cfg(feature = "input-replay")]
-    const fn card_replay_script() -> [(u32, u16); 32] {
-        let mut out = [(0u32, 0u16); 32];
-        // The four entries before frame 90: 8/A, 14/release, 60/START, 66/release.
-        let mut i = 0;
-        while i < 4 {
-            out[i] = GATE_REPLAY_SCRIPT[i];
-            i += 1;
-        }
-        // Two Select edges: with `art` in the registry (2b PR-(4b)) the cycle is
+    const fn card_replay_script() -> [(u32, u16); 50] {
+        let mut out = [(0u32, 0u16); 50];
+        // Two `R` edges: with `art` in the registry (2b PR-(4b)) the cycle is
         // blank → art → title_card, so the card is the second step.
-        out[4] = (90, keys::BTN_SELECT);
-        out[5] = (96, 0);
-        out[6] = (100, keys::BTN_SELECT);
-        out[7] = (106, 0);
-        let mut j = 4;
-        while j < GATE_REPLAY_SCRIPT.len() {
-            out[j + 4] = GATE_REPLAY_SCRIPT[j];
-            j += 1;
+        let inset = [
+            (150u32, keys::BTN_R),
+            (156, 0),
+            (180, keys::BTN_R),
+            (186, 0),
+        ];
+        let mut i = 0;
+        let mut inserted = 0;
+        while i < GATE_REPLAY_SCRIPT.len() {
+            while inserted < inset.len() && inset[inserted].0 < GATE_REPLAY_SCRIPT[i].0 {
+                out[i + inserted] = inset[inserted];
+                inserted += 1;
+            }
+            out[i + inserted] = GATE_REPLAY_SCRIPT[i];
+            i += 1;
         }
         out
     }
@@ -1835,22 +1883,22 @@ mod rom {
     ///
     /// No modulo: §6's rule is "no divide on any path", and two compares are cheaper than the divide
     /// the ring's own code refuses at the same size.
-    fn neighbour(track: usize, action: ui::NowPlaying, n_tracks: usize) -> usize {
-        match action {
-            ui::NowPlaying::NextTrack => {
+    fn neighbour(track: usize, verb: ui::Verb, n_tracks: usize) -> usize {
+        match verb {
+            ui::Verb::TrackNext => {
                 let next = track + 1;
                 if next == n_tracks { 0 } else { next }
             }
-            ui::NowPlaying::PrevTrack => {
+            ui::Verb::TrackPrev => {
                 if track == 0 {
                     n_tracks - 1
                 } else {
                     track - 1
                 }
             }
-            // Down: the track it is already on (§5.3's restart, which exists so no rule here needs a
-            // clock — §4.4/D1).
-            _ => track,
+            // The toggle never asks for a target: it is the faded pause/resume in place, and the
+            // dispatcher routes it to its own arm.
+            ui::Verb::TransportToggle => track,
         }
     }
 
@@ -4029,8 +4077,23 @@ mod rom {
         // names, so the atlas and the authored chrome have to outlive every frame that draws them.
         let tilesets = surface::Tilesets::new();
         let mut ui_bg = surface::Painted::new(&mut gfx, &tilesets);
-        let mut ui = surface::Surface::new();
+        // The drawing state (`screen` diffs elements) and the interaction state (`panes` owns the
+        // focus) are two different questions about the same band, so they are named apart.
+        let mut screen = surface::Surface::new();
         let mut ui_writes = surface::Writes::new();
+        // UI-1d-b: the focus model, and the accounting the gate reads.
+        let mut panes = ui::Ui::new();
+        let mut focus_log: [FocusEvent; FOCUS_LOG] = [FocusEvent {
+            frame: 0,
+            pane: ui::Pane::Chrome,
+            item: 0,
+            cells: 0,
+        }; FOCUS_LOG];
+        let mut focus_logged = 0usize;
+        let mut focus_moves = 0u32;
+        let mut focus_cells_max = 0usize;
+        let mut focus_dirty = false;
+        let mut commits = 0u32;
         ui_bg.commit(&mut gfx);
         let after_surface = clock.read();
 
@@ -4136,7 +4199,7 @@ mod rom {
             // The same zero state as every other frame: R8, and UI-1d is what supplies a real index.
             focus: None,
         };
-        if ui.update(&boot_view, &mut ui_writes) {
+        if screen.update(&boot_view, &mut ui_writes) {
             ui_bg.apply(&ui_writes, &tilesets);
             ui_bg.commit(&mut gfx);
         }
@@ -4451,31 +4514,58 @@ mod rom {
             // period boundary, because changing what the DMA is mid-buffer is the splice §4.4
             // forbids: Start/A is the pause (PR-3b-ii-B2a), Right/R, Left/L and Down are the skip,
             // the skip and the restart (ii-B2b).
-            let detected = take_action();
-            if detected.is_some() {
+            let event = take_action();
+            if event.is_some() {
                 idle = 0;
             }
-            if let Some(detected) = detected
-                && detected.action == ui::NowPlaying::SelectScene
-            {
+            // **The map flip (UI-1d-b).** The ISR posts masks; the model decides. The shell performs
+            // what the model returned, and nothing below here maps a button.
+            let mut commands = [ui::Command::None; 2];
+            let mut command_count = 0;
+            if let Some(event) = event {
+                // §2.2's order: the edge first, the repeat second. The repeat can only produce a
+                // `Nav` (§2.3), so it can move the focus but never toggle the transport or a scene.
+                for mask in [event.pressed, event.repeated] {
+                    let Some(action) = ui::action_for(mask) else {
+                        continue;
+                    };
+                    let before = panes.focus();
+                    commands[command_count] = panes.dispatch(action, &ui::Context::empty(scene));
+                    command_count += 1;
+                    if panes.focus() != before {
+                        focus_moves = focus_moves.saturating_add(1);
+                        focus_dirty = true;
+                    }
+                }
+            }
+            // At most one non-`None` command per frame: an edge and a repeat that both move the focus
+            // return `None`, and the two that reach the transport or the registry are edge-only.
+            let command = commands[..command_count]
+                .iter()
+                .copied()
+                .find(|command| !matches!(command, ui::Command::None))
+                .unwrap_or(ui::Command::None);
+            if let ui::Command::Scene(next) = command {
                 // §5.3's Select: one step through the implemented scenes, in the order the
                 // generated registry declares them (§5.2). The paint is deferred to the
                 // frame slice; audio keeps playing, because a scene is not a transport state.
-                scene = scene.next();
+                scene = next;
                 pending_scene = Some(scene);
                 scene_changes = scene_changes.wrapping_add(1);
                 last_scene = scene;
+                // Every implemented scene declares `focus = "none"`, so the pane holds no rows and a
+                // focus that was in the chrome simply stays there (§1.5). UI-2 installs the list.
+                panes.show_scene(ui::scene::SceneState::Unfocusable);
             }
-            if let Some(detected) = detected
-                && detected.action != ui::NowPlaying::PauseToggle
-                && detected.action != ui::NowPlaying::SelectScene
+            if let ui::Command::Transport(verb) = command
+                && !matches!(verb, ui::Verb::TransportToggle)
             {
                 // A skip's first step only: the transport issues the ramp-out and the track's
                 // arithmetic is kept here. A command the state machine will not take (paused, or a
                 // transition already in flight) is counted rather than dropped in silence.
                 match critical_section::with(|cs| TRANSPORT.borrow_ref_mut(cs).skip()) {
                     Step::FadeOut => {
-                        pending = Some(neighbour(producer.track, detected.action, n_tracks));
+                        pending = Some(neighbour(producer.track, verb, n_tracks));
                         pending_auto = false;
                         pending_at = handler_entries();
                     }
@@ -4483,9 +4573,7 @@ mod rom {
                     _ => {}
                 }
             }
-            if let Some(detected) = detected
-                && detected.action == ui::NowPlaying::PauseToggle
-            {
+            if let ui::Command::Transport(ui::Verb::TransportToggle) = command {
                 // The ring's answer, read before the state machine's: PR-3c routes a resume by it, and
                 // `Transport::toggle`'s doc says why the caller cannot ask afterwards.
                 let primable = ring_primable();
@@ -4539,41 +4627,75 @@ mod rom {
                     _ => {}
                 }
             }
-            // A Select paints on its own pass rather than waiting for the clock latch, and
-            // that pass's one commit is this one: `scene_committed` suppresses the chrome
-            // refresh below, whose tick is still due on the next pass (the latch is only
-            // stamped by `sample()`).
+            // A scene change paints on its own pass rather than waiting for the clock latch.
             let scene_committed = match pending_scene.take() {
                 Some(next) => {
-                    paint_scene(
-                        next,
-                        &album,
-                        &mut ui_writes,
-                        &mut ui_bg,
-                        &mut gfx,
-                        &tilesets,
-                    );
+                    paint_scene(next, &album, &mut ui_writes, &mut ui_bg, &tilesets);
                     true
                 }
                 None => false,
             };
+            // **One commit site per pass** (ALBUM-UI.md §4.2, F6's `commits=`): the clock/bar reader,
+            // a scene entry and a focus move all only *apply* cells, and this pass presents them at
+            // most once. The scene pass suppresses the chrome refresh — its latch stays due — so a
+            // pass never carries two paints.
+            let mut cells = 0usize;
+            let mut rendered = scene_committed;
             if paint.due() && !scene_committed {
                 paint.sample();
                 idle = 0;
                 // §5.1's rule 2: only the cells that changed, and only when something changed. A
                 // still frame writes nothing and does not commit, which is what keeps the surface off
                 // this loop's critical path (§5.2's cadence rule).
-                refresh_surface(
+                cells = refresh_surface(
                     &paint,
                     &album,
                     producer.track,
                     transport_state(),
-                    &mut ui,
+                    panes.focus_item(),
+                    &mut screen,
                     &mut ui_writes,
                     &mut ui_bg,
-                    &mut gfx,
                     &tilesets,
                 );
+                rendered |= cells != 0;
+            } else if focus_dirty && !scene_committed {
+                // A focus move lands on the next pass, not on the audio clock (§5.3: a `Nav` is not
+                // period-bound). The clock's tick stays due, so the next latch services it.
+                cells = refresh_surface(
+                    &paint,
+                    &album,
+                    producer.track,
+                    transport_state(),
+                    panes.focus_item(),
+                    &mut screen,
+                    &mut ui_writes,
+                    &mut ui_bg,
+                    &tilesets,
+                );
+                rendered |= cells != 0;
+            }
+            if rendered {
+                present(&mut ui_bg, &mut gfx);
+                commits = commits.saturating_add(1);
+            }
+            if focus_dirty && rendered && !scene_committed {
+                // The move is on the map now: record what it cost, which is the figure F6 reads
+                // ("a focus move is 1–3 cells + at most one commit"). `focus_dirty` stays set if the
+                // scene pass owned this pass's commit; the next pass draws and records it.
+                focus_dirty = false;
+                focus_cells_max = focus_cells_max.max(cells);
+                if let Some(focus) = panes.focus()
+                    && focus_logged < FOCUS_LOG
+                {
+                    focus_log[focus_logged] = FocusEvent {
+                        frame: frame_latch(),
+                        pane: focus.pane,
+                        item: focus.item,
+                        cells,
+                    };
+                    focus_logged += 1;
+                }
             }
             // A skip's or an advance's measurement closes as soon as the wire has carried **its own** new
             // track: every open record's own slot is read here, and each resolved one frees its slot, so
@@ -4757,18 +4879,23 @@ mod rom {
             if paint.due() {
                 paint.sample();
                 // The last ~1.2 s of a track are served here, so the clock and the bar keep moving
-                // through a track's ending instead of freezing one second early.
-                refresh_surface(
+                // through a track's ending instead of freezing one second early. The drain has no
+                // focus moves (nothing dispatches here), so the same one commit site serves it.
+                if refresh_surface(
                     &paint,
                     &album,
                     producer.track,
                     transport_state(),
-                    &mut ui,
+                    panes.focus_item(),
+                    &mut screen,
                     &mut ui_writes,
                     &mut ui_bg,
-                    &mut gfx,
                     &tilesets,
-                );
+                ) != 0
+                {
+                    present(&mut ui_bg, &mut gfx);
+                    commits = commits.saturating_add(1);
+                }
             }
             let (done, seen) = critical_section::with(|cs| {
                 let feed = FEED.borrow_ref(cs);
@@ -4971,6 +5098,26 @@ mod rom {
             surface::SceneId::IMPLEMENTED.len(),
             layout::SCENES.len()
         );
+        // UI-1d-b's witness: the focus the run actually walked, what each move cost, and how many
+        // passes presented. §8.1's F6/F7 read this row; `cells=` is the "1–3 cells" figure, and
+        // `commits=` is the one-commit-site invariant's own total.
+        agb::println!(
+            "[album-rom] focus: moves={} printed={} commits={} max_cells={} limit={}",
+            focus_moves,
+            focus_logged,
+            commits,
+            focus_cells_max,
+            FOCUS_LOG
+        );
+        for event in &focus_log[..focus_logged] {
+            agb::println!(
+                "[album-rom] focus: frame={} pane={} item={} cells={}",
+                event.frame,
+                pane_name(event.pane),
+                event.item,
+                event.cells
+            );
+        }
         // The skip rows' take→hand-off bound is this run's own: the worst main-loop pass it measured,
         // in feeder periods, plus the deferral (`take_to_handoff_bound`). A cart's slower pass raises
         // the bound instead of failing a correct run (R13).
