@@ -194,6 +194,15 @@ ULA2_EST_MAX_CYCLES_AT = 68
 ULA2_EST_MEAN_CYCLES_AT = 72
 ULA2_TRACK_START_AT = 0
 ULA2_TRACK_SAMPLES_AT = 4
+ULA2_HOP_AT = 12
+#: The track entry's `skip` — the samples at the head of the preroll frame the format asks the
+#: reader to drop because this track does not start on a frame boundary (`crates/uli-lite/src/album.rs`
+#: reads it at entry offset 18, and `crates/uli-enc/src/plan.rs` writes it as `start_sample % hop`).
+#: The app's chain never uses it: [`ULI2_CHUNK_SAMPLES`] padding makes every boundary a period, so a
+#: non-zero `skip` in a baked album is a bug and `src/backend/uli2.rs` refuses it by name. Read it as
+#: a **u16** (`_half`, as `album.rs`'s `u16_at` does): a `_word` here swallows the following
+#: `title_off` and every boundary looks mid-period.
+ULA2_TRACK_SKIP_AT = 18
 #: One playback period for the ULI2 chain at the clock it is measured at, derived the way
 #: `src/geometry.rs` derives it (`chunk_samples × MIXER_TICK_HZ / rate_hz`, and the chain
 #: declares a 512-sample chunk): the denominator the encoder's cycle estimate is a
@@ -578,11 +587,13 @@ def read_ula2_album(path: Path) -> dict:
         )
     entries = [
         (_word(data, tracks_off + i * ULA2_TRACK_BYTES + ULA2_TRACK_START_AT),
-         _word(data, tracks_off + i * ULA2_TRACK_BYTES + ULA2_TRACK_SAMPLES_AT))
+         _word(data, tracks_off + i * ULA2_TRACK_BYTES + ULA2_TRACK_SAMPLES_AT),
+         _half(data, tracks_off + i * ULA2_TRACK_BYTES + ULA2_TRACK_SKIP_AT))
         for i in range(n_tracks)
     ]
     return {
         "rate_hz": _word(data, ULA2_RATE_AT),
+        "hop": _word(data, ULA2_HOP_AT),
         "n_frames": _word(data, ULA2_N_FRAMES_AT),
         "total_samples": _word(data, ULA2_N_SAMPLES_AT),
         "n_tracks": n_tracks,
@@ -600,13 +611,24 @@ def check_ula2_agreement(config: Config, prepared: list[int], ula2: dict) -> Non
     documents: the track boundaries are what the *config* asked for, the prepared
     WAVs are an independent statement of each length, and the container's own track
     table is a third. All three have to say one thing, or the manifest is a story
-    about an album the blob does not contain.
+    about an album the blob does not contain. The prepared lengths are the **padded**
+    ones (`pad_to_period`), so what the config asked for is honoured as its audio plus a
+    printed amount of trailing silence — and that same padding is what the whole-period
+    check below can then hold the container to.
     """
     if ula2["rate_hz"] != config.rate_hz:
         raise Refusal(
             "rate",
             f"the ULA2 container declares {ula2['rate_hz']} Hz, the config declares "
             f"{config.rate_hz} Hz for backend {config.backend!r} (Q14)",
+        )
+    if ula2["hop"] != ULI2_CHUNK_SAMPLES:
+        raise Refusal(
+            "hop",
+            f"the ULA2 container encodes a {ula2['hop']}-sample frame, this chain's period is "
+            f"{ULI2_CHUNK_SAMPLES} samples (`ULI2_CHUNK_SAMPLES`, the number `pad_to_period` pads "
+            f"against and `src/geometry.rs` declares for the `uli2` shape) — a whole-period boundary "
+            f"is only whole-period if those two are one number",
         )
     if ula2["n_tracks"] != len(config.tracks):
         raise Refusal(
@@ -623,7 +645,7 @@ def check_ula2_agreement(config: Config, prepared: list[int], ula2: dict) -> Non
         )
     cursor = 0
     for index, want in enumerate(prepared):
-        got_start, got_len = ula2["tracks"][index]
+        got_start, got_len, got_skip = ula2["tracks"][index]
         if (got_start, got_len) != (cursor, want):
             raise Refusal(
                 "manifest-samples",
@@ -631,7 +653,55 @@ def check_ula2_agreement(config: Config, prepared: list[int], ula2: dict) -> Non
                 f"prepared source is {cursor}+{want} — one stream is not one album unless its "
                 "boundaries are the ones the config asked for",
             )
+        # The rule `pad_to_period` exists to establish, checked on the container rather than assumed
+        # from the padding: the app's chain plays whole periods and `src/backend/uli2.rs` refuses a
+        # track that does not begin and end on one. A bake that produced a mid-period boundary has a
+        # broken pad, and that belongs here rather than at the first `start_track` on hardware.
+        if (got_skip or got_start % ULI2_CHUNK_SAMPLES
+                or (got_start + got_len) % ULI2_CHUNK_SAMPLES):
+            raise Refusal(
+                "track-timeline",
+                f"track {index}: start {got_start} + {got_len} samples is not a whole number of the "
+                f"{ULI2_CHUNK_SAMPLES}-sample periods this chain plays (skip={got_skip}) — the "
+                f"padding did not hold, so the app would refuse this track at play time",
+            )
         cursor += want
+
+
+def pad_to_period(src: Path, dst: Path, period: int) -> tuple[int, int]:
+    """Append silence so one track occupies a whole number of playback periods.
+
+    **Why the silence lives here and not in the ROM.** The app's chain hands the DMA one frame per
+    producer frame and reports position in album samples (§4.2 rule 1), so a track that begins or ends
+    mid-frame cannot be played exactly: whole periods either carry the *next* track's opening samples
+    at this track's end (and the next `start_track` re-seeks and plays them again) or open on silence.
+    `ULA2` supports mid-frame boundaries — `uli_prep.py` joins the album gaplessly and the track table
+    carries `skip` — so the choice has to be made somewhere, and the cheap place is the asset: pad
+    once at bake time and the ROM carries no boundary arithmetic at all. The cost is up to
+    `period - 1` samples (15.6 ms at 32,768 Hz) of appended silence per track, which is what makes
+    a true crossfade unrepresentable through this path; `ALBUM-PLAYER.md` §"W3.3 decision" keeps that
+    open as the deficiency it is rather than calling it a fix.
+
+    Returns `(raw_samples, padded_samples)`; `dst` is a byte-for-byte copy of `src` when the length is
+    already a whole number of periods, which is why padding an aligned album leaves its blob and its
+    decode pins unchanged.
+    """
+    import wave
+
+    with wave.open(str(src), "rb") as w:
+        params = w.getparams()
+        frames = w.readframes(params.nframes)
+    raw = params.nframes
+    pad = (-raw) % period
+    if pad:
+        # One frame is `nchannels × sampwidth` bytes; zeros at that width are silence for the signed
+        # PCM the resampler produced, whatever the channel count.
+        frames += b"\x00" * (pad * params.nchannels * params.sampwidth)
+        params = params._replace(nframes=raw + pad)
+    with wave.open(str(dst), "wb") as w:
+        w.setparams(params)
+        w.writeframes(frames)
+    return raw, raw + pad
 
 
 def encode_uli2_album(config: Config, wavs: list[Path], titles: list[tuple[str, str]],
@@ -643,6 +713,13 @@ def encode_uli2_album(config: Config, wavs: list[Path], titles: list[tuple[str, 
     `crates/uli-enc` (`--rd --budget … --cap …`, the same knobs every S8 acceptance
     cell runs). The budget is derived from [`ULI2_BYTES_PER_SECOND`] so the album is
     encoded at the product's *density* whatever its length.
+
+    Each track is padded to a whole number of [`ULI2_CHUNK_SAMPLES`]-sample periods first
+    ([`pad_to_period`]), so every boundary in the container the app reads is a period boundary and
+    `skip` is zero everywhere. The padded files are what the encoder is fed and what
+    [`check_ula2_agreement`] holds the container to, so the three statements of a boundary stay three
+    independent readers of *one* number — the config's window, padded — and the pad is printed rather
+    than hidden.
 
     `titles` are the config's names as written, not §5.5's fold: the strings inside
     `ULA2` are the container's own and nothing reads them — `ALBM1` is the
@@ -658,11 +735,17 @@ def encode_uli2_album(config: Config, wavs: list[Path], titles: list[tuple[str, 
     prep_dir = work / "uli2"
     prep_dir.mkdir(parents=True, exist_ok=True)
     total_samples = 0
+    raw_samples = 0
     entries = []
+    prepared: list[int] = []
     for spec, wav, (title, artist) in zip(config.tracks, wavs, titles):
-        total_samples += album_prep.frames(wav)
+        padded_wav = prep_dir / f"track{spec.index:02d}.pad.wav"
+        before, after = pad_to_period(wav, padded_wav, ULI2_CHUNK_SAMPLES)
+        raw_samples += before
+        total_samples += after
+        prepared.append(after)
         entries.append({
-            "file": str(wav),
+            "file": str(padded_wav),
             "title": title or f"track {spec.index}",
             "artist": artist or "",
         })
@@ -678,6 +761,12 @@ def encode_uli2_album(config: Config, wavs: list[Path], titles: list[tuple[str, 
         f"{ULI2_BYTES_PER_SECOND * 8 / 1000:.1f} kbit/s, the product density scaled to this "
         f"album), cap {ULI2_CAP_PCT}%"
     )
+    print(
+        f"album_bake: uli2: each track padded to a whole {ULI2_CHUNK_SAMPLES}-sample period "
+        f"(+{dec(total_samples - raw_samples)} samples of silence over {dec(raw_samples)} of audio) "
+        f"so no boundary is mid-period — the app's chain plays whole periods and refuses one that "
+        f"is not (src/backend/uli2.rs); a crossfade cannot be baked through this path"
+    )
     _forward([sys.executable, str(ULI_PREP), "--tracklist", str(list_path),
               "--root", str(REPO), "--out", str(prep_dir)], "uli_prep")
     blob_path = prep_dir / "album.uli"
@@ -687,7 +776,7 @@ def encode_uli2_album(config: Config, wavs: list[Path], titles: list[tuple[str, 
               "--threads", os.environ.get("ULI2_THREADS", "8")], "uli-enc")
 
     ula2 = read_ula2_album(blob_path)
-    check_ula2_agreement(config, [album_prep.frames(w) for w in wavs], ula2)
+    check_ula2_agreement(config, prepared, ula2)
 
     # The pin is the *decoder's* answer, generated by the portable Rust decoder that
     # ships in `uli-lite` — not a fold this tool could compute itself. `uli_bench`
@@ -6735,8 +6824,44 @@ def self_test() -> int:
                 assert content_pins(bytes(edge)) != (prefix, suffix), at
             print("  bounded — the content pins cover only the first 32 KiB and last 4 KiB")
 
-        def riff_walk_is_bounded_by_the_declared_size() -> None:
-            # A RIFF header that lies about the container's length. The `LIST`
+        def pad_to_period_holds_every_boundary_on_a_period() -> None:
+            # W3.3's asset-side half of the whole-period rule (`src/backend/uli2.rs` refuses a track
+            # that does not begin and end on a period, because the chain hands the DMA one frame per
+            # producer frame and the session clock counts those samples). Three things have to be
+            # true of the pad, and only the third is invisible in a fixture: minimal, silent, and a
+            # **byte-for-byte no-op on an aligned track** — which is why padding the ULI2 fixture
+            # leaves its 611,432-byte stream and its `int8` decode pin exactly as recorded.
+            import wave
+
+            for seconds, want_pad in ((1.0, 0), (0.1, 512 - int(0.1 * PRODUCT_CLOCK_HZ) % 512)):
+                tag = f"{seconds:0.1f}"
+                src = _test_wav(root / f"pad-{tag}.wav", seconds=seconds)
+                dst = root / f"pad-{tag}.out.wav"
+                raw, padded = pad_to_period(src, dst, ULI2_CHUNK_SAMPLES)
+                assert raw == album_prep.frames(src), f"{tag}: the pad moved the raw count"
+                assert padded == raw + want_pad, f"{tag}: pad is {padded - raw}, wanted {want_pad}"
+                assert padded % ULI2_CHUNK_SAMPLES == 0, f"{tag}: {padded} is not whole periods"
+                assert album_prep.frames(dst) == padded, f"{tag}: the file is not the padded length"
+                with wave.open(str(dst), "rb") as handle:
+                    step = handle.getnchannels() * handle.getsampwidth()
+                    body = handle.readframes(padded)
+                with wave.open(str(src), "rb") as handle:
+                    src_body = handle.readframes(raw)
+                assert src_body == body[: raw * step], f"{tag}: the audio moved"
+                assert body[raw * step:] == b"\x00" * (len(body) - raw * step), (
+                    f"{tag}: the pad is not silence"
+                )
+                if want_pad == 0:
+                    assert dst.read_bytes() == src.read_bytes(), (
+                        f"{tag}: an aligned track was rewritten — padding an aligned album must be inert"
+                    )
+            print(
+                f"  padded — 16,384 samples untouched, 1,638 raised to 2,048 with "
+                f"{512 - int(0.1 * PRODUCT_CLOCK_HZ) % 512} silent frames; every boundary a whole "
+                f"{ULI2_CHUNK_SAMPLES}-sample period"
+            )
+
+        def riff_walk_is_bounded_by_the_declared_size() -> None:            # A RIFF header that lies about the container's length. The `LIST`
             # below is one the reader does find when the header is honest (the
             # positive control), so the negative case is about the bound and not
             # about a malformed fixture.
@@ -6786,6 +6911,10 @@ def self_test() -> int:
         check("a non-integer config value refused by name", non_integer_config_refused)
         check("RIFF tag walk clamped to min(declared, remaining)", riff_walk_is_bounded_by_the_declared_size)
         check("content tripwire pins cover only the bounded spans", content_tripwire_is_bounded)
+        check(
+            "each uli2 track is padded to a whole playback period, inertly when it is aligned",
+            pad_to_period_holds_every_boundary_on_a_period,
+        )
 
     if failures:
         print(f"album_bake self-test: {failures} failure(s)")

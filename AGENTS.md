@@ -66,10 +66,14 @@ Run with `. .agents/env.sh`:
 | `make uli-bench` | ROM built and ran headless: `[uli-bench] PASS` |
 | `make flac-check` | pass (gates + overlay + product + playback + spike) |
 | `make gafp-pack-check` | 4 fixtures byte-identical, 9 host facts |
-| `make album-bake` then `make album-pack-check` | bake writes assets; gate passes 55 tests (flac arm), plus the 4-test `album-refusal-test` it now depends on |
-| `make album-uli2-bake` then `make album-uli2-pack-check` | **W3.2, added 2026-11-28; clock vocabulary changed 2026-12-01 (Q22, `SAMPLE-RATE.md` §10).** Bakes the tracked `examples/album_player/album_uli2.toml` through `uli_prep.py` + `crates/uli-enc` (needs `ULI_ENC_BIN`/`ULI_PIN_BIN`, which the target builds and passes) into one `ULA2` stream + an `ALBM1` with backend byte 2; the host half runs under `--features shape-uli2,clock-c32768` — a **chain shape** and a **clock profile** are separate flags since Q22, and a half-pair does not link — re-encodes and compares bytes, and refuses a stale `.gfp`. 448 s measured 2026-11-28, re-run exit 0 on 2026-12-01 (two encodes of 48 s of audio). ULI2 stays non-default: no ROM backend yet (W3.3/W3.4) |
-| `make album-geometry-test` | **Q22.** Pins both clock profiles and both chain shapes host-side, and asserts the two invalid pairings (`clock-c32768` alone, `shape-uli2` alone) *fail to link* with the pairing rule named — exit 0, 8 legs |
+| `make album-bake` then `make album-pack-check` | bake writes assets; gate passes 56 tests (flac arm), plus the 6-test `album-refusal-test` it now depends on (the floor text still says 51/55; the suite collects 56) |
+| `make album-uli2-bake` then `make album-uli2-pack-check` | **W3.2, added 2026-11-28; clock vocabulary changed 2026-12-01 (Q22, `SAMPLE-RATE.md` §10); feature set changed 2026-12-02 (W3.3).** Bakes the tracked `examples/album_player/album_uli2.toml` through `uli_prep.py` + `crates/uli-enc` (needs `ULI_ENC_BIN`/`ULI_PIN_BIN`, which the target builds and passes) into one `ULA2` stream + an `ALBM1` with backend byte 2; the host half runs under `--no-default-features --features backend-uli2,shape-uli2,clock-c32768` — a **codec**, a **chain shape** and a **clock profile** are three separate flags since Q22/W3.3, a half-pair does not link, and a codec at a chain it does not name is a compile error (W3.3's fourth term) — re-encodes and compares bytes, and refuses a stale `.gfp`. 448 s measured 2026-11-28, re-run exit 0 on 2026-12-01, 2026-12-02 and 2026-12-03 (two encodes of 48 s of audio; the 12-03 run is on the merge of `main` past #217/#219/#221/#222). ULI2 stays non-default: no ROM backend yet (W3.4) |
+| `make album-uli2-seam-test` | **W3.3, added 2026-12-02; 12 legs since the whole-period rule landed with it.** The app's own `PcmSource` through `src/backend/uli2.rs` over the baked ULI2 album: 12 host legs, no corpus and no oracle. Asserts the manifest's clock is what the arm reports (never the codec's), `ALBM1`'s metadata/timeline while the `ULA2` track table is cross-checked beside it, that every track occupies whole 512-sample periods **and** that a doctored mid-period boundary is refused by name while an untouched track still starts (the bake pads each track — `pad_to_period` — because the chain plays whole periods and a mid-frame track would otherwise close with the **next** track's opening audio; the gapless cost of that choice is recorded in `ALBUM-PLAYER.md` §"W3.3 decision"), the buffer contract, all three windows in play order **sample-for-sample** against `uli-playback` over the portable reference decoder (incl. a seek into a middle track and a rewind), the zero-low-byte int8→int16 widening the FIFO byte makes exact, end-of-track/re-seek/cold-start, `Unsupported(Seek)`, the cost row re-derived from U4's cycle counts against `geometry::PERIOD_CYCLES`, and the whole-stream decode fold reproducing `assets::ULI2_DECODE_PINS`. Runs after `make album-uli2-bake`; needs no `GBA_AUDIO`; re-run exit 0, 12 on 2026-12-03 on the merged tree |
+| `make album-geometry-test` | **Q22, extended by W3.3.** Pins both clock profiles and both chain shapes host-side, asserts the two invalid shape/clock pairs (`clock-c32768` alone, `shape-uli2` alone) *fail to link* with the pairing rule named, and since W3.3 asserts the same for the two **backend/chain** pairs (`--features backend-uli2` alone = the ULI2 codec at the FLAC chain; `--features backend-flac,shape-uli2,clock-c32768` = the FLAC codec at the ULI2 chain) while requiring the coherent triple to link — compiled for the host **and** for `$(TARGET)`, so the
+ARM half of `src/backend/uli2.rs` (`GbaDecoder`, the `.ewram`/`.iwram` statics) is code a gate has
+actually compiled — exit 0, 8 legs |
 | `make uli-album-asset ULI_ALBUM_PY="$ULI_ALBUM_PY"` | available (runs the local `scripts/uli_prep.py` + `crates/uli-enc` + the Rust pin tool; no `GBA_AUDIO`; W2 landed 2026-11-27) |
+| `make album-rom` / `make album-test` — **issue #224** | **RED on `main` and on the W3.3 branch, 2026-12-03 — and this is the one gate nobody was running, so say it plainly rather than letting a green `make check` imply a buildable ROM.** `examples/album_player/src/album_play_main.rs:1028` (`Input::note_pass_cycles`) reads `event_passes`/`event_max_cycles`/`steady_max_cycles`, all `#[cfg(feature = "input-replay")]` fields, from a method that is not gated, so the bin does not compile without `input-replay` — which `album-rom` does not pass. From `18c0dab0` (2026-12-01), not from W3.3. Every album host gate is `--lib`/`--test`, which is how it survived a week of greens. **W3.4 step 0** in `crates/uli-lite/PLAN-OF-RECORD.md`, marked as blocking that phase: fix the gate, derive `MAX_BOUNDARY_FRAMES` instead of pinning it to the FLAC chain's 3, and add a leg that actually builds the bin so the class of break cannot recur unseen |
 
 `make uli-accept` (the full S7/S8 matrix) still needs the generated corpus
 (`make uli-album-asset`) and the optional reference encoder at
@@ -135,7 +139,27 @@ on a bare checkout.
    `scripts/album_bake.py::CLOCK_PROFILES`; the two are held together by the pack gates, which
    require `assets::CLOCK_PROFILE` and `assets::RATE_HZ` to agree with the profile the suite builds
    for. A config copied from an older branch fails at the first refusal, not silently.
-10. **`make clean` is shallow.** It removes ROMs/assets/logs but keeps every
+10. **A backend, a chain shape and a clock are three flags, and a build must agree on all
+   three.** `backend-uli2` is a *codec* (`uli-lite`/`uli-playback`), `shape-uli2` is a *playback
+   shape*, `clock-c32768` is a *stream clock*; none of them implies another. Since W3.3 a fourth
+   declaration joins them: `src/backend/mod.rs` asks the selected codec whether it admits that
+   chain's clock and frame size (`uli_lite::format::admits_stream`,
+   `flac_lite::format::EncodeProfile::admits_stream`) and asserts the answer as a `const _: ()`, so
+   `--features backend-uli2` alone and `--features backend-flac,shape-uli2,clock-c32768` both **fail
+   to link** with "does not name this chain" rather than playing at the wrong rate. The coherent
+   triple for a ULI2 host leg is `--no-default-features --features
+   backend-uli2,shape-uli2,clock-c32768`; `--no-default-features --features backend-stub` still links
+   no codec at all, which is what keeps that claim observed.
+11. **No host gate builds the ROM binary, so `src/album_play_main.rs` can be broken for a week.**
+    `album-seam-test`, `album-geometry-test`, `album-pack-check` and both ULI2 gates compile `--lib` or
+    `--test` for the host triple; only `album-rom`/`album-test` build the bin, and both need mGBA, so
+    neither is in the loop after a routine edit. That is how an ungated method reading
+    `#[cfg(feature = "input-replay")]` fields (`18c0dab0`) turned `make album-rom` red without a single
+    red gate — see the gates table's `album-rom` row and W3.4 step 0 in the ULI2 plan of record. If you
+    touch `album_play_main.rs`, run `make album-rom` (or at least
+    `cd examples/album_player && cargo check --release --target ../../targets/thumbv4t-gba.json --bin
+    album-play`) rather than trusting a green `make check`.
+12. **`make clean` is shallow.** It removes ROMs/assets/logs but keeps every
    workspace's `target/`. `make clean-deep` drops ~4.5 GB of caches and makes the
    next full build ~135 s (cold) instead of ~22 s (warm). Don't deep-clean to
    "make sure".

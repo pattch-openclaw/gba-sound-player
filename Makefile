@@ -17,7 +17,7 @@
         uli-overlay-test uli-kernel-twin \
         album-probe-art album-probe-test album-probe-rom album-probe \
         album-bake album-pack-check album-seam-test album-geometry-test album-layout-test album-glyphs-test album-rom album-player-rom album-test album-card-test album-art-check \
-        album-refusal-test album-uli2-bake album-uli2-pack-check \
+        album-refusal-test album-uli2-bake album-uli2-pack-check album-uli2-seam-test \
         album-preview album-snapshots album-preview-check album-diff-rom \
         clean clean-cache check help toolchain-check target-spec-check
 
@@ -229,13 +229,14 @@ ALBUM_PREVIEW := album-preview
 ALBUM_GATE_LOG := album-pack-check.log
 ALBUM_SEAM_GATE_LOG := album-seam-test.log
 ALBUM_GEOMETRY_GATE_LOG := album-geometry-test.log
-# W3.2's ULI2-arm fixture and its two host gates. `album_uli2.toml` is tracked input
+# W3.2's ULI2-arm fixture and its host gates. `album_uli2.toml` is tracked input
 # (the only tracked artifact of that album); its blobs and generated modules go to the
 # same gitignored paths the flac fixture uses, because there is one crate and one ROM —
 # so exactly one arm is baked at a time, and each gate bakes what it reads.
 ALBUM_ULI2 := examples/album_player/album_uli2.toml
 ALBUM_ULI2_BLOB := $(ALBUM_ASSETS_DIR)/album.uli
 ALBUM_ULI2_GATE_LOG := album-uli2-pack-check.log
+ALBUM_ULI2_SEAM_GATE_LOG := album-uli2-seam-test.log
 ALBUM_REFUSAL_GATE_LOG := album-refusal-test.log
 # The playback ROM (PR-3a step iii): the binary cargo writes, and the fixed image
 # `agb-gbafix` makes of it. Both are build output — `*.gba` at the root is already
@@ -1615,7 +1616,7 @@ album-pack-check: toolchain-check album-refusal-test
 	  [ $$status -eq 0 ] && grep -q '^test result: ok\.' $(abspath $(ALBUM_GATE_LOG)) \
 	    || { echo "album-pack-check: the host suite did not pass — see $(ALBUM_GATE_LOG)"; exit 1; }; \
 	  n=$$(sed -n 's/^test result: ok\. \([0-9][0-9]*\) passed.*/\1/p' $(abspath $(ALBUM_GATE_LOG))); \
-	  [ -n "$$n" ] && [ "$$n" -ge 51 ] || { echo "album-pack-check: collected '$$n' tests, needs >= 51 — a green that names nothing is not a green (the flac-arm suite is 55 since W3.2 added the per-entry selector cross-check and moved the arm-independent register tests to `album-refusal-test`; three may vanish before this floor speaks, the same margin the 48 → 50 raise used)"; exit 1; }
+	  [ -n "$$n" ] && [ "$$n" -ge 51 ] || { echo "album-pack-check: collected '$$n' tests, needs >= 51 — a green that names nothing is not a green (the flac-arm suite collects 56 since W3.2 added the per-entry selector cross-check and moved the arm-independent register tests to `album-refusal-test`; five may vanish before this floor speaks, the same margin the 48 → 50 raise used)"; exit 1; }
 	@echo "album-pack-check passed: the four §9.0 Phase-1 refusals fired — (a) a clock that is missing,"
 	@echo "  unknown, or not measured for this chain (Q22), (b) frames outside the encode profile"
 	@echo "  (inherited from gafp_pack.py), (c) ALBM1 n_samples vs the"
@@ -1624,24 +1625,70 @@ album-pack-check: toolchain-check album-refusal-test
 
 # Q22's geometry gate: this host binary pairs the ULI2 **chain** with the `c32768` **clock**, and
 # both declarations are pinned. It needs no ULI2 bake and no backend module; those are W3.2/W3.3.
+#
+# W3.3 adds the **fourth term**, and it belongs here because this is the gate whose subject is "which
+# combinations may be compiled at all". `src/backend/mod.rs`'s `codec_admits` asks the selected
+# backend's codec whether it names this chain's clock and frame size — `crates/uli-lite`'s declared
+# profile set and `crates/flac-lite`'s `EncodeProfile::{allowed_sample_rates_hz, allowed_blocksizes}`,
+# both queries about a configuration someone else declared, neither a supplier of one (Q22 §10). A
+# build that links a ULI2 decoder to a 2,048-sample chain, or a FLAC decoder to a 512-sample chain,
+# is the same defect one layer up as the half-pair legs, and it gets the same treatment: a compile
+# error that names the rule, witnessed negatively, and its absence treated as a failure.
+#
+# All the geometry legs now run with `--no-default-features --features backend-stub,…`; the two new
+# legs are the exception because they are *about* which codec is linked. The first of them starts from
+# the default feature set — a default FLAC ROM build with `backend-uli2` added, which is the mistake
+# someone actually makes. A geometry leg that linked a codec would be testing two rules at once, and
+# the error that arrived first would belong to whichever of the two someone happened not to change.
+# The triple is then compiled twice: once for the host, and once for $(TARGET). The second is not
+# decoration. The half of `src/backend/uli2.rs` a ROM actually runs — `GbaDecoder`, the `.ewram`
+# code tables and the `.iwram` class/hot statics, one decoder state per image — exists only under
+# `cfg(target_arch = "arm")`, and every other album gate is host-only, so without that leg the entire
+# product path of the backend is code nothing has ever compiled and W3.4 discovers it at link time.
+# `--lib` only, deliberately: the ROM main is red on `main` (`Input::note_pass_cycles`, from
+# `18c0dab0`), and making `album-rom` green — with a gate that builds the bin — is W3.4 step 0 in
+# `crates/uli-lite/PLAN-OF-RECORD.md`, recorded there rather than sprung inside a pairing gate.
 album-geometry-test: album-bake toolchain-check
 	@test $$(find $(ALBUM_CRATE_DIR)/tests -name 'album_geometry_host.rs' | wc -l) -eq 1 \
 	  || { echo "album-geometry-test: $(ALBUM_CRATE_DIR)/tests/album_geometry_host.rs is missing"; exit 1; }
 	@mkdir -p $(GATE_NEUTRAL_CWD)
 	@for half in clock-c32768 shape-uli2; do \
 	  out=$$(cd $(GATE_NEUTRAL_CWD) && $(CARGO) check --manifest-path $(ALBUM_MANIFEST) \
-	    --target $(HOST_TRIPLE) --features $$half --lib 2>&1); \
+	    --target $(HOST_TRIPLE) --no-default-features --features backend-stub,$$half --lib 2>&1); \
 	  if echo "$$out" | grep -q '^error'; then \
 	    echo "$$out" | grep -q 'never been measured at' \
-	      || { echo "album-geometry-test: --features $$half does not link, but not for the pairing rule — that is a different breakage"; exit 1; }; \
-	    echo "  pairing leg: --features $$half alone does not link, and says why (an unmeasured pairing is a build error, not a runtime surprise)"; \
+	      || { echo "album-geometry-test: --features backend-stub,$$half does not link, but not for the pairing rule — that is a different breakage"; exit 1; }; \
+	    echo "  chain/clock pairing leg: --features backend-stub,$$half alone does not link, and says why (an unmeasured pairing is a build error, not a runtime surprise)"; \
 	  else \
-	    echo "album-geometry-test: --features $$half links — a chain at a clock nothing measured it got through, which is the Q22 defect"; exit 1; \
+	    echo "album-geometry-test: --features backend-stub,$$half links — a chain at a clock nothing measured it got through, which is the Q22 defect"; exit 1; \
+	  fi; \
+	done
+	@for pair in "--features backend-uli2" "--no-default-features --features backend-flac,shape-uli2,clock-c32768"; do \
+	  out=$$(cd $(GATE_NEUTRAL_CWD) && $(CARGO) check --manifest-path $(ALBUM_MANIFEST) \
+	    --target $(HOST_TRIPLE) $$pair --lib 2>&1); \
+	  if echo "$$out" | grep -q '^error'; then \
+	    echo "$$out" | grep -q 'does not name this chain' \
+	      || { echo "album-geometry-test: $$pair does not link, but not for the backend/chain pairing rule — that is a different breakage"; exit 1; }; \
+	    echo "  backend/chain pairing leg: $$pair does not link, and names the codec's admitted set as the term that refused it"; \
+	  else \
+	    echo "album-geometry-test: $$pair links — a backend paired with a chain its own codec does not name got through, which is the Q22 defect"; exit 1; \
 	  fi; \
 	done
 	@cd $(GATE_NEUTRAL_CWD) && \
+	  $(CARGO) check --manifest-path $(ALBUM_MANIFEST) --target $(HOST_TRIPLE) \
+	    --no-default-features --features backend-uli2,shape-uli2,clock-c32768 --lib \
+	    > $(GATE_NEUTRAL_CWD)/uli2-triple-check.log 2>&1 \
+	    || { cat $(GATE_NEUTRAL_CWD)/uli2-triple-check.log; echo "album-geometry-test: the ULI2 triple (--no-default-features --features backend-uli2,shape-uli2,clock-c32768) does not link — W3.4 builds a ROM from exactly that combination, so a tree that cannot compile it has no ULI2 arm to integrate"; exit 1; }
+	@echo "  backend/chain pairing leg: the triple links, which is the configuration the two refusals above are refusing a part of"
+	@cd $(ALBUM_CRATE_DIR) && \
+	  $(CARGO) check --release --target $(TARGET_SPEC) \
+	    --no-default-features --features backend-uli2,shape-uli2,clock-c32768 --lib \
+	    > $(GATE_NEUTRAL_CWD)/uli2-arm-check.log 2>&1 \
+	    || { cat $(GATE_NEUTRAL_CWD)/uli2-arm-check.log; echo "album-geometry-test: the ULI2 triple does not compile for $(TARGET) — the host leg above only proves the portable arm of the backend, and the product decoder, its statics and their section placement are the half a ROM actually runs"; exit 1; }
+	@echo "  backend/chain pairing leg: the triple compiles for $(TARGET) too, so the ARM arm of the backend (GbaDecoder, the .ewram/.iwram statics) is not an uncompiled half"
+	@cd $(GATE_NEUTRAL_CWD) && \
 	  $(CARGO) test --release --manifest-path $(ALBUM_MANIFEST) --target $(HOST_TRIPLE) \
-	    --features shape-uli2,clock-c32768 --test album_geometry_host > $(abspath $(ALBUM_GEOMETRY_GATE_LOG)) 2>&1; \
+	    --no-default-features --features backend-stub,shape-uli2,clock-c32768 --test album_geometry_host > $(abspath $(ALBUM_GEOMETRY_GATE_LOG)) 2>&1; \
 	  status=$$?; \
 	  cat $(abspath $(ALBUM_GEOMETRY_GATE_LOG)); \
 	  [ $$status -eq 0 ] && grep -q '^test result: ok\.' $(abspath $(ALBUM_GEOMETRY_GATE_LOG)) \
@@ -1650,7 +1697,9 @@ album-geometry-test: album-bake toolchain-check
 	  [ -n "$$n" ] && [ "$$n" -ge 6 ] || { echo "album-geometry-test: collected '$$n' tests, needs >= 6"; exit 1; }
 	@echo "album-geometry-test passed: the ULI2 chain paired with the c32768 profile is selected host-side,"
 	@echo "  both declarations are pinned, no chain names a clock it has not been measured at, the manifest"
-	@echo "  clock follows the selected profile, and the rate contract is identity-or-refusal."
+	@echo "  clock follows the selected profile, and the rate contract is identity-or-refusal. A backend whose"
+	@echo "  codec does not name the chain is refused the same way, in both directions; the triple that does"
+	@echo "  agree is the one W3.4 will build, compiled for the host AND for $(TARGET)."
 
 # W3.2's refusal register: the `Refusal` messages and the backend-selector ↔ stream-clock
 # table, in a suite no geometry arm gates out. The two pack suites are arm-gated on purpose
@@ -1694,8 +1743,11 @@ album-uli2-bake: toolchain-check format uli-enc-build uli-pin-tool
 # differences that are the whole point of the target:
 #   - the encode half is `uli-enc`, so the determinism leg is a claim about a codec run
 #     (`--rd`'s search is deterministic given the same input), not only about a packer;
-#   - the host half runs with `--features shape-uli2,clock-c32768`, because the manifest declares
-#     the `c32768` profile and a default-featured build of this crate refuses it by name.
+#   - the host half runs with `--no-default-features --features backend-uli2,shape-uli2,clock-c32768`.
+#     Since W3.3 that is not a choice the gate makes: a default-featured build of this crate links the
+#     FLAC arm, and `src/backend/mod.rs` refuses a FLAC arm at a ULI2 chain at compile time. The suite
+#     never decodes — it reads a manifest and a container — but it is compiled inside a crate that has
+#     now picked a clock, a shape and a codec, and the triple it picks is the one a ULI2 ROM would ship.
 # The register gate is a prerequisite, so running one arm still checks the register.
 album-uli2-pack-check: toolchain-check album-refusal-test
 	@test -f "$(ALBUM_ULI2)" || { echo "album-uli2-pack-check: $(ALBUM_ULI2) is missing — the tracked ULI2 fixture config is this gate's input"; exit 1; }
@@ -1731,7 +1783,7 @@ album-uli2-pack-check: toolchain-check album-refusal-test
 	@mkdir -p $(GATE_NEUTRAL_CWD)
 	@cd $(GATE_NEUTRAL_CWD) && \
 	  $(CARGO) test --release --manifest-path $(ALBUM_MANIFEST) --target $(HOST_TRIPLE) \
-	    --features shape-uli2,clock-c32768 --test album_uli2_pack_host > $(abspath $(ALBUM_ULI2_GATE_LOG)) 2>&1; \
+	    --no-default-features --features backend-uli2,shape-uli2,clock-c32768 --test album_uli2_pack_host > $(abspath $(ALBUM_ULI2_GATE_LOG)) 2>&1; \
 	  status=$$?; \
 	  cat $(abspath $(ALBUM_ULI2_GATE_LOG)); \
 	  [ $$status -eq 0 ] && grep -q '^test result: ok\.' $(abspath $(ALBUM_ULI2_GATE_LOG)) \
@@ -1739,9 +1791,99 @@ album-uli2-pack-check: toolchain-check album-refusal-test
 	  n=$$(sed -n 's/^test result: ok\. \([0-9][0-9]*\) passed.*/\1/p' $(abspath $(ALBUM_ULI2_GATE_LOG))); \
 	  [ -n "$$n" ] && [ "$$n" -ge 12 ] || { echo "album-uli2-pack-check: collected '$$n' tests, needs >= 12 — a green that names nothing is not a green"; exit 1; }
 	@echo "album-uli2-pack-check passed: the ULI2 fixture baked to one ULA2 stream; its ALBM1 parses under"
-	@echo "  this arm at the c32768 profile; the container's header and track table agree with the manifest on every"
+	@echo "  the coherent triple (backend-uli2 + shape-uli2 + clock-c32768) at the c32768 profile; the"
+	@echo "  container's header and track table agree with the manifest on every"
 	@echo "  boundary; the GAFP-only fields are reserved at zero and the ULA2 decode pins are the container's"
 	@echo "  own frame count; both cross-arm mismatches are refused by name; two bakes byte-identical."
+
+# W3.3's ULI2 seam gate: the app's own seam — `pcm::PcmSource` through `src/backend/uli2.rs` — driven
+# over the baked ULI2 fixture. This is the target that makes the ULI2 arm a *backend* rather than a
+# container reader, and it is deliberately not folded into `album-uli2-pack-check`.
+#
+# What the pack gate proves stops at bytes: an `ALBM1` that parses, a `ULA2` header and track table
+# that agree with it, generated pins that restate both. It constructs no source and decodes nothing,
+# and it says so in its own text ("this is not the playback leg — W3.3's adapter is what turns these
+# bytes into sound"). What `album_uli2_seam_host.rs` adds is the middle of the app:
+#
+#   1. the arm opens the fixture and reports the **manifest's** clock — four sources (manifest,
+#      generated module, clock profile, chain) agreeing on one declared name, and `uli-lite`'s own
+#      `sample_rate` reaching no caller (Q22 §10 run, not restated);
+#   2. the track table, the titles and the album metadata the application sees are `ALBM1`'s, while
+#      the `ULA2` container's own table is cross-checked beside it — the crossing W3.3 makes legal,
+#      and the one a stale `album.uli` next to a fresh `albm1.bin` would be caught by;
+#   3. every track occupies a whole number of stream periods, so the arm's position bookkeeping is
+#      exact — and the rule is enforced on both sides, not assumed: `scripts/album_bake.py` pads each
+#      track to a period (`pad_to_period`, inert when the track is already aligned, which is why the
+#      fixture's bytes and decode pins did not move), `check_ula2_agreement` refuses a container whose
+#      boundary or hop is not that period, and `uli2::track_occupies_whole_periods` refuses one at play
+#      time. The new leg doctors the baked container's own track table — track 0 shortened by 100
+#      samples so it ends mid-period, track 1 moved 100 samples so it starts mid-period, every count
+#      the arm cross-checks left consistent — and requires both to be refused by name while the
+#      untouched third track still plays. That is the case the whole-frame seam would otherwise ship:
+#      the tail of a mid-frame track is the *next* track's opening audio, played once at the boundary
+#      and again after the re-seek. The gapless cost of choosing this is written down, not hidden
+#      (ALBUM-PLAYER.md §"W3.3 decision");
+#   4. one frame is the **chain's** frame, and a short buffer is `BufferTooSmall`, not a short period;
+#   5. for all three windows in play order — including a seek into a middle track and a rewind to a
+#      window already played — the samples handed to the application are, sample for sample, the ones
+#      `uli-playback` over the portable reference decoder produces from the same bytes. That is the
+#      only claim W3.3 adds to a path that was already measured, and it is checked at sample scale;
+#   6. every sample has a zero low byte, i.e. it is a widened codec byte, which is what makes the
+#      int8 path exact against `gba-playback`'s `fifo_byte` rather than approximately equal;
+#   7. a track ends at its declared length and keeps answering `Ok(0)`; a rewind replays it byte for
+#      byte; `reset_decoder_state` restarts the current track exactly as the FLAC arm's cold start
+#      does (§4.4), and `start_sample` is `Unsupported(Seek)` — Q5's deferral, named;
+#   8. the cost row the producer reports is the U4 gate total *at this chain's derived period* — the
+#      test computes 646 / 765 / 863 permille from the recorded cycle counts and
+#      `geometry::PERIOD_CYCLES`, so a row that drifted from the clock it is priced against fails;
+#   9. the whole-stream decode fold is computed here, by decoding 3,073 frames, and equals the
+#      generated `ULI2_DECODE_PINS` — so the pin is shown to be a property of these bytes and this
+#      decoder, host-side, before any ROM is asked to fold it (W3.5's hardware leg reuses the same
+#      fold, unchanged).
+#
+# Twelve legs, and the count is the list above: a suite that collected fewer is missing one of them,
+# not running them faster.
+#
+# Which decoder: `uli-lite`'s portable bit-exact reference, because a host build of this crate has no
+# GBA core to run — the same choice `src/backend/uli2.rs` makes on a host, and the reason this gate
+# is a claim about the **adapter**, not about the product decoder. `crates/uli-lite-gba`'s
+# `tests/product_twin.rs` is the file that claims the product decoder and the reference agree frame
+# for frame, and `examples/uli_bench` measures the product decoder end to end; neither is re-claimed
+# here, and no ROM claim is made here (W3.4/W3.5). A cross-check against the `native` reference
+# encoder is a third-party check the S8 line already did once (PLAN-OF-RECORD, 2026-11-14:
+# "third-party-checked end to end"); it is not folded into this gate, because adding `uli-enc` to the
+# comparison would make the gate's runtime someone else's encoder search rather than this arm's.
+#
+# The bake is a prerequisite rather than the pack gate: this suite needs the ULI2 assets and their
+# pins, and re-running the encode twice (the determinism legs) proves nothing about a decoder.
+album-uli2-seam-test: album-uli2-bake toolchain-check
+	@test $$(find $(ALBUM_CRATE_DIR)/tests -name 'album_uli2_seam_host.rs' | wc -l) -eq 1 \
+	  || { echo "album-uli2-seam-test: $(ALBUM_CRATE_DIR)/tests/album_uli2_seam_host.rs is missing — a ULI2 backend with no host half is a module nobody has run"; exit 1; }
+	@test -f $(ALBUM_ULI2_BLOB) \
+	  || { echo "album-uli2-seam-test: $(ALBUM_ULI2_BLOB) is missing — this suite drives the baked ULI2 album, and the prerequisite bake did not write it"; exit 1; }
+	@mkdir -p $(GATE_NEUTRAL_CWD)
+	@cd $(GATE_NEUTRAL_CWD) && \
+	  $(CARGO) test --release --manifest-path $(ALBUM_MANIFEST) --target $(HOST_TRIPLE) \
+	    --no-default-features --features backend-uli2,shape-uli2,clock-c32768 \
+	    --test album_uli2_seam_host > $(abspath $(ALBUM_ULI2_SEAM_GATE_LOG)) 2>&1; \
+	  status=$$?; \
+	  cat $(abspath $(ALBUM_ULI2_SEAM_GATE_LOG)); \
+	  [ $$status -eq 0 ] && grep -q '^test result: ok\.' $(abspath $(ALBUM_ULI2_SEAM_GATE_LOG)) \
+	    || { echo "album-uli2-seam-test: the host suite did not pass — see $(ALBUM_ULI2_SEAM_GATE_LOG)"; exit 1; }; \
+	  n=$$(sed -n 's/^test result: ok\. \([0-9][0-9]*\) passed.*/\1/p' $(abspath $(ALBUM_ULI2_SEAM_GATE_LOG))); \
+	  [ -n "$$n" ] && [ "$$n" -ge 12 ] || { echo "album-uli2-seam-test: collected '$$n' tests, needs >= 12 — the twelve claims above are individually load-bearing, so a suite that collected fewer is missing one of them, not running them faster"; exit 1; }
+	@echo "album-uli2-seam-test passed: the ULI2 arm satisfies the app's own PcmSource over the baked album;"
+	@echo "  the clock it reports is the manifest's, not the codec's; the app's metadata and timeline come from"
+	@echo "  ALBM1 while the container's own table is cross-checked against it; every track occupies whole"
+	@echo "  periods (padded by the bake, refused by the arm if it is not), and a doctored mid-period"
+	@echo "  boundary is refused by name while an untouched track still starts; a short buffer is refused"
+	@echo "  rather than half-filled; all"
+	@echo "  three windows in play order are sample-for-sample what the reference decoder produces, every"
+	@echo "  sample a widened codec byte; a track ends at its declared length, a rewind replays it, a cold"
+	@echo "  start restarts it as the FLAC arm's does, and intra-track seek is refused by name; the cost row"
+	@echo "  is the U4 gate total at this chain's derived period; and the whole-stream fold the pin records is"
+	@echo "  reproduced here by decoding. Host-side, on the portable reference decoder: no hardware claim, and"
+	@echo "  the product-decoder twin is crates/uli-lite-gba's own test."
 
 # The app seam's host gate (PR-3a steps ii and iii-A, extended by PR-3b-i): the derived geometry
 # pinned to the shipped FLAC figures, the manifest/pin cross-check for every track, both backend arms

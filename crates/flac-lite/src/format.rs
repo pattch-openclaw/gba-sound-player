@@ -561,6 +561,77 @@ pub const DEFAULT_PROFILE: EncodeProfile = EncodeProfile {
 };
 
 impl EncodeProfile {
+    /// Whether this profile's rate set names `sample_rate_hz`.
+    ///
+    /// The `const` stand-in for `self.allowed_sample_rates_hz.contains(&sample_rate_hz)`, which
+    /// **cannot be written that way**: [`admits_stream`](Self::admits_stream) is asked at compile
+    /// time (`examples/album_player`'s pairing guard calls it inside a `const _: () = assert!(…)`),
+    /// and on this toolchain a `const fn` may not call `slice::contains`, `slice::iter` or
+    /// `Iterator::any` (`E0015: cannot call non-const method`, and `for`-loop sugar is refused the
+    /// same way), so the walk has to be written out. An index walk is used rather than a
+    /// `while let [head, tail @ ..]` one because every other `const` membership test in this
+    /// repository is shaped like this (`ChainShape::admits`, `is_declared_clock`,
+    /// `uli_lite::format::admits_stream`) — one shape for compile-time quantifiers, and a
+    /// `.contains()` wherever the same question is asked at run time.
+    ///
+    /// That leaves the same rule spelled twice — here `const`, in [`validate`](Self::validate)
+    /// run-time `.contains()` — which is duplication on purpose: the two entry points must agree, and
+    /// they are held together by
+    /// `the_profile_answers_a_configuration_question_exactly_as_it_answers_the_manifest_one`, which
+    /// walks a (rate × block size) grid and requires both answers to match. Sharing one
+    /// implementation would make that test compare a function with itself.
+    const fn names_rate(&self, sample_rate_hz: u32) -> bool {
+        let rates = self.allowed_sample_rates_hz;
+        let mut i = 0;
+        while i < rates.len() {
+            if rates[i] == sample_rate_hz {
+                return true;
+            }
+            i += 1;
+        }
+        false
+    }
+
+    /// Whether this profile's block-size set names `frame_samples`. [`Self::names_rate`]'s twin, and
+    /// the same `const`-context reason for existing.
+    const fn names_block_size(&self, frame_samples: u32) -> bool {
+        let blocks = self.allowed_blocksizes;
+        let mut i = 0;
+        while i < blocks.len() {
+            // ` as u32`, not `u32::from`: this is a const fn (a build asks it at compile
+            // time), and `From` is not const-stable. Same widening, one lint apart.
+            if blocks[i] as u32 == frame_samples {
+                return true;
+            }
+            i += 1;
+        }
+        false
+    }
+
+    /// Whether this profile would accept a stream declaring `sample_rate_hz` whose frames carry
+    /// `frame_samples` samples.
+    ///
+    /// A **query about a configuration someone else declared**, and deliberately not a function that
+    /// hands a caller a rate to play at (Q22, `SAMPLE-RATE.md` §10): the answer is the product of the
+    /// profile's two sets — [`Self::names_rate`] × [`Self::names_block_size`] — which is what this one
+    /// line now says out loud. [`validate`](Self::validate) asks the same question of a *manifest it
+    /// has parsed*; this asks it of a pair of numbers, which is what lets a caller find out before it
+    /// has a stream — a player, for instance, that is being asked whether a chain shape and a codec
+    /// are a buildable combination.
+    ///
+    /// `frame_samples` is the FLAC **block size** in samples: the unit a frame is coded at. A
+    /// profile that allows 1,024 and 2,048 does not decode a 512-sample frame, and saying so is a
+    /// fact about the profile rather than about any particular chain.
+    ///
+    /// **A product, not a pairing**: unlike `uli_lite::format::admits_stream`, which searches a set of
+    /// whole `(rate, hop)` configurations, this says only that the two numbers are each allowed. It is
+    /// therefore weaker by one degree — `16,384 × 1,024` answers yes today without that pairing ever
+    /// having been measured as a chain — and `examples/album_player`'s guard prose and
+    /// `ALBUM-PLAYER.md` §"W3.3 decision" say so rather than calling the two the same predicate.
+    pub const fn admits_stream(&self, sample_rate_hz: u32, frame_samples: u32) -> bool {
+        self.names_rate(sample_rate_hz) && self.names_block_size(frame_samples)
+    }
+
     /// Check a parsed manifest against this profile.
     ///
     /// What a *manifest* can decide, and what it cannot, is worth stating: the
@@ -829,5 +900,37 @@ mod manifest_tests {
             Some(Error::Manifest),
             "0 Hz is not a rate, and refuses as a malformed blob"
         );
+    }
+
+    /// Q22's fourth term (`SAMPLE-RATE.md` §10): a caller that has **no stream yet** — a player being
+    /// asked whether a chain shape and this codec are a buildable combination — has to be able to ask
+    /// the codec. `admits_stream` is that question. The risk in having two entry points to one rule is
+    /// that they drift, so this test does not enumerate answers of its own: it walks a grid of
+    /// (rate, block size) twice and requires the pair-wise query to answer exactly what `validate`
+    /// answers for a manifest whose only varying fields are those two.
+    #[test]
+    fn the_profile_answers_a_configuration_question_exactly_as_it_answers_the_manifest_one() {
+        for &rate in &[PRODUCT_SAMPLE_RATE_HZ, 32_768u32, 32_000, 16_000, 48_000] {
+            for &block in &[512u16, 1024, 2048, 4096] {
+                let mut b = blob(2, 16, block, 4, &[32], 32, 40);
+                b[10..14].copy_from_slice(&rate.to_le_bytes());
+                let m = Manifest::parse(&b[..40])
+                    .unwrap_or_else(|e| panic!("{rate} Hz x {block} parses: {e:?}"));
+                let by_manifest = DEFAULT_PROFILE.validate(&m) == Ok(());
+                let by_question = DEFAULT_PROFILE.admits_stream(rate, u32::from(block));
+                assert_eq!(
+                    by_question, by_manifest,
+                    "{rate} Hz x {block} samples: the query and the manifest check disagree"
+                );
+            }
+        }
+        // The two configurations the album player holds, named: this profile's own pair is yes, and
+        // the ULI2 arm's pair (32,768 Hz, a 512-sample frame) is no on **both** counts. A `false`
+        // here is what makes `examples/album_player`'s compile-time pairing refusal a fact about the
+        // codec rather than about a flag someone could set either way.
+        assert!(DEFAULT_PROFILE.admits_stream(PRODUCT_SAMPLE_RATE_HZ, 2048));
+        assert!(!DEFAULT_PROFILE.admits_stream(32_768, 512));
+        assert!(!DEFAULT_PROFILE.admits_stream(PRODUCT_SAMPLE_RATE_HZ, 512));
+        assert!(!DEFAULT_PROFILE.admits_stream(32_768, 2048));
     }
 }

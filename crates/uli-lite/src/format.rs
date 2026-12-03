@@ -66,6 +66,52 @@ pub const DEFAULT_PROFILE: FormatProfile = FormatProfile {
 /// inherit a single one of them. Nothing outside this list may assume a rate exists.
 pub const PROFILES: &[&FormatProfile] = &[&DEFAULT_PROFILE];
 
+/// Whether any profile in `profiles` describes the pair `(sample_rate_hz, hop)`.
+///
+/// The `const` stand-in for `profiles.iter().any(|p| p.describes(sample_rate_hz, hop))`, which cannot
+/// be written that way: [`admits_stream`] is called from a build's `const _: () = assert!(…)`
+/// (`examples/album_player/src/backend/mod.rs`), and on this toolchain a `const fn` may not call
+/// `slice::iter`/`Iterator::any` or use `for`-loop sugar (`E0015: cannot call non-const method`), so
+/// the walk is written out as an index loop — the same shape as every other compile-time quantifier
+/// here (`EncodeProfile::names_rate`, `ChainShape::admits`, `is_declared_clock`), with the iterator
+/// form reserved for questions asked at run time.
+///
+/// It takes the set as an argument rather than reading [`PROFILES`] itself so the quantifier can be
+/// asked of a list that is not the shipped one; the day a second profile is declared, this function is
+/// unchanged and [`admits_stream`] still means exactly one thing.
+const fn any_profile_describes(profiles: &[&FormatProfile], sample_rate_hz: u32, hop: u32) -> bool {
+    let mut i = 0;
+    while i < profiles.len() {
+        if profiles[i].describes(sample_rate_hz, hop) {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Whether **any** declared profile is the configuration of a stream at `sample_rate_hz` whose
+/// frames carry `frame_samples` output samples.
+///
+/// A **query, not a supplier** (Q22, `SAMPLE-RATE.md` §10): it answers a question about a
+/// configuration someone else declared, and it is deliberately not a function that *returns* a
+/// rate for a caller to play at. That inversion is the whole ruling — a codec that names the one
+/// rate it supports hands every caller a reason to stop asking, which is how a codec ends up
+/// owning a clock it never measured. The set it searches is [`PROFILES`], so the answer and the
+/// container refusal in `album.rs` cannot drift: [`Album::parse`](crate::Album::parse) rejects a
+/// stream no profile describes, and this says the same thing *before* anyone reads a header.
+///
+/// `frame_samples` is the hop, not a caller's buffer size: a decoder that emits 512 samples per
+/// frame has no configuration in which a 2,048-sample frame exists, so asking about the pair is
+/// what makes a chain shape and a codec a checkable combination rather than a hope.
+///
+/// One pair in, one answer out — and the answer is about a **whole configuration**, which is where it
+/// differs from `flac_lite::format::EncodeProfile::admits_stream` of the same name: that one is the
+/// product of two independent sets, this one searches a set of pairs.
+pub const fn admits_stream(sample_rate_hz: u32, frame_samples: u32) -> bool {
+    any_profile_describes(PROFILES, sample_rate_hz, frame_samples)
+}
+
 /// The sample rate of [`DEFAULT_PROFILE`], as a projection of the profile.
 ///
 /// Kept as a name because the whole tree uses it; it is not an independent statement of a rate,
