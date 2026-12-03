@@ -276,9 +276,24 @@ exports, so source it before `make`.
   backend/chain negative controls (`--features backend-uli2` alone, `--features
   backend-flac,shape-uli2,clock-c32768`) each failing to link **and naming the codec's admitted
   set**, plus the leg that the coherent triple links; `make album-seam-test` 69 (floor 68) + the stub-only
-  build (still no codec at all), `make album-pack-check` **exit 0, 55 + 6**, `make uli-test`,
+  build (still no codec at all), `make album-pack-check` **exit 0, 56 + 6**, `make uli-test`,
   `make flac-test`, `make check` green. ULI2 remains non-default: no ROM backend, so
   `album-rom` still builds FLAC unless W3.4 lands.
+- **2026-12-03, same host — W3.3 re-measured on the merge of `main` past #217/#219/#221/#222**
+  (UI-1d-a's focus model, the tracked previews and UI-4): the only overlap with W3.3 is the
+  Makefile's target list — this branch adds `album-uli2-seam-test`, `main` adds `album-snapshots`
+  and `album-preview-check`, and the resolution is the union of the two. `make check`,
+  `make album-geometry-test` (**exit 0, 8**, both backend/chain refusals still naming the codec's
+  admitted set, the triple still linking), `make album-seam-test` (**69**, floor 68, **plus
+  `album_ui_host`'s 12 focus legs** now that #217 joined that suite to this gate, **plus** the
+  stub-only build), `make album-pack-check` (**exit 0, 56 + 6**; `AGENTS.md`'s summary row and the
+  floor's own message still say 55 — the suite collects 56), `make uli-test`,
+  `make album-uli2-pack-check` (**exit 0**, register 6 + 13, same **611,432 B** / 3,073-frame
+  stream and `int8=93cf196e` pin) and `make album-uli2-seam-test` (**exit 0, 11**) all re-run
+  green on the merged tree. Unrelated and **pre-existing** (`18c0dab0`, on `main`): `--bin
+  album-play` does not compile without `input-replay` — `Input::note_pass_cycles` touches three
+  `#[cfg(feature = "input-replay")]` fields from an ungated method — so `make album-rom` is red on
+  both branches, and no host gate builds the bin.
 
 Detail and the install failure modes: `references/native-toolchain-setup.md`.
 

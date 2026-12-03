@@ -236,6 +236,12 @@ __pycache__/
 # `make album-preview`'s pictures (2a PR-3): the surface rendered at 1x and 4x, plus the
 # character grid written beside each. An instrument for a human, regenerated on demand —
 # the same class as the ROMs above, and not a gate artifact.
+#
+# **The two rules are anchored to the repository root on purpose** (2026-12-01). The
+# *tracked* preview set lives at `examples/album_player/tests/snapshots/` — one 1x image per
+# state the instrument can show, beside its grid, compared byte-for-byte by
+# `make album-preview-check` (see that target's comment for why a preview is inventory and a
+# ROM is output). A leading `/` keeps these two patterns off it.
 /album-preview-*.png
 /album-preview-*.png.txt
 # `make album-rom`'s headless run log: the same per-run rule again. The run is the

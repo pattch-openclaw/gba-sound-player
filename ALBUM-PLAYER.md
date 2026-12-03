@@ -28,15 +28,19 @@ is left in 2b is the `PAUSED` badge's decision (still reserved, still undrawn), 
 path, PR-(6)'s list and PR-(7)'s productionization — and, ahead of PR-(5), the interaction ladder's
 **UI-0, which landed 2026-11-28**: the spec declares `[[variant.item]]` instead of `[[variant.control]]`,
 the chrome term is 8 (B's distinct sum 461), and the scene schema carries `focus`/`enter`/`edge`/`cycle`
-(§11's ladder note). **UI-1a, UI-1b (the caret is drawn, from a focus the shell supplies as `None`)
-and UI-1c (the map and the vocabulary moved to `ui.rs`, no behaviour change) have landed** — the
+(§11's ladder note). **UI-1a, UI-1b (the caret is drawn, from a focus the shell supplies as `None`),
+UI-1c (the map and the vocabulary moved to `ui.rs`, no behaviour change) and UI-1d-a (the focus
+model, with its host legs and the preview's focus instrument) have landed** — the
 ladder's own amendment
 (`ALBUM-UI.md` §9, 2026-11-28) says why that is four rungs and not one, and **§9.1 there records the
 finding UI-1b's first landing hit: the `reaction` term's pass bound was a steady-state model that a
-scene entry could exceed, which is now measured in two classes.** **UI-1d is what the layout waits on
-next** — the panes, the ring, the zero state, `L`/`R` with `Select` unbound, and the ISR posting masks —
-and **UI-5 (§10.6)** is scheduled before PR-(6) because the list is the first scene whose paint does not
-fit one pass.
+scene entry could exceed, which is now measured in two classes.** **UI-1d-b is what the layout waits on
+next** — the map flip: the ROM consuming the model, the ISR posting masks, the single commit site, and the
+two re-scripted arms — and **UI-5 (§10.6)** is scheduled before PR-(6) because the list is the first scene
+whose paint does not fit one pass.
+**UI-4, the focus ring, is no longer PR-(5)'s** (ruled 2026-12-03: the ring may cross the chrome
+band's boundary, so the item icons stay BG tiles and the ring is its own PR — `ALBUM-UI.md` §4.2, U19,
+§10 C18).
 It is a plan to be argued with, a scope
 statement, and a budget the first probe ROM has to contradict usefully — and it did:
 AP-0 refuted one row of §4.4's observable table, and the fix is recorded there rather
@@ -1100,7 +1104,16 @@ nobody can use later.
 And one new Make target, because it is what makes taste cheap: **`make album-preview
 LAYOUT=A TITLE=… ART=cover.png`** — a host composite of one variant at 1× and 4× (ASCII +
 PNG) built by the same code that bakes, under §12.1's one-implementation rule, the same
-rule that makes A14's web UI a skin rather than a rewrite.
+rule that makes A14's web UI a skin rather than a rewrite. **From UI-1d-a it also takes
+`ALBUM_PREVIEW_FOCUS=<item id>`**, which draws the focus caret under that chrome item: until
+the shell has a focus of its own (R8's zero state is what it passes), that is the only way to
+see §4.2's indicator as pixels rather than as a test's ASCII row — `make album-preview
+ALBUM_PREVIEW_FOCUS=play_pause`. **The set a reviewer can see is tracked**:
+`examples/album_player/tests/snapshots/` holds one 1x render per state the instrument can show, beside
+its character grid, and `make album-preview-check` regenerates into a temp directory and compares
+byte-for-byte (with a flipped-byte negative control, and a refusal if the tracked set is not the one
+`SNAPSHOT_STATES` declares). §2.3's "assets are build output" rule is about *per-album* assets — these are
+made from tracked inputs only, which is why they are inventory rather than output.
 
 ### 5.1 Layer budget
 
@@ -4096,20 +4109,19 @@ change of term and not of budget.
 inside this PR — **and from 2026-11-25 the instrument list is A/B/C _plus_ arm D and the
 dirty-screenblock-at-VBlank leg** (see §13 AP-3c's landed note): arms B/C present OAM only, so the
 BG side of this PR's own claim is the one path the probe has not exercised. Landing this PR without
-them would implement the replacement without measuring it; the implementation is the chrome as OBJ (~56 OAM, ~202–206 OBJ tiles of the
-separate 32 KiB pool) with a double-buffered OAM shadow presented by DMA3 at VBlank, and the
-scene/list map changes presented from VBlank as dirty screenblocks. **From 2026-11-28 this PR also
-carries the focus ring (UI-4), and the caller's answer to "should I start on sprite assets" is "here,
-and not before":** the indicator is a **16×16 hollow ring** (`ALBUM-UI.md` §4.2, U19) — the chrome band
-is 16 px, so that is the largest ring that is the band rather than four times it — authored in the same
-commit as a 16-row 1bpp bitmap table beside `chrome.rs`'s `TILES`, instrument-class and tracked like
-every other UI drawing rather than rendered by `album_art.py`. Two things make this PR its home instead
-of a later one: the ring's **OBJ terms** (`obj_focus_entries = 1`, `obj_focus_tiles = 4`) need AP-6's
-ceiling to exist, because no BG-side `tile_budget` refusal can see a sprite; and the **item icons have
-to become sprites in the same change**, since an 8×8 icon cannot be centred in the 16 px band on an
-8×8 grid — a 16×16 ring centred on a BG icon would spill 4 px into the title band over B's bar. With
-both as OBJ the geometry resolves exactly (icon at band + 4, ring spanning the band). UI-1's caret
-retires in this PR: a ring and a caret are two indicators (R6). If arm A shows the 1 Hz/event
+them would implement the replacement without measuring it; the implementation is the chrome as OBJ
+(~56 OAM, ~202–206 OBJ tiles of the separate 32 KiB pool) with a double-buffered OAM shadow
+presented by DMA3 at VBlank, and the scene/list map changes presented from VBlank as dirty
+screenblocks. **The focus ring is not this PR's (amended 2026-12-03).** From 2026-11-28 this PR was
+to carry UI-4 as well, because an 8×8 BG icon cannot be centred in the 16 px band and a 16×16 ring
+centred on it would spill 4 px into the title band over B's bar — so the icons had to become OBJ in
+the same change. **The caller ruled that spill acceptable: only the highlighting of the item
+matters** (`ALBUM-UI.md` §4.2, §10 C18). The icons therefore stay BG tiles, the ring is centred on
+the item's cell at `(cell − 4)` and overhangs the band, and it lands as its own PR. What remains
+here is the chrome's own move to OBJ — a frequently-updated chrome wanting VBlank-driven
+presentation — which stands on AP-3c's cost, not on the ring. The ring still needs AP-6's **OBJ
+ceiling** first (`obj_focus_entries = 1`, `obj_focus_tiles = 4`), because no BG-side `tile_budget`
+refusal can see a sprite; that ceiling is AP-6's row, not this PR's. If arm A shows the 1 Hz/event
 commit is already a producer risk, the exception is retired and **§11's 2a row is amended in this
 PR**, as §5.7 says. Must not re-baseline: the `Write` plan and cell geometry (the sprite is placed
 at `x*8, y*8`), the host geometry legs, or the list's BG model (30×8 = 240 cells > 128 OAM).
@@ -4128,49 +4140,55 @@ changes no codec, no layout and no screen; it is named because (1)–(6) are wha
 file rather than a fork.
 
 **The interaction ladder (UI-0…UI-4) lands inside this one, and it is specified in
-[`ALBUM-UI.md`](ALBUM-UI.md) §9 rather than re-derived here (ruled 2026-11-27; **re-cut 2026-11-28**).**
-In short: **UI-0** is the schema — `[[variant.item]]`, the scene's `focus`/`enter`/`edge`, the
-indicator term, G1's re-layout of the chrome slots (**three items at 21/23/25**, `select` and
-`restart` retired), the scene `cycle` flag that keeps the boot screen out of `L`/`R`, and **eleven**
-new refusal ids in
-`album-layout-test`'s register — and it is TOML plus Python plus fixtures **plus the mechanical
-retirement of two icon tiles** (`chrome.rs`'s `ICON_TILES` 6 → 4, `TILE_COUNT` 19 → 17, `preview.rs`'s
-character map, and the boot composite's `"SB><R"` string), which is why it goes **first**: every step
-below is auditable only after it, and **no runtime behaviour, no audio and no `ui.rs`** are in it.
-**UI-1 is four rungs, not one (re-cut 2026-11-28, second time).** The first cut bundled a
-vocabulary deletion with the feature that redefines it, and an attempt proved it unlandable: the
-caret's tile and pool term landed alone and green, the dispatch rewrite did not land at all. So:
-**UI-1a** is the caret's tile and its term (landed — one authored tile, `focus_art_tiles = 1`, chrome
-9, B's distinct sum 462); **UI-1b** draws the caret from a focus index the shell supplies (`View` +
-one-cell diff; the shell passes `None`, R8's zero state, so the ROM's appearance does not change);
-**UI-1c** (landed 2026-12-01) moved `ui::Action`/`ui::Cursor` and the map into `ui.rs` **with no
-behaviour change** — as `NOW_PLAYING`/`CURSOR` tables plus `const fn` readers, so the declared order is
-the precedence rule — deleting the old vocabulary with its last consumer replaced (so no replay script
-moved, and F9 — audio bit-identical — is the witness: `album-test`'s `pcm`/`fifo` still `MATCH`); **UI-1d** is the focus model itself — panes, the ring, the zero state,
-`L`/`R` with `Select` unbound, the ISR posting **masks** so a repeat can reach a pane, and one commit
-site per pass — and it is the only rung that changes the map, so it owns the re-scripted
-`album-test`/`album-card-test`. `ALBUM-UI.md` §9 carries the three rules that produced the cut, and the
-F1–F14 leg map that follows from them. **UI-2** is the pane handoff *and* the list, together, and it also carries F12 (the `previous`
-rule is a target-selection rule, beside U16's deferred target), because `SceneId::IMPLEMENTED` is
+[`ALBUM-UI.md`](ALBUM-UI.md) §9 rather than re-derived here (ruled 2026-11-27; **re-cut
+2026-11-28**).** In short: **UI-0** is the schema — `[[variant.item]]`, the scene's
+`focus`/`enter`/`edge`, the indicator term, G1's re-layout of the chrome slots (**three items at
+21/23/25**, `select` and `restart` retired), the scene `cycle` flag that keeps the boot screen out
+of `L`/`R`, and **eleven** new refusal ids in `album-layout-test`'s register — and it is TOML plus
+Python plus fixtures **plus the mechanical retirement of two icon tiles** (`chrome.rs`'s
+`ICON_TILES` 6 → 4, `TILE_COUNT` 19 → 17, `preview.rs`'s character map, and the boot composite's
+`"SB><R"` string), which is why it goes **first**: every step below is auditable only after it, and
+**no runtime behaviour, no audio and no `ui.rs`** are in it. **UI-1 is four rungs, not one (re-cut
+2026-11-28, second time).** The first cut bundled a vocabulary deletion with the feature that
+redefines it, and an attempt proved it unlandable: the caret's tile and pool term landed alone and
+green, the dispatch rewrite did not land at all. So: **UI-1a** is the caret's tile and its term
+(landed — one authored tile, `focus_art_tiles = 1`, chrome 9, B's distinct sum 462); **UI-1b** draws
+the caret from a focus index the shell supplies (`View` + one-cell diff; the shell passes `None`,
+R8's zero state, so the ROM's appearance does not change); **UI-1c** (landed 2026-12-01) moved
+`ui::Action`/`ui::Cursor` and the map into `ui.rs` **with no behaviour change** — as
+`NOW_PLAYING`/`CURSOR` tables plus `const fn` readers, so the declared order is the precedence rule
+— deleting the old vocabulary with its last consumer replaced (so no replay script moved, and F9 —
+audio bit-identical — is the witness: `album-test`'s `pcm`/`fifo` still `MATCH`); **UI-1d** is the
+focus model itself — panes, the ring, the zero state, `L`/`R` with `Select` unbound, the ISR posting
+**masks** so a repeat can reach a pane, and one commit site per pass — and it is the only rung that
+changes the map, so it owns the re-scripted `album-test`/`album-card-test`. `ALBUM-UI.md` §9 carries
+the three rules that produced the cut, and the F1–F14 leg map that follows from them. **UI-2** is
+the pane handoff *and* the list, together, and it also carries F12 (the `previous` rule is a
+target-selection rule, beside U16's deferred target), because `SceneId::IMPLEMENTED` is
 `art`/`title_card`/`blank` and none of them has an item — a scene pane shipped before the list has
 nothing to hand the focus to. PR-(6) already owns the list's cursor, scroll, now-playing mark and
 enter/leave semantics (§3's contract, and the *cursor is the scene's* rather than a new shell
-concept). **UI-3** is §5.2's boot-flow flip (a press before the first sample) *and* the `boot` scene it
-waits on — a scene of its own, `cycle = false`, per the caller's 2026-11-28 answer (U15) — which exists
-only as a PR that restates AP-1 in the same PR. **UI-4** is the sprite indicator, if AP-10's F6 says the
-per-move commit is the problem — and its home is **inside** PR-(5)/§5.7's chrome-as-OBJ work, because
-that PR is where the OAM path, the VPAL bank and AP-6's ceiling are built. The ladder also
-re-baselines five things this file owns, not three — `album-seam-test`'s map leg, `album-test`'s
-replay script (**whose first press is `A`, which the zero state ignores**), `album-card-test`'s
-`Select` edges, `album_surface_host.rs`'s boot composite (it pins the drawn chrome row as the literal
-string `"SB><R"`, i.e. the very order G1 is about), and `chrome.rs`'s two pool/slot const asserts —
-itemised in `ALBUM-UI.md` §8.2, and it needs one hardware session (AP-7a) before the new map has ever
-been pressed by a person. **The ladder is serial**: UI-0 → UI-1a → UI-1b → UI-1c → UI-1d → PR-(5) → UI-2/PR-(6), because
-PR-(5) and UI-1d cannot both claim the same window and UI-2's ROM legs need the list.
-**UI-5 — the paint budget (§10.6, `ALBUM-UI.md` §9.2) — joins that ladder immediately before UI-2/PR-(6)**,
-and that placement is the finding rather than a preference: PR-(6)'s list window repaint is 704 writes
-≈ 874 k c, which is *more* than one pass may carry under the rule, so the rule has to exist before the
-first scene that needs it. UI-5 does not depend on PR-(5) and should not wait for it.
+concept). **UI-3** is §5.2's boot-flow flip (a press before the first sample) *and* the `boot` scene
+it waits on — a scene of its own, `cycle = false`, per the caller's 2026-11-28 answer (U15) — which
+exists only as a PR that restates AP-1 in the same PR. **UI-4** is the sprite indicator, and since
+2026-12-03 it is **its own PR**: the caller ruled that the ring may cross the chrome band's
+boundary, so the icons stay BG tiles and the ring no longer needs PR-(5)'s chrome-as-OBJ path — only
+AP-6's OBJ ceiling (one entry, four tiles). It lands after UI-1d-b, so the cart has a focus to move;
+until then its picture is the preview instrument's, as the caret's was. The ladder also re-baselines
+five things this file owns, not three — `album-seam-test`'s map leg, `album-test`'s replay script
+(**whose first press is `A`, which the zero state ignores**), `album-card-test`'s `Select` edges,
+`album_surface_host.rs`'s boot composite (it pins the drawn chrome row as the literal string
+`"SB><R"`, i.e. the very order G1 is about), and `chrome.rs`'s two pool/slot const asserts —
+itemised in `ALBUM-UI.md` §8.2, and it needs one hardware session (AP-7a) before the new map has
+ever been pressed by a person. **The ladder is serial through UI-1d-b**: UI-0 → UI-1a → UI-1b →
+UI-1c → UI-1d-a → UI-1d-b → UI-4 / PR-(5) (either order) → UI-2/PR-(6). UI-1d-b is first because it
+re-baselines the input path and gives the cart a focus at all; UI-2's ROM legs then need the list.
+UI-4 and PR-(5) no longer share a window (2026-12-03), because the ring stopped needing the
+chrome-as-OBJ path. **UI-5 — the paint budget (§10.6, `ALBUM-UI.md` §9.2) — joins that ladder
+immediately before UI-2/PR-(6)**, and that placement is the finding rather than a preference:
+PR-(6)'s list window repaint is 704 writes ≈ 874 k c, which is *more* than one pass may carry under
+the rule, so the rule has to exist before the first scene that needs it. UI-5 does not depend on
+PR-(5) and should not wait for it.
 
 **UI-0 landed 2026-11-28, and it did what this paragraph said plus the Rust it admitted to.** The spec
 now declares three `[[variant.item]]` rows per variant — `previous@21`, `play_pause@23`, `next@25`,
@@ -4703,13 +4721,13 @@ the rule that a gate touching a non-default configuration runs as its own target
 | **AP-3c** | **Presentation path (2a investigation, 2b implementation unless AP-3c forces it earlier): while audio is playing, the main loop does not block on a display `commit`.** §5.7 is the policy; this row is the witness. Paired L1 arms: **(A)** the current BG foreground + event-scoped `commit`; **(B)** the chrome as OBJ (title/clock/state word/icons/bar, ~56 OAM) with a double-buffered OAM shadow presented by DMA3 at VBlank; **(C)** B under a 60 Hz synthetic chrome load. Measure main-loop pass cycles and `paint.due` cadence, `late`/`underflows`, the VBlank/ISR/DMA cost, and the dirty-screenblock commit cost; the same feeder and `[album-probe] PASS` shape, headless on mGBA and on AP-7a's cart. The list stays BG (30×8 = 240 > 128 OAM); the chrome OBJ is the first candidate, the list is not. **2a's product ROM still draws no OBJ**; if AP-3c shows the 1 Hz/event commit is already a producer risk, the chrome OBJ + VBlank path is a 2a follow-up and the 2a row/§5.1 note are amended there; otherwise the implementation is 2b's first commit. | `make album-probe`'s paired arms (the feeder, the `[album-probe]` columns and the `PASS` shape exist; the probe bin is the new part). A green is the control/OBJ difference in the log, not a screenshot. The OBJ tile/OAM/VPAL total is printed and AP-6 audits the viz share. **Landed 2026-11-25 (2b PR-(2)'s widened `present_probe`)**: arm A is clean — commit mean 12,222 c (2.1% of a period; agb's fast path, no halt), 87 periods, `late_max=0`, zero underflows — so **this row does not force the OBJ chrome inside 2a** and §5.7's "otherwise it waits for 2b" applies. Arm B (OBJ, no commit) is +1.1% of A's pass at the 1 Hz cadence; arm C (60 Hz load) is +24.8%, 12,686 c/frame in the loop plus 2,026 c/frame in the VBlank handler (~5.2% of a video frame), with zero underflows and zero lateness. Those are the prices 2b PR-(5) and AP-6 build against; the hardware leg is AP-7a's, as R3 requires. **Open for PR-(5), added 2026-11-25 with PR-(3)'s scoping (the finding, not a new phase):** the probe prices the commit at both ends — 12,222 c on the fast path (≥2 vblanks between commits) and up to 280,360 c when one has not elapsed (`render_probe`'s L3 dense commits: mean 212,102 c) — but it has **no frame-paced BG arm**, and arms B/C present OAM only, with a static BG. So PR-(5) owes **arm D** (three BGs, N cells changed per frame, commit every frame, the same producer/`late`/underflow ledger) and the **dirty-screenblock-at-VBlank leg** the plan says replaces the commit. Until those land, a per-frame BG viz is priced by L2's arithmetic (480 cells ≈ 440k c ≈ 1.57 video frames), not by a measured arm. **Added 2026-12-01 — the paint-budget leg belongs to this row**, because it is a presentation rule: §10.6's *a pass carries a decode frame or a large paint, never both* (with its 20-frame deadline and its cell budget) is witnessed by `ALBUM-UI.md` §9.2's ACT-1…4, and the row's existing arms are what price the entry that rule schedules. |
 | **AP-4** | `ART1` is reproducible byte-for-byte from the source PNG, re-reads through the shipping parser, never exceeds its tile/palette allocation (linker map + VRAM audit — **naming the `bleed=true` arm, whose 600 tiles agb's regular pool cannot serve at all, so the audit is of pool state and of the variant's `tile_budget` — §5.1, R14**), and refuses an off-palette source image. From **2b** it carries two more fixtures: **control art** (every declared icon slot has authored pixel art in it, and Play/Pause are distinguishable by shape alone with colour removed, §5.3, §5.6) and the **occlusion report** for full-bleed (which rows sit under the bands, what fraction of the pixels are never seen, and a refusal if a declared safe area is cut, §7) | `make album-art-check` (**2b**). `make album-preview`'s **4×** image for tile/dither inspection, with its **1×** image as the legibility leg (§5.6); the 8bpp alternative judged side-by-side on a real screen, not a diagram (§7). **The machinery this row witnesses is already built and pinned in probe form** — `ART1.md`'s byte spec and 5-art golden corpus, `art1.rs`'s reader, `art_pin.rs`'s pins, `art_probe.rs`'s decode/paint legs, `scripts/album_probe_art.py`'s generator — so the byte-for-byte and round-trip legs are extensions of what `art_pin` already does; **what has no witness at all is a real cover** (no image file outside `target/`; `album.toml` has no cover field — R15), and the 600-tile leg is new work for the same reason. **The control-art fixture's shape leg landed 2026-11-27 with the play/pause PR** (`tests/album_surface_host.rs`, run by `make album-layout-test`: both silhouettes read, a blank or one-pixel-apart pair refused, the `Paused` → triangle / running → bars mapping pinned). It lives in the surface suite rather than in `make album-art-check` because it reads `chrome.rs`'s authored tiles and no `ART1`; the art gate's own legs are unchanged. The `PAUSED` badge stays undrawn (no declared slot), and the 8bpp side-by-side is still a screen judgement |
 | **AP-5** | `album.toml` + WAVs → ROM end to end; two runs → identical bytes; every refusal in §9 fires with its message — **the Phase 3 set; the four §9.0 refusals that land in Phase 1 are witnessed by AP-1** | `make album-bake-check` |
-| **AP-6** | Each viz, alone and paired with art, holds `underflows = 0`, stays inside its §10.2 line, and leaves the audio cost breakdown unchanged vs the `none` control arm | `make album-viz-test` + on-target timing, `none` as control. **The pool a sprite spends from is not the pool this file budgets** (2026-11-20, §5.1): OBJ tile data has its own 32 KiB run-time-allocated pool at `0x0601_0000` — **1,024 4bpp tiles, 512 at 8bpp** — and agb selects hardware mapping mode 1 for it (`object.rs:30`). Nothing in the plan declares an OBJ-side budget, and no BG-side `tile_budget` refusal (§5.0, R14) would ever see a sprite overrun: **declaring that ceiling and auditing against it is this row's**, done before A9's badge is designed rather than after, and its cost is counted per sprite frame rather than per map cell. **The focus ring is the first sprite this ceiling has to carry (ALBUM-UI.md §4.2, U19, ruled 2026-11-28):** `obj_focus_entries = 1` and `obj_focus_tiles = 4` for a 16×16 hollow ring — one entry, because GBA object sizes are per entry, and four tiles, because a 16×16 sprite is 2×2 tiles. That pair is declared in the variant spec by UI-4 (inside PR-(5)) and is *the* reason a sprite cannot be drawn before this row exists: `image-tiles-over-budget` audits the regular pool and would never see it. **The §5.7 chrome reservation is part of this audit:** ~56 OAM entries, ~202–206 OBJ tiles (~6.3–6.6 KiB), one VPAL bank, leaving ~72 entries and ~25 KiB for the viz; the per-line OBJ budget is the scarce number, not OBJ VRAM. **Its starting coefficients are now measured (2b PR-(2), 2026-11-25):** 226 c per changed OAM entry in the main loop, 236 c per entry on the sparse VBlank path, 2,026 c per frame for a full 1 KiB present (so a viz should batch to the full DMA above ~9 changed entries), and a full 56-entry chrome rewritten every frame costs 12,686 + 2,026 c/frame ≈ **5.2% of a period** before any viz sprite — 2.6× §10.2's 2% UI row, which is why the chrome's cadence stays event-scoped and the viz's budget is its own. On the BG side, L2's 917 c/cell puts a 480-cell region repaint at ~440k c ≈ 1.57 video frames, so full-region BG animation is a ≤10 Hz effect; **arm D (§13 AP-3c) is the leg that would turn that arithmetic into a frame-paced measurement**, and it belongs to this row as much as to PR-(5). |
+| **AP-6** | Each viz, alone and paired with art, holds `underflows = 0`, stays inside its §10.2 line, and leaves the audio cost breakdown unchanged vs the `none` control arm | `make album-viz-test` + on-target timing, `none` as control. **The pool a sprite spends from is not the pool this file budgets** (2026-11-20, §5.1): OBJ tile data has its own 32 KiB run-time-allocated pool at `0x0601_0000` — **1,024 4bpp tiles, 512 at 8bpp** — and agb selects hardware mapping mode 1 for it (`object.rs:30`). Nothing in the plan declares an OBJ-side budget, and no BG-side `tile_budget` refusal (§5.0, R14) would ever see a sprite overrun: **declaring that ceiling and auditing against it is this row's**, done before A9's badge is designed rather than after, and its cost is counted per sprite frame rather than per map cell. **The focus ring is the first sprite this ceiling has to carry (ALBUM-UI.md §4.2, U19, ruled 2026-11-28):** `obj_focus_entries = 1` and `obj_focus_tiles = 4` for a 16×16 hollow ring — one entry, because GBA object sizes are per entry, and four tiles, because a 16×16 sprite is 2×2 tiles. That pair is declared in the variant spec by UI-4 (its own PR since 2026-12-03, when the ring was allowed to cross the band; `ALBUM-UI.md` §4.2/U19/C18) and is *the* reason a sprite cannot be drawn before this row exists: `image-tiles-over-budget` audits the regular pool and would never see it. **The §5.7 chrome reservation is part of this audit:** ~56 OAM entries, ~202–206 OBJ tiles (~6.3–6.6 KiB), one VPAL bank, leaving ~72 entries and ~25 KiB for the viz; the per-line OBJ budget is the scarce number, not OBJ VRAM. **Its starting coefficients are now measured (2b PR-(2), 2026-11-25):** 226 c per changed OAM entry in the main loop, 236 c per entry on the sparse VBlank path, 2,026 c per frame for a full 1 KiB present (so a viz should batch to the full DMA above ~9 changed entries), and a full 56-entry chrome rewritten every frame costs 12,686 + 2,026 c/frame ≈ **5.2% of a period** before any viz sprite — 2.6× §10.2's 2% UI row, which is why the chrome's cadence stays event-scoped and the viz's budget is its own. On the BG side, L2's 917 c/cell puts a 480-cell region repaint at ~440k c ≈ 1.57 video frames, so full-region BG animation is a ≤10 Hz effect; **arm D (§13 AP-3c) is the leg that would turn that arithmetic into a frame-paced measurement**, and it belongs to this row as much as to PR-(5). |
 | **AP-7** | Hardware: GBA 001 + GBA SP, two runs each, `none`/`bar`/`skyline`/`game`, with the map-file memory report attached and `.iwram` growth flagged; **and the run's verdict must be legible without colour vision (§5.6)** — a pass a verifier cannot perceive is not a witnessed pass | two units, a notebook, and a `flac-docs/history.md`-style record. **Partial witness already held (2026-11-16, PR-3a):** one unit, `album-player.gba`, track 1 end to end — audio played clean, no stutter and no non-encoder artifacts, reported by the caller from hardware. That is the first time this application's path has been heard; it is not AP-7, which needs both units, the viz/game arms and the memory report |
 | **AP-7a** (informal, but name it) | **Hardware legs already witnessed by a human, one unit.** (1) PR-3a, `album-player.gba` sha256 `62271aa2…33e1c5` — 30 s of track 1, audio clean, no stutter, no non-encoder artifacts. (2) PR-3a fix 4, `album-player-fast.gba` sha256 `3fc1f184…310a25` — audio correct, **then a blue screen reading `PASSED`**: the §5.6 scheme witnessed on hardware by the colourblind verifier it was revised for. Both are one unit, one track, no keys, no UI — a listen and a legible verdict, not a gate closure | the caller's notebook, 2026-11-16. **(3) PR-3b, 2026-11-17, first hardware session with the keys live** — on `album-player-fast.gba`: a full unpressed playthrough of tracks 1→2→3 ending in `PASSED`; **Left/Right skip between tracks as expected**; **Start pauses without a click, at roughly the instant it was pressed**; **Down restarts the current track**; audio clean throughout with no glitches. That is the first witness this application has had of the two legs §13 AP-1 declared unwitnessable — *a physical press works* and *a fade is click-free to an ear* — and it is why the fade-deferral bug (§4.4's "a fade must be served, not merely handed over") was worth a red-proofed test rather than a comment. **Note added 2026-11-28: legs (3) and (4) witness a control map that no longer exists.** Under `ALBUM-UI.md` (§2.1) `Left`/`Right` navigate, `L`/`R` cycle scenes, `A` activates the focused item and `Down` is the pane transfer — so "Left/Right skip between tracks" and "Down restarts the current track" are **retired readings**, not regressions, and every hardware claim in this row remains a claim about the *old* map until a session presses the new one (`ALBUM-UI.md` §8.2's AP-7a row). Two of the things only a human can judge are new there and cannot be delegated to a gate: whether the zero state reads as "nothing is focused yet" rather than as a broken chrome, and whether an `A`-activated drawn icon teaches the map or fights it. **The same session found R13**: heavy interactive use (repeated Left/Right, more than three Right skips, repeated pause) ends the run in `FAILED`, while the two calmer patterns pass. Still one unit, and the 214/229 ms boundary question is still the caller's to judge, not a gate's. Recorded here rather than only in a PR body, because "did a human hear it / read it" is the one claim this repository's emulator cannot make for itself (§10.5, R3). **(4) R13's fixes, 2026-11-19, third hardware session with the keys live** — on `album-player-fast.gba` sha256 `76bfbba6…31755`, built by `make album-player-rom` from a throwaway merge of `main` (`e952a1c`) with this PR's head (`1676608`): the caller **cycled aggressively between tracks and played/paused repeatedly, then let the final track play through to the end** — the pattern that had *consistently* ended `FAILED` in leg (3) — and reports that it **now passes**. That is the cart witness AP-1's status row was waiting for, and the reason its status changed on the same day it was asked for; the ROM was chosen to be the one that found the bug (same target, `make album-player-rom`), and the earlier build that reproduced it is preserved with its sha at `/home/sam/tmp/r13-hardware-roms-2026-11-17/` (`1617ed2d…0fcb`) so the before/after pair is auditable rather than asserted. Still one unit, still no memory report, and the emulator never reproduced the symptom: **AP-7 stays open, and so does the judgement call about what a human-perceptible pause→resume gap is** (R13's timing question, Q18's audible one) |
 | **AP-8** | Reach: the web config produces an `album.toml` the CLI bakes unchanged; the game under the watermark rule never admits an underrun | `make album-web-check` (headless, config diff) + AP-6's arms with `game = on` |
 | **AP-9** | **The seam holds:** the same screen/layout suite passes against `backend-flac`, `backend-uli2` and `stub`; no module outside `src/backend/` names a codec crate (a build-time fact, not a code-review hope). **Phase 1 read this as: all three arms compile, and the suite *runs* on `stub` + `flac`, with three-way runtime parity deferred because the lossy backend had no real-time decode (U4) and no in-tree encoder (R7). Half of that deferral lapsed on 2026-11-19: U4 and U5 are met (§2), so what still keeps the `uli2` arm from *running* is this app's own `src/backend/uli2.rs` (W3) — Phase 5's work, not a decoder/encoder fault: the asset path and encoder are now local (W2/S8). The arms that cannot have assets still cannot be blamed for it; from here the excuse is the asset wiring and our own adapter, never the codec's real-time budget** | three `cargo` arms + a dependency check on the app crate's module graph |
 
-| **AP-10** | **The focus model holds** ([`ALBUM-UI.md`](ALBUM-UI.md), ruled 2026-11-27; **none of these legs exists yet**): the chrome is a ring that wraps; exactly one pane owns an action and there is no fall-through; `Up` enters a scene only when that scene has items, and `Down` in the chrome does nothing; `B` and the scene's own declared edge both return the focus to the chrome's **remembered** item; a scene cycle preserves both panes' cursors; at most one **shape-bearing** indicator is ever visible; and the caller's journey is one replay script whose every focus transition the log names. The model's own contracts are `ALBUM-UI.md` §1–§3, its schema gaps §6 (G1–G17) and its refusal set §6's table | host legs in `ui.rs`'s suite plus the journey replay (`ALBUM-UI.md` §8.1's **F1–F14**: F1 ring wrap, F2 one owner, F3 transfer, F4 state survives, F5 indicator, F6 cost, F7 the journey, F8 refusals, F9 no audio regressions, F10 unstarted, F11 the split boot ledger, F12 the `previous` rule, **F13 the delivery** — a held direction's repeats actually reach the pane with `dropped = 0`, and do not cross the boot edge — **F14 the paused transport**), and the refusals by id inside `make album-layout-test`'s register. **This row replaces no other gate**: AP-1's boot term, AP-3's snapshots and AP-7a's hardware witness keep their claims and are re-baselined only where `ALBUM-UI.md` §8.2 says so. **F13 is the leg the 2026-11-28 review added, and it is not bookkeeping:** the ISR posts one mapped action today and delivers no repeats, so without F13 every "hold to walk the list" claim (F6's cadence included) would be a claim about a path the ROM does not have |
+| **AP-10** | **The focus model holds** ([`ALBUM-UI.md`](ALBUM-UI.md), ruled 2026-11-27; **none of these legs exists yet**): the chrome is a ring that wraps; exactly one pane owns an action and there is no fall-through; `Up` enters a scene only when that scene has items, and `Down` in the chrome does nothing; `B` and the scene's own declared edge both return the focus to the chrome's **remembered** item; a scene cycle preserves both panes' cursors; at most one **shape-bearing** indicator is ever visible; and the caller's journey is one replay script whose every focus transition the log names. The model's own contracts are `ALBUM-UI.md` §1–§3, its schema gaps §6 (G1–G17) and its refusal set §6's table | host legs in `ui/`'s suite (`tests/album_ui_host.rs`) plus the journey replay (`ALBUM-UI.md` §8.1's **F1–F14**: F1 ring wrap, F2 one owner, F3 transfer, F4 state survives, F5 indicator, F6 cost, F7 the journey, F8 refusals, F9 no audio regressions, F10 unstarted, F11 the split boot ledger, F12 the `previous` rule, **F13 the delivery** — a held direction's repeats actually reach the pane with `dropped = 0`, and do not cross the boot edge — **F14 the paused transport**), and the refusals by id inside `make album-layout-test`'s register. **This row replaces no other gate**: AP-1's boot term, AP-3's snapshots and AP-7a's hardware witness keep their claims and are re-baselined only where `ALBUM-UI.md` §8.2 says so. **F13 is the leg the 2026-11-28 review added, and it is not bookkeeping:** the ISR posts one mapped action today and delivers no repeats, so without F13 every "hold to walk the list" claim (F6's cadence included) would be a claim about a path the ROM does not have |
 
 Aggregate: **`make album-check`** = AP-0…AP-6 plus AP-9 and AP-10 on host+target, mirroring
 `make flac-check`; the codec tracks' gates (`flac-check`, `uli-*`) stay the
@@ -4904,7 +4922,8 @@ asset path for it (Phase 5, R7) — with every target number in §10 replaced by
   bullet is a signpost and nothing more.
 - [`ALBUM-UI.md`](ALBUM-UI.md) — **the interaction spec** (ruled 2026-11-27): the two panes and
   their focus rules, the button→action map that supersedes §5.3's table, the scene contract's
-  interaction half, the architecture (`ui.rs` above `keys.rs`, scenes as stateful structs), the
+  interaction half, the architecture (`ui/` above `keys.rs` — one file per pane, `ui/chrome.rs` and
+  `ui/scene.rs`, scenes as stateful structs), the
   schema this needs from `layout_spec.toml` (its G1–G12 gap register), AP-10's legs, and the
   questions it deliberately leaves to the caller (its U1–U12). Read it before changing any input,
   scene or focus behaviour; it is the authority for behaviour in the same way this file is for

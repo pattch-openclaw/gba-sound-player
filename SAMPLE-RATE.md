@@ -417,10 +417,20 @@ stream and 3,073-frame pin as 2026-11-28 (`int8=93cf196e`); `make album-uli2-sea
 (the new arm's host leg, no corpus, no oracle); `make album-uli2-pack-check` **exit 0, 6 + 13** now
 under `--no-default-features --features backend-uli2,shape-uli2,clock-c32768`;
 `make album-geometry-test` **exit 0, 8** with the two new backend/chain negative controls and the
-coherent-triple leg; `make album-seam-test` **69 + stub-only** (floor 68), `make album-pack-check` **exit 0,
-55 + 6**, `make uli-test`, `make flac-test`, `make check` unchanged and green. The two codec-side
+coherent-triple leg; `make album-seam-test` **69 + 12 + stub-only** (floor 68; the 12 are `album_ui_host`,
+joined to that gate by UI-1d-a), `make album-pack-check` **exit 0,
+56 + 6**, `make uli-test`, `make flac-test`, `make check` unchanged and green. The two codec-side
 additions are covered where they live: `crates/uli-lite`'s `format_profile.rs` grew
 `the_set_is_queryable_without_a_stream_and_supplies_nothing` (5 tests total) and `crates/flac-lite`'s
 format module grew `the_profile_answers_a_configuration_question_exactly_as_it_answers_the_manifest_one`
 (152 lib tests total). The cost row the new arm reports is U4's recorded gate total, re-derived in
 the test from `geometry::PERIOD_CYCLES` rather than typed as a percentage.
+
+**Re-measured 2026-12-03 on the merge of `main` past #217/#219/#221/#222** (the focus model, the
+tracked previews, UI-4). The only file W3.3 and that batch both changed is the `Makefile`, and only
+in its target list — `album-uli2-seam-test` beside `album-snapshots`/`album-preview-check`, resolved
+as a union. Every gate above re-ran green on the merged tree with the same `611,432 B` /
+3,073-frame / `int8=93cf196e` bake. Two counts move with the merge, and the numbers in this section
+are the merged tree's: `album-seam-test` now runs a second suite (`album_ui_host`, 12 legs, joined to
+that gate by UI-1d-a), and `album-pack-check` collects **56**; the 55 in `AGENTS.md`'s summary row and
+in that gate's floor message is stale text, not what the suite runs.

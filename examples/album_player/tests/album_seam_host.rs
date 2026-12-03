@@ -854,7 +854,7 @@ use album_player::keys::{
 };
 // The vocabulary and §5.3's map live in `ui.rs` from UI-1c. The assertions below are unchanged —
 // that is the rung's whole claim: the map moved house and nothing it says moved with it.
-use album_player::ui::{self, Action, Cursor};
+use album_player::ui::{self, Cursor, NowPlaying};
 
 /// A press edge is a *debounced* transition, so a raw press at frame `F` acts at `F + 1` — and a
 /// held button never acts twice.
@@ -870,7 +870,7 @@ fn an_edge_is_a_debounced_transition_not_a_contact() {
         (confirmed.pressed, confirmed.released, confirmed.held),
         (BTN_A, 0, BTN_A)
     );
-    assert_eq!(confirmed.action(), Some(Action::PauseToggle));
+    assert_eq!(confirmed.action(), Some(NowPlaying::PauseToggle));
     // Holding delivers no second edge, however long it is held.
     for frame in 0..60 {
         assert_eq!(
@@ -977,7 +977,7 @@ fn the_now_playing_table_and_its_lookup_agree_row_by_row() {
         7,
         "the two tables are 5 + 2 rows; a row added without a leg here is a map change nobody pinned"
     );
-    let mut seen: Vec<Action> = Vec::new();
+    let mut seen: Vec<NowPlaying> = Vec::new();
     for (index, row) in ui::NOW_PLAYING.iter().enumerate() {
         assert_ne!(row.buttons, 0, "row {index} has no buttons");
         assert_eq!(
@@ -986,7 +986,7 @@ fn the_now_playing_table_and_its_lookup_agree_row_by_row() {
             "row {index} binds a bit the seam cannot report"
         );
         assert_eq!(
-            ui::action_for(row.buttons),
+            ui::now_playing_for(row.buttons),
             Some(row.action),
             "row {index} ({:?}) is not reachable: a row above it matches first",
             row.action
@@ -1001,7 +1001,7 @@ fn the_now_playing_table_and_its_lookup_agree_row_by_row() {
     // The order *is* the precedence rule: the first row wins, which is why Select is last.
     for pair in ui::NOW_PLAYING.windows(2) {
         assert_eq!(
-            ui::action_for(pair[0].buttons | pair[1].buttons),
+            ui::now_playing_for(pair[0].buttons | pair[1].buttons),
             Some(pair[0].action),
             "a frame carrying rows' masks did not resolve to the earlier row"
         );
@@ -1016,7 +1016,7 @@ fn the_now_playing_table_and_its_lookup_agree_row_by_row() {
         assert_eq!(ui::cursor_for(row.buttons), Some(row.cursor));
     }
     assert_eq!(ui::cursor_for(keys::BTN_B), None);
-    assert_eq!(ui::action_for(0), None);
+    assert_eq!(ui::now_playing_for(0), None);
 }
 
 /// §5.3's "now playing" column, one row at a time, plus the two properties that are rules: the map
@@ -1024,35 +1024,44 @@ fn the_now_playing_table_and_its_lookup_agree_row_by_row() {
 /// and never a repeat.
 #[test]
 fn the_now_playing_map_is_the_tables_and_needs_no_clock() {
-    assert_eq!(ui::action_for(BTN_START), Some(Action::PauseToggle));
-    assert_eq!(ui::action_for(BTN_A), Some(Action::PauseToggle));
-    assert_eq!(ui::action_for(BTN_RIGHT), Some(Action::NextTrack));
-    assert_eq!(ui::action_for(BTN_R), Some(Action::NextTrack));
-    assert_eq!(ui::action_for(BTN_LEFT), Some(Action::PrevTrack));
-    assert_eq!(ui::action_for(BTN_L), Some(Action::PrevTrack));
-    assert_eq!(ui::action_for(BTN_DOWN), Some(Action::RestartTrack));
+    assert_eq!(
+        ui::now_playing_for(BTN_START),
+        Some(NowPlaying::PauseToggle)
+    );
+    assert_eq!(ui::now_playing_for(BTN_A), Some(NowPlaying::PauseToggle));
+    assert_eq!(ui::now_playing_for(BTN_RIGHT), Some(NowPlaying::NextTrack));
+    assert_eq!(ui::now_playing_for(BTN_R), Some(NowPlaying::NextTrack));
+    assert_eq!(ui::now_playing_for(BTN_LEFT), Some(NowPlaying::PrevTrack));
+    assert_eq!(ui::now_playing_for(BTN_L), Some(NowPlaying::PrevTrack));
+    assert_eq!(
+        ui::now_playing_for(BTN_DOWN),
+        Some(NowPlaying::RestartTrack)
+    );
     // §5.3's `—`: Up and B bind nothing while a track plays. **Select is no longer one of
     // them**: 2b PR-(3) gave it §5.3's scene cycle (the card is reachable mid-album), so the
     // row is asserted rather than grouped with the unbound keys.
     for unbound in [BTN_UP, BTN_B, 0] {
-        assert_eq!(ui::action_for(unbound), None);
+        assert_eq!(ui::now_playing_for(unbound), None);
     }
-    assert_eq!(ui::action_for(BTN_SELECT), Some(Action::SelectScene));
+    assert_eq!(
+        ui::now_playing_for(BTN_SELECT),
+        Some(NowPlaying::SelectScene)
+    );
     // Select is the last row: a transport press on the same frame wins, so a scene change
     // can never swallow a pause.
     assert_eq!(
-        ui::action_for(BTN_START | BTN_SELECT),
-        Some(Action::PauseToggle)
+        ui::now_playing_for(BTN_START | BTN_SELECT),
+        Some(NowPlaying::PauseToggle)
     );
     // Two mapped edges in one frame resolve to the table's first row, deterministically — the rule
     // only has to be stable, and it is a `const fn`, so it is also checked at compile time.
     assert_eq!(
-        ui::action_for(BTN_A | BTN_RIGHT | BTN_DOWN),
-        Some(Action::PauseToggle)
+        ui::now_playing_for(BTN_A | BTN_RIGHT | BTN_DOWN),
+        Some(NowPlaying::PauseToggle)
     );
     assert_eq!(
-        ui::action_for(BTN_RIGHT | BTN_DOWN),
-        Some(Action::NextTrack)
+        ui::now_playing_for(BTN_RIGHT | BTN_DOWN),
+        Some(NowPlaying::NextTrack)
     );
 
     // No time-dependent chord: a long Left hold (200 frames, i.e. > 3 s — the window §4.4 removed)
@@ -1071,7 +1080,10 @@ fn the_now_playing_map_is_the_tables_and_needs_no_clock() {
             actions.push(action);
         }
     }
-    assert_eq!(actions, vec![Action::PrevTrack, Action::RestartTrack]);
+    assert_eq!(
+        actions,
+        vec![NowPlaying::PrevTrack, NowPlaying::RestartTrack]
+    );
 
     // Down repeats (it is a direction in a list), but the now-playing binding reads `pressed`, so a
     // held Down restarts once. Applying `action()` to `repeated` would restart every 134 ms; that is
@@ -1081,7 +1093,7 @@ fn the_now_playing_map_is_the_tables_and_needs_no_clock() {
     let mut down_repeats = 0;
     for _ in 0..40 {
         let sampled = keys.sample(BTN_DOWN);
-        if sampled.action() == Some(Action::RestartTrack) {
+        if sampled.action() == Some(NowPlaying::RestartTrack) {
             restarts += 1;
         }
         if sampled.repeated != 0 {
@@ -1117,9 +1129,12 @@ fn the_soft_reset_chord_is_never_application_state() {
     // Suppressing that would need a time window, which §5.3's "nothing time-dependent" forbids.
     let mut keys = Keys::new();
     keys.sample(BTN_L);
-    assert_eq!(keys.sample(BTN_L).action(), Some(Action::PrevTrack));
+    assert_eq!(keys.sample(BTN_L).action(), Some(NowPlaying::PrevTrack));
     keys.sample(BTN_L | BTN_R);
-    assert_eq!(keys.sample(BTN_L | BTN_R).action(), Some(Action::NextTrack));
+    assert_eq!(
+        keys.sample(BTN_L | BTN_R).action(),
+        Some(NowPlaying::NextTrack)
+    );
     keys.sample(SOFT_RESET_CHORD);
     let chord = keys.sample(SOFT_RESET_CHORD);
     assert_eq!((chord.pressed, chord.released), (0, 0));
@@ -1259,15 +1274,15 @@ fn the_isr_posts_edges_in_frame_order_and_never_reorders_across_a_boundary() {
         vec![
             Detected {
                 frame: 1,
-                action: Action::PauseToggle,
+                action: NowPlaying::PauseToggle,
             },
             Detected {
                 frame: 3,
-                action: Action::NextTrack,
+                action: NowPlaying::NextTrack,
             },
             Detected {
                 frame: 5,
-                action: Action::RestartTrack,
+                action: NowPlaying::RestartTrack,
             },
         ],
         "the frames with a press edge are 1, 3 and 5, and every other frame posts nothing"
@@ -1293,11 +1308,11 @@ fn the_isr_posts_edges_in_frame_order_and_never_reorders_across_a_boundary() {
         vec![
             Detected {
                 frame: 3,
-                action: Action::NextTrack,
+                action: NowPlaying::NextTrack,
             },
             Detected {
                 frame: 5,
-                action: Action::RestartTrack,
+                action: NowPlaying::RestartTrack,
             },
         ],
         "the slot keeps the newest action; the displaced one is counted, not delivered late"

@@ -40,6 +40,12 @@ caret (§4.1, §4.3). **U18 = no throwaway scenes in a product ROM** — a `prod
 one-off gate ROM may carry one, and the schema's `product` field already says so. **Ring order
 confirmed** `previous → play_pause → next`, drawn left to right with a gap (§4.1).
 
+**Ruled by the caller, 2026-12-03 — the indicator may cross the chrome band's boundary.** Only the
+*highlighting of the item* has to be right; a ring that overhangs the band into the title band is
+acceptable. That removes §4.2's geometric argument ("the item icons must become sprites too"), and
+with it UI-4's dependency on PR-(5): the ring is its own PR, centred on the **BG** icon's cell, and the
+icons stay background tiles (§4.2, U19, §9, §10 C18).
+
 ---
 
 ## 0. The preference, in the caller's words
@@ -366,7 +372,7 @@ default proposal:
 |---|---|---|---|
 | **A. underline caret — the UI-1 stepping stone** | one authored 8×8 tile in the band's *lower* row, under the focused item's cell | 1–2 cell writes (489 c each; two when the items are spaced, as ruled) + one commit path | lands now; cheap; shape-bearing; no OBJ |
 | **B. bracket/frame** | 2–3 authored tiles around the item | 2–3 writes | same class |
-| **C. sprite — RULED 2026-11-28** | **one 16×16 hollow ring** (1 OAM entry, 4 OBJ tiles) over the item, presented by the OAM shadow PR-(5) builds | ~226 c/entry in-loop / 236 c on the sparse VBlank path + a 2,026 c batched present; no map copy, no BG commit | the §5.7-aligned option, and the caller's choice; needs **AP-6's OBJ ceiling** declared (`obj_focus_entries = 1`, `obj_focus_tiles = 4`) because no BG-side `tile_budget` can see a sprite |
+| **C. sprite — RULED 2026-11-28** | **one 16×16 hollow ring** (1 OAM entry, 4 OBJ tiles) over the item, as one entry on agb's ordinary object path — OAM's commit already runs on every `frame.commit()` (`surface.rs` measures it as a small fixed cost even with no objects), so one sprite adds an 8 B shadow write, not a present path; PR-(5)'s shadow is a chrome-scale optimisation, not a prerequisite | ~226 c/entry in-loop / 236 c on the sparse VBlank path + a 2,026 c batched present; no map copy, no BG commit | the §5.7-aligned option, and the caller's choice; needs **AP-6's OBJ ceiling** declared (`obj_focus_entries = 1`, `obj_focus_tiles = 4`) because no BG-side `tile_budget` can see a sprite |
 | **D. palette inversion only** | recolour the item's cell(s) | 1 write | **refused by R7** (hue alone) |
 
 Whichever is chosen, **the per-move cost is a commit, not the cells**: agb has no partial-map commit,
@@ -395,14 +401,18 @@ the sprite model makes the term smaller than it sounds: GBA object sizes are **p
 — a sprite is invisible to every BG-side refusal, which is exactly why AP-6's ceiling has to exist
 before one is drawn.
 
-**One geometric consequence, and it is why the ring lands with PR-(5) rather than before it.** The
-item icons are 8×8 on the band's *upper* row, so an 8×8 icon cannot be vertically centred in a 16 px
-band at an 8 px grid — and a 16×16 ring centred on the icon's cell therefore spills 4 px into the
-title band, straight over variant B's bar (`x=20..29`, title row 1). A sprite can be placed at any
-pixel, so the ring *and* the icon it rings both want to be OBJ: icon at y = band + 4, ring spanning
-the band exactly. That is one coherent change — the chrome as OBJ — which is PR-(5)'s content, and
-the reason UI-4 is sequenced inside it (§9). **A ring and a caret are two indicators, so the caret
-(UI-1) retires in the same PR** (R6 is about what is on screen, not about who owns the pixels).
+**Superseded 2026-12-03 by the caller, and this is why the ring is its own PR now.** The item icons
+are 8×8 background tiles on the band's *upper* row, so a 16×16 ring centred on one starts 4 px above
+the band — across variant B's bar row — and ends 4 px into the band's lower row. **Ruled: that
+overhang is acceptable**, because what has to be right is the *highlighting of the item*, not the ring
+staying inside a band. The ring's hollow centre holds the icon with 3 px clearance on every side, so
+the indicator is the sprite placed 4 px up and 4 px left of the icon's cell. Consequences, stated so
+they are not re-derived: the icons **stay BG tiles** (no re-layout, no re-authoring); the ring needs
+**no** chrome-as-OBJ migration, so PR-(5)'s presentation path is no longer a prerequisite; the 16 px
+size stands (it is the band's height, not four times it); and AP-6's ceiling still has to exist,
+because a sprite is invisible to every BG-side refusal. **A ring and a caret are two indicators, so
+the caret (UI-1) retires in the same PR** (R6 is about what is on screen, not about who owns the
+pixels).
 
 **The pool arithmetic, which the first draft left out.** Retiring `restart` takes the chrome term
 10 → 9 (B's distinct sum 463 → 462); retiring the `select` diamond too takes it to 8; **option A adds
@@ -411,6 +421,14 @@ over it.** Option C (sprite) leaves 8 and spends an OAM entry instead, from AP-6
 "needs a declared OBJ term"). Either way the indicator is paid for by the two retirements rather than
 found in headroom nobody had counted, so **G6 is a declaration gap rather than a budget gap**: the
 measured sum does not move, but no gate would notice if it did.
+
+**Where a person actually looks at it (2026-12-01).** The caret is drawn by `surface::draw_focus` from
+`View.focus`, which the shell passes as `None` until UI-1d-b — so the picture a human can inspect comes
+from the instrument, not the cart: `make album-preview ALBUM_PREVIEW_FOCUS=<item id>` renders it, and the
+**tracked** set in `examples/album_player/tests/snapshots/` is the one a reviewer sees in a diff (four
+states at 1x, each beside its character grid, byte-compared by `make album-preview-check`). That is
+deliberately not "the ROM, and a screenshot somebody took": a golden image regenerates from tracked
+inputs, so it can be *refused* when the drawing moves.
 
 ### 4.3 The freed cells, and the L/R affordances
 
@@ -538,8 +556,12 @@ which is why U14 and U16 were answered together rather than months apart.
 ```
 album_play_main.rs          owns the frame loop, the transport, the feeder          (unchanged)
 ├── keys.rs                 buttons → edges / repeats / debounce; NO screen knowledge
-├── ui.rs            (new)  buttons → Actions, as a declared table (UI-1c, landed);
-│                           Pane + chrome cursor + dispatch (UI-1d)
+├── ui/              (new)  the router: buttons → Actions (§2.1), the panes, the globals
+│   ├── mod.rs              `Ui` — one focus, R8's zero state, the transfer axis, `Back`
+│   ├── chrome.rs           the chrome pane: the ring, the remembered item, the item verbs
+│   └── scene/              the scene pane, and one file per **kind that has interaction**
+│       ├── mod.rs          `Scene` + `SceneState` (`Unfocusable` | `List`), and §3's handoff
+│       └── list.rs         the track list: rows, cursor, the declared edge (PR-(6) paints it)
 ├── chrome.rs               authored tiles; transport_icon (already state-dependent)
 ├── surface.rs              draws writes; no notion of focus
 └── scene/           (new)  one struct per scene: items/enter/leave/handle/paint + state
@@ -548,7 +570,9 @@ album_play_main.rs          owns the frame loop, the transport, the feeder      
 - **`keys.rs` keeps its ignorance** — it must not learn what a screen is (its own header's rule, and
   the reason the sample lives in the vblank handler). Its `Action` enum and `Cursor` plumbing move
   *up* into `ui.rs`, where the map becomes a const table and the context lives.
-- **`ui.rs` owns exactly two things**: which pane has the focus, and the chrome's cursor index. The
+- **`ui/` owns exactly two things**: which pane has the focus, and each pane's remembered item — and it
+  is **one file per pane** (`mod.rs` routes, `chrome.rs` and `scene.rs` own their own answers), so a new
+  scene adds `ui/scene/<kind>.rs` rather than an arm in the router. The
   scene owns its own cursor/scroll (§1.6). That split is what makes "the scene is responsible for
   its enter semantics" literal rather than a comment.
 - **`surface.rs` stays a drawer.** It already takes a `View` of plain values; the focus indicator
@@ -567,7 +591,7 @@ album_play_main.rs          owns the frame loop, the transport, the feeder      
 | layer | knows | must not know |
 |---|---|---|
 | `keys.rs` | button bits, edges, repeat timing | panes, items, scenes, transport |
-| `ui.rs` | the button→action table (**UI-1c**), and from UI-1d the pane, the chrome cursor and the scene registry | tile indices, cells, palettes |
+| `ui/` | the button→action table (**UI-1c**), the panes and their remembered items (**UI-1d-a**), and the scene registry | tile indices, cells, palettes |
 | scene modules | their own items, cursor, scroll, and what `A` means to them | the chrome, other scenes, the transport's internals |
 | `surface.rs` | rectangles, cells, tiles, glyphs | why an item is focused |
 
@@ -661,11 +685,12 @@ it costs is spec surface (six element blocks), one registry field and one scene 
 (§7.3).
 
 plus the indicator term for whichever §4.2 option is used. **Ruled 2026-11-28: the sprite pair** —
-`obj_focus_entries = 1` and `obj_focus_tiles = 4` for a 16×16 hollow ring, declared in the variant and
-audited by AP-6's OBJ ceiling, because a sprite is invisible to every BG-side refusal. `focus_art_tiles`
-stays declared and goes to **1** for UI-1's caret (a BG tile in `chrome_art_tiles`'s enumeration) and
-back to **0** when the ring replaces it in PR-(5) — the field is what makes the two options priceable
-without either being an unaudited tile.
+`obj_focus_entries = 1` and `obj_focus_tiles = 4` for a 16×16 hollow ring, declared in the variant
+and audited by AP-6's OBJ ceiling, because a sprite is invisible to every BG-side refusal.
+`focus_art_tiles` stays declared and goes to **1** for UI-1's caret (a BG tile in
+`chrome_art_tiles`'s enumeration) and back to **0** when the ring replaces it (UI-4, its own PR
+since the 2026-12-03 ruling) — the field is what makes the two options priceable without either
+being an unaudited tile.
 
 **Refusals that must exist before the model is real** (proposed §9.0 ids; the plan's register is the
 place they belong). **UI-0 implemented ten of the eleven as register rows** (`album-layout-test` fires
@@ -913,10 +938,11 @@ change, and the three rules that produced the cut are stated under the table.
 | **UI-1a — the caret exists — LANDED 2026-11-28** | one authored tile (`ICON_FOCUS`, an upward chevron in the band's lower row), `focus_art_tiles = 1`, `chrome_art_tiles = 9`, so B's distinct sum **461 → 462** — exactly §4.2's predicted figure — plus the pool leg and the shape-distinctness leg (F5's shape half). **Nothing draws it yet**, and that is the point: the tile, the term and the audit agree at every commit | UI-0 | this PR |
 | **UI-1b — the caret is drawn, from a value the shell supplies — LANDED 2026-12-01** (PR #214) | `View` gains the focus index, `surface.rs` draws the caret as a **one-cell diff in the band's lower row** (two writes per move: clear + set), and two surface host legs pin it. The shell passes `None` — R8's zero state — so **the ROM's appearance does not change**. **What it landed as:** `View.focus: Option<usize>`; `draw_focus` with the clear writing the *transparent page tile* (so the band art shows through again) and a `const` assert that every caret cell stays inside its item's band; a `^` arm in `preview.rs`; 28 surface legs (floor 18 → 20). The PR also carried §9.1's measurement fix and §9.2/§10.6, because the bound had no term for the event this rung's cost exposed | UI-1a | its own PR |
 | **UI-1c — the map and the vocabulary move to `ui.rs`; no behaviour change — LANDED 2026-12-01** | `ui.rs` owns `Action` and the const button→action table; `keys::Action`/`Cursor`/`now_playing_action`/`cursor_action` are **deleted with their last consumer replaced** (`album_play_main.rs` calls `ui::action_for(pressed)`); `Sampler` still posts one mapped action, the replay scripts do not change, and **F9 is the witness**: the audio and the cartridge's behaviour are bit-identical. **What it landed as:** `ui::NOW_PLAYING` (5 `Binding` rows, precedence order) and `ui::CURSOR` (2 rows) with `const fn action_for` / `cursor_for` as linear readers of them — so the *declared order* is the precedence rule rather than a branch order; `keys.rs` keeps the machine, the `BTN_*` bits, the chord and the slot, and names the two lookups to stamp one posted action; **one new seam leg** (`the_now_playing_table_and_its_lookup_agree_row_by_row`: every row reachable, masks inside `BUTTON_MASK`, no duplicate verb, pairwise order = precedence) takes the seam suite to **69**. `album-test`'s verdict is unchanged, `pcm`/`fifo` still `MATCH`, `album-card-test` green | UI-1b | its own PR |
-| **UI-1d — `ui.rs` owns the focus** | panes, the chrome ring with wrap (R2), the zero state (R8), the pane-transfer axis (R3/R4), `L`/`R` scene cycling with **`Select` unbound**, and **the ISR posts masks rather than a mapped action** so a repeat can reach a pane (G13) with `dropped = 0` asserted on a held-direction arm. Also **one commit site per pass** (the `commits=` invariant F6 reads). This is the one rung that *changes the map*, so it owns the gate work: `album-test`'s script (its first press is `A`, which the zero state ignores) and `album-card-test`'s two `Select` edges, both re-scripted through focus. AP-10's F1, F2, F4, F5 (movement and one-indicator), F6, F13 (delivery half) | UI-1c | its own PR, before PR-(5) |
+| **UI-1d-a — the model — LANDED 2026-12-01** | the focus model, with its legs, on the host: `Pane`/`Focus`/`Ui`, the chrome ring with wrap (R2), the zero state (R8) as an `Option` so "one indicator" is a type property, the transfer axis (R3) and the scene's declared edge (R4), R5's two remembered positions through one writer (`focus_chrome`), §2.1's `Action`/`MAP` in §2.2's precedence order, and §6's `Verb` read from each item's declared `activate`. **`Ui` is a router, not a dispatcher with a branch per pane**: the chrome's ring, activation and remembered item are [`ui::Chrome`]'s and a scene's rows are [`ui::Scene`]'s (`enter`/`handle`/`leave`, §3's contract), so a future scene fills in the scene type's bodies rather than adding an arm to `Ui::dispatch` — which is what stops the dispatcher growing with the registry (§5.2, §12). **Plus the instrument that makes the caret visible before the product has a focus**: `make album-preview ALBUM_PREVIEW_FOCUS=<id>`. **What the split is, and why** — §9's rule (i): the flip re-scripts *both* replay arms and re-derives `album-test`'s traversal asserts, so the model lands first with the legs that can be witnessed now (F1, F2, F4, F5's model half, U11's no-fall-through, U13's entry, the cycle both ways, the map and its precedence) and the ROM keeps `now_playing_for` — the Phase-1 table §10 C2 keeps as the record. **One file per pane, and one per scene kind that has interaction:** `ui/mod.rs` is the router and the shared vocabulary; `ui/chrome.rs` owns the ring/activation/remembered item; `ui/scene/mod.rs` is the pane (`Scene` + `SceneState`) and **`ui/scene/list.rs` is the first kind** — its rows, its remembered cursor and its declared edge, with the sparse parts (`Activate`, `paint`, scroll) named as PR-(6)'s. The kinds that declare `focus = "none"` (`art`, `title_card`, `blank`, and `boot` from UI-3) are `SceneState::Unfocusable` and get **no file**: they have no interaction, and their drawing is already `surface::paint_*`. So a new scene is a file and a variant, never an arm in the router. **New gate:** `tests/album_ui_host.rs`, 10 legs, run inside `make album-seam-test` with its own floor | UI-1c | this PR |
+| **UI-1d-b — the map flip** | the ROM consumes `ui::action_for` and `Ui` (the four hand-written dispatch blocks collapse into one `ui.dispatch(…)`), **the ISR posts masks rather than a mapped action** so a repeat can reach a pane (G13) with `dropped = 0` asserted on a held-direction arm, `Keys::reset_repeat`'s consumers, **one commit site per pass** (the `commits=` invariant F6 reads), and the gate work that this rung owns: `album-test`'s script (its first press is `A`, which the zero state ignores) and `album-card-test`'s two `Select` edges, both re-scripted through focus. F6, F13 (delivery half) | UI-1d-a | its own PR, before PR-(5) |
 | **UI-2 — the scene pane and the list** | the `SceneState` enum and `items`/`enter`/`leave`/`handle`, `list` with cursor, scroll, now-playing mark, enter/leave; **F3, F7, F14**, and **F12** — see the leg map below, because the `previous` rule is a *target-selection* rule and belongs beside U16's deferred target, not beside the dispatcher | UI-1d; the list's geometry is already declared; PR-(6) already owns the list's content | 2b PR-(6), which already owns "scroll, cursor, now-playing mark" |
 | **UI-3 — the boot flow** | `Boot::Unstarted` + `State::Idle`; the **`boot` scene** (five spans + prompt, `cycle = false`) is what is up; `Start` arms audio *and* enters the default scene; the leash condition (G16); `Keys::reset_repeat` on the boot edge (G14, F13's other half); the three AP-1 terms restated in the same PR, including the scene entry | UI-1d (focus); **U9a ruled: C**; **U15 ruled: its own scene** | its own PR (§5.2/§5.3 say so) |
-| **UI-4 — the focus ring** | the **16×16 hollow ring** (ruled 2026-11-28): its bitmap, `obj_focus_entries`/`obj_focus_tiles`, the OAM placement (icon at band + 4, ring spanning the band), and the caret's retirement. **This is also when the ring's asset is authored** — a 16-row 1bpp bitmap table beside `chrome.rs`'s `TILES`, instrument-class and tracked, **not** an `album_art.py` render: there is nothing to prepare before it, and nothing to author after it | AP-6's OBJ ceiling must exist (a sprite is invisible to every BG-side refusal); AP-3c's arm D for the BG side of PR-(5)'s claim | **inside** PR-(5), not after it |
+| **UI-4 — the focus ring** | the **16×16 hollow ring** (ruled 2026-11-28): its bitmap, `obj_focus_entries`/`obj_focus_tiles`, the OAM placement — **centred on the item's cell at `(cell − 4)`, overhanging the band by 4 px into the title band (ruled acceptable 2026-12-03)** — and the caret's retirement. **This is also when the ring's asset is authored** — a 16-row 1bpp bitmap table beside `chrome.rs`'s `TILES`, instrument-class and tracked, **not** an `album_art.py` render: there is nothing to prepare before it, and nothing to author after it | AP-6's OBJ ceiling must exist (a sprite is invisible to every BG-side refusal). **Not PR-(5)**: the 2026-12-03 ruling drops the icons-as-sprites geometry, and one entry needs none of PR-(5)'s shadow/DMA3 present | **its own PR**, after UI-1d-b and independent of PR-(5) (it was "inside PR-(5)" until 2026-12-03; §10 C18) |
 
 **The three rules the cut produced, stated so a later rung is not scoped the same way twice.**
 
@@ -950,20 +976,21 @@ list has nothing to hand the focus to, so its ROM legs would be unreachable and 
 the only witness. UI-1d's ROM leg is therefore the chrome ring alone (fully testable: wrap, one owner,
 zero state, the indicator, the commit count), and F3/F7 are UI-2's.
 
-**UI-4's home moved (2026-11-28), and the ring is why.** §5.7's chrome-as-OBJ work is where the OAM
-path, the VPAL bank and AP-6's ceiling all get built; a focus sprite added *after* it is a second change
-to the same machinery. The ring needs one more thing from PR-(5) that the caret did not: the **item
-icons have to be sprites too**, because an 8×8 icon cannot be centred in the 16 px band on an 8 px grid,
-so a 16×16 ring centred on a *BG* icon would spill into the title band over variant B's bar. Two OBJ
-placements resolve it (icon at band + 4, ring spanning the band), and they are one change with the
-chrome's own move to OBJ. **So the answer to "when do I author the ring's sprite asset" is: in PR-(5),
-in the same commit as the OBJ path** — the asset is a text bitmap, its reviewer-facing half is a
-distinctness/shape leg like `chrome.rs`'s, and authoring it earlier would be a tracked drawing nothing
-draws, which is the dead constant this plan refuses.
+**UI-4's home moved twice, and the second move is the caller's ruling (2026-12-03).** The 2026-11-28
+placement put the ring inside PR-(5) because the ring's asset and the chrome-as-OBJ path were one
+change: an 8×8 BG icon cannot be centred in the 16 px band, so the icons had to become sprites too, and
+a 16×16 ring centred on a BG icon would spill into the title band over variant B's bar. **The caller
+ruled that spill acceptable** — only the highlighting of the item has to be right — which deletes the
+icons-as-sprites requirement and therefore the dependency. So the ring is its own PR: a text bitmap,
+its reviewer-facing half a distinctness/shape leg like `chrome.rs`'s, an AP-6 term, and a preview
+snapshot — the same shape as UI-1a/UI-1b, and its picture is witnessed by the instrument before the
+ROM has a focus. **PR-(5) keeps its own reason**: the chrome's ~56 entries want a double-buffered OAM
+shadow presented by DMA3 at VBlank, because a full per-frame OAM commit is the cost AP-3c arm B
+prices; one sprite on the ordinary object path does not.
 
-PR-(5) is therefore the PR that carries it — and because PR-(5) was also the window the first draft gave
-UI-1, the two must not both claim it: **UI-1d goes before PR-(5), UI-4 is PR-(5)'s, and the ladder is
-serial** (UI-0 → UI-1a → UI-1b → UI-1c → UI-1d → PR-(5) → UI-2 → UI-3).
+The ladder is therefore serial through UI-1d-b, and the two presentation PRs no longer compete for a
+window: **UI-0 → UI-1a → UI-1b → UI-1c → UI-1d-a → UI-1d-b → UI-4 / PR-(5) (either order) → UI-2 →
+UI-3**.
 
 **None of the four UI-1 rungs is the smallest *runtime* step any more — that title belonged to a rung
 that could not be built.** UI-1a is a tile and a term; UI-1b is a drawing and a diff; UI-1c is a move;
@@ -1124,6 +1151,7 @@ half of this rule; §5.7 is why the partial-commit route is closed.
 | **C15** | §5.3's "**Down** = restart the current track … replaces the usual 'press Left twice quickly' chord on purpose (§4.4)", `keys.rs`'s "nothing is time-dependent", **and §4.4's own paragraph**: *"the control map uses no time-dependent chord — 'previous track if within 3 s of the start' is exactly the rule that would need the ledger, so it is replaced by a dedicated restart button"* | **Superseded in part (2026-11-27), with the reconciliation corrected 2026-11-28.** Restart is folded into `previous` as a **position-dependent** rule (§4.5). Two objections were in play and the first draft answered only the second: §5.3 refuses a *press-timing window* (this rule has none — one press, one decision), but **§4.4 refuses this exact rule** on the ground that it needs the **audible-position ledger** §4.4 declines to build. The rule does not need that ledger — it reads `paint.visit`, the same track-local position the clock and bar already display — but that is a narrower argument than "not the banned pattern", and **the reversal is a product ruling by the caller (U14), not a re-reading of §4.4**. §4.4's paragraph is annotated in place (2026-11-28) so no live contradiction remains on disk |
 | **C16** | Q20(iii)'s "the card is in the cycle and **drops the prompt**", and §7.2's boot screen | **RESOLVED 2026-11-28 (U15): the card keeps no prompt, and the boot screen is its own scene.** Q20(iii)'s answer is untouched rather than reopened, and §7 gets a prompt by putting it where no cycle can reach it: `boot` is declared with `cycle = false`, so `L`/`R` cannot land on a `PRESS START` over a playing album. The fifth-span alternative — a prompt on the card, painted only while unstarted — is refused because it buys the same screen by *adding a condition* to the one paint function that has no state at all, and by giving every card snapshot two states |
 | **C17** | §4.4's no-seek invariant for `Paused` ("the ring's head is the sample the freeze stopped on"), and the pause ledger's head-equality refusal | **Untouched for the ordinary resume; the one place it could move is U14's paused half.** The deferred-target option (recommended) keeps it exactly as written — the ring is replaced at the *resume*, which is the one moment a re-prime is sanctioned. The retarget-while-frozen option would amend it, and that is the price that makes it the second choice |
+| **C18** | §4.2's *"one geometric consequence, and it is why the ring lands with PR-(5) rather than before it"* (the icon-at-band+4 / chrome-as-OBJ plan), U19's "author it in PR-(5)", and §9's UI-4 row and home paragraph | **Superseded 2026-12-03 by the caller.** The indicator may cross the chrome band's boundary; only the highlighting of the item matters. The ring is centred on the **BG** icon's cell (`cell − 4`, a 4 px overhang into the title band) and the icons stay BG tiles, so UI-4 is its own PR and no longer waits on PR-(5). Unchanged: the 16×16 size, one OAM entry / four tiles, `focus_art_tiles` → 0, AP-6's ceiling, and the caret's retirement in the same PR (R6) |
 
 **Left alone deliberately:** every geometry constant, every pool term, every face, the audio path, the
 transport's own contracts (fade/truncate/re-prime), the BIOS chord, the `WAITCNT` hold, and AP-1's
@@ -1154,7 +1182,7 @@ measurement until §7's own PR.
 | **U15** | **The boot prompt: a fifth span on the card, or a scene of its own?** (raised 2026-11-28; C16) | **Answered 2026-11-28 (the caller): a scene of its own — `boot`, `cycle = false`.** What the fifth span would have bought is *one element instead of six*; what the scene buys is the rule enforced by the registry rather than by an `if`, a `paint_card` that stays stateless, and a boot screen that can later go full-bleed without touching the card. **`cycle = false` is a per-scene declared field, not a boot-specific flag** (confirmed 2026-11-28: the scene says it should not be in the `L`/`R` toggle), and the boot scene **reuses the card's renderer** with the prompt as an optional span so there is one copy of the drawing rules; only the element boxes are duplicated, and that is still under the caller's review. The scene's real costs are named rather than waved at: a `cycle` field + two refusals (UI-0), five duplicated element blocks, `SceneId::Boot` kept *out* of `IMPLEMENTED`, one registry-count assertion, and one scene entry at the press (§7.3). Pool cost: **0 tiles** |
 | **U16** | **What a transport-reaching item does while the transport is `Paused`** (G17) | **Answered 2026-11-28 (the caller): it works like it does while playing.** *"Not being able to switch tracks while paused is a deficiency … going to the next track or the previous track should work similarly to while music is playing."* So `next`, `previous` and `A` on a list row all re-target, and the transport **stays `Paused`** on the new track at `0:00`; the audio is deferred to the resume (U14's mechanism, generalised to `{kind, index}`). The display half is named in §4.5: the title line, the clock, the bar and the list's now-playing mark all read the pending target, or the chrome shows the old title over the new `0:00`. **This is a UI-2 prerequisite** because it decides what `A` on a row means |
 | **U17** | **Does the chrome still read as a button legend?** The drawn row was five *button* icons; after the remap they are three *items* activated by `A`, and `L`/`R` cycle scenes | **Answered 2026-11-28 (the caller): three icons, no affordance text, salience from the focus indicator.** *"Nothing on the screen needs to tell the user to press A … so long as focus indicators are salient. The other UI affordances can't be focused and so naturally won't be interactable."* So: `previous`, `play_pause`, `next` and nothing else; the ring is **spaced** (21/23/25) so a caret under one item is unambiguous; and the dismissal of the `L`/`R`/`B` drawings follows from the focus model itself — an unfocusable thing needs no drawing to say it cannot be activated. AP-7a's human leg still judges whether the caret is salient *enough* |
-| **U19** | **What *is* the focus indicator, and when is its sprite asset authored?** (raised and answered 2026-11-28) | **A 16×16 hollow ring, as an OBJ, authored inside PR-(5)** — the caller's vision, and the largest ring that is the chrome band rather than four times it (the band is 16 px). One OAM entry and four OBJ tiles, so the term is `obj_focus_entries = 1` / `obj_focus_tiles = 4` in AP-6's budget. **UI-1 still ships the caret** (one BG tile, `focus_art_tiles` 0 → 1, chrome 9 / distinct 462) because it needs none of the OAM machinery; the ring replaces it in PR-(5), and the caret retires then — a ring plus a caret is two indicators. **There is no separate sprite-asset task to start early:** the ring is a 16-row 1bpp bitmap table beside `chrome.rs`'s `TILES` (instrument-class, tracked, reviewable in a diff), not an `album_art.py` render, and the reason it cannot land before PR-(5) is geometric as well as architectural — the item icons must become sprites too, or a 16×16 ring centred on an 8×8 BG icon spills 4 px into the title band over variant B's bar (§4.2) |
+| **U19** | **What *is* the focus indicator, and when is its sprite asset authored?** (raised and answered 2026-11-28; placement amended 2026-12-03) | **A 16×16 hollow ring, as an OBJ, authored in UI-4 (its own PR)** — the caller's vision, and the largest ring that is the chrome band rather than four times it (the band is 16 px). One OAM entry and four OBJ tiles, so the term is `obj_focus_entries = 1` / `obj_focus_tiles = 4` in AP-6's budget. **UI-1 still ships the caret** (one BG tile, `focus_art_tiles` 0 → 1, chrome 9 / distinct 462) because it needs none of the OAM machinery; the ring replaces it in UI-4, and the caret retires then — a ring plus a caret is two indicators. **There is no separate sprite-asset task to start early:** the ring is a 16-row 1bpp bitmap table beside `chrome.rs`'s `TILES` (instrument-class, tracked, reviewable in a diff), not an `album_art.py` render. **The early-placement argument is gone (ruled 2026-12-03):** the ring may cross the chrome band's boundary, so the icon stays a BG tile, the ring is centred on the icon's cell and overhangs by 4 px, and UI-4 can land before PR-(5) (§4.2, §10 C18) |
 | **U18** | **Does the scene pane need a throwaway one-item scene so F3/F7 can be witnessed on the ROM before the list exists?** | **Answered 2026-11-28 (the caller): no, and not in a product ROM at all.** *"We can always build a one-off ROM with strange scene implementations / variants for testing purposes. Anything esoteric like that should not make its way into final ROMs, which should be configurable to not include them."* That mechanism already exists twice: a `product = false` variant (§5.0) and a gate-only build. So §9's answer stands — the pane handoff ships with the list in UI-2, F3 is a host leg over `SceneState` until then — and a synthetic scene, if someone wants one, is a **non-product variant's** scene and never a registry entry in the shipped variant |
 
 ---

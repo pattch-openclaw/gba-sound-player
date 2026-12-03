@@ -396,6 +396,33 @@ impl SceneId {
             SceneId::Blank => SceneId::Art,
         }
     }
+
+    /// The previous implemented scene — ALBUM-UI.md §1.5's `L`. Derived from [`Self::next`] through
+    /// [`Self::IMPLEMENTED`] rather than written as a second `match`, so extending the registry cannot
+    /// leave the two directions disagreeing.
+    #[must_use]
+    pub const fn prev(self) -> SceneId {
+        let list = Self::IMPLEMENTED;
+        let mut i = 0;
+        while i < list.len() {
+            let successor = list[(i + 1) % list.len()];
+            if same_scene(successor, self) {
+                return list[i];
+            }
+            i += 1;
+        }
+        self
+    }
+}
+
+/// Whether two ids name the same scene, at compile time (a derived `PartialEq` is not `const`).
+const fn same_scene(a: SceneId, b: SceneId) -> bool {
+    matches!(
+        (a, b),
+        (SceneId::Art, SceneId::Art)
+            | (SceneId::TitleCard, SceneId::TitleCard)
+            | (SceneId::Blank, SceneId::Blank)
+    )
 }
 
 const _: () = assert!(
