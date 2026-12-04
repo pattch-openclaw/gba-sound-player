@@ -1686,6 +1686,22 @@ album-geometry-test: album-bake toolchain-check
 	    > $(GATE_NEUTRAL_CWD)/uli2-arm-check.log 2>&1 \
 	    || { cat $(GATE_NEUTRAL_CWD)/uli2-arm-check.log; echo "album-geometry-test: the ULI2 triple does not compile for $(TARGET) — the host leg above only proves the portable arm of the backend, and the product decoder, its statics and their section placement are the half a ROM actually runs"; exit 1; }
 	@echo "  backend/chain pairing leg: the triple compiles for $(TARGET) too, so the ARM arm of the backend (GbaDecoder, the .ewram/.iwram statics) is not an uncompiled half"
+# …and the **ROM binary itself**, for both production shapes (issue #224). Every other album
+# gate compiles `--lib` or a host `--test`, and the only targets that built `--bin album-play`
+# (`album-rom`, `album-test`, `album-card-test`) need mGBA, so they sit outside the loop after a
+# routine edit. That is how `Input::note_pass_cycles` read three `input-replay`-only fields from an
+# ungated method for a week — `make album-rom` was red and nothing said so — and how the bin's
+# backend selection kept keying on `backend-flac` alone after a third arm existed. Two `cargo
+# check`s on the GBA target, no ROM linked, no emulator: the cheapest gate in this tree per bug it
+# would have caught.
+	@for arm in "" "--no-default-features --features backend-uli2,shape-uli2,clock-c32768"; do \
+	  label=$${arm:-default}; \
+	  (cd $(ALBUM_CRATE_DIR) && \
+	    $(CARGO) check --release --target $(TARGET_SPEC) $$arm --bin album-play \
+	      > $(GATE_NEUTRAL_CWD)/album-bin-check.log 2>&1) \
+	    || { cat $(GATE_NEUTRAL_CWD)/album-bin-check.log; echo "album-geometry-test: --bin album-play does not compile for $(TARGET) with features [$$label] — a configuration whose library links and whose ROM does not is the #224 class, and nothing else in this tree builds the bin"; exit 1; }; \
+	  echo "  bin leg: --bin album-play compiles for $(TARGET) with features [$$label]"; \
+	done
 	@cd $(GATE_NEUTRAL_CWD) && \
 	  $(CARGO) test --release --manifest-path $(ALBUM_MANIFEST) --target $(HOST_TRIPLE) \
 	    --no-default-features --features backend-stub,shape-uli2,clock-c32768 --test album_geometry_host > $(abspath $(ALBUM_GEOMETRY_GATE_LOG)) 2>&1; \

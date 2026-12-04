@@ -73,7 +73,7 @@ Run with `. .agents/env.sh`:
 ARM half of `src/backend/uli2.rs` (`GbaDecoder`, the `.ewram`/`.iwram` statics) is code a gate has
 actually compiled — exit 0, 8 legs |
 | `make uli-album-asset ULI_ALBUM_PY="$ULI_ALBUM_PY"` | available (runs the local `scripts/uli_prep.py` + `crates/uli-enc` + the Rust pin tool; no `GBA_AUDIO`; W2 landed 2026-11-27) |
-| `make album-rom` / `make album-test` — **issue #224** | **RED on `main` and on the W3.3 branch, 2026-12-03 — and this is the one gate nobody was running, so say it plainly rather than letting a green `make check` imply a buildable ROM.** `examples/album_player/src/album_play_main.rs:1028` (`Input::note_pass_cycles`) reads `event_passes`/`event_max_cycles`/`steady_max_cycles`, all `#[cfg(feature = "input-replay")]` fields, from a method that is not gated, so the bin does not compile without `input-replay` — which `album-rom` does not pass. From `18c0dab0` (2026-12-01), not from W3.3. Every album host gate is `--lib`/`--test`, which is how it survived a week of greens. **W3.4 step 0** in `crates/uli-lite/PLAN-OF-RECORD.md`, marked as blocking that phase: fix the gate, derive `MAX_BOUNDARY_FRAMES` instead of pinning it to the FLAC chain's 3, and add a leg that actually builds the bin so the class of break cannot recur unseen |
+| `make album-rom` / `make album-test` — **issue #224, closed 2026-12-04** | **The ROM main was red on `main` from `18c0dab0` (2026-12-01), and the reason it lasted is the part worth keeping:** every album gate builds `--lib` or a host `--test`, so nothing compiled the bin — a green `make check` implied a buildable ROM that did not build. It had three parts, and they landed in two places: (a) `Input::note_pass_cycles` read three `#[cfg(feature = "input-replay")]` fields from an ungated method — **fixed on `main` by `043b95a`** (2026-12-03, inside #223's branch, which hit it from the other direction and reached the same shape: gate the split, keep the worst-pass half because `pass_periods` derives the skip bound from it on every arm); (b) `MAX_BOUNDARY_FRAMES` was pinned to the FLAC chain's 3 and (c) `open_source` selected its arm on `backend-flac` alone — **both found only by building the bin at the ULI2 triple**, and both fixed with the gate in #226. The pins are now per shape (`== 1` under `shape-uli2`, `== 3` otherwise) so geometry is still compile-checked; the selection keys on **any codec**, mirroring `src/backend/mod.rs`; and **`album-geometry-test` compiles `--bin album-play` on `$(TARGET_SPEC)` for the default features and the ULI2 triple** — no ROM linked, no emulator — so this class is a red gate rather than a discovery |
 
 `make uli-accept` (the full S7/S8 matrix) still needs the generated corpus
 (`make uli-album-asset`) and the optional reference encoder at
@@ -150,15 +150,15 @@ on a bare checkout.
    triple for a ULI2 host leg is `--no-default-features --features
    backend-uli2,shape-uli2,clock-c32768`; `--no-default-features --features backend-stub` still links
    no codec at all, which is what keeps that claim observed.
-11. **No host gate builds the ROM binary, so `src/album_play_main.rs` can be broken for a week.**
-    `album-seam-test`, `album-geometry-test`, `album-pack-check` and both ULI2 gates compile `--lib` or
-    `--test` for the host triple; only `album-rom`/`album-test` build the bin, and both need mGBA, so
-    neither is in the loop after a routine edit. That is how an ungated method reading
-    `#[cfg(feature = "input-replay")]` fields (`18c0dab0`) turned `make album-rom` red without a single
-    red gate — see the gates table's `album-rom` row and W3.4 step 0 in the ULI2 plan of record. If you
-    touch `album_play_main.rs`, run `make album-rom` (or at least
-    `cd examples/album_player && cargo check --release --target ../../targets/thumbv4t-gba.json --bin
-    album-play`) rather than trusting a green `make check`.
+11. **The ROM binary is its own compilation unit, and `--lib` gates cannot see it.**
+    `album-seam-test`, `album-pack-check` and both ULI2 gates compile `--lib` or a host `--test`; that
+    is how an ungated method reading `#[cfg(feature = "input-replay")]` fields (`18c0dab0`) kept
+    `make album-rom` red for three days with every gate green (#224 — closed by `043b95a` plus #226's
+    per-shape pin and any-codec selection). `album-geometry-test` now builds
+    `--bin album-play` on `$(TARGET_SPEC)` for the default features **and** the ULI2 triple, so a broken
+    bin is a red gate again — but if you add a `cfg`, a `const` assert or a new arm to
+    `album_play_main.rs`, that gate is the one that will tell you, and `make album-rom` is still the
+    only thing that proves the image links and fixes.
 12. **`make clean` is shallow.** It removes ROMs/assets/logs but keeps every
    workspace's `target/`. `make clean-deep` drops ~4.5 GB of caches and makes the
    next full build ~135 s (cold) instead of ~22 s (warm). Don't deep-clean to

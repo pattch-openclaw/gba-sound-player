@@ -692,18 +692,28 @@ mod rom {
     /// a slower rate as a pass.
     const MAX_SAMPLE_GAP: u32 = 1;
 
-    /// The wait for the next audio period boundary, in video frames: one period is 573,440 cycles =
-    /// 2.04 of AP-0's 280,896-cycle frames, rounded up. §4.4's action floor — an action may not
-    /// change what the DMA is playing mid-buffer, so it waits for the boundary the feeder already
-    /// owns.
+    /// The wait for the next audio period boundary, in video frames: **one period, rounded up to a
+    /// frame**. §4.4's action floor — an action may not change what the DMA is playing mid-buffer,
+    /// so it waits for the boundary the feeder already owns.
     ///
-    /// **Neither input is an emulator measurement.** `PERIOD_CYCLES` is the product geometry (560
-    /// samples × 1,024 ticks, `geometry.rs`'s derivation) and `VIDEO_PERIOD_CYCLES` is the vblank
-    /// hardware's own 280,896 cycles, so this is the same wait on a cartridge as on mGBA. It is
-    /// therefore kept as a derived bound rather than demoted (R13: an emulator-derived bound is not
-    /// a product property; this one is not emulator-derived).
+    /// **Neither input is an emulator measurement.** `PERIOD_CYCLES` is this build's chain geometry
+    /// (`geometry.rs`'s derivation: 512 samples × 512 ticks = 262,144 on the ULI2 chain, 560 × 1,024
+    /// = 573,440 on the FLAC one) and `VIDEO_PERIOD_CYCLES` is the vblank hardware's own 280,896
+    /// cycles, so this is the same wait on a cartridge as on mGBA. It is therefore kept as a derived
+    /// bound rather than demoted (R13: an emulator-derived bound is not a product property; this one
+    /// is not emulator-derived).
+    ///
+    /// **The value is 1 or 3, and which one is the chain's** (issue #224): a ULI2 period is shorter
+    /// than a vblank frame (262,144 < 280,896), so the wait is one frame; a FLAC period spans 2.04
+    /// frames, so it is three. The old `assert!(MAX_BOUNDARY_FRAMES == 3)` was the FLAC arm's number
+    /// wearing a general name, and it made `--bin album-play` refuse to compile on the ULI2 chain for
+    /// a *true* arithmetic result. Both pins are kept, one per shape, so a geometry change is still a
+    /// compile error rather than a silent bound change.
     const MAX_BOUNDARY_FRAMES: u32 =
         (PERIOD_CYCLES + VIDEO_PERIOD_CYCLES - 1) / VIDEO_PERIOD_CYCLES;
+    #[cfg(feature = "shape-uli2")]
+    const _: () = assert!(MAX_BOUNDARY_FRAMES == 1);
+    #[cfg(not(feature = "shape-uli2"))]
     const _: () = assert!(MAX_BOUNDARY_FRAMES == 3);
 
     /// The margin a main-loop pass's cycle bound allows over the run's own worst producer frame:
@@ -754,9 +764,10 @@ mod rom {
 
     /// Video frames from a detection to the next audio period boundary.
     ///
-    /// `cycles` is what is left of the current period, so it is at most `PERIOD_CYCLES` = 573,440
-    /// and the answer is 1..=3. Two compares are therefore exact, and there is no divide on a
-    /// measured path (§6).
+    /// `cycles` is what is left of the current period, so it is at most `PERIOD_CYCLES` and the answer
+    /// is `1..=MAX_BOUNDARY_FRAMES` — three on the FLAC chain, **one** on the ULI2 one, where a period
+    /// is shorter than a vblank frame, so the first branch is the only one that can take. Two compares
+    /// are therefore exact for either chain, and there is no divide on a measured path (§6).
     fn frames_to_boundary(cycles: u32) -> u32 {
         if cycles <= VIDEO_PERIOD_CYCLES {
             1
@@ -3992,14 +4003,20 @@ mod rom {
     /// stub's track table is the caller's by design (`backend/stub.rs`'s `StubSource::new`), so it
     /// is leaked once into `'static`. That keeps this ROM's `main` free of any codec name (§4.2
     /// rule 2) — the arm changes here and nowhere else.
-    #[cfg(feature = "backend-flac")]
+    /// **The `cfg` is "any codec", not "FLAC"** (issue #224's second half): the first version of
+    /// this keyed on `backend-flac` alone, which was true while the app had two arms and became the
+    /// stub arm's code the moment a third one existed — so `--features backend-uli2,shape-uli2,
+    /// clock-c32768 --bin album-play` tried to build `StubSource` out of a crate the ULI2 triple does
+    /// not link. It mirrors `backend/mod.rs`'s own selection, which is the one place that decides
+    /// which arm `backend::Source` is.
+    #[cfg(any(feature = "backend-flac", feature = "backend-uli2"))]
     fn open_source(_album: &Album<'static>) -> Result<backend::Source, SourceError> {
         backend::open()
     }
 
-    /// [`open_source`]'s stub-only arm: the same pin cross-check, then a synthetic track list
+    /// [`open_source`]'s codec-free arm: the same pin cross-check, then a synthetic track list
     /// derived from the manifest (no second copy of the album's numbers lives in this file).
-    #[cfg(not(feature = "backend-flac"))]
+    #[cfg(not(any(feature = "backend-flac", feature = "backend-uli2")))]
     fn open_source(album: &Album<'static>) -> Result<backend::Source, SourceError> {
         use album_player::backend::stub::{StubSource, StubTrack};
         backend::verify_pins(album)?;

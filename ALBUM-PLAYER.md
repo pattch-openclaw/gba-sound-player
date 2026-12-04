@@ -3842,23 +3842,32 @@ the coherent triple *does* link — the library half of the configuration W3.4 w
 album-uli2-pack-check` now runs under the triple rather than `shape-uli2,clock-c32768`, because that
 command line keeps the default `backend-flac`, and a FLAC codec at a ULI2 chain is now a link error.
 
-**Blocker, found while wiring this and belonging to W3.4's first commit: `make album-rom` is red — issue #224.**
-`examples/album_player/src/album_play_main.rs:1028` (`Input::note_pass_cycles`) reads
-`event_passes`, `event_max_cycles` and `steady_max_cycles`, all three of which are
-`#[cfg(feature = "input-replay")]` fields, from a method that is **not** gated — so the ROM main does
-not compile without `input-replay`, which `album-rom` does not set. `git blame` puts it on `18c0dab0`
-(2026-12-01, #217's neighbourhood on `main`), not on W3.3, and no host gate builds the bin, which is
-how it survived: `album-seam-test`, `album-geometry-test` and both ULI2 gates are `--lib`/`--test`
-only. **This is not allowed to be quietly deferred** — it is the first thing W3.4a does, and
-`make album-rom BACKEND=uli2` cannot even be attempted until it is green, so it is recorded as
-`W3.4 step 0` inside W3.4a in `crates/uli-lite/PLAN-OF-RECORD.md` → "W3 — the app switch", and that row carries a
-second shape-dependent refusal to fix while the bin is open (`assert!(MAX_BOUNDARY_FRAMES == 3)` is a
-560-sample/2,048-frame number and resolves to 1 at the 262,144-cycle ULI2 period).
+**Blocker, found while wiring this and closed 2026-12-04 — issue #224.** It had three parts, and two
+of them are the interesting ones because only a *build* could find them.
+
+`Input::note_pass_cycles` read `event_passes`, `event_max_cycles` and `steady_max_cycles` — all
+`#[cfg(feature = "input-replay")]` fields — from a method that was not gated, so the ROM main did not
+compile without `input-replay`, which `album-rom` does not set. It came in with `18c0dab0`
+(2026-12-01) and survived three days of greens because every album gate builds `--lib` or a host
+`--test`: nothing compiled the bin. That one was fixed on `main` by `043b95a` (2026-12-03), from
+#223's branch, which hit it from the other direction and landed the same shape — gate the split, keep
+the worst-pass half, since `pass_periods` derives the skip rows' bound from it on every arm.
+
+The other two needed the bin built at the **ULI2** triple, and they are what #226 carries.
+`MAX_BOUNDARY_FRAMES` was pinned to the FLAC chain's 3 under a general name: at 262,144 cycles a
+period is *shorter* than a 280,896-cycle vblank, so the honest answer is **1** and the pin refused a
+true arithmetic result — it is now derived and pinned per shape (`== 1` under `shape-uli2`, `== 3`
+otherwise), so a geometry change is still a compile error. And `open_source` selected its arm on
+`backend-flac` alone, which was right for two arms and became the stub path the moment a third
+existed; it now keys on any codec, mirroring `src/backend/mod.rs`. `make album-geometry-test`
+compiles `--bin album-play` on the GBA target for **both** shapes, so the class is a red gate rather
+than a discovery; `make album-rom` is still the thing that proves the image links and fixes.
 
 **What W3.3 does not do.** No ROM, no UI, no default switch: `backend-uli2` is off in `default`, and
-`album-rom BACKEND=uli2` is W3.4a — which starts from the red `make album-rom` recorded above, from the
-`MAX_BOUNDARY_FRAMES` pin, and from the fact that the ULI2 asset blob is not yet emitted
-halfword-aligned, so `GbaDecoder` would refuse it at open (`uli2.rs` names that requirement in its
+`album-rom BACKEND=uli2` is W3.4a — whose step 0 (the red `make album-rom`, and the
+`MAX_BOUNDARY_FRAMES` pin) landed 2026-12-04 and is recorded above; what remains is the
+`BACKEND=` selector, the aligned-asset emission, and the fact that the ULI2 asset blob is not yet
+emitted halfword-aligned, so `GbaDecoder` would refuse it at open (`uli2.rs` names that requirement in its
 refusal rather than letting it surface as a bit error, and no host gate can reach it: the host arm uses
 the byte-reading reference decoder). No on-target pin folding in this row (W3.5 folds a bounded prefix on the target — 3,073 frames are
 ~817 M cycles, which no boot path may spend). No second ULI2 configuration and no `SAMPLE-RATE.md` §2b tail — issue #218 and the

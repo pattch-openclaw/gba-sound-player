@@ -435,9 +435,13 @@ as a union. Every gate above re-ran green on the merged tree with the same `611,
 are the merged tree's: `album-seam-test` now runs a second suite (`album_ui_host`, 12 legs, joined to
 that gate by UI-1d-a), and `album-pack-check` collects **56** (its floor message still says 55).
 
-**Also recorded here because it is a build-state fact, not a codec fact:** `make album-rom` is **red**
-on `main` and on this branch — `Input::note_pass_cycles` (`album_play_main.rs:1028`, from `18c0dab0`)
-reads three `#[cfg(feature = "input-replay")]` fields from an ungated method, and no album host gate
-builds the bin, only `--lib`/`--test`. So "the coherent triple links" above means the *library* links;
-the ROM main is W3.4 step 0 in `crates/uli-lite/PLAN-OF-RECORD.md`, listed there as blocking the phase
-rather than as one of its steps.
+**Also recorded here because it is a build-state fact, not a codec fact:** `make album-rom` was
+**red** on `main` from 2026-12-01 to 2026-12-04 — `Input::note_pass_cycles` read three
+`#[cfg(feature = "input-replay")]` fields from an ungated method, and no album gate built the bin
+(only `--lib`/`--test`), so the library linked while the ROM main did not. Closed as
+`W3.4 step 0` (issue #224) in two landings: the ungated `input-replay` split was fixed on `main` by
+`043b95a` (2026-12-03, from #223's branch), and the two halves that only a build at the ULI2 chain could
+find — `MAX_BOUNDARY_FRAMES` pinned per shape, and `open_source` keying on any codec rather than
+`backend-flac` alone — landed with the gate in #226, which compiles `--bin album-play` on the GBA target
+for the default features **and** the ULI2 triple. "The coherent triple links" above
+is now a claim about the bin as well as the library.
