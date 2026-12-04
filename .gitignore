@@ -228,6 +228,8 @@ __pycache__/
 /album-uli2-pack-check.log
 # `make album-uli2-seam-test`'s log (W3.3): the same per-run rule.
 /album-uli2-seam-test.log
+# `make album-uli2-rom-test`'s headless run (W3.4a): the same per-run rule.
+/album-uli2-rom-run.log
 /album-refusal-test.log
 # `make album-layout-test`'s log (2a): the self-test's legs and the sources they name,
 # rewritten every run. The counts that matter are recorded in the commit that changes

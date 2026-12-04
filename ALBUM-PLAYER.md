@@ -3458,6 +3458,12 @@ failure. **Named mechanism (2026-12-04):** the **memory gate** in
 `crates/uli-lite/PLAN-OF-RECORD.md` → "W3 — the app switch" — `.iwram` ≤ 32,768 B and EWRAM
 ≤ 262,144 B, parsed from `size -A` **with `.ewram` added to the filter** (the Makefile prints
 `File`/`.text`/`.iwram`/`.bss` today and would omit the section the ULI2 arm's code tables land in).
+**And the stack, because the two are one budget**: the BIOS leaves SP at 0x03007F00, so every byte
+`.iwram` claims comes straight out of the stack, and a frame that overruns it lands *inside* the
+placed statics — which presents as `Jumped to invalid address: <data>`, not as a stack overflow.
+W3.4a measured the ULI2 arm at **26,120 B placed, 6,392 B of stack left, and a 14,648 B `main`
+frame**; `album_play_main.rs` now compares SP with `__iwram_end` at entry and refuses by name, and
+`make album-uli2-rom-test` reports it as the gate's failure.
 It rides on every row of that ladder from W3.4a, because the ULI2 arm's IWRAM footprint is where
 this table's "left for the app" column gets spent — and it is a first-link question, not a
 hardware one.

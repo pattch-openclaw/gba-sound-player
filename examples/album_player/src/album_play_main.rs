@@ -4080,6 +4080,38 @@ mod rom {
     #[agb::entry]
     fn main(mut gba: agb::Gba) -> ! {
         agb::println!("[album-rom] entry — the album player's playback path (PR-3a step iii)");
+        // **The stack must not collide with `.iwram`** (W3.4a's finding): the BIOS leaves SP at
+        // 0x03007F00, so every byte `.iwram` claims at the bottom of IWRAM comes straight out of the
+        // stack budget, and a frame that overruns it lands *inside* the placed statics — the decoder's
+        // tables, `HotState`, this app's bars — where the first large write smashes a return address
+        // and the ROM jumps to a data value. That reads as "Jumped to invalid address: 1211100A",
+        // which names nothing. The ULI2 arm's `.iwram` is 26,120 B (94 KiB of Huffman tables in
+        // EWRAM, `HotState` + `ClassTables` + the codec's ARM kernels in IWRAM), leaving 6,392 B,
+        // while this function's frame alone is 14,648 B — so on that arm the collision is real and
+        // this check is what says so instead of the emulator's fault message.
+        //
+        // It runs before anything else touches memory, and it is cheap: two reads and a compare.
+        #[cfg(target_arch = "arm")]
+        {
+            unsafe extern "C" {
+                static __iwram_end: u8;
+            }
+            let sp: usize;
+            // SAFETY: reading the stack pointer has no side effects.
+            unsafe {
+                core::arch::asm!("mov {}, sp", out(reg) sp);
+            }
+            let end = unsafe { core::ptr::addr_of!(__iwram_end) } as usize;
+            if sp <= end {
+                agb::println!(
+                    "[album-rom] FAIL the stack does not fit above .iwram: sp=0x{sp:08X} iwram_end=0x{end:08X}, so this frame is {} B into the placed statics — see ALBUM-PLAYER.md §10.2's memory gate",
+                    end - sp
+                );
+                loop {
+                    core::hint::spin_loop();
+                }
+            }
+        }
 
         // The screen first, before any work that can be slow: the surface's own bands say "booting",
         // and a cart left showing them is a boot that never reached a verdict. `gfx` and `timers` are
