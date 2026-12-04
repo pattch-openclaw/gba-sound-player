@@ -56,7 +56,9 @@ across three player ROMs, PR D shipped as `crates/uli-playback`; §2, §10.2, §
 2026-11-19 against [`ULI2.md`](ULI2.md) §Gates, which supersedes the "not met — 105% worst"
 reading this file carried from the 2026-11-15 ledger). What an album-length lossy build now waits
 on is **app-side work and assets**, not a codec: the asset targets are now in-tree (W2 done), the app has no ULI2 backend (W3), and this
-application's own UI cost inside a measured margin (R1b)**; **a generated ROM's
+application's own UI cost inside a measured margin (R1b) is **a separate track that does not gate the
+switchover** — the interface between them is the 95%-of-period budget rule plus the late/underrun
+ledger (ruled 2026-12-04, `PLAN-OF-RECORD.md` → "Two tracks, and the interface between them")**; **a generated ROM's
 assets are build output, never inventory — a tracked track list plus the already shipped
 `master-pack` flow generate the blobs, the manifest and the pin module at build time, while the
 development instruments and the reference master stay tracked (§2.3, ruled 2026-11-15)**; and
@@ -309,7 +311,8 @@ playback (**U5 met on hardware**, zero underruns) and its output stage (**PR D s
 lossy build still waits on is **assets** — the encoder is now in-repo (`crates/uli-enc`,
 S1–S8, 2026-11-26, byte-exact) and **the asset path is now local** (W2 done, 2026-11-27), but **this app has no ULI2 backend** (W3, R7, Q3), so `BACKEND=uli2` cannot be
 baked from a fresh clone until W3 lands — and **this application's own non-audio cost
-inside the 13.73 points that are left** (R1b).
+inside the 13.73 points that are left** (R1b), which is a **separate track**: the switchover gates on
+the 95%-of-period budget rule and the late/underrun ledger, not on R1b's margin (ruled 2026-12-04).
 
 | # | Requirement | Phase | Gate | Notes / dependency |
 |---|---|---|---|---|
@@ -346,7 +349,8 @@ output stage — `crates/uli-playback/src/fold.rs`, Q8), and — **[waiting]**, 
 different things than it was — album-length builds on the lossy backend: its decode (**U4, met**),
 playback (**U5, met on hardware**) and output stage (**PR D, shipped**) are no longer the blocker
 as of 2026-11-19 (§2, R1); the asset path is now in-tree (W2 done), so what blocks them is
-this application's `src/backend/uli2.rs` adapter plus its measured UI cost (W3/R1b).
+this application's `src/backend/uli2.rs` adapter (W3) — and, separately and no longer as a
+precondition, R1b's UI cost, which is measured on its own arm against the 95% budget rule.
 
 ---
 
@@ -3450,7 +3454,13 @@ previously recorded as crashing, runs with all twins and pins green. So what thi
 carries from U6 is the *method*, not a number: size against the linker map, and re-read the
 ledger before quoting any figure from it. The app therefore adds the linker-map diff to its
 gate set, so a 200-byte surprise in `.iwram` is a red test rather than a silent playback
-failure.
+failure. **Named mechanism (2026-12-04):** the **memory gate** in
+`crates/uli-lite/PLAN-OF-RECORD.md` → "W3 — the app switch" — `.iwram` ≤ 32,768 B and EWRAM
+≤ 262,144 B, parsed from `size -A` **with `.ewram` added to the filter** (the Makefile prints
+`File`/`.text`/`.iwram`/`.bss` today and would omit the section the ULI2 arm's code tables land in).
+It rides on every row of that ladder from W3.4a, because the ULI2 arm's IWRAM footprint is where
+this table's "left for the app" column gets spent — and it is a first-link question, not a
+hardware one.
 
 ### 10.4 The 16-bit period counter: internal bookkeeping, and what widening it costs
 
@@ -3593,8 +3603,9 @@ arm; `meta::PRODUCT_RATE_HZ` follows the selected geometry; `nodiv` carries both
 for the stream clock; `SAMPLE-RATE.md` §10), and the gate now also asserts the two half-pairs do not
 link. The default build is still the FLAC chain at the `c16384` profile and the FLAC album gate is unchanged.
 W3.2 implements the bake and the field mapping; **W3.3 landed 2026-12-02** (`src/backend/uli2.rs`,
-§"W3.3 decision"); W3.4 takes the ROM/UI
-behaviour.
+§"W3.3 decision"); **W3.4 is three steps since 2026-12-04** — W3.4a the image exists (starting
+from the red `make album-rom`, #224), W3.4b the chain plays the album, W3.4c its integrity close-out
+with the ladder's memory gate — and W3.5 takes hardware and the default flip.
 
 #### W3.2 decision: what a non-GAFP backend puts in an `ALBM1` entry (2026-11-28)
 
@@ -3699,7 +3710,7 @@ use of the decode pins. And the fixture is a fixture: three entries, 1,572,864 s
 every rule above falsifiable and to keep the gate at a measured **448 s** on this host (two
 `uli-enc` passes over 48 s of audio) rather than an album-length encode of the same thing; it is
 **not** an album-length claim, and the census line it prints is arithmetic about a fixture — the
-album-length cost and rate claims stay W3.4/W3.5's, exactly as the ladder says.
+album-length cost and rate claims stay W3.4b/W3.4c/W3.5's, exactly as the ladder says.
 
 #### W3.3 decision: the ULI2 arm is an adapter, and Q22's fourth term is a compile-time pairing (2026-12-02)
 
@@ -3803,9 +3814,15 @@ declaration that makes the three flags coherent.
   carries U4's recorded worst/mean gate totals (226,152 / 200,624 cycles, `ULI2.md:18-19`) and states
   that they are mGBA at WAITCNT 4/2 with no UI — not a hardware playback claim. The suite
   *recomputes* the permille from those cycle counts and `geometry::PERIOD_CYCLES` (262,144), so a row
-  that drifted from the clock it is priced at fails rather than being re-tuned by hand; and the
-  remaining 13.73 points of margin is stated as the budget an album UI has to fit inside, which is
-  R1b's question and W3.4's work.
+  that drifted from the clock it is priced at fails rather than being re-tuned by hand. The remaining
+  13.73 points of margin is **the UI track's budget, and no longer a gate on this row** (ruled
+  2026-12-04): the arm keeps the chain under 95% of the period — asserted in the same leg, with the
+  22,822-cycle headroom derived from `geometry::PERIOD_CYCLES` — while R1b owns everything above that
+  and is measured on the arm that draws. The line is where the lossy player's own text UI sat on
+  hardware (94.52–95.89% worst), so it is tight and demonstrated rather than generous. What keeps the
+  two honest at run time is unchanged, and belongs to neither row alone: `underflows=0` and `late=0`
+  on whichever image draws — because the defect R1b measured was one long pass delaying the feeder,
+  not average spend, and no static percentage can stand in for that ledger.
 
 **Gates.** `make album-uli2-seam-test` (new) drives the app's own `PcmSource` over the baked ULI2
 fixture: 12 tests, host, under `--no-default-features --features
@@ -3832,19 +3849,19 @@ command line keeps the default `backend-flac`, and a FLAC codec at a ULI2 chain 
 not compile without `input-replay`, which `album-rom` does not set. `git blame` puts it on `18c0dab0`
 (2026-12-01, #217's neighbourhood on `main`), not on W3.3, and no host gate builds the bin, which is
 how it survived: `album-seam-test`, `album-geometry-test` and both ULI2 gates are `--lib`/`--test`
-only. **This is not allowed to be quietly deferred past W3.4** — `make album-rom BACKEND=uli2` is
-W3.4's gate and `album-test` is its witness, so it is recorded as W3.4's first step and a prerequisite
-of that row in `crates/uli-lite/PLAN-OF-RECORD.md` → "W3 — the app switch", and the same row carries a
+only. **This is not allowed to be quietly deferred** — it is the first thing W3.4a does, and
+`make album-rom BACKEND=uli2` cannot even be attempted until it is green, so it is recorded as
+`W3.4 step 0` inside W3.4a in `crates/uli-lite/PLAN-OF-RECORD.md` → "W3 — the app switch", and that row carries a
 second shape-dependent refusal to fix while the bin is open (`assert!(MAX_BOUNDARY_FRAMES == 3)` is a
 560-sample/2,048-frame number and resolves to 1 at the 262,144-cycle ULI2 period).
 
 **What W3.3 does not do.** No ROM, no UI, no default switch: `backend-uli2` is off in `default`, and
-`album-rom BACKEND=uli2` is W3.4 — which starts from the red `make album-rom` recorded above, from the
+`album-rom BACKEND=uli2` is W3.4a — which starts from the red `make album-rom` recorded above, from the
 `MAX_BOUNDARY_FRAMES` pin, and from the fact that the ULI2 asset blob is not yet emitted
 halfword-aligned, so `GbaDecoder` would refuse it at open (`uli2.rs` names that requirement in its
 refusal rather than letting it surface as a bit error, and no host gate can reach it: the host arm uses
-the byte-reading reference decoder). No on-target pin folding (W3.5's hardware leg reuses the same fold
-unchanged). No second ULI2 configuration and no `SAMPLE-RATE.md` §2b tail — issue #218 and the
+the byte-reading reference decoder). No on-target pin folding in this row (W3.5 folds a bounded prefix on the target — 3,073 frames are
+~817 M cycles, which no boot path may spend). No second ULI2 configuration and no `SAMPLE-RATE.md` §2b tail — issue #218 and the
 assumed-rate inventory are untouched, deliberately. And no claim about the *product* decoder from a
 host test: `crates/uli-lite-gba`'s `tests/product_twin.rs` is the file that says the GBA decoder and
 the reference agree frame for frame, and the seam suite says in its own header that it is a claim
@@ -4799,7 +4816,7 @@ authorities on decode, and an app change never re-decides them.
 | # | Risk | Why it is real here | Mitigation |
 |---|---|---|---|
 | R1 | **The album-length build waits on the lossy backend's decode gate, and then on its playback gate** — **discharged as written, 2026-11-19** | It used to read: U4 not met (2026-11-15: 105% worst / 89% mean of the period), with **U5** (zero underruns, clean period audit, mGBA then hardware) and **PR D** (output stage, incl. the speaker fold-down this app exposes) behind it. All three are now met: **U4** at gate total **86.27% worst / 76.53% mean, 13.73 points of margin at the worst frame, `frames_over_period=0`, zero starved periods over 16,552** (mGBA, WAITCNT 4/2, **no UI in that arm**); **U5** on hardware (GBA SP, 2026-11-16, three player ROMs, two runs each, 0 underruns — one unit only, GBA 001 unavailable, and its 1 Hz-redraw defect is open); **PR D** as `crates/uli-playback` — the `PcmSource` seam, the int8/fold output stage, and a player over `gba_playback::RingFeed`. *(corrected 2026-11-19 against [`ULI2.md`](ULI2.md) §Gates; the 2026-11-15 corrections of this same row are recorded in §2's row, and this file has now been wrong in both directions on this point — which is why it cites the ledger instead of restating it)* | the row stays rather than being deleted, because the risk did not disappear, it **moved**: an album-length `uli2` build is now bakeable from this checkout (W2 done), but this app still has no ULI2 adapter (W3), and the margin that gate existed to win is now the space this application's UI has to live in (R1b, §10.2). The app was built and gated on the lossless backend throughout, which is why the switch is a build flag rather than a rewrite; Phase 5 is app-side work and touches no screen. The seam is still the mitigation, and the risk is still only realised if someone writes `if flac` in the UI |
-| R1b | **The app's UI cost is an input to the codec's own gate ceiling** — and as of 2026-11-19 it is the **only** term missing from that ceiling | U4's ceiling was "measured, not assigned", and now it *is* measured: the gate total (decode + convert + IRQ + DMA) is **86.27% worst / 76.53% mean with no UI in the arm**, leaving **13.73 points at the worst frame** (23.47 at the mean), and ULI2's own §Gates names the remainder: *"Whether that margin survives the UI is the open question."* The missing addend is this application's, and two instruments bracket it without being subtractable: mGBA / no-UI at 86.27%, and the lossy player on **hardware** at **94.52–95.89% worst with one 1 Hz text redraw producing 104 late re-arms** ([`ULI2.md`](ULI2.md) → U4, U5). One text redraw a second already reaches the DMA's grace there; an album shell with screens, art, a bar and a visualiser is a much larger addend than that. **Re-ruled on the design side 2026-11-20, precisely because of this row:** the shell is no longer five screens but **one surface with a persistent chrome** (§5), so the addend is itemised **per element and per cadence** (§10.2) instead of quoted as a screen average — a bar tick, a 1 Hz clock tick and a title rewrite on a track change are three different numbers, and R1b's 104-late-period arm is the smallest of them taken to failure. **And the target this row used to leave implicit (review, 2026-11-20): most scenes need no periodic redraw at all, and the one that does has a bounded worst case** (§5.2's cadence rule, §5.5's table) — a `mm:ss` clock's most-changed cell is the seconds ones digit, so its worst case is **one digit cell per second**, which is 6–10× less than the *row* that was redrawd late on hardware, and the bar moves at most once per declared cell, and the cell count is a variant field, not `BAR_CELLS = 32` (§6, §9.0's `bar-cells-*` rows), not once a frame. Interactive scenes are the exception and they own their own rows (viz: AP-6; the game: AP-8). So R1b's shape is: the smallest addend, measured to failure on hardware, **and named as the one addend 2a's element-addressed shell is designed not to contain** — AP-3's clock-cell figure, and AP-7a re-running that arm, are what would show it, and neither has been run. AP-3's records are per element and per switch for exactly that reason: a number attached to a screen cannot be reused by the next scene, and a number attached to an element can | AP-0 has handed across the basic-UI line (**1.89%** of a period, plus feeder 0.92%) and AP-6/AP-8 owe the viz and game lines, in the same units the codec ledger uses; §10.2's targets are explicitly targets until then. The mechanism to design around is already this file's: drawing driven off the **vblank latch**, never the main-loop pass (§4.4's producer-cadence finding) — ULI2's redraw is that same failure mode one layer up |
+| R1b | **The app's UI cost is an input to the codec's own gate ceiling** — and as of 2026-11-19 it is the **only** term missing from that ceiling | U4's ceiling was "measured, not assigned", and now it *is* measured: the gate total (decode + convert + IRQ + DMA) is **86.27% worst / 76.53% mean with no UI in the arm**, leaving **13.73 points at the worst frame** (23.47 at the mean), and ULI2's own §Gates names the remainder: *"Whether that margin survives the UI is the open question."* The missing addend is this application's, and two instruments bracket it without being subtractable: mGBA / no-UI at 86.27%, and the lossy player on **hardware** at **94.52–95.89% worst with one 1 Hz text redraw producing 104 late re-arms** ([`ULI2.md`](ULI2.md) → U4, U5). One text redraw a second already reaches the DMA's grace there; an album shell with screens, art, a bar and a visualiser is a much larger addend than that. **Re-ruled on the design side 2026-11-20, precisely because of this row:** the shell is no longer five screens but **one surface with a persistent chrome** (§5), so the addend is itemised **per element and per cadence** (§10.2) instead of quoted as a screen average — a bar tick, a 1 Hz clock tick and a title rewrite on a track change are three different numbers, and R1b's 104-late-period arm is the smallest of them taken to failure. **And the target this row used to leave implicit (review, 2026-11-20): most scenes need no periodic redraw at all, and the one that does has a bounded worst case** (§5.2's cadence rule, §5.5's table) — a `mm:ss` clock's most-changed cell is the seconds ones digit, so its worst case is **one digit cell per second**, which is 6–10× less than the *row* that was redrawd late on hardware, and the bar moves at most once per declared cell, and the cell count is a variant field, not `BAR_CELLS = 32` (§6, §9.0's `bar-cells-*` rows), not once a frame. Interactive scenes are the exception and they own their own rows (viz: AP-6; the game: AP-8). So R1b's shape is: the smallest addend, measured to failure on hardware, **and named as the one addend 2a's element-addressed shell is designed not to contain** — AP-3's clock-cell figure, and AP-7a re-running that arm, are what would show it, and neither has been run. AP-3's records are per element and per switch for exactly that reason: a number attached to a screen cannot be reused by the next scene, and a number attached to an element can | AP-0 has handed across the basic-UI line (**1.89%** of a period, plus feeder 0.92%) and AP-6/AP-8 owe the viz and game lines, in the same units the codec ledger uses; §10.2's targets are explicitly targets until then. The mechanism to design around is already this file's: drawing driven off the **vblank latch**, never the main-loop pass (§4.4's producer-cadence finding) — ULI2's redraw is that same failure mode one layer up. **This risk does not gate the ULI2 switchover** (ruled 2026-12-04): the interface between the two tracks is the 95%-of-period budget rule plus the `late`/`underflow` ledger, so R1b is measured on the arm that draws rather than as a precondition of `BACKEND=uli2` |
 | R2 | **The lossless backend cannot hold a whole album** — the shipped clip carries 354.8 kbit/s (439,396 B for 9.91 s, `spike_l0.gfp`) ⇒ arithmetic puts ~12.6 min of that material on 32 MiB | that clip is a perf fixture, not a measure of real music, and no amount of FLAC tuning makes lossless reach album length at this depth | **now measured on real music, not inherited**: 364.0 kbit/s mid-album / 340.8 kbit/s for the head of `bioluminescent.wav` ⇒ **~12.3 min on a 32 MiB cart**, and the reference master is 4.3 min of that (Q15). **Phase 1's default album is real music**, so the first bitrate this app quotes for a real master comes out of the Phase 1 pack report, and the bake tool reports minutes-per-cart honestly. This risk is also the *reason* the lossy backend is not a nice-to-have: an album player that can only hold an EP is why §4.2b exists. Quote a measured number from here on, not 354.8 kbit/s |
 | R3 | **Cartridge bus contention**: the app adds ROM *data* traffic (VIZ reads, tile uploads, art) around decoder *instruction* and audio-data fetches | mGBA does **not** model the ROM prefetch buffer, and this tree already had to arbitrate emulator-vs-hardware fetch once (`examples/e5_fetch/`); ULI2's method note says on-target numbers stay unclaimed until hardware | the ≥20% reserve; a hardware run per phase from Phase 5; the watermark rule keeps the risk off the audio deadline |
 | R4 | **A skip that sounds broken**: too long a silence, a pop at the splice, or a re-prime that starves the ring | §4.4: 1.23 s is queued and must be dropped, then replaced while the DMA keeps consuming. **AP-0 found the stronger version of this risk: without a ring truncate the drop cannot be faster than one period per queued chunk, so at the ring's ceiling the skip is 1.33–1.81 s no matter what `SKIP_PRIME_CHUNKS` is (§4.4, Q13b)** | the fade/drop/re-prime sequence with `SKIP_PRIME_CHUNKS` chosen by the host model, not guessed; AP-1 measures the gap and holds `underflows = 0` across it; and Q13b ruled in the app's favour, so step 2 becomes a truncate rather than a drain |

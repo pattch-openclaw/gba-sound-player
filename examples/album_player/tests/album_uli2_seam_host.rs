@@ -643,6 +643,33 @@ fn the_cost_row_is_the_measured_gate_total_at_this_chain_s_period() {
         226_152u64 < period,
         "the recorded worst frame fits the period — the margin R1b asks an album UI to fit inside"
     );
+
+    // **The budget rule that decouples the UI track from this switchover** (ruled 2026-12-04): the
+    // audio chain's worst frame must stay under 95% of the period, and everything above 95% is not
+    // this arm's to spend. U4 measures 86.27% (226,152 of 262,144), so the rule leaves 22,822 cycles
+    // — 8.71 points — for whatever is drawing, and the mean frame leaves 48,350 (18.45). The UI track
+    // (R1b) owns that remainder and is gated on its own arm; what this leg makes non-negotiable is the
+    // half of the contract this arm controls: the chain does not creep into the UI's 5%.
+    //
+    // Why a budget split is enough, given the failure that R1b actually measured: the coupling that
+    // breaks audio is not average spend, it is a *single long pass* delaying the feeder (the lossy
+    // player's 1 Hz redraw cost 104 late re-arms of 16,553 periods on hardware). That is caught by the
+    // late/underrun ledger on whichever arm draws, not by this percentage — so the percentage can be a
+    // static contract and the ledger the dynamic one. The same player measured 94.52–95.89% worst on
+    // hardware with its text UI, which is why 95% is the line this row names rather than a rounder
+    // number: it is where a working ULI2 UI has actually been seen to sit.
+    assert!(
+        model.worst_frame_permille <= 950,
+        "the ULI2 chain's worst frame is {} permille of the period; the budget rule for a UI track \
+         running beside it is <= 950, and this row is the arm that has to keep it",
+        model.worst_frame_permille
+    );
+    let ui_share_cycles = period * 5 / 100;
+    assert_eq!(ui_share_cycles, 13_107, "5% of one ULI2 period");
+    assert!(
+        226_152 + ui_share_cycles < period,
+        "the recorded worst frame plus the UI track's 5% has to fit one period"
+    );
 }
 
 #[test]
