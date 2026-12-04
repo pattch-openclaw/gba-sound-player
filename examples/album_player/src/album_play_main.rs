@@ -4138,8 +4138,20 @@ mod rom {
         let mut ui_bg = surface::Painted::new(&mut gfx, &tilesets);
         // The drawing state (`screen` diffs elements) and the interaction state (`panes` owns the
         // focus) are two different questions about the same band, so they are named apart.
-        let mut screen = surface::Surface::new();
-        let mut ui_writes = surface::Writes::new();
+        // **Event-scoped buffers live in EWRAM; per-frame state stays on the stack** (W3.4a). The
+        // ULI2 arm leaves 6,392 B of stack under the BIOS's 0x03007F00 SP, and this app's *live data*
+        // is ~8.4 KiB before a single temporary — so something has to leave the stack, and the only
+        // question is which. These three classes are touched when the UI paints or a track boundary is
+        // reported, not once per period, so their access class does not matter: `Writes` (3,608 B) is
+        // filled for one paint and read once, `Surface` (828) diffs elements on a paint, and the run
+        // ledgers (~1.9 KiB of record arrays) are written on events and read once at the verdict.
+        // The **producer and its source stay on the stack**: they are touched every frame, and moving
+        // them was measured at +33,792 c on the worst pass and +21,504 c on the worst producer frame
+        // (see the W3.4a row) — that is the cost this split deliberately does not pay.
+        let mut screen: &'static mut surface::Surface =
+            alloc::boxed::Box::leak(alloc::boxed::Box::new(surface::Surface::new()));
+        let mut ui_writes: &'static mut surface::Writes =
+            alloc::boxed::Box::leak(alloc::boxed::Box::new(surface::Writes::new()));
         // UI-1d-b: the focus model, and the accounting the gate reads.
         let mut panes = ui::Ui::new();
         let mut focus_log: [FocusEvent; FOCUS_LOG] = [FocusEvent {
@@ -4258,8 +4270,8 @@ mod rom {
             // The same zero state as every other frame: R8, and UI-1d is what supplies a real index.
             focus: None,
         };
-        if screen.update(&boot_view, &mut ui_writes) {
-            ui_bg.apply(&ui_writes, &tilesets);
+        if screen.update(&boot_view, &mut *ui_writes) {
+            ui_bg.apply(&*ui_writes, &tilesets);
             ui_bg.commit(&mut gfx);
         }
         let after_ui = clock.read();
@@ -4440,10 +4452,13 @@ mod rom {
         let mut last_scene = surface::SceneId::Blank;
         let mut paint = Paint::new();
         paint.start(producer.total_samples as u32, 0);
-        let mut visits = Visits::new();
+        let mut visits: &'static mut Visits =
+            alloc::boxed::Box::leak(alloc::boxed::Box::new(Visits::new()));
         visits.begin(START_TRACK, 0);
-        let mut skips = Skips::new();
-        let mut advances = Advances::new();
+        let mut skips: &'static mut Skips =
+            alloc::boxed::Box::leak(alloc::boxed::Box::new(Skips::new()));
+        let mut advances: &'static mut Advances =
+            alloc::boxed::Box::leak(alloc::boxed::Box::new(Advances::new()));
         let mut pauses = Pauses::new();
         // A transition whose fade is in flight: the track its hand-off must go to. Kept apart from
         // the transport because the target is the caller's arithmetic (§5.3's wrap for a press,
@@ -4686,7 +4701,7 @@ mod rom {
             // A scene change paints on its own pass rather than waiting for the clock latch.
             let scene_committed = match pending_scene.take() {
                 Some(next) => {
-                    paint_scene(next, &album, &mut ui_writes, &mut ui_bg, &tilesets);
+                    paint_scene(next, &album, &mut *ui_writes, &mut ui_bg, &tilesets);
                     true
                 }
                 None => false,
@@ -4709,8 +4724,8 @@ mod rom {
                     producer.track,
                     transport_state(),
                     panes.focus_item(),
-                    &mut screen,
-                    &mut ui_writes,
+                    &mut *screen,
+                    &mut *ui_writes,
                     &mut ui_bg,
                     &tilesets,
                 );
@@ -4724,8 +4739,8 @@ mod rom {
                     producer.track,
                     transport_state(),
                     panes.focus_item(),
-                    &mut screen,
-                    &mut ui_writes,
+                    &mut *screen,
+                    &mut *ui_writes,
                     &mut ui_bg,
                     &tilesets,
                 );
@@ -4943,8 +4958,8 @@ mod rom {
                     producer.track,
                     transport_state(),
                     panes.focus_item(),
-                    &mut screen,
-                    &mut ui_writes,
+                    &mut *screen,
+                    &mut *ui_writes,
                     &mut ui_bg,
                     &tilesets,
                 ) != 0
@@ -5351,7 +5366,7 @@ mod rom {
         let (pcm_ok, fifo_ok, proof_tracks) = {
             let mut proof_clock = CycleCounter::start(&mut timers);
             let visits: Vec<usize> = visits.list().iter().map(|visit| visit.track).collect();
-            let proof = producer.proof(&mut proof_clock, &visits);
+            let proof = producer.proof(&mut proof_clock, &*visits);
             proof_clock.stop();
             drop(proof_clock);
             (
