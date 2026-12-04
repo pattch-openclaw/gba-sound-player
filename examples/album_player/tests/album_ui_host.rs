@@ -578,3 +578,79 @@ fn the_chrome_items_verbs_come_from_the_declaration() {
         Command::Transport(Verb::TrackNext)
     );
 }
+
+/// **The premise of §2.2's scene rule — this is not the rule itself.** A `Nav` never asks the shell
+/// for anything: it is a pane move, so `Command::Scene` and `Command::Transport` can only come from an
+/// edge. That is what makes "a scene change takes the frame" sound — it can drop a repeat without
+/// ever dropping a scene request (a repeat maps to `Nav` only, §2.3). Asserted in the state where a
+/// wrong arm would show: a scene with rows and an `ExitToChrome` edge. The rule itself is
+/// [`a_scene_change_takes_the_frame`].
+#[test]
+fn a_nav_never_asks_the_shell_for_a_scene_or_the_transport() {
+    for nav in [Nav::Up, Nav::Down, Nav::Left, Nav::Right] {
+        let mut ui = ui_with_list(4);
+        let context = ctx(SceneId::Blank, Edge::ExitToChrome);
+        // R8's entry, then the transfer axis: the focus is in the scene, on a row.
+        let _ = ui.dispatch(Action::Nav(Nav::Right), &context);
+        let _ = ui.dispatch(Action::Nav(Nav::Up), &context);
+        assert_eq!(ui.focus().map(|focus| focus.pane), Some(Pane::Scene));
+        let command = ui.dispatch(Action::Nav(nav), &context);
+        assert!(
+            !matches!(command, Command::Scene(_) | Command::Transport(_)),
+            "{nav:?} returned {command:?} — a Nav is a pane move, never a shell request"
+        );
+    }
+}
+
+/// **§2.2's rule, asserted: a scene change takes the frame.** If the frame's edge cycles the scene,
+/// the repeat is not dispatched at all — even when it would have moved the focus — because it was
+/// armed while the *old* scene was up, and its `Nav` would be decided against that scene's edge
+/// policy. The control is the same event with a non-scene edge: the repeat still steps the ring.
+#[test]
+fn a_scene_change_takes_the_frame() {
+    let context = ctx(SceneId::Blank, Edge::ExitToChrome);
+
+    // Control: `Start` is not a scene change, so a held direction still steps the ring. The focus is
+    // entered first (R8 puts it on item 0), so the repeat's step is what `moves` and the item show.
+    let mut ui = ui_with_list(4);
+    let _ = ui.dispatch(Action::Nav(Nav::Right), &context);
+    assert_eq!(ui.focus_item(), Some(0));
+    let control = ui.dispatch_event(BTN_START, BTN_RIGHT, &context);
+    assert_eq!(control.moves, 1, "the repeat did not step the ring");
+    assert_eq!(
+        ui.focus_item(),
+        Some(1),
+        "the repeat did not reach the second item"
+    );
+    assert!(matches!(
+        control.commands[0],
+        Command::Transport(Verb::TransportToggle)
+    ));
+
+    // The rule: `R` cycles the scene, so the repeat's slot is empty and the focus does not move.
+    let mut ui = ui_with_list(4);
+    let _ = ui.dispatch(Action::Nav(Nav::Right), &context);
+    let cycled = ui.dispatch_event(BTN_R, BTN_RIGHT, &context);
+    assert!(
+        matches!(cycled.commands[0], Command::Scene(SceneId::Art)),
+        "the edge's scene command was not handed to the shell: {:?}",
+        cycled.commands[0]
+    );
+    assert_eq!(
+        cycled.commands[1],
+        Command::None,
+        "the repeat was dispatched"
+    );
+    assert_eq!(
+        cycled.moves, 0,
+        "the repeat moved the focus against the old scene"
+    );
+    assert_eq!(ui.focus_item(), Some(0), "the repeat moved the ring");
+
+    // And a scene edge with no repeat still does its job: the rule drops a repeat, never an edge.
+    let mut ui = ui_with_list(4);
+    let alone = ui.dispatch_event(BTN_R, 0, &context);
+    assert!(matches!(alone.commands[0], Command::Scene(SceneId::Art)));
+    assert_eq!(alone.commands[1], Command::None);
+    assert_eq!(alone.moves, 0);
+}

@@ -1,60 +1,53 @@
-//! `ui.rs` — what a button *means*: the action vocabulary and §5.3's map, as a declared table.
+//! `ui.rs` — what a button *means*: the action vocabulary, the panes, and the one dispatch call.
 //!
 //! This is the layer `keys.rs`'s header has asked for since 2026-11-18 (PR-3b review): the machine
 //! — edges, debounce, autorepeat, the single posted slot — stays in [`crate::keys`] and keeps its
-//! ignorance of screens; what a press *means* lives above it, where the context will live.
+//! ignorance of screens; what a press *means* lives here, where the context lives.
 //!
-//! **UI-1c is the move and nothing else.** The vocabulary and the two lookups are lifted out of
-//! `keys.rs` with their behaviour unchanged, so no replay script moves and the audio path does not
-//! notice (`ALBUM-UI.md` §9's rung table, §10 C3). **UI-1d** is what gives this module its subject —
-//! panes, the chrome's ring, the zero state, the scene cycle — and what turns the constant below
-//! into a pane-dependent dispatch. Until then [`action_for`] is the same pure function of one
-//! frame's edges that `keys::now_playing_action` was, and the ROM's behaviour is bit-identical.
+//! **UI-1c moved the map here** (2026-12-01) and **UI-1d-a built the model** (2026-12-02): two panes,
+//! one focus, the chrome ring, the zero state, the scene cycle. **UI-1d-b is the flip**: the ROM
+//! posts masks, calls [`Ui::dispatch`] once per action, and draws the focus it returns. The Phase-1
+//! "now playing" vocabulary (`NowPlaying`/`Cursor`, and the aliases that made `A` ≡ `Start`,
+//! `R` ≡ `Right` and `L` ≡ `Left`) is **deleted with its last consumer replaced** (§9's rule (iii),
+//! §10 C2), so there is one map ([`MAP`]) and no second reading of it.
 //!
 //! ## Why a table and not an `if`-chain
 //!
-//! Two reasons, and the second is the one that matters for the ladder:
-//!
-//! - **Precedence is data.** A frame can carry more than one mapped edge (a thumb rolling across two
-//!   buttons); the rule is "the first row wins", which is a property of the *declared order* rather
-//!   than of the order someone happened to type the branches in. [`NOW_PLAYING`] and [`CURSOR`] are
-//!   the declaration, [`Binding`] carries the buttons and the verb together, and the host gate
-//!   asserts the table and the lookup agree row by row.
-//! - **UI-1d replaces the lookup, not the table.** The focus model dispatches by pane (`Chrome` →
-//!   the item table, `Scene` → the scene's `handle`). Keeping the now-playing map as a table now
-//!   means that rung adds a *reader*, rather than having to first unpick an `if`-chain.
+//! **Precedence is data.** A frame can carry more than one mapped edge (a thumb rolling across two
+//! buttons); the rule is "the first row wins", which is a property of the *declared order* rather
+//! than of the order someone happened to type the branches in. [`MAP`] is the declaration,
+//! [`MapRow`] carries a button mask and its action together, and the host gate asserts the table and
+//! the lookup agree row by row.
 //!
 //! Everything here is `const`, `no_std`, allocation-free and free of `agb`: the map is a pure
-//! function of one mask, which is why the whole module is host-testable and why the vblank handler
-//! can stamp an action without learning what a screen is.
+//! function of one mask, which is why the whole module is host-testable.
 //!
-//! ## §5.3's map, as code
+//! ## §2.1's map, as code
 //!
-//! | button | now playing ([`NOW_PLAYING`]) | track list / menu ([`CURSOR`]) |
+//! | button | action ([`MAP`]) | scope |
 //! |---|---|---|
-//! | Start, A | [`NowPlaying::PauseToggle`] | (Phase 2: confirm) |
-//! | Right, R | [`NowPlaying::NextTrack`] | [`Cursor::Down`] |
-//! | Left, L | [`NowPlaying::PrevTrack`] | [`Cursor::Up`] |
-//! | Down | [`NowPlaying::RestartTrack`] | [`Cursor::Down`] / page down |
-//! | Select | [`NowPlaying::SelectScene`] | (none — §5.3's scene cycle, 2b PR-(3)) |
-//! | Up | *(nothing, §5.3's `—`)* | [`Cursor::Up`] / page up |
+//! | Start | [`Action::TransportToggle`] | global |
+//! | L / R | [`Action::ScenePrev`] / [`Action::SceneNext`] | global |
+//! | Up/Down/Left/Right | [`Action::Nav`] | focused pane; `Up` is the transfer axis |
+//! | A | [`Action::Activate`] | the focused item; ignored in the zero state |
+//! | B | [`Action::Back`] | scene → chrome; no-op in the chrome |
+//! | Select | *unbound* | reserved (§11 U5) |
 //!
-//! Two properties of that table are *rules*, not conveniences:
+//! Three properties of that table are *rules*, not conveniences:
 //!
-//! - **Nothing is time-dependent.** There is no "Left twice within 3 s" chord: §4.4 replaced it with
-//!   Down = restart precisely so no rule needs an audible-position ledger. The only frame counts in
-//!   the input path are repeat and debounce, and neither changes *what* an edge means.
+//! - **One button, one action; no aliases** (§2.4). `A` does not mirror `Start`, and `L`/`R` do not
+//!   mirror `Left`/`Right`; the old equivalences are the deletion that made this rung possible.
+//! - **Nothing is time-dependent.** There is no "Left twice within 3 s" chord; the only frame counts
+//!   in the input path are repeat and debounce, and neither changes *what* an edge means (§2.3).
 //! - **L + R + Start is the BIOS's**, never the application's: there is no [`Action`] for the chord,
 //!   no row here produces one, and while all three are held [`crate::keys::Keys`] reports no events
 //!   at all ([`crate::keys::SOFT_RESET_CHORD`]).
 //!
-//! Both lookups are exhaustive over [`crate::keys::BUTTON_MASK`] by construction (every row's mask is
-//! a subset of it), and the host gate pins the rows' order rather than only their results — the
-//! order *is* the precedence rule.
+//! The lookup is exhaustive over [`crate::keys::BUTTON_MASK`] by construction (every row's mask is a
+//! subset of it), and the host gate pins the rows' order rather than only their results — the order
+//! *is* the precedence rule.
 
-use crate::keys::{
-    BTN_A, BTN_B, BTN_DOWN, BTN_L, BTN_LEFT, BTN_R, BTN_RIGHT, BTN_SELECT, BTN_START, BTN_UP,
-};
+use crate::keys::{BTN_A, BTN_B, BTN_DOWN, BTN_L, BTN_LEFT, BTN_R, BTN_RIGHT, BTN_START, BTN_UP};
 
 // The two panes. **One file per pane, and one file per scene kind when scenes gain behaviour**
 // (UI-2): this module is the router and the vocabulary the panes share, so a new scene adds a file
@@ -69,165 +62,14 @@ pub mod scene;
 use chrome::Chrome;
 use scene::Scene;
 
-/// One mapped verb while a track is playing (§5.3's "Now playing" column).
-///
-/// **This is the now-playing map, and it does not grow a variant per screen.** Menus get
-/// [`Cursor`]; a screen that wants its own verbs gets its own `handle` (ALBUM-UI.md §3) reached
-/// through the dispatcher UI-1d adds. Growing this enum per screen would put every screen's
-/// vocabulary in the Input Dispatch path — the one place that has to stay small enough to run in a
-/// vblank handler.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NowPlaying {
-    /// Start or A: pause ⇄ resume. The faded pause/resume itself is §4.4's (PR-3b-ii).
-    PauseToggle,
-    /// Right or R: next track, wrapping at the album ends.
-    NextTrack,
-    /// Left or L: previous track, wrapping at the album ends.
-    PrevTrack,
-    /// Down: restart the current track. An edge, never a repeat — see `keys::KeyFrame::repeated`.
-    RestartTrack,
-    /// Select: cycle the scene (§5.3, §5.2's scene registry). A presentation change, not a transport
-    /// state — the card is `Select`-reachable and audio keeps playing (2b PR-(3), Q20 (ii): the
-    /// registry order is `layout::SCENES` filtered to what the ROM implements).
-    ///
-    /// **UI-1d retires the binding, not the verb** (ALBUM-UI.md §1.5, C2): `L`/`R` cycle scenes and
-    /// `Select` becomes unbound. This row is kept until that rung lands, because UI-1c changes no
-    /// behaviour and no script.
-    SelectScene,
-}
-
-/// The track list's cursor column (§5.3). Delivered for a *press* and, when a direction is held, for
-/// a *repeat*; Phase 2 owns the list that consumes it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Cursor {
-    /// Up, or Left.
-    Up,
-    /// Down, or Right.
-    Down,
-}
-
-/// One row of [`NOW_PLAYING`]: the buttons that produce a verb, and the verb.
-///
-/// The two halves are declared together on purpose — a map that kept its buttons in one list and its
-/// verbs in another is how "Right means next track" and "Right means cursor down" drift apart.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Binding {
-    /// The button mask that produces [`Binding::action`]. Relative to `keys::BUTTON_MASK`.
-    pub buttons: u16,
-    /// The verb a press of any of those buttons performs.
-    pub action: NowPlaying,
-}
-
-/// §5.3's now-playing map, **in precedence order** (the first row whose mask intersects wins).
-///
-/// Select is last on purpose: a transport button and Select on the same frame resolves to the
-/// transport, because a scene change must never swallow a pause. That `_` row is the only one the
-/// ordering protects today; the rest is the table's reading order.
-pub const NOW_PLAYING: [Binding; 5] = [
-    Binding {
-        buttons: BTN_START | BTN_A,
-        action: NowPlaying::PauseToggle,
-    },
-    Binding {
-        buttons: BTN_RIGHT | BTN_R,
-        action: NowPlaying::NextTrack,
-    },
-    Binding {
-        buttons: BTN_LEFT | BTN_L,
-        action: NowPlaying::PrevTrack,
-    },
-    Binding {
-        buttons: BTN_DOWN,
-        action: NowPlaying::RestartTrack,
-    },
-    Binding {
-        buttons: BTN_SELECT,
-        action: NowPlaying::SelectScene,
-    },
-];
-
-/// One row of [`CURSOR`]. Movement only — no `Confirm`, no `Back`: §5.3 gives Start/A "confirm" and
-/// B "back" *in a list*, and both belong to the screen that has something to confirm (UI-1d).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CursorBinding {
-    /// The button mask that produces [`CursorBinding::cursor`].
-    pub buttons: u16,
-    /// The cursor step those buttons perform.
-    pub cursor: Cursor,
-}
-
-/// §5.3's track-list cursor map, in precedence order. Down/Right precede Up/Left, so a thumb
-/// straddling both axes reads as "down" rather than as an ambiguous frame.
-pub const CURSOR: [CursorBinding; 2] = [
-    CursorBinding {
-        buttons: BTN_DOWN | BTN_RIGHT,
-        cursor: Cursor::Down,
-    },
-    CursorBinding {
-        buttons: BTN_UP | BTN_LEFT,
-        cursor: Cursor::Up,
-    },
-];
-
-/// What a mask of freshly pressed buttons means while a track is playing.
-///
-/// "Freshly pressed" is [`crate::keys::KeyFrame::pressed`] — an edge, never the held set and never a
-/// repeat — so the answer is a pure function of one frame and needs no clock. `const` so the map is
-/// also checkable at compile time, and a linear scan over five rows so the declared order is the
-/// precedence rule rather than a branch order.
-#[must_use]
-pub const fn now_playing_for(pressed: u16) -> Option<NowPlaying> {
-    let mut i = 0;
-    while i < NOW_PLAYING.len() {
-        if pressed & NOW_PLAYING[i].buttons != 0 {
-            return Some(NOW_PLAYING[i].action);
-        }
-        i += 1;
-    }
-    None
-}
-
-/// The track-list cursor step for a mask of freshly pressed (or repeated) buttons, if any.
-#[must_use]
-pub const fn cursor_for(pressed: u16) -> Option<Cursor> {
-    let mut i = 0;
-    while i < CURSOR.len() {
-        if pressed & CURSOR[i].buttons != 0 {
-            return Some(CURSOR[i].cursor);
-        }
-        i += 1;
-    }
-    None
-}
-
-// The one invariant the table needs and cannot state in its own type: every row is reachable, i.e.
-// no row's mask is empty (an empty mask would match *every* frame and swallow the rows after it).
-const _: () = {
-    let mut i = 0;
-    while i < NOW_PLAYING.len() {
-        assert!(
-            NOW_PLAYING[i].buttons != 0,
-            "a now-playing row has no buttons"
-        );
-        i += 1;
-    }
-    let mut j = 0;
-    while j < CURSOR.len() {
-        assert!(CURSOR[j].buttons != 0, "a cursor row has no buttons");
-        j += 1;
-    }
-};
-
 // =================================================================================================
 // UI-1d — the focus model: two panes, one focus, and the map that drives them
 // =================================================================================================
 //
-// **This half is the model, and the ROM still runs the table above.** `ALBUM-UI.md` §9 splits the
-// rung on its own rule (i): landing the focus model means re-scripting both replay arms and
-// re-deriving `album-test`'s traversal asserts, so the model lands first — with its legs, on the
-// host — and the map flip lands with those scripts. `crate::ui::now_playing_for` is the
-// "record of Phase 1's map" §10 C2 keeps; `action_for` below is the map that replaces it (§2.1),
-// and `Ui` is the state that reads it.
+// **This half is the model, and since UI-1d-b the ROM runs it.** `ALBUM-UI.md` §9 split the rung on
+// its own rule (i): the model landed first with its host legs, and the flip landed with the two
+// re-scripted replay arms. [`action_for`] is §2.1's map; `Ui` is the state that reads it, and it is
+// the only thing the ROM's input path calls.
 
 use crate::surface::SceneId;
 
@@ -467,6 +309,27 @@ pub struct Ui {
     scene: Scene,
 }
 
+/// The shell's work for one posted event, and what the model did to the focus (§2.1–§2.2).
+///
+/// `commands[0]` is the **edge**'s slot and `commands[1]` the **repeat**'s, so the shell reads them in
+/// the order they were decided. A slot is [`Command::None`] when that channel carried no mapped
+/// button, produced no shell request, or was **dropped** by [`Ui::dispatch_event`]'s scene rule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Dispatched {
+    /// One slot per channel, in §2.2's order.
+    pub commands: [Command; 2],
+    /// Channels that moved the focus (0–2): an edge and a repeat can both be `Nav`s in one frame.
+    pub moves: u8,
+}
+
+impl Dispatched {
+    /// No event, no command, no focus move — what the shell has on a frame the ISR posted nothing.
+    pub const NONE: Self = Self {
+        commands: [Command::None; 2],
+        moves: 0,
+    };
+}
+
 impl Ui {
     /// R8's zero state: no pane focused, both panes at their first item.
     #[must_use]
@@ -585,6 +448,45 @@ impl Ui {
                 Command::None
             }
         }
+    }
+
+    /// Dispatch one **posted event**: the edge, then the repeat (§2.2's order), with **a scene change
+    /// taking the frame**.
+    ///
+    /// The rule, and why it is here rather than in the shell: a repeat is a `Nav` (§2.3), and a `Nav`
+    /// is decided *against the scene that is up*. If the edge changed the scene, the repeat would be
+    /// decided against the edge policy of the scene the press has just left, so it is **not dispatched
+    /// at all**. Only an edge can change the scene — a repeat maps to `Nav` only, from the machine's
+    /// own `repeatable` set — so the rule can never drop a scene request; at worst it drops one step
+    /// of a held direction, and the burst resumes on its next `REPEAT_INTERVAL_FRAMES`.
+    ///
+    /// `moves` counts the channels that moved the focus, because the shell's `focus:` census and its
+    /// redraw flag need to know *whether* (and how much) the model changed, not only what to perform.
+    pub fn dispatch_event(&mut self, pressed: u16, repeated: u16, ctx: &Context) -> Dispatched {
+        let mut commands = [Command::None; 2];
+        let mut moves = 0u8;
+        let mut scene_changed = false;
+        let mut channel = 0;
+        while channel < 2 {
+            // Slot 0 is the edge and slot 1 the repeat; only the repeat can be dropped, and only by
+            // the edge that precedes it.
+            if channel == 1 && scene_changed {
+                break;
+            }
+            let mask = if channel == 0 { pressed } else { repeated };
+            if let Some(action) = action_for(mask) {
+                let before = self.focus;
+                commands[channel] = self.dispatch(action, ctx);
+                if self.focus != before {
+                    moves += 1;
+                }
+                if channel == 0 && matches!(commands[channel], Command::Scene(_)) {
+                    scene_changed = true;
+                }
+            }
+            channel += 1;
+        }
+        Dispatched { commands, moves }
     }
 
     /// Route a pane-local action to its pane (§1.4's "one owner per action").

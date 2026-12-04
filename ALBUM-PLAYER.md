@@ -34,10 +34,10 @@ model, with its host legs and the preview's focus instrument) have landed** — 
 ladder's own amendment
 (`ALBUM-UI.md` §9, 2026-11-28) says why that is four rungs and not one, and **§9.1 there records the
 finding UI-1b's first landing hit: the `reaction` term's pass bound was a steady-state model that a
-scene entry could exceed, which is now measured in two classes.** **UI-1d-b is what the layout waits on
-next** — the map flip: the ROM consuming the model, the ISR posting masks, the single commit site, and the
-two re-scripted arms — and **UI-5 (§10.6)** is scheduled before PR-(6) because the list is the first scene
-whose paint does not fit one pass.
+scene entry could exceed, which is now measured in two classes.** **UI-1d-b landed 2026-12-03** — the map flip: the ROM consumes the model, the ISR posts masks, one
+commit site per pass, and the two re-scripted arms — so **UI-4 (the ring) and PR-(5) are what the layout
+waits on next, in either order**, and **UI-5 (§10.6)** is scheduled before PR-(6) because the list is the
+first scene whose paint does not fit one pass.
 **UI-4, the focus ring, is no longer PR-(5)'s** (ruled 2026-12-03: the ring may cross the chrome
 band's boundary, so the item icons stay BG tiles and the ring is its own PR — `ALBUM-UI.md` §4.2, U19,
 §10 C18).
@@ -4235,8 +4235,9 @@ R8's zero state, so the ROM's appearance does not change); **UI-1c** (landed 202
 `NOW_PLAYING`/`CURSOR` tables plus `const fn` readers, so the declared order is the precedence rule
 — deleting the old vocabulary with its last consumer replaced (so no replay script moved, and F9 —
 audio bit-identical — is the witness: `album-test`'s `pcm`/`fifo` still `MATCH`); **UI-1d** is the
-focus model itself — panes, the ring, the zero state, `L`/`R` with `Select` unbound, the ISR posting
-**masks** so a repeat can reach a pane, and one commit site per pass — and it is the only rung that
+focus model itself (UI-1d-a landed 2026-12-02, **UI-1d-b landed 2026-12-03**) — panes, the ring, the
+zero state, `L`/`R` with `Select` unbound, the ISR posting **masks** so a repeat can reach a pane, and
+one commit site per pass — and it is the only rung that
 changes the map, so it owns the re-scripted `album-test`/`album-card-test`. `ALBUM-UI.md` §9 carries
 the three rules that produced the cut, and the F1–F14 leg map that follows from them. **UI-2** is
 the pane handoff *and* the list, together, and it also carries F12 (the `previous` rule is a
