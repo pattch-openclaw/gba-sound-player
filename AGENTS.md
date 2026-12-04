@@ -165,6 +165,38 @@ on a bare checkout.
    next full build ~135 s (cold) instead of ~22 s (warm). Don't deep-clean to
    "make sure".
 
+13. **The memory profile is a *measured* quantity, and moving something between memories is a
+    performance change — never a tidying one.** Three pools, and each has a different access cost:
+    **IWRAM** (32 KiB) is code pinned there, hot state, and *the stack*; **EWRAM** (256 KiB) is data,
+    the ROM's `.ewram` tables, `.bss` and the heap; **VRAM** (96 KiB) is tiles, maps and palettes.
+    Move something and you change how many cycles each access costs, so **do not relocate data
+    without a stated reason, an A/B, and a re-run of the memory gate** — the two numbers below are
+    what this project has measured, and they are not symmetric:
+
+    - **`.iwram` and the stack are one budget.** The BIOS hands over `SP = 0x03007F00` and agb's
+      crt0 never moves it, so every byte `.iwram` claims is a byte the stack does not have. A frame
+      that overruns it lands *inside* the placed statics and presents as
+      `Jumped to invalid address: <a data value>` — which names nothing. The ROM compares SP with
+      `__iwram_end` at entry and refuses by name; `make album-uli2-rom-test` checks `.iwram` ≤
+      **32,768 B** and EWRAM ≤ **262,144 B** *by placed region* (`size -A` addresses, `.ewram`
+      included). The ULI2 arm is tight here: `.iwram` 26,120 B leaves **6,392 B** of stack.
+    - **Placement costs what the data's access class costs, not what the memory costs.** Measured on
+      this app (FLAC arm, `make album-test`, same replay script): moving the **cold** buffers —
+      `Writes`, `Surface`, the run ledgers, touched on a paint or a track boundary and read once —
+      to EWRAM is **free** (`worst pass` 1,226,752 → 1,219,584 c, i.e. −7,168, because the frame
+      shrank and its spill reloads went with it). Moving **per-frame** state — `Producer`/`Source` —
+      cost **+33,792 c on the worst pass and +21,504 c on the worst producer frame**, which is
+      **+8.2 points of the ULI2 period**: 86.27 % → 94.47 %, against the 95 % rule the ladder's UI
+      decoupling rests on. Same lesson for VRAM: a tile/palette change is a cost and a budget
+      (`tile_budget`, `POOL_*`, `image-tiles-over-budget`), gated by `album-art-check` /
+      `album-glyphs-test`, not something to adjust to make a number look better.
+
+    **When a relocation *is* warranted** — a real budget you can state ("the ULI2 arm leaves 6,392 B
+    and the frame needs more"), a memory you can name, and an A/B that shows the cost: do it, then
+    record the before/after in the plan of record and the gate. **When it is not** — a refactor, a
+    permutation of fields, "this looks tidier in EWRAM", a fix attempted because the page faulted —
+    stop and measure first: the difference between the two bullets above is a whole UI's headroom.
+
 ## Where to look
 
 - Build/test guide: `.agents/skills/gba-build-and-test/SKILL.md`
