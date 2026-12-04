@@ -2296,12 +2296,12 @@ album-card-test: toolchain-check album-bake
 	  grep -q '^\[album-rom\] verdict PASSED' $(ALBUM_CARD_LOG) \
 	    || { echo "album-card-test: no 'verdict PASSED' line — see $(ALBUM_CARD_LOG)"; exit 1; }; \
 	  grep -q '^\[album-rom\] scene: last=title_card changes=2 implemented=3 declared=4' $(ALBUM_CARD_LOG) \
-	    || { echo "album-card-test: Select did not reach the title card — the post-drain scene summary is missing or names another scene"; exit 1; }; \
+	    || { echo "album-card-test: the two R edges did not reach the title card — the post-drain scene summary is missing or names another scene"; exit 1; }; \
 	  grep -q 'feed: .*underflows=0' $(ALBUM_CARD_LOG) \
 	    || { echo "album-card-test: the ring booked an underflow across the card's paint — see $(ALBUM_CARD_LOG)"; exit 1; }; \
 	  grep -q 'card=declared' $(ALBUM_CARD_LOG) \
 	    || { echo "album-card-test: the boot line does not say the card is declared — this build is not the one the test names"; exit 1; }
-	@echo "album-card-test passed: Select painted the title card, the verdict holds, and the ring never underflowed"
+	@echo "album-card-test passed: the R edges painted the title card, the verdict holds, and the ring never underflowed"
 
 # The same ROM, built without `deep-audit`: a **player** artifact, not a gate artifact. It plays the
 # album and runs every always-on witness (the ALBM1 structure fold, the per-track tripwires, the pin

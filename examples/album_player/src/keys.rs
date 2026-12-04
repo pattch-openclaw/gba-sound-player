@@ -1,6 +1,7 @@
 //! `keys.rs` — the input seam: per-frame edges, autorepeat, debounce, and the slot that posts one
-//! action per frame. **The map is not here** — what a press *means* is [`crate::ui`]'s (UI-1c,
-//! 2026-12-01).
+//! frame's masks. **The map is not here** — what a press *means* is [`crate::ui`]'s (UI-1c,
+//! 2026-12-01), and since UI-1d-b the slot carries the **mask** rather than a mapped action, so a
+//! held direction's repeats reach the pane that owns them (ALBUM-UI.md §2.1, G13).
 //!
 //! This is the first code in this repository that reads a button, so it is also the module that
 //! says what "reading a button" means here. The **state machine is platform-free**: it takes a
@@ -31,9 +32,9 @@
 //! - **Nothing is time-dependent.** There is no "Left twice within 3 s" chord: §4.4 replaced it
 //!   with Down = restart precisely so no rule needs an audible-position ledger. The only frame
 //!   counts in this module are repeat and debounce, and neither changes *what* an edge means.
-//! - **L + R + Start is the BIOS's**, never the application's. There is no `NowPlaying` for the chord;
-//!   [`crate::ui::action_for`] cannot produce one, and while all three are held [`Keys`] reports no
-//!   events at all (see [`SOFT_RESET_CHORD`]). What this cannot do — and says so — is stop the
+//! - **L + R + Start is the BIOS's**, never the application's. There is no action for the chord;
+//!   [`crate::ui::action_for`] has no row for it, and while all three are held [`Keys`] reports no
+//!   events at all (see [`SOFT_RESET_CHORD`]), so the slot posts nothing. What this cannot do — and says so — is stop the
 //!   *component* edges of a chord that is being assembled one button at a time: pressing L, then R,
 //!   then Start over three frames delivers L's edge before the chord exists. Suppressing that would
 //!   need a time window, which the row above forbids.
@@ -53,7 +54,7 @@
 //! 2026-12-01): the vocabulary and §5.3's map moved there as a declared table, and UI-1d gives it the
 //! panes. The two consequences predicted here are still the reason the split is where it is:
 //!
-//! - **No variant per screen.** [`crate::ui::NowPlaying`] is the now-playing map and stays that; a scene
+//! - **No variant per screen.** [`crate::ui::MAP`] is one button→action table and stays that; a scene
 //!   says what `Nav`/`Activate`/`Back` mean to *it* (ALBUM-UI.md §3) and never extends the transport
 //!   vocabulary. The vblank handler's job therefore does not depend on which screen is up.
 //! - **The halves stay separable.** What the UI layer needs from here is per-frame edges, repeat,
@@ -86,7 +87,7 @@
 //! Not in the main loop, since PR-3b-ii-A measured why that cannot work: one producer frame is
 //! 1.04–1.09 M cycles of uninterruptible decode — 3.7–3.9 video frames — so a loop can observe the
 //! keypad at most once per producer frame. The sample therefore lives in the vblank handler, and
-//! [`Sampler`] is that half: one call per video frame, one pending action stamped with the frame it
+//! [`Sampler`] is that half: one call per video frame, one pending event stamped with the frame it
 //! was detected on, and a [`take`](Sampler::take) for the application. It is platform-free like the
 //! rest of the machine, so the host twin drives the same sample-then-take path the ROM does.
 
@@ -94,36 +95,35 @@
 /// `A = 1 << 0` … `L = 1 << 9`. Keeping the same layout is what makes the arm half of this module a
 /// pass-through rather than a translation table.
 pub const BTN_A: u16 = 1 << 0;
-/// See [`BTN_A`]. Reserved for the game (§5.3).
+/// See [`BTN_A`]. `Back`: leave the scene for the chrome's remembered item (§2.1).
 pub const BTN_B: u16 = 1 << 1;
-/// See [`BTN_A`]. "Give the cart's CPU back" (§5.3) — not bound in this PR.
+/// See [`BTN_A`]. **Unbound and reserved** (§2.1, §11 U5): a promise, not an oversight.
 pub const BTN_SELECT: u16 = 1 << 2;
-/// See [`BTN_A`]. Pause ⇄ resume, with [`BTN_A`].
+/// See [`BTN_A`]. `TransportToggle`, **global** (§2.1): the one key that is never contextual.
 pub const BTN_START: u16 = 1 << 3;
-/// See [`BTN_A`]. Next track, with [`BTN_R`]; cursor down in a list.
+/// See [`BTN_A`]. `Nav(Right)` — the chrome ring's forward step, or the focused scene's (§2.1).
 pub const BTN_RIGHT: u16 = 1 << 4;
-/// See [`BTN_A`]. Previous track, with [`BTN_L`]; cursor up in a list.
+/// See [`BTN_A`]. `Nav(Left)` — the ring's backward step (§2.1).
 pub const BTN_LEFT: u16 = 1 << 5;
-/// See [`BTN_A`]. Cursor up in a list only.
+/// See [`BTN_A`]. `Nav(Up)` — the pane-transfer axis: the only way into a scene (§1.4).
 pub const BTN_UP: u16 = 1 << 6;
-/// See [`BTN_A`]. Restart the current track — the §4.4 replacement for a time-dependent chord.
+/// See [`BTN_A`]. `Nav(Down)` — scene-local, and a no-op in the chrome (§1.4).
 pub const BTN_DOWN: u16 = 1 << 7;
-/// See [`BTN_A`]. Next track, with [`BTN_RIGHT`].
+/// See [`BTN_A`]. `SceneNext`, **global** (§1.5) — no longer an alias for [`BTN_RIGHT`].
 pub const BTN_R: u16 = 1 << 8;
-/// See [`BTN_A`]. Previous track, with [`BTN_LEFT`].
+/// See [`BTN_A`]. `ScenePrev`, **global** (§1.5) — no longer an alias for [`BTN_LEFT`].
 pub const BTN_L: u16 = 1 << 9;
 
-// The vocabulary and §5.3's map live in [`crate::ui`] (UI-1c). This module still *stamps* one mapped
-// action per frame — UI-1d changes the posting to masks so a repeat can reach a pane (G13) — so it
-// names the types and calls the two const lookups, and learns nothing else about a screen.
-use crate::ui::{Cursor, NowPlaying, cursor_for, now_playing_for};
+// The vocabulary and the map live in [`crate::ui`] (UI-1c). Since UI-1d-b this module maps nothing:
+// it posts the frame's masks and the layer above decides what they mean, which is what lets a
+// repeat reach the focused pane (ALBUM-UI.md §2.1, G13).
 
 /// Every bit [`Keys`] will look at. `KEYINPUT`'s remaining bits are not buttons (the register is
 /// active-low and its top bits read as set), so a mask outside this set is a caller bug, not data.
 pub const BUTTON_MASK: u16 = 0x03FF;
 
 /// The BIOS soft-reset chord: L + R + Start (§5.3). Held as a whole, it is the console's, not
-/// ours: [`Keys`] reports nothing while it is down and no [`NowPlaying`] maps to it.
+/// ours: [`Keys`] reports nothing while it is down and no action is mapped to it.
 pub const SOFT_RESET_CHORD: u16 = BTN_L | BTN_R | BTN_START;
 
 /// Frames a raw state must persist before it becomes the held set: **two**, i.e. one frame of
@@ -166,26 +166,6 @@ pub struct KeyFrame {
     /// Directions whose autorepeat fires on this frame. Never a non-direction, and never
     /// [`BTN_DOWN`]'s now-playing meaning — see [`Keys::sample`].
     pub repeated: u16,
-}
-
-impl KeyFrame {
-    /// The now-playing action for this frame's press, if any.
-    #[must_use]
-    pub const fn action(&self) -> Option<NowPlaying> {
-        now_playing_for(self.pressed)
-    }
-
-    /// The track-list cursor step for this frame's press, if any.
-    #[must_use]
-    pub const fn cursor(&self) -> Option<Cursor> {
-        cursor_for(self.pressed)
-    }
-
-    /// The cursor step for this frame's *repeat*, if any — the "hold to walk the list" half.
-    #[must_use]
-    pub const fn repeat_cursor(&self) -> Option<Cursor> {
-        cursor_for(self.repeated)
-    }
 }
 
 /// The direction bits that are singly held on their axis, i.e. the ones autorepeat may fire for.
@@ -257,11 +237,11 @@ impl Keys {
     ///
     /// One rule deserves its reason here. [`BTN_DOWN`] *is* a direction — it repeats, because in a
     /// track list it walks rows — but in "now playing" it means restart-current-track (§5.3), and a
-    /// *repeating* restart would restart the track every 134 ms for as long as it is held. So the
-    /// consumers differ, not the machine: `Down`'s now-playing binding takes
-    /// [`KeyFrame::pressed`] (an edge, delivered once), and only a list takes
-    /// [`KeyFrame::repeated`] / [`KeyFrame::repeat_cursor`]. The machine delivers both; the
-    /// application picks. PR-3b-i binds neither, which is the whole point of this step.
+    /// *repeating* activation would fire every 134 ms for as long as it is held. So the consumers
+    /// differ, not the machine: an `Activate` is delivered from [`KeyFrame::pressed`] (an edge,
+    /// once), and a `Nav` is also delivered from [`KeyFrame::repeated`] — which is what walks the
+    /// chrome ring while a direction is held (ALBUM-UI.md §2.3). The machine delivers both; the
+    /// application maps each mask and the pane decides (UI-1d-b).
     pub fn sample(&mut self, raw: u16) -> KeyFrame {
         let raw = raw & BUTTON_MASK;
         if raw == self.candidate {
@@ -325,20 +305,29 @@ impl Default for Keys {
 // The ISR half: one sample per video frame, one slot for what it detected
 // -------------------------------------------------------------------------------------------------
 
-/// One action, stamped with the video frame the ISR that detected it was sampling.
+/// One video frame's input, stamped with the frame the ISR that sampled it was serving.
+///
+/// **The masks, not the meaning** (ALBUM-UI.md §2.1, G13). [`crate::ui::action_for`] is applied by
+/// whoever takes this, because the meaning depends on which pane has the focus — a fact the ISR must
+/// not learn. It also carries the **repeat** separate from the edge, which is the half the old
+/// single-`action` slot could not express: a held direction's burst has to reach the focused pane, or
+/// "hold to walk the ring" has no path at all.
 ///
 /// `frame` is the seam's own count of sampled frames — one per [`Sampler::sample`] call — and that is
 /// also the clock a [`Replay`] script's entries are stated in, because both count the same vblank
 /// passes. A scripted edge's latency is then a subtraction rather than an inference.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Detected {
-    /// The video frame the action was detected on (0 is the first frame after installation).
+    /// The video frame the event was detected on (0 is the first frame after installation).
     pub frame: u32,
-    /// §5.3's now-playing meaning of that frame's press, from [`crate::ui::action_for`].
-    pub action: NowPlaying,
+    /// Buttons that went down on that frame (an edge; never a repeat).
+    pub pressed: u16,
+    /// Directions whose autorepeat fired on that frame (§2.3: `Nav` only). Zero on an edge frame
+    /// unless a second direction is already in its burst.
+    pub repeated: u16,
 }
 
-/// The ISR half of the seam: run [`Keys`] once per video frame, and leave the newest action in a
+/// The ISR half of the seam: run [`Keys`] once per video frame, and leave the newest event in a
 /// single slot for the application to take.
 ///
 /// The split is forced by a measurement, not by taste (§4.5, PR-3b-ii-A's finding): one producer
@@ -397,21 +386,30 @@ impl Sampler {
         if events.repeated != 0 {
             self.repeats = self.repeats.saturating_add(1);
         }
-        if let Some(action) = events.action() {
+        // Post an edge, a repeat, or both. Both are carried in one event because the slot is one
+        // deep (a queue is what an interrupt must not grow) and §2.2 fixes their order: the edge is
+        // applied first, the repeat second. `dropped` now counts **events** displaced before the
+        // consumer took them — a dropped repeat is a silently skipped row, which is why F6's
+        // held-direction arm asserts it is zero rather than merely printing it.
+        if events.pressed != 0 || events.repeated != 0 {
             if self.pending.is_some() {
                 self.dropped = self.dropped.saturating_add(1);
             }
-            self.pending = Some(Detected { frame, action });
+            self.pending = Some(Detected {
+                frame,
+                pressed: events.pressed,
+                repeated: events.repeated,
+            });
         }
         events
     }
 
-    /// The newest action, if the application has not taken it yet.
+    /// The newest event, if the application has not taken it yet.
     pub fn take(&mut self) -> Option<Detected> {
         self.pending.take()
     }
 
-    /// The newest action without consuming it — what the ISR asks when it wants the frame stamp it
+    /// The newest event without consuming it — what the ISR asks when it wants the frame stamp it
     /// has just posted.
     #[must_use]
     pub const fn pending(&self) -> Option<Detected> {

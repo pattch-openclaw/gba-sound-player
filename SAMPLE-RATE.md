@@ -438,8 +438,10 @@ that gate by UI-1d-a), and `album-pack-check` collects **56** (its floor message
 **Also recorded here because it is a build-state fact, not a codec fact:** `make album-rom` was
 **red** on `main` from 2026-12-01 to 2026-12-04 — `Input::note_pass_cycles` read three
 `#[cfg(feature = "input-replay")]` fields from an ungated method, and no album gate built the bin
-(only `--lib`/`--test`), so the library linked while the ROM main did not. Fixed as `W3.4 step 0`
-(issue #224): the split is `cfg`-gated, `MAX_BOUNDARY_FRAMES` is derived per shape, `open_source` keys
-on any codec rather than `backend-flac` alone, and `album-geometry-test` now compiles `--bin album-play`
-on the GBA target for the default features **and** the ULI2 triple. "The coherent triple links" above
+(only `--lib`/`--test`), so the library linked while the ROM main did not. Closed as
+`W3.4 step 0` (issue #224) in two landings: the ungated `input-replay` split was fixed on `main` by
+`043b95a` (2026-12-03, from #223's branch), and the two halves that only a build at the ULI2 chain could
+find — `MAX_BOUNDARY_FRAMES` pinned per shape, and `open_source` keying on any codec rather than
+`backend-flac` alone — landed with the gate in #226, which compiles `--bin album-play` on the GBA target
+for the default features **and** the ULI2 triple. "The coherent triple links" above
 is now a claim about the bin as well as the library.

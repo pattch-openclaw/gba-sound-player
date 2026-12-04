@@ -34,10 +34,10 @@ model, with its host legs and the preview's focus instrument) have landed** — 
 ladder's own amendment
 (`ALBUM-UI.md` §9, 2026-11-28) says why that is four rungs and not one, and **§9.1 there records the
 finding UI-1b's first landing hit: the `reaction` term's pass bound was a steady-state model that a
-scene entry could exceed, which is now measured in two classes.** **UI-1d-b is what the layout waits on
-next** — the map flip: the ROM consuming the model, the ISR posting masks, the single commit site, and the
-two re-scripted arms — and **UI-5 (§10.6)** is scheduled before PR-(6) because the list is the first scene
-whose paint does not fit one pass.
+scene entry could exceed, which is now measured in two classes.** **UI-1d-b landed 2026-12-03** — the map flip: the ROM consumes the model, the ISR posts masks, one
+commit site per pass, and the two re-scripted arms — so **UI-4 (the ring) and PR-(5) are what the layout
+waits on next, in either order**, and **UI-5 (§10.6)** is scheduled before PR-(6) because the list is the
+first scene whose paint does not fit one pass.
 **UI-4, the focus ring, is no longer PR-(5)'s** (ruled 2026-12-03: the ring may cross the chrome
 band's boundary, so the item icons stay BG tiles and the ring is its own PR — `ALBUM-UI.md` §4.2, U19,
 §10 C18).
@@ -3842,23 +3842,26 @@ the coherent triple *does* link — the library half of the configuration W3.4 w
 album-uli2-pack-check` now runs under the triple rather than `shape-uli2,clock-c32768`, because that
 command line keeps the default `backend-flac`, and a FLAC codec at a ULI2 chain is now a link error.
 
-**Blocker, found while wiring this and fixed 2026-12-04 — issue #224.**
+**Blocker, found while wiring this and closed 2026-12-04 — issue #224.** It had three parts, and two
+of them are the interesting ones because only a *build* could find them.
+
 `Input::note_pass_cycles` read `event_passes`, `event_max_cycles` and `steady_max_cycles` — all
 `#[cfg(feature = "input-replay")]` fields — from a method that was not gated, so the ROM main did not
 compile without `input-replay`, which `album-rom` does not set. It came in with `18c0dab0`
-(2026-12-01), not with W3.3, and it survived three days of greens because every album gate builds
-`--lib` or a host `--test`: nothing compiled the bin.
+(2026-12-01) and survived three days of greens because every album gate builds `--lib` or a host
+`--test`: nothing compiled the bin. That one was fixed on `main` by `043b95a` (2026-12-03), from
+#223's branch, which hit it from the other direction and landed the same shape — gate the split, keep
+the worst-pass half, since `pass_periods` derives the skip rows' bound from it on every arm.
 
-The fix is three lines of `cfg` and one derived constant, but it names the pattern to watch for. The
-replay-only **split** in `note_pass_cycles` is now gated (the worst-pass half stays, because
-`pass_periods` derives the skip rows' bound from it on every arm); `MAX_BOUNDARY_FRAMES` is derived
-and pinned **per shape** — `== 1` at the ULI2 chain, where a 262,144-cycle period is shorter than a
-280,896-cycle vblank, `== 3` at the FLAC chain — instead of the FLAC arm's literal wearing a general
-name; and building the bin at the ULI2 triple found the **second half**: `open_source` selected its
-arm on `backend-flac` alone, which was right for two arms and became the stub path the moment a third
-existed. It now keys on any codec, mirroring `src/backend/mod.rs`. `make album-geometry-test`
+The other two needed the bin built at the **ULI2** triple, and they are what #226 carries.
+`MAX_BOUNDARY_FRAMES` was pinned to the FLAC chain's 3 under a general name: at 262,144 cycles a
+period is *shorter* than a 280,896-cycle vblank, so the honest answer is **1** and the pin refused a
+true arithmetic result — it is now derived and pinned per shape (`== 1` under `shape-uli2`, `== 3`
+otherwise), so a geometry change is still a compile error. And `open_source` selected its arm on
+`backend-flac` alone, which was right for two arms and became the stub path the moment a third
+existed; it now keys on any codec, mirroring `src/backend/mod.rs`. `make album-geometry-test`
 compiles `--bin album-play` on the GBA target for **both** shapes, so the class is a red gate rather
-than a discovery; `make album-rom` is the thing that still proves the image links and fixes.
+than a discovery; `make album-rom` is still the thing that proves the image links and fixes.
 
 **What W3.3 does not do.** No ROM, no UI, no default switch: `backend-uli2` is off in `default`, and
 `album-rom BACKEND=uli2` is W3.4a — whose step 0 (the red `make album-rom`, and the
@@ -4241,8 +4244,9 @@ R8's zero state, so the ROM's appearance does not change); **UI-1c** (landed 202
 `NOW_PLAYING`/`CURSOR` tables plus `const fn` readers, so the declared order is the precedence rule
 — deleting the old vocabulary with its last consumer replaced (so no replay script moved, and F9 —
 audio bit-identical — is the witness: `album-test`'s `pcm`/`fifo` still `MATCH`); **UI-1d** is the
-focus model itself — panes, the ring, the zero state, `L`/`R` with `Select` unbound, the ISR posting
-**masks** so a repeat can reach a pane, and one commit site per pass — and it is the only rung that
+focus model itself (UI-1d-a landed 2026-12-02, **UI-1d-b landed 2026-12-03**) — panes, the ring, the
+zero state, `L`/`R` with `Select` unbound, the ISR posting **masks** so a repeat can reach a pane, and
+one commit site per pass — and it is the only rung that
 changes the map, so it owns the re-scripted `album-test`/`album-card-test`. `ALBUM-UI.md` §9 carries
 the three rules that produced the cut, and the F1–F14 leg map that follows from them. **UI-2** is
 the pane handoff *and* the list, together, and it also carries F12 (the `previous` rule is a

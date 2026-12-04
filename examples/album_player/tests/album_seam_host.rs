@@ -45,6 +45,7 @@ use album_player::meta::{self, Album};
 use album_player::nodiv;
 use album_player::pcm::{Capability, FrameCostModel, PcmSource, SourceError};
 use album_player::position::{self, LEAD_SAMPLES, paint_position};
+use album_player::surface::SceneId;
 
 /// The packed manifest, written by `make album-bake`. `include_bytes!` makes a missing blob a
 /// compile error naming the path; there is no runtime default and no skip.
@@ -854,7 +855,7 @@ use album_player::keys::{
 };
 // The vocabulary and §5.3's map live in `ui.rs` from UI-1c. The assertions below are unchanged —
 // that is the rung's whole claim: the map moved house and nothing it says moved with it.
-use album_player::ui::{self, Cursor, NowPlaying};
+use album_player::ui::{self, Action, Nav};
 
 /// A press edge is a *debounced* transition, so a raw press at frame `F` acts at `F + 1` — and a
 /// held button never acts twice.
@@ -870,7 +871,7 @@ fn an_edge_is_a_debounced_transition_not_a_contact() {
         (confirmed.pressed, confirmed.released, confirmed.held),
         (BTN_A, 0, BTN_A)
     );
-    assert_eq!(confirmed.action(), Some(NowPlaying::PauseToggle));
+    assert_eq!(ui::action_for(confirmed.pressed), Some(Action::Activate));
     // Holding delivers no second edge, however long it is held.
     for frame in 0..60 {
         assert_eq!(
@@ -928,15 +929,19 @@ fn a_held_direction_repeats_at_the_documented_delay_and_interval() {
         let sampled = keys.sample(BTN_LEFT);
         if sampled.pressed != 0 {
             pressed_at.push(frame);
-            // A press and its list step go through different accessors: `cursor` for the edge,
-            // `repeat_cursor` for the burst below.
-            assert_eq!(sampled.cursor(), Some(Cursor::Up));
+            // The edge and the repeat go through the same map now (§2.1): both are masks, and both
+            // resolve to one `Nav`.
+            assert_eq!(
+                ui::action_for(sampled.pressed),
+                Some(Action::Nav(Nav::Left))
+            );
         }
         if sampled.repeated != 0 {
             assert_eq!(sampled.repeated, BTN_LEFT);
-            // Left is "up" in a list (§5.3's cursor column), and the repeat is delivered through
-            // `repeat_cursor` — never through `action`, which reads `pressed` only.
-            assert_eq!(sampled.repeat_cursor(), Some(Cursor::Up));
+            assert_eq!(
+                ui::action_for(sampled.repeated),
+                Some(Action::Nav(Nav::Left))
+            );
             repeats.push(frame);
         }
     }
@@ -965,144 +970,47 @@ fn a_held_direction_repeats_at_the_documented_delay_and_interval() {
     }
 }
 
-/// **UI-1c: the map is a declared table, and the lookup is a reader of it.** The leg above pins what
-/// each button means; this one pins that the *table* says so — every row is reachable, its order is
-/// the precedence order, and a row's mask is a subset of the button bits (a stray bit would bind
-/// something the input seam can never report). Without it, the table and the lookup could drift and
-/// the map leg above would still be green, because it only ever asks the lookup.
+/// **UI-1d-b: the seam posts masks, and the pane consumes them** (ALBUM-UI.md §2.1, F13's delivery
+/// half). The map itself is `ui::MAP`'s and is pinned in `album_ui_host`; what is pinned *here* is
+/// the half this module owns — an edge and a repeat arrive as masks, the repeat reaches a pane, and
+/// no event is displaced on the way (`dropped = 0`).
 #[test]
-fn the_now_playing_table_and_its_lookup_agree_row_by_row() {
-    assert_eq!(
-        ui::NOW_PLAYING.len() + ui::CURSOR.len(),
-        7,
-        "the two tables are 5 + 2 rows; a row added without a leg here is a map change nobody pinned"
-    );
-    let mut seen: Vec<NowPlaying> = Vec::new();
-    for (index, row) in ui::NOW_PLAYING.iter().enumerate() {
-        assert_ne!(row.buttons, 0, "row {index} has no buttons");
-        assert_eq!(
-            row.buttons & !keys::BUTTON_MASK,
-            0,
-            "row {index} binds a bit the seam cannot report"
-        );
-        assert_eq!(
-            ui::now_playing_for(row.buttons),
-            Some(row.action),
-            "row {index} ({:?}) is not reachable: a row above it matches first",
-            row.action
-        );
-        assert!(
-            !seen.contains(&row.action),
-            "{:?} appears twice; the later row can never fire",
-            row.action
-        );
-        seen.push(row.action);
+fn the_seam_posts_masks_and_a_held_direction_walks_the_ring() {
+    let mut sampler = Sampler::new();
+    let mut ui = ui::Ui::new();
+    let mut focus = Vec::new();
+    let mut repeats = 0;
+    for frame in 0..80u32 {
+        // The contact closes on frame 2, so the debounce's edge is frame 3 and the burst follows
+        // the documented 24/8 cadence.
+        let _ = sampler.sample(if frame >= 2 { keys::BTN_RIGHT } else { 0 });
+        if let Some(event) = sampler.take() {
+            // The posted thing is masks, never a mapped action.
+            assert!(event.pressed != 0 || event.repeated != 0);
+            // §2.2's order: the edge first, the repeat second.
+            for mask in [event.pressed, event.repeated] {
+                if let Some(action) = ui::action_for(mask) {
+                    let _ = ui.dispatch(action, &ui::Context::empty(SceneId::Blank));
+                }
+            }
+            if event.repeated != 0 {
+                repeats += 1;
+            }
+            focus.push(ui.focus_item());
+        }
     }
-    // The order *is* the precedence rule: the first row wins, which is why Select is last.
-    for pair in ui::NOW_PLAYING.windows(2) {
-        assert_eq!(
-            ui::now_playing_for(pair[0].buttons | pair[1].buttons),
-            Some(pair[0].action),
-            "a frame carrying rows' masks did not resolve to the earlier row"
-        );
-    }
-    for (index, row) in ui::CURSOR.iter().enumerate() {
-        assert_ne!(row.buttons, 0, "cursor row {index} has no buttons");
-        assert_eq!(
-            row.buttons & !keys::BUTTON_MASK,
-            0,
-            "cursor row {index} strays"
-        );
-        assert_eq!(ui::cursor_for(row.buttons), Some(row.cursor));
-    }
-    assert_eq!(ui::cursor_for(keys::BTN_B), None);
-    assert_eq!(ui::now_playing_for(0), None);
+    // R8's entry on the first D-pad press, then one ring step per repeat: `previous` (0), then
+    // play_pause (1) on the first repeat. This is the whole "hold to walk the ring" path.
+    assert_eq!(focus[0], Some(0));
+    assert_eq!(repeats, 7);
+    assert_eq!(focus[1], Some(1));
+    assert_eq!(focus.last().copied(), Some(Some(1)));
+    assert_eq!(sampler.dropped(), 0, "a repeat was displaced from the slot");
 }
 
-/// §5.3's "now playing" column, one row at a time, plus the two properties that are rules: the map
-/// is a pure function of one frame's edges (no time-dependent chord), and Down's restart is an edge
-/// and never a repeat.
-#[test]
-fn the_now_playing_map_is_the_tables_and_needs_no_clock() {
-    assert_eq!(
-        ui::now_playing_for(BTN_START),
-        Some(NowPlaying::PauseToggle)
-    );
-    assert_eq!(ui::now_playing_for(BTN_A), Some(NowPlaying::PauseToggle));
-    assert_eq!(ui::now_playing_for(BTN_RIGHT), Some(NowPlaying::NextTrack));
-    assert_eq!(ui::now_playing_for(BTN_R), Some(NowPlaying::NextTrack));
-    assert_eq!(ui::now_playing_for(BTN_LEFT), Some(NowPlaying::PrevTrack));
-    assert_eq!(ui::now_playing_for(BTN_L), Some(NowPlaying::PrevTrack));
-    assert_eq!(
-        ui::now_playing_for(BTN_DOWN),
-        Some(NowPlaying::RestartTrack)
-    );
-    // §5.3's `—`: Up and B bind nothing while a track plays. **Select is no longer one of
-    // them**: 2b PR-(3) gave it §5.3's scene cycle (the card is reachable mid-album), so the
-    // row is asserted rather than grouped with the unbound keys.
-    for unbound in [BTN_UP, BTN_B, 0] {
-        assert_eq!(ui::now_playing_for(unbound), None);
-    }
-    assert_eq!(
-        ui::now_playing_for(BTN_SELECT),
-        Some(NowPlaying::SelectScene)
-    );
-    // Select is the last row: a transport press on the same frame wins, so a scene change
-    // can never swallow a pause.
-    assert_eq!(
-        ui::now_playing_for(BTN_START | BTN_SELECT),
-        Some(NowPlaying::PauseToggle)
-    );
-    // Two mapped edges in one frame resolve to the table's first row, deterministically — the rule
-    // only has to be stable, and it is a `const fn`, so it is also checked at compile time.
-    assert_eq!(
-        ui::now_playing_for(BTN_A | BTN_RIGHT | BTN_DOWN),
-        Some(NowPlaying::PauseToggle)
-    );
-    assert_eq!(
-        ui::now_playing_for(BTN_RIGHT | BTN_DOWN),
-        Some(NowPlaying::NextTrack)
-    );
-
-    // No time-dependent chord: a long Left hold (200 frames, i.e. > 3 s — the window §4.4 removed)
-    // followed by one Down press restarts the track. Nothing in the signature remembers the Left.
-    let mut keys = Keys::new();
-    let mut actions = Vec::new();
-    for frame in 0..206u16 {
-        let raw = match frame {
-            0..200 => BTN_LEFT,
-            200..202 => 0,
-            202..204 => 0,
-            _ => BTN_DOWN,
-        };
-        let sampled = keys.sample(raw);
-        if let Some(action) = sampled.action() {
-            actions.push(action);
-        }
-    }
-    assert_eq!(
-        actions,
-        vec![NowPlaying::PrevTrack, NowPlaying::RestartTrack]
-    );
-
-    // Down repeats (it is a direction in a list), but the now-playing binding reads `pressed`, so a
-    // held Down restarts once. Applying `action()` to `repeated` would restart every 134 ms; that is
-    // why the repeat is delivered through `repeat_cursor` and never through `action`.
-    let mut keys = Keys::new();
-    let mut restarts = 0;
-    let mut down_repeats = 0;
-    for _ in 0..40 {
-        let sampled = keys.sample(BTN_DOWN);
-        if sampled.action() == Some(NowPlaying::RestartTrack) {
-            restarts += 1;
-        }
-        if sampled.repeated != 0 {
-            down_repeats += 1;
-        }
-    }
-    assert_eq!(restarts, 1);
-    assert_eq!(down_repeats, 2);
-}
+/// L + R + Start belongs to the BIOS (§5.3). The chord has no `Action`, and while it is held the
+/// machine delivers no events at all — the limit, that its component edges arrive while the chord is
+/// still being assembled, is asserted rather than glossed.
 
 /// L + R + Start belongs to the BIOS (§5.3). The chord has no `Action`, and while it is held the
 /// machine delivers no events at all — the limit, that its component edges arrive while the chord is
@@ -1122,23 +1030,28 @@ fn the_soft_reset_chord_is_never_application_state() {
             (0, 0, 0),
             "the held chord emitted an edge on frame {frame}"
         );
-        assert_eq!(sampled.action(), None);
-        assert_eq!(sampled.repeat_cursor(), None);
+        assert_eq!(ui::action_for(sampled.pressed), None);
+        assert_eq!(sampled.repeated, 0);
     }
     // The documented limit: pressed one at a time, the earlier buttons act before the chord exists.
     // Suppressing that would need a time window, which §5.3's "nothing time-dependent" forbids.
     let mut keys = Keys::new();
     keys.sample(BTN_L);
-    assert_eq!(keys.sample(BTN_L).action(), Some(NowPlaying::PrevTrack));
-    keys.sample(BTN_L | BTN_R);
     assert_eq!(
-        keys.sample(BTN_L | BTN_R).action(),
-        Some(NowPlaying::NextTrack)
+        ui::action_for(keys.sample(BTN_L).pressed),
+        Some(Action::ScenePrev)
+    );
+    keys.sample(BTN_L | BTN_R);
+    // The *edge* this frame carries is R's (`L` was already held), so it is the scene cycle's next
+    // step — the chord has not swallowed it, which is the limit the row above states.
+    assert_eq!(
+        ui::action_for(keys.sample(BTN_L | BTN_R).pressed),
+        Some(Action::SceneNext)
     );
     keys.sample(SOFT_RESET_CHORD);
     let chord = keys.sample(SOFT_RESET_CHORD);
     assert_eq!((chord.pressed, chord.released), (0, 0));
-    assert_eq!(chord.action(), None);
+    assert_eq!(ui::action_for(chord.pressed), None);
 }
 
 /// The REPLAY script is the gate's input, so its frame numbers are a contract: an entry at frame `N`
@@ -1189,68 +1102,58 @@ fn replay_delivers_each_entry_on_its_own_frame_and_no_adjacent_one() {
 }
 
 /// The ROM's `REPLAY_SCRIPT` (`src/album_play_main.rs`), repeated here because a `[[bin]]`'s private
-/// `const` is not importable. Its end-of-run line claims **6 edges and 7 autorepeats** — two
-/// pause/resume pairs, one inert direction press, and one held direction — so this test is what makes
-/// that claim arithmetic rather than hope. If the ROM's script changes, this one changes with it: the
-/// numbers in the log are checked against this shape.
-const ROM_REPLAY_SCRIPT: [(u32, u16); 12] = [
-    (8, keys::BTN_A),
-    (14, 0),
-    (60, keys::BTN_A),
-    (66, 0),
-    (120, keys::BTN_RIGHT),
-    (126, 0),
-    (180, keys::BTN_START),
-    (186, 0),
-    (300, keys::BTN_START),
-    (306, 0),
-    (360, keys::BTN_LEFT),
-    (440, 0),
-];
+/// `const` is not importable. Its end-of-run line claims **23 edges and 7 autorepeats**; this leg
+/// pins the shape the delivery claim rests on — R8's entry, a held direction whose repeats reach the
+/// pane, and the `A` that activates `play_pause`. If the ROM's script changes, this one changes with
+/// it.
+const ROM_REPLAY_SCRIPT: [(u32, u16); 4] =
+    [(8, keys::BTN_RIGHT), (88, 0), (110, keys::BTN_A), (116, 0)];
 
 #[test]
-fn the_rom_replay_script_delivers_six_edges_and_seven_repeats() {
+fn the_rom_replay_script_delivers_its_edges_and_seven_repeats() {
     // The ISR-shaped seam: `Sampler::sample` is the vblank handler's half and `take` is the
-    // application's, exactly as the ROM splits it.
+    // application's, exactly as the ROM splits it. The consumer here takes once per frame, which is
+    // faster than the ROM's pass cadence — so `dropped = 0` here is the *shape* being sound, not the
+    // ROM's measured figure (that is the `input:` line's `dropped=`).
     let mut source = Replay::new(&ROM_REPLAY_SCRIPT);
     let mut sampler = Sampler::new();
-    let mut press_frames = Vec::new();
+    let mut edges = Vec::new();
     let mut repeat_frames = Vec::new();
-    for frame in 0..450u32 {
-        let sampled = sampler.sample(source.sample());
-        if sampled.repeated != 0 {
-            repeat_frames.push(frame);
-        }
-        if let Some(detected) = sampler.take() {
-            // One frame after each scripted entry (8, 24, 40), and stamped with the frame it was
+    for frame in 0..130u32 {
+        let _ = sampler.sample(source.sample());
+        if let Some(event) = sampler.take() {
+            // One frame after each scripted entry (the debounce), and stamped with the frame it was
             // detected on — never with a frame before it.
-            assert_eq!(detected.frame, frame);
-            press_frames.push(frame);
+            assert_eq!(event.frame, frame);
+            if event.pressed != 0 {
+                edges.push(frame);
+            }
+            if event.repeated != 0 {
+                repeat_frames.push(frame);
+            }
         }
     }
-    // One edge frame per scripted mask change, one frame after it (the debounce): A at 8, A again at
-    // 60, Right at 120, Start at 180, Start again at 300, Left at 360.
-    assert_eq!(press_frames, vec![9, 61, 121, 181, 301, 361]);
-    assert_eq!(sampler.presses(), 6);
+    // The entry is scripted at 8 and detected at 9; the `A` at 110 and detected at 111.
+    assert_eq!(edges, vec![9, 111]);
+    assert_eq!(sampler.presses(), 2);
+    // Right is held from frame 9 to the scripted release at 88: first repeat REPEAT_DELAY_FRAMES
+    // later, then every REPEAT_INTERVAL_FRAMES until the release clears the burst.
+    assert_eq!(repeat_frames.len(), 7);
+    assert_eq!(repeat_frames[0], 9 + u32::from(REPEAT_DELAY_FRAMES));
     assert_eq!(sampler.repeats(), 7);
     assert_eq!(sampler.dropped(), 0);
-    assert_eq!(source.edges(), 6);
-    // Left is held from frame 361 to 440: first repeat REPEAT_DELAY_FRAMES later, then every
-    // REPEAT_INTERVAL_FRAMES until the release at 440 clears the burst.
-    assert_eq!(repeat_frames[0], 361 + u32::from(REPEAT_DELAY_FRAMES));
-    assert_eq!(repeat_frames, vec![385, 393, 401, 409, 417, 425, 433]);
-    assert_eq!(source.frame(), 450);
+    assert_eq!(source.frame(), 130);
 }
 
 /// The ISR-shaped seam's two halves, and the property that makes the frame stamp worth carrying:
-/// actions are posted one per frame, stamped with that frame, and a consumer can never be handed an
-/// older action after a newer one — however late it takes them and however many a single slot had to
+/// events are posted one per frame, stamped with that frame, and a consumer can never be handed an
+/// older event after a newer one — however late it takes them and however many a single slot had to
 /// displace. This is what the ROM's `detect_latency` measurement rests on (the press is one frame
 /// after its scripted mask change) and what a frame boundary cannot reorder.
 #[test]
 fn the_isr_posts_edges_in_frame_order_and_never_reorders_across_a_boundary() {
-    // Frame 1: A confirms (`PauseToggle`). Frame 3: Right confirms while A is still held
-    // (`NextTrack`). Frame 5: Down confirms (`RestartTrack`). Nothing on the frames in between.
+    // Frame 1: A confirms (`Activate`). Frame 3: Right confirms while A is still held (`Nav`).
+    // Frame 5: Down confirms (`Nav`). Nothing on the frames in between.
     const RAW: [u16; 6] = [
         BTN_A,
         BTN_A,
@@ -1274,15 +1177,18 @@ fn the_isr_posts_edges_in_frame_order_and_never_reorders_across_a_boundary() {
         vec![
             Detected {
                 frame: 1,
-                action: NowPlaying::PauseToggle,
+                pressed: BTN_A,
+                repeated: 0,
             },
             Detected {
                 frame: 3,
-                action: NowPlaying::NextTrack,
+                pressed: BTN_RIGHT,
+                repeated: 0,
             },
             Detected {
                 frame: 5,
-                action: NowPlaying::RestartTrack,
+                pressed: BTN_DOWN,
+                repeated: 0,
             },
         ],
         "the frames with a press edge are 1, 3 and 5, and every other frame posts nothing"
@@ -1308,11 +1214,13 @@ fn the_isr_posts_edges_in_frame_order_and_never_reorders_across_a_boundary() {
         vec![
             Detected {
                 frame: 3,
-                action: NowPlaying::NextTrack,
+                pressed: BTN_RIGHT,
+                repeated: 0,
             },
             Detected {
                 frame: 5,
-                action: NowPlaying::RestartTrack,
+                pressed: BTN_DOWN,
+                repeated: 0,
             },
         ],
         "the slot keeps the newest action; the displaced one is counted, not delivered late"
@@ -1349,7 +1257,9 @@ fn a_scripted_edge_is_delivered_within_one_frame_of_its_latch() {
     let mut delivered = Vec::new();
     for _ in 0..450u32 {
         sampler.sample(source.sample());
-        if let Some(detected) = sampler.take() {
+        if let Some(detected) = sampler.take()
+            && detected.pressed != 0
+        {
             delivered.push((
                 detected.frame,
                 source
@@ -1361,7 +1271,7 @@ fn a_scripted_edge_is_delivered_within_one_frame_of_its_latch() {
     assert_eq!(
         delivered.len(),
         stamps.len(),
-        "the script presses {} times but {} actions were delivered",
+        "the script presses {} times but {} press events were delivered",
         stamps.len(),
         delivered.len()
     );
