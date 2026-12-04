@@ -16,7 +16,7 @@
         uli-player-cross uli-player-cross-rom \
         uli-overlay-test uli-kernel-twin \
         album-probe-art album-probe-test album-probe-rom album-probe \
-        album-bake album-pack-check album-seam-test album-geometry-test album-layout-test album-glyphs-test album-rom album-player-rom album-test album-card-test album-art-check \
+        album-bake album-pack-check album-seam-test album-geometry-test album-layout-test album-glyphs-test album-rom album-player-rom album-ring-probe-rom album-test album-card-test album-art-check album-sprites-check \
         album-refusal-test album-uli2-bake album-uli2-pack-check album-uli2-seam-test album-uli2-rom-test \
         album-preview album-snapshots album-preview-check album-diff-rom \
         clean clean-cache check help toolchain-check target-spec-check
@@ -195,6 +195,11 @@ ALBUM_CRATE_DIR := examples/album_player
 ALBUM_MANIFEST := $(abspath examples/album_player/Cargo.toml)
 ALBUM ?= examples/album_player/album.toml
 ALBUM_ASSETS_DIR := $(ALBUM_CRATE_DIR)/assets
+# Path A's tracked sprite sources (ALBUM-UI.md §9's UI-4 note): the `.aseprite`
+# files a crate-side `include_aseprite!` names. Tracked at the repo root, like
+# `assets/fonts/` and `assets/images/` — NOT under the crate's `assets/`, which
+# is gitignored build output (`albm1.bin`, `art1.bin`, `trackNN.gfp`).
+SPRITE_SRC_DIR := assets/sprites
 ALBUM_BLOB := $(ALBUM_ASSETS_DIR)/albm1.bin
 ALBUM_ASSETS_RS := $(ALBUM_CRATE_DIR)/src/assets.rs
 # 2a's second generated module: the layout the selected variant declares
@@ -278,6 +283,11 @@ ALBUM_ULI2_ROM_RUN_LOG := album-uli2-rom-run.log
 # does not verify decoded content, which is what takes the ~75 s of CPU out of a run a human sits in
 # front of. `*.gba` in `clean-outputs` covers this name — checked, not assumed.
 ALBUM_FAST_ROM := album-player-fast.gba
+# The Aseprite -> sprite workflow's visual witness: the unaudited player with `ring-probe` on, which
+# draws the tracked `assets/sprites/focus-ring.aseprite` at a fixed position so a human can see that
+# the asset reached OBJ VRAM. A diagnostic, never a product image: the feature is off by default and
+# the default ROM links none of the sprite's data. `*.gba` covers this name.
+ALBUM_RING_PROBE_ROM := album-ring-probe.gba
 # The hardware differential pair (§13 AP-7a's Quick-Boot question): the same unaudited player built
 # with the explicit page fill (default) and with `no-page-fill`, which leaves agb's reserved blank VRAM
 # tile in the visible map. Flash both and read which one lights up; see `album-diff-rom`.
@@ -2435,6 +2445,28 @@ album-art-check: toolchain-check album-bake
 	    || { echo "album-art-check: collected '$$n' ART1 tests, needs >= 2"; exit 1; }
 	@echo "album-art-check passed: the tool self-tests, two runs agree, a 96x96 box is legal, and the generated blob re-reads through gba-art"
 
+# --- sprites: the `include_aseprite!` audit (Path A's safety net) -------------
+#
+# Path A hands the tracked `.aseprite` to `agb_image_converter` at compile time,
+# so every rule it enforces is a BUILD PANIC: `TooManyColoursInSprite`, `The
+# sprite size (x, y) is invalid`, `DoesNotFitError`, a duplicate tag's `pub
+# static`, or an unresolved path's `Aseprite file should exist`.
+# `scripts/sprite_audit.py` is those same rules as a verdict beside the file:
+# sizes, the 15-opaque + transparent bank limit, 5-bit truncation collisions,
+# partial alpha (which agb turns into holes), tag identity and range, and the OBJ
+# tile/bank sum the set spends against §5.1's 1,024-tile / 16-bank pools (AP-6's
+# ceiling).
+#
+# `--scan` resolves each call site's path exactly as agb does (CARGO_MANIFEST_DIR,
+# then one level up), which is why a repo-root `assets/sprites/` is reachable
+# only as `../../assets/...` from this crate — the footgun the check exists for.
+#
+# Zero sources is not a failure: the crate has no `include_aseprite!` yet, and
+# the target says so rather than claiming a green it did not measure.
+album-sprites-check:
+	@python3 scripts/sprite_audit.py --self-test
+	@python3 scripts/sprite_audit.py --scan $(ALBUM_CRATE_DIR) $(SPRITE_SRC_DIR)
+
 album-player-rom: album-bake
 	cd $(ALBUM_CRATE_DIR) && $(CARGO) build --release --target $(TARGET_SPEC) --bin album-play \
 	  --no-default-features --features "backend-flac arm-kernel"
@@ -2443,6 +2475,23 @@ album-player-rom: album-bake
 	@size -A $(ALBUM_ROM_BIN) | grep -E '^(File|\.text|\.iwram|\.bss)'
 	@echo "  run: timeout -k 5 600 $(GBA_TEST_RUNNER) $(ALBUM_FAST_ROM) 2>&1 | grep '^\[album-rom\]'"
 	@echo "  this build does not verify decoded content: pcm/fifo/assets are SKIPPED, by design."
+
+# The Aseprite -> sprite path, made visible. `include_aseprite!` is a compile-time macro, so a
+# workflow review has two questions a host gate cannot answer: did the file actually reach the
+# image, and does the sprite draw correctly? This target builds the unaudited player with
+# `ring-probe`, which shows the tracked ring at the scene region's centre on every commit.
+#
+# The default build is unchanged: `ring-probe` is off, `surface::Painted` carries `None`, and
+# because nothing references the asset the linker drops its four OBJ tiles and one palette bank
+# (measured: the 128 bytes of packed tile data are absent from `album-player-fast.gba` and present
+# in this image). UI-4 makes the ring the focus indicator and deletes the probe.
+album-ring-probe-rom: album-bake
+	cd $(ALBUM_CRATE_DIR) && $(CARGO) build --release --target $(TARGET_SPEC) --bin album-play \
+	  --no-default-features --features "backend-flac arm-kernel ring-probe"
+	agb-gbafix $(ALBUM_ROM_BIN) -o $(ALBUM_RING_PROBE_ROM)
+	@ls -l $(ALBUM_RING_PROBE_ROM)
+	@echo "  the tracked ring is drawn at ((240-16)/2, (128-16)/2) = (112, 56) on every present."
+	@echo "  run: timeout -k 5 600 $(GBA_TEST_RUNNER) $(ALBUM_RING_PROBE_ROM) 2>&1 | grep '^\[album-rom\]'"
 
 # The hardware differential pair for the page-fill hypothesis (ALBUM-PLAYER.md §5.2's note; §13 AP-7a).
 # `album-player-fill.gba` is the fast player with the explicit transparent page fill over every visible
@@ -2925,6 +2974,9 @@ help:
 	@echo "      album-geometry-test (Q22: the ULI2 chain at the c32768 profile, both declarations pinned),"
 	@echo "      album-art-check (2b PR-(4): the art tool's self-test, two byte-identical runs,"
 	@echo "      and the generated ART1 re-read through crates/gba-art — AP-4's host half),"
+	@echo "      album-sprites-check (Path A's safety net: every .aseprite an include_aseprite! names,"
+	@echo "      unpacked and checked against agb's own refusals — sizes, the 15+transparent bank limit,"
+	@echo "      5-bit truncation, partial alpha, tag identity/range — plus the OBJ tile/bank sum),"
 	@echo "      album-card-test (2b PR-(3): the gate script plus one Select edge — the title"
 	@echo "      card's paint path under live audio, with the run's whole verdict still asserted),"
 	@echo "      album-layout-test (2a's layout gate: the generator's own self-test with §9.0's nine"
@@ -2944,6 +2996,9 @@ help:
 	@echo "      with mgba-test-runner and read the [album-rom] ledger — exit 124 IS the pass),"
 	@echo "      album-player-rom -> $(ALBUM_FAST_ROM) (the same ROM built without deep-audit: no cold"
 	@echo "      re-decode, no asset fold, and the verdict says pcm/fifo/assets=SKIPPED),"
+	@echo "      album-ring-probe-rom -> $(ALBUM_RING_PROBE_ROM) (the Aseprite -> sprite workflow's visual"
+	@echo "      witness: the tracked ring drawn at the scene region's centre, with `ring-probe` on. A"
+	@echo "      diagnostic; the default ROM links none of the sprite's data),"
 	@echo "      album-test -> $(ALBUM_REPLAY_ROM) (AP-1's gate: the REPLAY arm run headless to the album's"
 	@echo "      end; every gated term, skip, pause and track-end advance asserted from $(ALBUM_TEST_LOG),"
 	@echo "      exit 124 being the pass path)."

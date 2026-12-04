@@ -14,6 +14,7 @@
 //! | [`nodiv`] | `crates/gba-playback` (path dependency) — §6's no-divide arithmetic, the same implementation the probe and its host gate paint from |
 //! | [`text`] | the verdict screen — two words, the tracked OFL font, one commit (§4.1) |
 //! | [`chrome`] | §5.1's BG0: the band fills, §5.3's authored control art, §6's bar patterns |
+//! | [`focus_ring`] | the focus indicator's sprite (ALBUM-UI.md §4.2 option C): the tracked 16×16 `.aseprite` as one OAM entry / four OBJ tiles, ARM-only |
 //! | [`surface`] | the one surface (§5.2): the band stack, element-addressed redraw, the `blank` scene |
 //! | [`preview`] | host-only: the surface's map as a 30×20 character grid and a PNG (§5.6's witness) |
 //! | [`keys`] | the input seam (§5.3): edges, autorepeat, debounce and the control map, platform-free, with a keypad source and a scripted-replay one |
@@ -91,6 +92,7 @@ pub mod assets;
 pub mod backend;
 pub mod chrome;
 pub mod clock_profiles;
+pub mod focus_ring;
 pub mod geometry;
 pub mod keys;
 // `layout.rs` is `make album-bake`'s output, not source (§2.3): its advance tables are packed
