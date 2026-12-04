@@ -4078,7 +4078,10 @@ mod rom {
     // ------------------------------------------------------------------ main
 
     #[agb::entry]
-    fn main(mut gba: agb::Gba) -> ! {
+    fn main(gba: agb::Gba) -> ! {
+        // The platform handle is another resident of this frame, and it is dead weight on the stack:
+        // leaked once, `gba` and everything reached through it (`graphics`, `timers`) live in EWRAM.
+        let gba: &'static mut agb::Gba = alloc::boxed::Box::leak(alloc::boxed::Box::new(gba));
         agb::println!("[album-rom] entry — the album player's playback path (PR-3a step iii)");
         // **The stack must not collide with `.iwram`** (W3.4a's finding): the BIOS leaves SP at
         // 0x03007F00, so every byte `.iwram` claims at the bottom of IWRAM comes straight out of the
@@ -4128,32 +4131,49 @@ mod rom {
         // an emulator is not. 2a PR-(3) moved the start above the surface fill: a figure that named
         // "boot" while excluding 600 tile writes would be the kind of measurement this file spends
         // its comments refusing to make.
-        let mut gfx = gba.graphics.get();
-        let mut timers = unsafe { gba.timers.all_timers() }; // SAFETY: no agb::sound::mixer::Mixer is instantiated in this ROM.
-        let mut clock = CycleCounter::start(&mut timers);
+        let gfx: &'static mut agb::display::Graphics =
+            alloc::boxed::Box::leak(alloc::boxed::Box::new(gba.graphics.get()));
+        let mut timers: &'static mut agb::timer::AllTimers =
+            alloc::boxed::Box::leak(alloc::boxed::Box::new(
+                unsafe { gba.timers.all_timers() }, // SAFETY: no agb::sound::mixer::Mixer is instantiated in this ROM.
+            ));
+        let mut clock = CycleCounter::start(&mut *timers);
         let boot_start = clock.read();
         // Both tilesets, kept for the whole run: agb copies a tile's bytes out of the tileset a write
         // names, so the atlas and the authored chrome have to outlive every frame that draws them.
         let tilesets = surface::Tilesets::new();
-        let mut ui_bg = surface::Painted::new(&mut gfx, &tilesets);
+        let mut ui_bg = surface::Painted::new(&mut *gfx, &tilesets);
         // The drawing state (`screen` diffs elements) and the interaction state (`panes` owns the
         // focus) are two different questions about the same band, so they are named apart.
-        let mut screen = surface::Surface::new();
-        let mut ui_writes = surface::Writes::new();
+        // **These are singletons for the ROM's whole life, and their stack is the difference
+        // between fitting above `.iwram` and colliding with it** (W3.4a). The ULI2 arm leaves 6,392 B
+        // of stack under the BIOS's 0x03007F00 SP, and this function's frame was 14,648 B — so the
+        // stack started 8,280 B *inside* the placed statics and the first large write smashed a
+        // return address. `Writes` is 3,608 B, `Surface` 828, `Producer` (which owns the source)
+        // 1,464: leaked once, they live in the heap's EWRAM instead of in a frame that has to fit
+        // between `.iwram` and the top of IWRAM. The ring and the input seam were already statics;
+        // these three were the ones still on the stack.
+        let mut screen: &'static mut surface::Surface =
+            alloc::boxed::Box::leak(alloc::boxed::Box::new(surface::Surface::new()));
+        let mut ui_writes: &'static mut surface::Writes =
+            alloc::boxed::Box::leak(alloc::boxed::Box::new(surface::Writes::new()));
         // UI-1d-b: the focus model, and the accounting the gate reads.
         let mut panes = ui::Ui::new();
-        let mut focus_log: [FocusEvent; FOCUS_LOG] = [FocusEvent {
-            frame: 0,
-            pane: ui::Pane::Chrome,
-            item: 0,
-            cells: 0,
-        }; FOCUS_LOG];
+        let focus_log: &'static mut [FocusEvent; FOCUS_LOG] =
+            alloc::boxed::Box::leak(alloc::boxed::Box::new(
+                [FocusEvent {
+                    frame: 0,
+                    pane: ui::Pane::Chrome,
+                    item: 0,
+                    cells: 0,
+                }; FOCUS_LOG],
+            ));
         let mut focus_logged = 0usize;
         let mut focus_moves = 0u32;
         let mut focus_cells_max = 0usize;
         let mut focus_dirty = false;
         let mut commits = 0u32;
-        ui_bg.commit(&mut gfx);
+        ui_bg.commit(&mut *gfx);
         let after_surface = clock.read();
 
         // `make album-player-rom` builds without `deep-audit`: it plays the same album but proves no
@@ -4195,7 +4215,7 @@ mod rom {
         // believed. A refusal names the rule and its payload (`meta::Refusal`'s `Display`).
         let album = match Album::parse(assets::ALBUM1) {
             Ok(album) => album,
-            Err(refusal) => refuse(&mut gfx, &format!("manifest refused: {refusal}")),
+            Err(refusal) => refuse(&mut *gfx, &format!("manifest refused: {refusal}")),
         };
         let after_parse = clock.read();
         agb::println!(
@@ -4258,9 +4278,9 @@ mod rom {
             // The same zero state as every other frame: R8, and UI-1d is what supplies a real index.
             focus: None,
         };
-        if screen.update(&boot_view, &mut ui_writes) {
-            ui_bg.apply(&ui_writes, &tilesets);
-            ui_bg.commit(&mut gfx);
+        if screen.update(&boot_view, &mut *ui_writes) {
+            ui_bg.apply(&*ui_writes, &tilesets);
+            ui_bg.commit(&mut *gfx);
         }
         let after_ui = clock.read();
         agb::println!(
@@ -4281,7 +4301,10 @@ mod rom {
         // cannot play is a boot refusal, not a first-frame surprise.
         let mut source = match open_source(&album) {
             Ok(source) => source,
-            Err(error) => refuse(&mut gfx, &format!("the backend refused the album: {error}")),
+            Err(error) => refuse(
+                &mut *gfx,
+                &format!("the backend refused the album: {error}"),
+            ),
         };
         let after_open = clock.read();
 
@@ -4291,13 +4314,13 @@ mod rom {
         let pin = &assets::TRACKS[START_TRACK];
         if track.frames != pin.frames {
             refuse(
-                &mut gfx,
+                &mut *gfx,
                 "the gate track's frame count disagrees with the bake's pin",
             );
         }
         if track.n_samples != pin.n_samples {
             refuse(
-                &mut gfx,
+                &mut *gfx,
                 "the gate track's sample count disagrees with the bake's pin",
             );
         }
@@ -4314,7 +4337,7 @@ mod rom {
         // the container's pins, all inside `start_track`.
         if let Err(error) = source.start_track(START_TRACK) {
             refuse(
-                &mut gfx,
+                &mut *gfx,
                 &format!("track {START_TRACK} failed its boot gate: {error}"),
             );
         }
@@ -4333,12 +4356,13 @@ mod rom {
             FRAME_SAMPLES
         );
 
-        let mut producer = Producer::new(source, START_TRACK);
+        let mut producer: &'static mut Producer =
+            alloc::boxed::Box::leak(alloc::boxed::Box::new(Producer::new(source, START_TRACK)));
 
         // ---- prefill (ring only; the consumer does not exist yet)
         let prefilled = match producer.prefill(PREFILL_SAMPLES) {
             Ok(n) => n,
-            Err(_) => refuse(&mut gfx, "the prefill did not complete"),
+            Err(_) => refuse(&mut *gfx, "the prefill did not complete"),
         };
         agb::println!(
             "[album-rom] prefilled {} samples in {} frames (target {})",
@@ -4356,7 +4380,7 @@ mod rom {
         // is needed.
         if !prime_hand_off() {
             refuse(
-                &mut gfx,
+                &mut *gfx,
                 "the prime could not fill a whole chunk (the prefill is shorter than one)",
             );
         }
@@ -4440,11 +4464,19 @@ mod rom {
         let mut last_scene = surface::SceneId::Blank;
         let mut paint = Paint::new();
         paint.start(producer.total_samples as u32, 0);
-        let mut visits = Visits::new();
+        // **The run's ledgers are heap residents too** (W3.4a): `Visits`/`Advances`/`Skips` are fixed
+        // arrays of records (1.8 KB between them) and they live for the whole run, so they belong
+        // beside the ring in EWRAM rather than in a frame that has to fit between `.iwram` and the
+        // top of IWRAM. `FocusEvent`'s log is the same story.
+        let mut visits: &'static mut Visits =
+            alloc::boxed::Box::leak(alloc::boxed::Box::new(Visits::new()));
         visits.begin(START_TRACK, 0);
-        let mut skips = Skips::new();
-        let mut advances = Advances::new();
-        let mut pauses = Pauses::new();
+        let mut skips: &'static mut Skips =
+            alloc::boxed::Box::leak(alloc::boxed::Box::new(Skips::new()));
+        let mut advances: &'static mut Advances =
+            alloc::boxed::Box::leak(alloc::boxed::Box::new(Advances::new()));
+        let mut pauses: &'static mut Pauses =
+            alloc::boxed::Box::leak(alloc::boxed::Box::new(Pauses::new()));
         // A transition whose fade is in flight: the track its hand-off must go to. Kept apart from
         // the transport because the target is the caller's arithmetic (§5.3's wrap for a press,
         // `i + 1` for a track's end), not the machine's.
@@ -4549,7 +4581,7 @@ mod rom {
                 match critical_section::with(|cs| TRANSPORT.borrow_ref_mut(cs).end_buffer()) {
                     Step::Prime => {
                         let press = pauses.resume_press_frame;
-                        if let Err(why) = complete_resume(&mut timers, &mut pauses, press, true) {
+                        if let Err(why) = complete_resume(&mut *timers, &mut *pauses, press, true) {
                             agb::println!("[album-rom] FAIL {why}");
                             halt = Some("resume");
                             break 'frames;
@@ -4642,7 +4674,7 @@ mod rom {
                         // freeze stopped on, so this is a prime and not a seek. The transport has
                         // already set the gain ramping in, and the primed chunk is the ramp's first.
                         if let Err(why) =
-                            complete_resume(&mut timers, &mut pauses, frame_latch(), false)
+                            complete_resume(&mut *timers, &mut *pauses, frame_latch(), false)
                         {
                             agb::println!("[album-rom] FAIL {why}");
                             halt = Some("resume");
@@ -4686,7 +4718,7 @@ mod rom {
             // A scene change paints on its own pass rather than waiting for the clock latch.
             let scene_committed = match pending_scene.take() {
                 Some(next) => {
-                    paint_scene(next, &album, &mut ui_writes, &mut ui_bg, &tilesets);
+                    paint_scene(next, &album, &mut *ui_writes, &mut ui_bg, &tilesets);
                     true
                 }
                 None => false,
@@ -4710,7 +4742,7 @@ mod rom {
                     transport_state(),
                     panes.focus_item(),
                     &mut screen,
-                    &mut ui_writes,
+                    &mut *ui_writes,
                     &mut ui_bg,
                     &tilesets,
                 );
@@ -4725,14 +4757,14 @@ mod rom {
                     transport_state(),
                     panes.focus_item(),
                     &mut screen,
-                    &mut ui_writes,
+                    &mut *ui_writes,
                     &mut ui_bg,
                     &tilesets,
                 );
                 rendered |= cells != 0;
             }
             if rendered {
-                present(&mut ui_bg, &mut gfx);
+                present(&mut ui_bg, &mut *gfx);
                 commits = commits.saturating_add(1);
             }
             if focus_dirty && rendered && !scene_committed {
@@ -4944,12 +4976,12 @@ mod rom {
                     transport_state(),
                     panes.focus_item(),
                     &mut screen,
-                    &mut ui_writes,
+                    &mut *ui_writes,
                     &mut ui_bg,
                     &tilesets,
                 ) != 0
                 {
-                    present(&mut ui_bg, &mut gfx);
+                    present(&mut ui_bg, &mut *gfx);
                     commits = commits.saturating_add(1);
                 }
             }
@@ -4997,7 +5029,7 @@ mod rom {
         // into a stopped audio clock, and the counts printed below have to be the run's. The local
         // owns them from here.
         let Some(input) = critical_section::with(|cs| INPUT.borrow_ref_mut(cs).take()) else {
-            refuse(&mut gfx, "the input seam was never installed");
+            refuse(&mut *gfx, "the input seam was never installed");
         };
 
         // ---- silence and teardown, in the order the harness settled on
@@ -5351,7 +5383,7 @@ mod rom {
         let (pcm_ok, fifo_ok, proof_tracks) = {
             let mut proof_clock = CycleCounter::start(&mut timers);
             let visits: Vec<usize> = visits.list().iter().map(|visit| visit.track).collect();
-            let proof = producer.proof(&mut proof_clock, &visits);
+            let proof = producer.proof(&mut proof_clock, &*visits);
             proof_clock.stop();
             drop(proof_clock);
             (
@@ -5452,7 +5484,7 @@ mod rom {
         // has stopped. Give the display back first, so the takeover owns the frame it commits rather
         // than painting over the three backgrounds it left enabled.
         drop(ui_bg);
-        text::show(&mut gfx, &words, backdrop);
+        text::show(&mut *gfx, &words, backdrop);
         // The audited image's line names what is on screen, not only a hue: "screen BLUE" alone was a
         // promise the caller could not check, since violet against blue is exactly the pair they
         // cannot separate. The unaudited one may not borrow any promise that content was checked: it

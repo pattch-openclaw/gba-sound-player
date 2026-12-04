@@ -3462,8 +3462,12 @@ failure. **Named mechanism (2026-12-04):** the **memory gate** in
 `.iwram` claims comes straight out of the stack, and a frame that overruns it lands *inside* the
 placed statics — which presents as `Jumped to invalid address: <data>`, not as a stack overflow.
 W3.4a measured the ULI2 arm at **26,120 B placed, 6,392 B of stack left, and a 14,648 B `main`
-frame**; `album_play_main.rs` now compares SP with `__iwram_end` at entry and refuses by name, and
-`make album-uli2-rom-test` reports it as the gate's failure.
+frame**; boxing the frame's residents (the ring's neighbours: the write buffer, the producer, the
+surface, the run ledgers, `focus_log`, the platform handles) took the frame to **~9,744 B and the
+overrun from 8,280 to 3,352 B**, and what is left is spill rather than a type — so the remaining
+step is structural (split the run loop and its report out of one frame). `album_play_main.rs`
+compares SP with `__iwram_end` at entry and refuses by name, and `make album-uli2-rom-test` reports
+it as the gate's failure.
 It rides on every row of that ladder from W3.4a, because the ULI2 arm's IWRAM footprint is where
 this table's "left for the app" column gets spent — and it is a first-link question, not a
 hardware one.
