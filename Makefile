@@ -16,7 +16,7 @@
         uli-player-cross uli-player-cross-rom \
         uli-overlay-test uli-kernel-twin \
         album-probe-art album-probe-test album-probe-rom album-probe \
-        album-bake album-pack-check album-seam-test album-geometry-test album-layout-test album-glyphs-test album-rom album-player-rom album-ring-probe-rom album-test album-card-test album-art-check album-sprites-check \
+        album-bake album-pack-check album-seam-test album-geometry-test album-layout-test album-glyphs-test album-rom album-player-rom album-test album-card-test album-art-check album-sprites-check \
         album-refusal-test album-uli2-bake album-uli2-pack-check album-uli2-seam-test \
         album-preview album-snapshots album-preview-check album-diff-rom \
         clean clean-cache check help toolchain-check target-spec-check
@@ -252,11 +252,6 @@ ALBUM_ROM := album-player.gba
 # does not verify decoded content, which is what takes the ~75 s of CPU out of a run a human sits in
 # front of. `*.gba` in `clean-outputs` covers this name — checked, not assumed.
 ALBUM_FAST_ROM := album-player-fast.gba
-# The Aseprite -> sprite workflow's visual witness: the unaudited player with `ring-probe` on, which
-# draws the tracked `assets/sprites/focus-ring.aseprite` at a fixed position so a human can see that
-# the asset reached OBJ VRAM. A diagnostic, never a product image: the feature is off by default and
-# the default ROM links none of the sprite's data. `*.gba` covers this name.
-ALBUM_RING_PROBE_ROM := album-ring-probe.gba
 # The hardware differential pair (§13 AP-7a's Quick-Boot question): the same unaudited player built
 # with the explicit page fill (default) and with `no-page-fill`, which leaves agb's reserved blank VRAM
 # tile in the visible map. Flash both and read which one lights up; see `album-diff-rom`.
@@ -2049,7 +2044,7 @@ album-layout-test: toolchain-check album-bake
 	  tail -n 25 $(abspath $(ALBUM_LAYOUT_GATE_LOG)); \
 	  [ $$status -eq 0 ] \
 	    || { echo "album-layout-test: the layout self-test refused — see $(ALBUM_LAYOUT_GATE_LOG)"; exit 1; }; \
-	  grep -q '^  register rows fired: 19 of 19$$' $(abspath $(ALBUM_LAYOUT_GATE_LOG)) \
+	  grep -q '^  register rows fired: 21 of 21$$' $(abspath $(ALBUM_LAYOUT_GATE_LOG)) \
 	    || { echo "album-layout-test: §9.0's register did not fire all of its rows by id (2a's nine + ALBUM-UI.md §6's ten interaction rows) — see $(ALBUM_LAYOUT_GATE_LOG)"; exit 1; }; \
 	  grep -q '^  budget rows fired: 2 of 2$$' $(abspath $(ALBUM_LAYOUT_GATE_LOG)) \
 	    || { echo "album-layout-test: the two budget rows 2b PR-(1) re-homed (over-budget, over-track-count) did not both fire by id — see $(ALBUM_LAYOUT_GATE_LOG)"; exit 1; }; \
@@ -2120,7 +2115,7 @@ album-layout-test: toolchain-check album-bake
 	  [ $$status -eq 0 ] \
 	    || { tail -n 60 $(abspath $(ALBUM_LAYOUT_GATE_LOG)); echo "album-layout-test: the surface's host legs did not pass — see $(ALBUM_LAYOUT_GATE_LOG)"; exit 1; }; \
 	  s=$$(sed -n 's/^test result: ok\. \([0-9][0-9]*\) passed.*/\1/p' $(abspath $(ALBUM_LAYOUT_GATE_LOG)) | tail -1); \
-	  [ -n "$$s" ] && [ "$$s" -ge 20 ] || { echo "album-layout-test: collected '$$s' surface tests, needs >= 20 — the boot frame, the redraw rule, the clock, the bar, the line cut, the tile indices, the tiles, the palettes, the two rectangles, the bar-cell conversion, the icon packing, the source-aware composite, the batch's overflow count, the page fill, the layered fall-through and the focus caret's two legs (ALBUM-UI.md §4.2, UI-1b: one cell in the band's lower row, a clear plus a set per move) are the whole of what 2a draws"; exit 1; }
+	  [ -n "$$s" ] && [ "$$s" -ge 20 ] || { echo "album-layout-test: collected '$$s' surface tests, needs >= 20 — the boot frame, the redraw rule, the clock, the bar, the line cut, the tile indices, the tiles, the palettes, the two rectangles, the bar-cell conversion, the icon packing, the source-aware composite, the batch's overflow count, the page fill, the layered fall-through and the focus ring's placement leg (ALBUM-UI.md §4.2 option C, UI-4: a 16x16 OBJ centred on the item's cell, with no map cells for the indicator) are the whole of what 2a draws"; exit 1; }
 	@echo "album-layout-test passed: §9.0's nine fireable 2a refusals each fired by id on a spec written"
 	@echo "  to be wrong about it, the measured face/interaction geometry reproduces from the tracked files"
 	@echo "  with every expected number labelled by its source, the declared bar grid reaches the ALBM1 header"
@@ -2136,10 +2131,10 @@ album-layout-test: toolchain-check album-bake
 	@echo "  bar fill position draws its own pixel count; a painted sample position converts to a bar cell;"
 	@echo "  the icon tiles pack left-pixel-low-nibble; the composite reads the tileset a write names; a"
 	@echo "  full batch reports its drops; the page fill covers every visible cell; the text layer falls"
-	@echo "  through to the band art; and no drawn line is longer than its box. The focus caret is one"
-	@echo "  cell in the chrome band's lower row, under the focused item (ALBUM-UI.md §4.2, UI-1b): a move"
-	@echo "  is a clear plus a set, a focus that has not moved writes nothing, and the zero state — what"
-	@echo "  the shell passes until UI-1d — draws no indicator at all. From 2b PR-(1) the scene"
+	@echo "  through to the band art; and no drawn line is longer than its box. The focus indicator is a"
+	@echo "  16x16 OBJ from UI-4 (ALBUM-UI.md §4.2 option C): the host leg pins the placement rule (the"
+	@echo "  item's cell moved 4 px up and left, on the screen for every slot) and asserts that a focus"
+	@echo "  move writes no map cells, because the ring is not on the map. From 2b PR-(1) the scene"
 	@echo "  schema is echoed as per-scene kind/resident/own-tile terms, the pool audit is a resident-set"
 	@echo "  walk (resident + projection, so a scene landing moves a term and changes no total), the two"
 	@echo "  re-homed cart verdicts fire by id, and the machine-readable report is byte-identical across"
@@ -2383,23 +2378,6 @@ album-player-rom: album-bake
 	@size -A $(ALBUM_ROM_BIN) | grep -E '^(File|\.text|\.iwram|\.bss)'
 	@echo "  run: timeout -k 5 600 $(GBA_TEST_RUNNER) $(ALBUM_FAST_ROM) 2>&1 | grep '^\[album-rom\]'"
 	@echo "  this build does not verify decoded content: pcm/fifo/assets are SKIPPED, by design."
-
-# The Aseprite -> sprite path, made visible. `include_aseprite!` is a compile-time macro, so a
-# workflow review has two questions a host gate cannot answer: did the file actually reach the
-# image, and does the sprite draw correctly? This target builds the unaudited player with
-# `ring-probe`, which shows the tracked ring at the scene region's centre on every commit.
-#
-# The default build is unchanged: `ring-probe` is off, `surface::Painted` carries `None`, and
-# because nothing references the asset the linker drops its four OBJ tiles and one palette bank
-# (measured: the 128 bytes of packed tile data are absent from `album-player-fast.gba` and present
-# in this image). UI-4 makes the ring the focus indicator and deletes the probe.
-album-ring-probe-rom: album-bake
-	cd $(ALBUM_CRATE_DIR) && $(CARGO) build --release --target $(TARGET_SPEC) --bin album-play \
-	  --no-default-features --features "backend-flac arm-kernel ring-probe"
-	agb-gbafix $(ALBUM_ROM_BIN) -o $(ALBUM_RING_PROBE_ROM)
-	@ls -l $(ALBUM_RING_PROBE_ROM)
-	@echo "  the tracked ring is drawn at ((240-16)/2, (128-16)/2) = (112, 56) on every present."
-	@echo "  run: timeout -k 5 600 $(GBA_TEST_RUNNER) $(ALBUM_RING_PROBE_ROM) 2>&1 | grep '^\[album-rom\]'"
 
 # The hardware differential pair for the page-fill hypothesis (ALBUM-PLAYER.md §5.2's note; §13 AP-7a).
 # `album-player-fill.gba` is the fast player with the explicit transparent page fill over every visible
@@ -2904,9 +2882,6 @@ help:
 	@echo "      with mgba-test-runner and read the [album-rom] ledger — exit 124 IS the pass),"
 	@echo "      album-player-rom -> $(ALBUM_FAST_ROM) (the same ROM built without deep-audit: no cold"
 	@echo "      re-decode, no asset fold, and the verdict says pcm/fifo/assets=SKIPPED),"
-	@echo "      album-ring-probe-rom -> $(ALBUM_RING_PROBE_ROM) (the Aseprite -> sprite workflow's visual"
-	@echo "      witness: the tracked ring drawn at the scene region's centre, with `ring-probe` on. A"
-	@echo "      diagnostic; the default ROM links none of the sprite's data),"
 	@echo "      album-test -> $(ALBUM_REPLAY_ROM) (AP-1's gate: the REPLAY arm run headless to the album's"
 	@echo "      end; every gated term, skip, pause and track-end advance asserted from $(ALBUM_TEST_LOG),"
 	@echo "      exit 124 being the pass path)."
@@ -2945,12 +2920,6 @@ help:
 # reader, and AP-3's host snapshot remains the geometry leg. What it shares with the ROM is the code
 # that decides the cells, so a picture that is wrong here is wrong on hardware for the same reason.
 #
-# **`ALBUM_PREVIEW_FOCUS=<item id>` draws the focus caret** (ALBUM-UI.md §4.2, UI-1d). It is the only
-# way to *see* the indicator until the shell has a focus of its own: the ROM passes `focus: None`,
-# R8's zero state, so the default picture is that screen. The value is resolved against
-# `layout::ITEM_SLOTS`, and the same `View` field the shell fills is what it sets, so the pixels are the
-# product's and only the value is an instrument's. Example:
-#   make album-preview ALBUM_PREVIEW_FOCUS=play_pause
 album-preview: album-bake
 	@cd $(GATE_NEUTRAL_CWD) && $(CARGO) run --quiet --release --manifest-path $(ALBUM_MANIFEST) \
 	  --target $(HOST_TRIPLE) --bin album-preview -- $(abspath $(ALBUM_PREVIEW))
@@ -2975,13 +2944,12 @@ album-preview: album-bake
 # that is not the one the states list declares — a picture added without the gate seeing it would be a
 # green that names nothing.
 SNAPSHOT_DIR := $(ALBUM_CRATE_DIR)/tests/snapshots
-SNAPSHOT_STATES := boot focus-previous focus-play_pause focus-next
+SNAPSHOT_STATES := boot
 
 album-snapshots: album-bake
 	@mkdir -p $(abspath $(SNAPSHOT_DIR))
 	@for state in $(SNAPSHOT_STATES); do \
-	  case $$state in boot) want="";; focus-*) want="$${state#focus-}";; esac; \
-	  ( cd $(GATE_NEUTRAL_CWD) && ALBUM_PREVIEW_FOCUS="$$want" $(CARGO) run --quiet --release \
+	  ( cd $(GATE_NEUTRAL_CWD) && $(CARGO) run --quiet --release \
 	      --manifest-path $(ALBUM_MANIFEST) --target $(HOST_TRIPLE) --bin album-preview -- \
 	      $(abspath $(SNAPSHOT_DIR))/$$state ) || exit 1; \
 	done
@@ -2992,8 +2960,7 @@ album-snapshots: album-bake
 album-preview-check: album-bake
 	@tmp=$$(mktemp -d); \
 	  for state in $(SNAPSHOT_STATES); do \
-	    case $$state in boot) want="";; focus-*) want="$${state#focus-}";; esac; \
-	    ( cd $(GATE_NEUTRAL_CWD) && ALBUM_PREVIEW_FOCUS="$$want" $(CARGO) run --quiet --release \
+	    ( cd $(GATE_NEUTRAL_CWD) && $(CARGO) run --quiet --release \
 	        --manifest-path $(ALBUM_MANIFEST) --target $(HOST_TRIPLE) --bin album-preview -- \
 	        $$tmp/$$state ) || { echo "album-preview-check: the instrument failed on $$state"; rm -rf $$tmp; exit 1; }; \
 	  done; \

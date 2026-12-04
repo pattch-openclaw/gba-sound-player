@@ -45,9 +45,11 @@ named refusal beside the file that caused it, plus the OBJ tile/bank budget the
 set spends. It reads the pre-1.0 `0x0004` palette chunk as well as `0x2019`,
 because a current Aseprite writes the former for a small sprite.
 
-## Seeing one on screen
+## Where the ring is drawn
 
-`make album-ring-probe-rom` builds the player with the `ring-probe` feature,
-which draws the tracked ring at the scene region's centre on every present. It
-is a diagnostic, never a product image: the feature is off by default, and with
-nothing referencing the asset the linker drops its tiles entirely.
+The ring **is** the focus indicator from UI-4: `surface::Painted` shows it on
+the item the chrome's focus names, at `(cell * 8 - 4, row * 8 - 4)`, on every
+present, and it is not shown at all in R8's zero state. `src/focus_ring.rs` is
+the only reader of the file, and its `ENTRIES`/`TILES`/`BANKS` consts are
+asserted against the variant's `obj_focus_*` terms — so a sprite that grows a
+tile without the spec moving is a build failure, not a budget surprise.

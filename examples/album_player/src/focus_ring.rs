@@ -32,6 +32,30 @@
 //! an OAM frame is rebuilt by each `commit`, so a sprite shown once disappears on
 //! the next one. Until then this module compiles the asset and nothing else.
 
+/// §4.2's declared term, from `layout_spec.toml`'s `obj_focus_*` (ALBUM-PLAYER.md §13
+/// AP-6): **one OAM entry, four OBJ tiles, one palette bank** for a 16x16 4bpp sprite.
+pub const ENTRIES: u32 = 1;
+/// A 16x16 4bpp sprite is a 2x2 block of 8x8 tiles.
+pub const TILES: u32 = 4;
+/// One 16-colour OBJ bank (`include_aseprite!` derives it from the file's own pixels).
+pub const BANKS: u32 = 1;
+
+// The spec declares the term and this is the code that spends it. A ring that grows a tile
+// without `obj_focus_tiles` moving is a bake refusal (`obj-over-budget`) — and a ROM could
+// not see it, because a sprite is invisible to every BG-side pool check.
+const _: () = assert!(
+    TILES == crate::layout::OBJ_FOCUS_TILES,
+    "the ring's tile count and the variant's `obj_focus_tiles` disagree"
+);
+const _: () = assert!(
+    ENTRIES == crate::layout::OBJ_FOCUS_ENTRIES,
+    "the ring's OAM entries and the variant's `obj_focus_entries` disagree"
+);
+const _: () = assert!(
+    BANKS == crate::layout::OBJ_FOCUS_BANKS,
+    "the ring's palette banks and the variant's `obj_focus_banks` disagree"
+);
+
 #[cfg(target_arch = "arm")]
 pub mod vram {
     use agb::display::object::{Object, include_aseprite};

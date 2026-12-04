@@ -89,10 +89,6 @@ fn tile_char(cell: Option<&surface::Write>) -> char {
             chrome::ICON_PAUSE => 'B',
             chrome::ICON_PREV => '<',
             chrome::ICON_NEXT => '>',
-            // The focus caret (ALBUM-UI.md §4.2): a chevron pointing up at the item above it. '^' is
-            // what the authored bitmap draws, so a composite that shows it in the wrong cell reads as
-            // wrong rather than as an unknown tile.
-            chrome::ICON_FOCUS => '^',
             t if (chrome::BAR_FIRST..chrome::BAR_FIRST + chrome::BAR_TILES as u16).contains(&t) => {
                 match t - chrome::BAR_FIRST {
                     0 => ':',
@@ -675,176 +671,57 @@ fn a_pause_swaps_the_start_slot_and_writes_one_cell() {
     );
 }
 
-/// **ALBUM-UI.md §4.2's focus caret (UI-1b): one cell in the band's lower row, under the focused
-/// item's cell — and moving it is two writes, one of which is the clear.**
+/// **ALBUM-UI.md §4.2 option C (UI-4): the ring is a 16x16 OBJ centred on the item's 8x8 cell.**
 ///
-/// The shell passes `None` today (R8's zero state), so this leg is what the drawing has instead of a
-/// screenshot. It pins four things a picture could not: the **cell** the caret lands in (the item's
-/// own column, one row down), the **tile** it lands there, the **clear** that puts the old cell back
-/// to the foreground's transparent page tile so the band fill beneath shows through (rather than the
-/// band being painted opaque on the text layer), and the still-frame rule — a focus that has not
-/// moved writes nothing, so the commit cadence is untouched.
+/// The ARM half hands `surface::focus_sprite_xy` to `Object::set_pos`, and that is a hardware fact a
+/// host cannot read back — so what is pinned here is the *rule*: the sprite's top-left is the item's
+/// own cell moved 4 px up and 4 px left, the 16 px square is on the screen for every declared item,
+/// and the surface's write plan carries **no indicator cell at all** because the caret is retired.
 #[test]
-fn the_focus_caret_is_one_cell_under_the_item_and_moves_in_two_writes() {
+fn the_focus_ring_is_centred_on_the_item_and_the_map_carries_no_indicator() {
+    for (index, slot) in layout::ITEM_SLOTS.iter().enumerate() {
+        let (x, y) = surface::focus_sprite_xy(index);
+        assert_eq!(
+            (x, y),
+            (slot.px_x as i32 - 4, slot.px_y as i32 - 4),
+            "the ring is not the item's own cell moved 4 px up and 4 px left"
+        );
+        assert!(
+            x >= 0 && y >= 0,
+            "the ring leaves the screen at the top or left"
+        );
+        assert!(
+            x + 16 <= (layout::SCREEN_COLS * chrome::TILE_PX) as i32
+                && y + 16 <= (layout::SCREEN_ROWS * chrome::TILE_PX) as i32,
+            "the ring leaves the screen at the bottom or right"
+        );
+    }
+
+    // The indicator is not on the map any more: a focus that appears or moves writes nothing.
     let mut ui = surface::Surface::new();
     let mut canvas = Canvas::new();
     let mut writes = surface::Writes::new();
     paint_static(&mut ui, &mut canvas);
 
-    let chrome_band = layout::BANDS
-        .iter()
-        .find(|band| band.id == "chrome")
-        .expect("variant B declares a chrome band");
-    let caret_row = chrome_band.screen_row + 1;
-
-    // R8's zero state: the shell's value, and no caret anywhere in the write plan.
     let zero = view("Bioluminescent", 0, TOTAL, 0, "PLAYING");
+    // The first update paints the clock, the title and the bar; a second identical frame is the
+    // still-frame case, and that is the baseline a focus move must not change.
     ui.update(&zero, &mut writes);
-    assert!(
-        !writes
-            .as_slice()
-            .iter()
-            .any(|w| w.tile == chrome::ICON_FOCUS),
-        "the zero state drew a focus indicator (R8)"
-    );
+    assert!(!ui.update(&zero, &mut writes), "a still frame repainted");
 
-    // Entering the ring lands on the first item (`previous`, R8/§1.4): one write, the set.
     let mut first = view("Bioluminescent", 0, TOTAL, 0, "PLAYING");
     first.focus = Some(0);
-    assert!(ui.update(&first, &mut writes));
-    assert_eq!(
-        writes.len(),
-        1,
-        "entering the focus wrote {} cells; only the caret may appear",
-        writes.len()
-    );
-    let set = writes.as_slice()[0];
-    assert_eq!(
-        set.tile,
-        chrome::ICON_FOCUS,
-        "the caret's tile is not drawn"
-    );
-    assert_eq!(set.source, surface::Source::Chrome);
-    assert_eq!(set.bank, chrome::BANK_CHROME);
-    assert_eq!(
-        (u32::from(set.x), u32::from(set.y)),
-        (layout::ITEM_SLOTS[0].px_x / chrome::TILE_PX, caret_row),
-        "the caret is not in the first item's column, one row below it"
-    );
     assert!(
-        u32::from(set.y) >= chrome_band.screen_row
-            && u32::from(set.y) < chrome_band.screen_row + chrome_band.rows,
-        "the caret left the chrome band"
+        !ui.update(&first, &mut writes),
+        "entering the focus wrote map cells; the indicator is an OBJ (R6/UI-4)"
     );
 
-    // A move is two writes: the clear (the foreground's transparent page tile, so the band fill
-    // beneath shows through) then the set. Order is asserted, because a set-then-clear would leave
-    // no caret on the map at all.
     let mut second = view("Bioluminescent", 0, TOTAL, 0, "PLAYING");
     second.focus = Some(1);
-    assert!(ui.update(&second, &mut writes));
-    assert_eq!(
-        writes.len(),
-        2,
-        "a focus move wrote {} cells; ALBUM-UI.md §4.2's price is a clear and a set",
-        writes.len()
-    );
-    let clear = writes.as_slice()[0];
-    assert_eq!(
-        (clear.x, clear.y, clear.tile),
-        (set.x, set.y, chrome::FILL_PAGE),
-        "the old caret's cell was not cleared with the transparent page tile"
-    );
-    assert_eq!(
-        clear.source,
-        surface::Source::Chrome,
-        "the clear named another tileset, so it would copy that set's tile 0 into the band"
-    );
-    let next = writes.as_slice()[1];
-    assert_eq!(next.tile, chrome::ICON_FOCUS);
-    assert_eq!(
-        (u32::from(next.x), u32::from(next.y)),
-        (layout::ITEM_SLOTS[1].px_x / chrome::TILE_PX, caret_row),
-        "the caret did not move to the second item's column"
-    );
-
-    // A still frame writes nothing: the indicator is a diff, not a repaint.
     assert!(
         !ui.update(&second, &mut writes),
-        "a focus that has not moved repainted"
+        "a focus move wrote map cells; the indicator is an OBJ (R6/UI-4)"
     );
-
-    // An index that names no declared item is drawn as no focus — one clear, and no panic on a
-    // console. The shell derives the index from the ring, so this is a shell bug the surface must
-    // survive rather than a frame it should guess at.
-    let mut stray = view("Bioluminescent", 0, TOTAL, 0, "PLAYING");
-    stray.focus = Some(layout::ITEM_SLOTS.len());
-    ui.update(&stray, &mut writes);
-    assert_eq!(
-        writes.len(),
-        1,
-        "an out-of-range focus did not clear the caret alone"
-    );
-    assert_eq!(writes.as_slice()[0].tile, chrome::FILL_PAGE);
-}
-
-/// The caret on the **composite**, one screen per focus state.
-///
-/// A separate leg because the picture has to be built from scratch each time: the flattened canvas in
-/// this file composes layers by *skipping* the foreground's transparent writes, so a cell a caret
-/// overwrote cannot be resurrected in it — the clear's whole meaning is "the band fill underneath is
-/// visible again", and that is a property of the composed screen, not of the write list. The boot
-/// frame's row is asserted in `the_boot_frame_...` and comes out unchanged, which is UI-1b's own
-/// claim: the shell passes `None`, so the ROM looks exactly as it did.
-#[test]
-fn the_caret_shows_under_the_focused_item_and_nowhere_else() {
-    let chrome_row = layout::BANDS
-        .iter()
-        .find(|band| band.id == "chrome")
-        .expect("variant B declares a chrome band")
-        .screen_row
-        + 1;
-
-    // One fresh screen per focus state, painted exactly as `Painted::new` does then one frame.
-    let focused_row = |focus: Option<usize>| -> String {
-        let mut ui = surface::Surface::new();
-        let mut canvas = Canvas::new();
-        let mut writes = surface::Writes::new();
-        paint_static(&mut ui, &mut canvas);
-        let mut v = view("Bioluminescent", 0, TOTAL, 0, "PLAYING");
-        v.focus = focus;
-        ui.update(&v, &mut writes);
-        canvas.apply_stacked(&mut writes);
-        canvas.row(chrome_row)
-    };
-
-    let caret_cols = |row: &str| -> Vec<usize> {
-        row.chars()
-            .enumerate()
-            .filter(|(_, c)| *c == '^')
-            .map(|(i, _)| i)
-            .collect()
-    };
-
-    assert!(
-        caret_cols(&focused_row(None)).is_empty(),
-        "the zero state drew a caret: {}",
-        focused_row(None)
-    );
-    for slot in 0..layout::ITEM_SLOTS.len() {
-        let row = focused_row(Some(slot));
-        assert_eq!(
-            caret_cols(&row),
-            vec![layout::ITEM_SLOTS[slot].px_x as usize / chrome::TILE_PX as usize],
-            "the caret is not the single cell under `{}`: {row}",
-            layout::ITEM_SLOTS[slot].id
-        );
-        assert_eq!(
-            row.matches('^').count(),
-            1,
-            "more than one focus indicator is on screen (R6): {row}"
-        );
-    }
 }
 
 /// The palettes: §5.4's four declared roles, entry 0 the backdrop in every bank, and the bar's fill
