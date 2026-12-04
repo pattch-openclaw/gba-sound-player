@@ -309,6 +309,27 @@ pub struct Ui {
     scene: Scene,
 }
 
+/// The shell's work for one posted event, and what the model did to the focus (§2.1–§2.2).
+///
+/// `commands[0]` is the **edge**'s slot and `commands[1]` the **repeat**'s, so the shell reads them in
+/// the order they were decided. A slot is [`Command::None`] when that channel carried no mapped
+/// button, produced no shell request, or was **dropped** by [`Ui::dispatch_event`]'s scene rule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Dispatched {
+    /// One slot per channel, in §2.2's order.
+    pub commands: [Command; 2],
+    /// Channels that moved the focus (0–2): an edge and a repeat can both be `Nav`s in one frame.
+    pub moves: u8,
+}
+
+impl Dispatched {
+    /// No event, no command, no focus move — what the shell has on a frame the ISR posted nothing.
+    pub const NONE: Self = Self {
+        commands: [Command::None; 2],
+        moves: 0,
+    };
+}
+
 impl Ui {
     /// R8's zero state: no pane focused, both panes at their first item.
     #[must_use]
@@ -427,6 +448,45 @@ impl Ui {
                 Command::None
             }
         }
+    }
+
+    /// Dispatch one **posted event**: the edge, then the repeat (§2.2's order), with **a scene change
+    /// taking the frame**.
+    ///
+    /// The rule, and why it is here rather than in the shell: a repeat is a `Nav` (§2.3), and a `Nav`
+    /// is decided *against the scene that is up*. If the edge changed the scene, the repeat would be
+    /// decided against the edge policy of the scene the press has just left, so it is **not dispatched
+    /// at all**. Only an edge can change the scene — a repeat maps to `Nav` only, from the machine's
+    /// own `repeatable` set — so the rule can never drop a scene request; at worst it drops one step
+    /// of a held direction, and the burst resumes on its next `REPEAT_INTERVAL_FRAMES`.
+    ///
+    /// `moves` counts the channels that moved the focus, because the shell's `focus:` census and its
+    /// redraw flag need to know *whether* (and how much) the model changed, not only what to perform.
+    pub fn dispatch_event(&mut self, pressed: u16, repeated: u16, ctx: &Context) -> Dispatched {
+        let mut commands = [Command::None; 2];
+        let mut moves = 0u8;
+        let mut scene_changed = false;
+        let mut channel = 0;
+        while channel < 2 {
+            // Slot 0 is the edge and slot 1 the repeat; only the repeat can be dropped, and only by
+            // the edge that precedes it.
+            if channel == 1 && scene_changed {
+                break;
+            }
+            let mask = if channel == 0 { pressed } else { repeated };
+            if let Some(action) = action_for(mask) {
+                let before = self.focus;
+                commands[channel] = self.dispatch(action, ctx);
+                if self.focus != before {
+                    moves += 1;
+                }
+                if channel == 0 && matches!(commands[channel], Command::Scene(_)) {
+                    scene_changed = true;
+                }
+            }
+            channel += 1;
+        }
+        Dispatched { commands, moves }
     }
 
     /// Route a pane-local action to its pane (§1.4's "one owner per action").

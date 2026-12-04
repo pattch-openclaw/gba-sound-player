@@ -263,7 +263,8 @@ repeat is **not dispatched**: its `Nav` would be decided against the edge policy
 has just left, and a frame may not make a pane decision for a scene that is no longer up. Only the edge
 can change the scene — a repeat maps to `Nav` only (§2.3) — so the rule can never drop a scene request;
 at worst it drops one step of a held direction, and the burst resumes on its next
-`REPEAT_INTERVAL_FRAMES`.
+`REPEAT_INTERVAL_FRAMES`. **One function implements both** (`ui::Ui::dispatch_event`), so the shell
+performs the returned commands and cannot re-derive the order or the rule.
 
 ### 2.3 Repeat
 
