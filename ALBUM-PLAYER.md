@@ -3465,11 +3465,12 @@ failure. **Named mechanism (2026-12-04):** the **memory gate** in
 placed statics — which presents as `Jumped to invalid address: <data>`, not as a stack overflow.
 W3.4a measured the ULI2 arm at **26,120 B placed, 6,392 B of stack left, and a 14,648 B `main`
 frame**; `album_play_main.rs` compares SP with `__iwram_end` at entry and refuses by name, and
-`make album-uli2-rom-test` reports it as the gate's failure. **Moving the frame's residents to the
-EWRAM heap was measured and rejected**: it recovers 4,928 B of frame but costs **+33,792 c on the
-worst pass and +21,504 c on the worst producer frame** (FLAC arm A/B, same emulator), which is **+8.2
-points at the ULI2 worst frame** — 86.27 % → 94.47 % against a 95 % rule. Frames are the thing to
-shrink (split the loop and its report out of one function); data stays where it is.
+`make album-uli2-rom-test` reports it as the gate's failure. The fix in progress is **placement by
+access class**: the cold buffers (`Writes`, `Surface`, the run ledgers) moved to EWRAM for
+**−7,168 c on the worst pass** and noise on the producer frame, while `Producer`/`Source` stay on the
+stack because moving them cost **+33,792 c / +21,504 c** (+12.9 / +8.2 points of the ULI2 period).
+Overrun 8,304 → **4,768 B**; the rest is spill and comes out by moving the loop body into its own
+function with hot counters hoisted into locals.
 It rides on every row of that ladder from W3.4a, because the ULI2 arm's IWRAM footprint is where
 this table's "left for the app" column gets spent — and it is a first-link question, not a
 hardware one.
