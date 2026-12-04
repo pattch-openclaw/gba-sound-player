@@ -649,42 +649,32 @@ const fn item_index_opt(id: &str) -> Option<usize> {
     None
 }
 
-/// The cell the focus caret occupies for item `slot`: **the item's own column, one tile row below
-/// it** (ALBUM-UI.md §4.2, option A) — the item drawings are one tile tall on the band's upper row,
-/// so the lower row is free under every item and a one-tile indicator fits without moving anything.
-const fn focus_cell(slot: usize) -> (u8, u8) {
+/// The screen position of the focus ring for item `slot`: **the item's own cell, moved 4 px up and
+/// 4 px left** so the 16x16 sprite is centred on the 8x8 drawing (ALBUM-UI.md §4.2 option C, ruled
+/// 2026-12-03: the 4 px overhang into the title band is acceptable).
+///
+/// Platform-free on purpose: the ARM half hands this pair to `Object::set_pos`, and a host leg reads
+/// it against the declared slots — so the placement is a rule a test can see, not a number typed into
+/// the ROM loop.
+#[must_use]
+pub const fn focus_sprite_xy(slot: usize) -> (i32, i32) {
     let s = &layout::ITEM_SLOTS[slot];
-    (
-        (s.px_x / chrome::TILE_PX) as u8,
-        (s.px_y / chrome::TILE_PX + 1) as u8,
-    )
+    (s.px_x as i32 - 4, s.px_y as i32 - 4)
 }
 
-/// Whether every item's caret cell is still **inside that item's own band**.
-///
-/// §6's `item-outside-band` refusal tests the *item* box against the band, and a caret one row below
-/// it is not covered by that test — so a band declared one row tall would put the caret in the band
-/// underneath (variant B's bar, at the title band's second row) and no gate would see it. Asserted
-/// where the drawing reads it, like every other derived-geometry check in this file.
-const fn focus_cells_are_in_their_band() -> bool {
+/// Whether the ring is on the screen for every declared item. A 16x16 sprite at `(px - 4)` needs
+/// `4 <= px` and `px + 12 <= screen`, which a variant that moved its chrome flush to an edge would
+/// break — and no BG-side refusal can see a sprite, so the check lives here.
+const fn focus_sprite_fits() -> bool {
     let mut i = 0;
     while i < layout::ITEM_SLOTS.len() {
         let s = &layout::ITEM_SLOTS[i];
-        let mut found = false;
-        let mut b = 0;
-        while b < layout::BANDS.len() {
-            let band = &layout::BANDS[b];
-            if streq(band.id, s.band) {
-                found = true;
-                // The item's row is the band's first row (the drawings are one tile tall); the
-                // caret is the row below it, so the band must have a second row to hold it.
-                if s.px_y / chrome::TILE_PX + 1 - band.screen_row >= band.rows {
-                    return false;
-                }
-            }
-            b += 1;
+        if s.px_x < 4 || s.px_y < 4 {
+            return false;
         }
-        if !found {
+        if s.px_x - 4 + 16 > layout::SCREEN_COLS * chrome::TILE_PX
+            || s.px_y - 4 + 16 > layout::SCREEN_ROWS * chrome::TILE_PX
+        {
             return false;
         }
         i += 1;
@@ -692,8 +682,8 @@ const fn focus_cells_are_in_their_band() -> bool {
     true
 }
 const _: () = assert!(
-    focus_cells_are_in_their_band(),
-    "an item's focus caret is not inside that item's band"
+    focus_sprite_fits(),
+    "an item's 16x16 focus ring would leave the screen"
 );
 
 /// The surface's drawing state: what is on the map, and what the clock has shown.
@@ -708,11 +698,6 @@ pub struct Surface {
     bar_seeded: bool,
     icons: [u16; chrome::ICON_TILES],
     icons_seeded: bool,
-    /// Which item's caret the map currently carries, i.e. **what is drawn**, not what the last view
-    /// asked for. `None` is "no caret on the map", which is both R8's zero state and the state a
-    /// frame is in between a clear and a set whose write was dropped — so a dropped write is retried
-    /// by the next frame rather than believed (`paint_icons` and `draw_bar` follow the same rule).
-    focus_shown: Option<usize>,
     /// The visit's last sample count, to notice a new visit (a skip restarts the clock at 0).
     visit: u32,
     /// Displayed elapsed seconds, advanced by whole seconds rather than divided per frame.
@@ -736,7 +721,6 @@ impl Surface {
             bar_seeded: false,
             icons: [0xFFFF; chrome::ICON_TILES],
             icons_seeded: false,
-            focus_shown: None,
             visit: 0,
             seconds: 0,
             next_second_at: 0,
@@ -980,7 +964,6 @@ impl Surface {
         #[cfg(feature = "state-word")]
         draw_text(&mut self.labels, KEYLABELS, view.state_word, writes);
         self.draw_transport_icon(view.paused, writes);
-        self.draw_focus(view.focus, writes);
         if let Some(title) = TITLE {
             draw_text(&mut self.title, title, view.title, writes);
         }
@@ -1097,59 +1080,6 @@ impl Surface {
                 }
             }
             col += 1;
-        }
-    }
-
-    /// ALBUM-UI.md §4.2's focus caret: **one cell in the chrome band's lower row, under the focused
-    /// item's cell**, moved by clearing the old cell and setting the new one — two writes per move,
-    /// one of which is the clear.
-    ///
-    /// The clear writes the foreground layer's *transparent page tile*, not the band fill: the band
-    /// art lives on the background underneath this layer, so the cell this layer had claimed goes back
-    /// to showing it. Writing the fill here would paint the band opaque on the text layer — the exact
-    /// trap `draw_text`'s comment names, and the reason the composite's layered apply treats this
-    /// combination as "nothing written".
-    ///
-    /// A focus that has not moved writes nothing, so a still frame still writes nothing (§5.1's rule
-    /// 2) and the commit cadence is untouched. Nothing here commits: the caller's one commit site is
-    /// §4.2's invariant, and the indicator is one more writer into it rather than a second committer.
-    #[inline]
-    fn draw_focus(&mut self, focus: Option<usize>, writes: &mut Writes) {
-        // An index that names no declared item is drawn as no focus: the shell derives it from the
-        // ring, so it is a shell bug rather than something the surface should guess at.
-        let wanted = match focus {
-            Some(i) if i < layout::ITEM_SLOTS.len() => Some(i),
-            _ => None,
-        };
-        if wanted == self.focus_shown {
-            return;
-        }
-        if let Some(old) = self.focus_shown {
-            let (x, y) = focus_cell(old);
-            let cleared = writes.push(Write {
-                x,
-                y,
-                tile: chrome::FILL_PAGE,
-                bank: chrome::BANK_TEXT,
-                source: Source::Chrome,
-            });
-            if !cleared {
-                // The old caret is still on the map; leave the shadow alone so the next frame retries.
-                return;
-            }
-            self.focus_shown = None;
-        }
-        if let Some(new) = wanted {
-            let (x, y) = focus_cell(new);
-            if writes.push(Write {
-                x,
-                y,
-                tile: chrome::ICON_FOCUS,
-                bank: chrome::BANK_CHROME,
-                source: Source::Chrome,
-            }) {
-                self.focus_shown = Some(new);
-            }
         }
     }
 
@@ -1379,7 +1309,6 @@ mod arm {
     use super::*;
     use agb::display::Graphics;
     use agb::display::Priority;
-    #[cfg(feature = "ring-probe")]
     use agb::display::object::Object;
     use agb::display::tiled::{
         RegularBackground, RegularBackgroundSize, TileEffect, TileFormat, TileSet, TileSetting,
@@ -1406,15 +1335,11 @@ mod arm {
         scene: RegularBackground,
         /// BG2: the glyphs, the control drawings and the bar, drawn over BG0.
         foreground: RegularBackground,
-        /// The `ring-probe` diagnostic's sprite; the field exists only in that build.
+        /// The focus indicator: one 16x16 OBJ (ALBUM-UI.md §4.2 option C, UI-4).
         ///
-        /// **Not the focus indicator.** This exists so the Aseprite -> sprite path can be
-        /// *seen* in a ROM (`make album-ring-probe-rom`) while the indicator is still
-        /// [`Surface::draw_focus`]'s BG caret. `ring-probe` is off by default: the product
-        /// ROM draws no sprite, and because nothing references the asset the linker drops
-        /// its four tiles and one palette bank. UI-4 replaces this with a positioned
-        /// per-focus move and deletes the probe.
-        #[cfg(feature = "ring-probe")]
+        /// Shown only when a pane holds the focus (R8's zero state draws no indicator), and
+        /// positioned from [`focus_sprite_xy`] on every present — an OAM frame is rebuilt by
+        /// each `commit`, so a sprite not shown into *this* frame disappears from it.
         ring: Object,
     }
 
@@ -1479,8 +1404,12 @@ mod arm {
                 background,
                 scene,
                 foreground,
-                #[cfg(feature = "ring-probe")]
-                ring: ring_probe(),
+                ring: {
+                    let mut ring = crate::focus_ring::vram::object();
+                    // Over the chrome's BG row, under nothing: the ring is the only OBJ.
+                    ring.set_priority(Priority::P0);
+                    ring
+                },
             }
         }
 
@@ -1546,36 +1475,23 @@ mod arm {
         /// that AP-3c either retires (arm B, chrome as OBJ presented by a VBlank DMA) or keeps with a
         /// number on it (arm A, this path). Nothing here should be read as licensed to commit per
         /// frame: the fix for a chrome that needs 60 Hz is never a tighter loop around this call.
-        pub fn commit(&mut self, gfx: &mut Graphics<'_>) {
+        pub fn commit(&mut self, gfx: &mut Graphics<'_>, focus: Option<usize>) {
             let mut frame = gfx.frame();
             self.background.show(&mut frame);
             self.scene.show(&mut frame);
             self.foreground.show(&mut frame);
-            #[cfg(feature = "ring-probe")]
+            // The indicator (ALBUM-UI.md §4.2 option C). `focus` is the chrome's item index
+            // (R8's zero state is `None`, and draws nothing); the placement is the
+            // platform-free rule a host leg reads. An OAM frame is rebuilt by every
+            // `commit`, so the sprite has to be shown into each one.
+            if let Some(slot) = focus
+                && slot < layout::ITEM_SLOTS.len()
             {
-                // An OAM frame is rebuilt by every `commit`, so a sprite shown once would
-                // vanish on the next one — the same rule UI-4's indicator keeps.
+                self.ring.set_pos(focus_sprite_xy(slot));
                 self.ring.show(&mut frame);
             }
             frame.commit();
         }
-    }
-
-    /// Where `ring-probe` draws the tracked focus ring: the middle of the scene region, so the
-    /// picture is unmistakably *not* the indicator (which lives on the chrome band's item
-    /// cells). UI-4 replaces this position with `(cell * 8 - 4, row * 8 - 4)`.
-    #[cfg(feature = "ring-probe")]
-    const RING_PROBE_POS: (i32, i32) = ((240 - 16) / 2, (128 - 16) / 2);
-
-    /// The `ring-probe` diagnostic's object. In a product build this function does not exist,
-    /// so neither does the field, the `show` call, or any of the sprite's data in the image.
-    #[cfg(feature = "ring-probe")]
-    fn ring_probe() -> Object {
-        let mut ring = crate::focus_ring::vram::object();
-        // Above all three BGs, so no layer of the surface can hide the probe.
-        ring.set_priority(Priority::P0);
-        ring.set_pos(RING_PROBE_POS);
-        ring
     }
 
     /// Write the transparent page fill over every visible cell of `bg`, unless the hardware

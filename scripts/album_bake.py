@@ -2218,6 +2218,15 @@ BAR_CELLS_FLOOR = 16
 #: §9.0's register, the rows whose tool this is. Held as data so `--layout-self-
 #: test` can assert each one fires, and so a refusal can quote the condition it
 #: refused instead of paraphrasing it.
+#: AP-6's hardware pools (ALBUM-PLAYER.md §5.1, read out of agb 0.25.0): OBJ tile data
+#: is 1,024 4bpp tiles (32 KiB at 0x0601_0000), OAM is 128 entries, VPAL is 16 banks,
+#: and the hardware draws at most 64 objects on one scanline. A variant's `obj_*`
+#: fields are a *budget* against these, not a second copy of them.
+OBJ_TILES_POOL = 1024
+OBJ_ENTRIES_POOL = 128
+OBJ_BANKS_POOL = 16
+OBJ_PER_LINE_POOL = 64
+
 LAYOUT_REGISTER = (
     ("layout-variant-unknown", "`album.toml`'s `[layout] variant` names something the spec does not declare"),
     ("bands-not-tiling", "the band table does not tile exactly the declared screen rows, or a declared box falls outside its region"),
@@ -2232,6 +2241,8 @@ LAYOUT_REGISTER = (
     ("item-overlaps-item", "two items occupy one tile: two indicators R6 cannot draw"),
     ("item-activate-unknown", "an item's `activate` is outside the transport's closed vocabulary"),
     ("focus-indicator-over-budget", "the focus indicator's declared tiles push the chrome term past what `chrome_art_tiles` declares"),
+    ("obj-pool-over-run", "a declared OBJ term is above the hardware pool it is a budget against (1,024 tiles / 128 entries / 16 banks / 64 per line)"),
+    ("obj-over-budget", "the resident focus sprite plus the §5.7 chrome reservation exceed the variant's declared OBJ budget"),
     ("scene-items-not-derived", "a scene declares an item count, which is runtime data from ALBM1, not a spec constant"),
     ("scene-focus-items-but-fill", "a scene whose kind has no item set declares `focus = \"items\"`"),
     ("scene-enter-not-a-policy", "a scene's `enter` is outside the four declared policies"),
@@ -2931,6 +2942,9 @@ class VariantSpec:
     KEYS = (
         "id", "product", "tile_budget", "image_tiles", "bar_cells",
         "chrome_art_tiles", "focus_art_tiles", "glyph_atlas", "band", "scene", "element",
+        "obj_tiles", "obj_entries", "obj_vpal_banks", "obj_per_line",
+        "obj_chrome_tiles", "obj_chrome_entries", "obj_chrome_banks",
+        "obj_focus_tiles", "obj_focus_entries", "obj_focus_banks",
         "item", "palette",
     )
 
@@ -2951,6 +2965,56 @@ class VariantSpec:
         # cannot see is the unaudited tile this field exists to prevent, and a tile the
         # tileset does not have would be a pool claim about nothing.
         self.focus_art_tiles = _int(doc, "focus_art_tiles", where, 0)
+        # AP-6's OBJ-side ceiling (§5.1, §13 AP-6): the variant's budget against the
+        # separate 32 KiB pool, the chrome's §5.7 reservation as a *projection* (PR-(5)
+        # has not landed), and the focus ring as a resident. Declared so a later viz or
+        # the chrome migration can be summed against something, and so a term above the
+        # hardware pool is a bake refusal rather than a run-time `Ran out of …` panic.
+        # Optional on a probe variant (the interaction table builds one without an OBJ
+        # budget); a product variant declares them, and both shipped variants here do.
+        for field in ("obj_tiles", "obj_entries", "obj_vpal_banks", "obj_per_line",
+                      "obj_chrome_tiles", "obj_chrome_entries", "obj_chrome_banks",
+                      "obj_focus_tiles", "obj_focus_entries", "obj_focus_banks"):
+            value = doc.get(field, 0)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise Refusal("spec", f"{where}: {field} must be a non-negative integer")
+            setattr(self, field, value)
+        for field, pool in (("obj_tiles", OBJ_TILES_POOL),
+                            ("obj_entries", OBJ_ENTRIES_POOL),
+                            ("obj_vpal_banks", OBJ_BANKS_POOL),
+                            ("obj_per_line", OBJ_PER_LINE_POOL)):
+            value = getattr(self, field)
+            if value > pool:
+                raise Refusal(
+                    "obj-pool-over-run",
+                    f"{where}: {field} = {value} exceeds the hardware pool of {pool} "
+                    "(§5.1's separate OBJ pool / OAM / VPAL)",
+                )
+        resident_tiles = self.obj_focus_tiles
+        resident_entries = self.obj_focus_entries
+        resident_banks = self.obj_focus_banks
+        for kind, tiles, entries, banks in (
+            ("focus", resident_tiles, resident_entries, resident_banks),
+            ("chrome", self.obj_chrome_tiles, self.obj_chrome_entries, self.obj_chrome_banks),
+        ):
+            if tiles > self.obj_tiles or entries > self.obj_entries or banks > self.obj_vpal_banks:
+                raise Refusal(
+                    "obj-over-budget",
+                    f"{where}: the {kind} term needs {tiles} tiles / {entries} entries / "
+                    f"{banks} banks, above this variant's declared OBJ budget of "
+                    f"{self.obj_tiles} / {self.obj_entries} / {self.obj_vpal_banks}",
+                )
+        if resident_tiles + self.obj_chrome_tiles > self.obj_tiles or \
+                resident_entries + self.obj_chrome_entries > self.obj_entries or \
+                resident_banks + self.obj_chrome_banks > self.obj_vpal_banks:
+            raise Refusal(
+                "obj-over-budget",
+                f"{where}: focus + chrome OBJ terms sum to "
+                f"{resident_tiles + self.obj_chrome_tiles} tiles / "
+                f"{resident_entries + self.obj_chrome_entries} entries / "
+                f"{resident_banks + self.obj_chrome_banks} banks, above the declared budget of "
+                f"{self.obj_tiles} / {self.obj_entries} / {self.obj_vpal_banks}",
+            )
         self.glyph_atlas = str(doc.get("glyph_atlas", ""))
         if self.glyph_atlas not in ATLAS_MODES:
             raise Refusal("spec", f"{where}: glyph_atlas must be one of {', '.join(ATLAS_MODES)} — §5.1's two bounds are these two builds, and the audit reads which one is claimed")
@@ -4153,6 +4217,12 @@ def numbers_block(facts: VariantFacts) -> list[str]:
         f"pool_distinct={facts.pool_distinct}",
         f"pool_upper={facts.pool_upper}",
         f"tile_budget={variant.tile_budget}",
+        f"obj_tiles_budget={variant.obj_tiles}",
+        f"obj_entries_budget={variant.obj_entries}",
+        f"obj_banks_budget={variant.obj_vpal_banks}",
+        f"obj_per_line_budget={variant.obj_per_line}",
+        f"obj_chrome={variant.obj_chrome_tiles}/{variant.obj_chrome_entries}/{variant.obj_chrome_banks}",
+        f"obj_focus={variant.obj_focus_tiles}/{variant.obj_focus_entries}/{variant.obj_focus_banks}",
         f"pool_upper_over_budget={'true' if facts.pool_upper > variant.tile_budget else 'false'}",
         f"resident_scenes={variant.resident_scenes}",
         f"resident_scene_max={facts.spec.resident_scene_max}",
@@ -4538,6 +4608,21 @@ def layout_rs_text(facts: VariantFacts) -> str:
     add(f"pub const POOL_CHROME_DECLARED: u32 = {_rs(variant.chrome_art_tiles)};")
     add(f"pub const POOL_CHROME_DERIVED: u32 = {_rs(facts.chrome_derived)};")
     add(f"pub const POOL_UPPER: u32 = {_rs(facts.pool_upper)};")
+    add("")
+    add("/// AP-6's OBJ-side terms (ALBUM-PLAYER.md §5.1, §13): the variant's budget against the")
+    add("/// separate 32 KiB OBJ pool, the chrome's §5.7 reservation as a projection, and the")
+    add("/// focus ring as a resident. A sprite is invisible to every BG-side refusal, so these")
+    add("/// are what a scene's sprite term is summed against.")
+    add(f"pub const OBJ_TILES_BUDGET: u32 = {_rs(variant.obj_tiles)};")
+    add(f"pub const OBJ_ENTRIES_BUDGET: u32 = {_rs(variant.obj_entries)};")
+    add(f"pub const OBJ_BANKS_BUDGET: u32 = {_rs(variant.obj_vpal_banks)};")
+    add(f"pub const OBJ_PER_LINE_BUDGET: u32 = {_rs(variant.obj_per_line)};")
+    add(f"pub const OBJ_CHROME_TILES: u32 = {_rs(variant.obj_chrome_tiles)};")
+    add(f"pub const OBJ_CHROME_ENTRIES: u32 = {_rs(variant.obj_chrome_entries)};")
+    add(f"pub const OBJ_CHROME_BANKS: u32 = {_rs(variant.obj_chrome_banks)};")
+    add(f"pub const OBJ_FOCUS_TILES: u32 = {_rs(variant.obj_focus_tiles)};")
+    add(f"pub const OBJ_FOCUS_ENTRIES: u32 = {_rs(variant.obj_focus_entries)};")
+    add(f"pub const OBJ_FOCUS_BANKS: u32 = {_rs(variant.obj_focus_banks)};")
     add("")
     add("/// One band of §5.0's band table. `rows` is tile rows: the spec's unit, because agb allocates")
     add("/// tiles and §5.0's first correction to its own table is that a text-row count and a tile-row")
@@ -5019,6 +5104,16 @@ bar_cells = 20
 chrome_art_tiles = 8
 focus_art_tiles = 0
 glyph_atlas = "static"
+obj_tiles = 1024
+obj_entries = 128
+obj_vpal_banks = 16
+obj_per_line = 64
+obj_chrome_tiles = 206
+obj_chrome_entries = 56
+obj_chrome_banks = 1
+obj_focus_tiles = 4
+obj_focus_entries = 1
+obj_focus_banks = 1
 band = [{id="chrome", rows=2, always=true}, {id="title", rows=2, always=true}, {id="scene", rows=16, always=false}]
 palette = [{role="text", banks=[0]}, {role="chrome", banks=[1]}, {role="art", banks=[3]}, {role="viz", banks=[4]}, {role="game", banks=[5]}]
 scene = [{name="art", phase="2b", band="scene", kind="art", resident=true, min_boxes=1, focus="none"}, {name="list", phase="2b", band="scene", kind="text", resident=true, min_visible_rows=4, focus="items", enter="now_playing", edge="exit_to_chrome"}, {name="title_card", phase="2b", band="scene", kind="composite", resident=false, shares_image="art", focus="none"}]
@@ -5072,6 +5167,10 @@ FIXTURE_LEGS = (
      ('activate="track_next"', 'activate="track_sideways"')),
     ("focus-indicator-over-budget", "the indicator's tiles are not in the declared chrome term",
      ("focus_art_tiles = 0", "focus_art_tiles = 2")),
+    ("obj-pool-over-run", "an OBJ budget above the hardware pool",
+     ("obj_tiles = 1024", "obj_tiles = 2048")),
+    ("obj-over-budget", "focus + chrome OBJ terms above the declared budget",
+     ("obj_tiles = 1024", "obj_tiles = 100")),
     ("scene-items-not-derived", "a scene declaring an item count",
      ('{name="list", phase="2b", band="scene", kind="text", resident=true, min_visible_rows=4',
       '{name="list", phase="2b", band="scene", kind="text", resident=true, min_visible_rows=4, item_count=8')),

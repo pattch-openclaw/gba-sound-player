@@ -179,6 +179,7 @@ mod rom {
     use album_player::assets;
     use album_player::backend;
     use album_player::chrome;
+    use album_player::focus_ring;
     use album_player::geometry;
     use album_player::glyphs;
     use album_player::keys;
@@ -1493,8 +1494,8 @@ mod rom {
     /// Three writers can want the screen in one pass — the clock/bar reader, a scene entry, and a
     /// focus move — and two `commit()` calls in one pass is exactly what F6 cannot survive. So the
     /// writers only apply their cells, and the pass calls this once, after all of them.
-    fn present(ui_bg: &mut surface::Painted, gfx: &mut Graphics<'_>) {
-        ui_bg.commit(gfx);
+    fn present(ui_bg: &mut surface::Painted, gfx: &mut Graphics<'_>, focus: Option<usize>) {
+        ui_bg.commit(gfx, focus);
     }
 
     /// Paint one scene into the region, **without presenting it** (2b PR-(3); UI-1d-b moved the commit
@@ -4121,7 +4122,7 @@ mod rom {
         let mut focus_cells_max = 0usize;
         let mut focus_dirty = false;
         let mut commits = 0u32;
-        ui_bg.commit(&mut gfx);
+        ui_bg.commit(&mut gfx, None);
         let after_surface = clock.read();
 
         // `make album-player-rom` builds without `deep-audit`: it plays the same album but proves no
@@ -4228,7 +4229,7 @@ mod rom {
         };
         if screen.update(&boot_view, &mut ui_writes) {
             ui_bg.apply(&ui_writes, &tilesets);
-            ui_bg.commit(&mut gfx);
+            ui_bg.commit(&mut gfx, None);
         }
         let after_ui = clock.read();
         agb::println!(
@@ -4345,6 +4346,23 @@ mod rom {
         let boot_total = clock.read().wrapping_sub(boot_start);
         clock.stop();
         drop(clock);
+        // AP-6's data, on every run: the ring's spend against the variant's declared OBJ
+        // budget and the hardware pool. A sprite is invisible to every BG-side refusal, so a
+        // hardware report has to carry this line or the OBJ side is unattributed.
+        agb::println!(
+            "[album-rom] obj: focus {} tiles/{} entries/{} banks of budget {}/{}/{} (pool 1024/128/16); chrome projection {}/{}/{}; per line {}/{}",
+            focus_ring::TILES,
+            focus_ring::ENTRIES,
+            focus_ring::BANKS,
+            layout::OBJ_TILES_BUDGET,
+            layout::OBJ_ENTRIES_BUDGET,
+            layout::OBJ_BANKS_BUDGET,
+            layout::OBJ_CHROME_TILES,
+            layout::OBJ_CHROME_ENTRIES,
+            layout::OBJ_CHROME_BANKS,
+            layout::OBJ_PER_LINE_BUDGET,
+            64
+        );
         agb::println!(
             "[album-rom] boot: surface={}c parse={}c ui={}c open={}c gate={}c prefill={}c total={}c",
             after_surface.wrapping_sub(boot_start),
@@ -4699,8 +4717,14 @@ mod rom {
                 );
                 rendered |= cells != 0;
             }
+            // The focus indicator is an OAM entry, not a cell: a move writes nothing to the
+            // map, so it does not raise `cells` — but it still needs this pass's one present,
+            // or the ring would stay where the previous frame drew it (UI-4).
+            if focus_dirty && !scene_committed {
+                rendered = true;
+            }
             if rendered {
-                present(&mut ui_bg, &mut gfx);
+                present(&mut ui_bg, &mut gfx, panes.focus_item());
                 commits = commits.saturating_add(1);
             }
             if focus_dirty && rendered && !scene_committed {
@@ -4917,7 +4941,7 @@ mod rom {
                     &tilesets,
                 ) != 0
                 {
-                    present(&mut ui_bg, &mut gfx);
+                    present(&mut ui_bg, &mut gfx, panes.focus_item());
                     commits = commits.saturating_add(1);
                 }
             }
@@ -5126,11 +5150,12 @@ mod rom {
         // passes presented. §8.1's F6/F7 read this row; `cells=` is the "1–3 cells" figure, and
         // `commits=` is the one-commit-site invariant's own total.
         agb::println!(
-            "[album-rom] focus: moves={} printed={} commits={} max_cells={} limit={}",
+            "[album-rom] focus: moves={} printed={} commits={} max_cells={} entries={} limit={}",
             focus_moves,
             focus_logged,
             commits,
             focus_cells_max,
+            if focus_moves > 0 { 1 } else { 0 },
             FOCUS_LOG
         );
         for event in &focus_log[..focus_logged] {
