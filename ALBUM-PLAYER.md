@@ -3472,8 +3472,20 @@ stack because moving them cost **+33,792 c / +21,504 c** (+12.9 / +8.2 points of
 Overrun 8,304 → **4,768 B**; the rest is spill and comes out by moving the loop body into its own
 function with hot counters hoisted into locals.
 It rides on every row of that ladder from W3.4a, because the ULI2 arm's IWRAM footprint is where
+
+
+**The single largest resident in that budget is tracked separately:** `Writes` is sized for a
+full-screen paint (`[Write; 600]`, 3,608 B — `crates/gba-scene/src/lib.rs:30,90`), which is ~28 % of the
+ULI2 arm's 6,392 B stack budget and bigger than every other value in the ROM's frame. It is a §5.2 paint
+contract question, not a codec one, and it is **issue #232**; this table is where its before/after goes
 this table's "left for the app" column gets spent — and it is a first-link question, not a
 hardware one.
+
+**The single largest resident in that budget is tracked separately:** `Writes` is sized for a
+full-screen paint (`[Write; 600]`, 3,608 B — `crates/gba-scene/src/lib.rs:30,90`), which is ~28 % of the
+ULI2 arm's 6,392 B stack budget and bigger than every other value in the ROM's frame. It is a §5.2 paint
+contract question, not a codec one, and it is **issue #232**; this table is where its before/after goes
+when it is taken.
 
 ### 10.4 The 16-bit period counter: internal bookkeeping, and what widening it costs
 
