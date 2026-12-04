@@ -3454,7 +3454,13 @@ previously recorded as crashing, runs with all twins and pins green. So what thi
 carries from U6 is the *method*, not a number: size against the linker map, and re-read the
 ledger before quoting any figure from it. The app therefore adds the linker-map diff to its
 gate set, so a 200-byte surprise in `.iwram` is a red test rather than a silent playback
-failure.
+failure. **Named mechanism (2026-12-04):** the **memory gate** in
+`crates/uli-lite/PLAN-OF-RECORD.md` → "W3 — the app switch" — `.iwram` ≤ 32,768 B and EWRAM
+≤ 262,144 B, parsed from `size -A` **with `.ewram` added to the filter** (the Makefile prints
+`File`/`.text`/`.iwram`/`.bss` today and would omit the section the ULI2 arm's code tables land in).
+It rides on every row of that ladder from W3.4a, because the ULI2 arm's IWRAM footprint is where
+this table's "left for the app" column gets spent — and it is a first-link question, not a
+hardware one.
 
 ### 10.4 The 16-bit period counter: internal bookkeeping, and what widening it costs
 
@@ -3597,8 +3603,9 @@ arm; `meta::PRODUCT_RATE_HZ` follows the selected geometry; `nodiv` carries both
 for the stream clock; `SAMPLE-RATE.md` §10), and the gate now also asserts the two half-pairs do not
 link. The default build is still the FLAC chain at the `c16384` profile and the FLAC album gate is unchanged.
 W3.2 implements the bake and the field mapping; **W3.3 landed 2026-12-02** (`src/backend/uli2.rs`,
-§"W3.3 decision"); W3.4 takes the ROM/UI
-behaviour.
+§"W3.3 decision"); **W3.4 is three steps since 2026-12-04** — W3.4a the image exists (starting
+from the red `make album-rom`, #224), W3.4b the chain plays the album, W3.4c its integrity close-out
+with the ladder's memory gate — and W3.5 takes hardware and the default flip.
 
 #### W3.2 decision: what a non-GAFP backend puts in an `ALBM1` entry (2026-11-28)
 
@@ -3703,7 +3710,7 @@ use of the decode pins. And the fixture is a fixture: three entries, 1,572,864 s
 every rule above falsifiable and to keep the gate at a measured **448 s** on this host (two
 `uli-enc` passes over 48 s of audio) rather than an album-length encode of the same thing; it is
 **not** an album-length claim, and the census line it prints is arithmetic about a fixture — the
-album-length cost and rate claims stay W3.4/W3.5's, exactly as the ladder says.
+album-length cost and rate claims stay W3.4b/W3.4c/W3.5's, exactly as the ladder says.
 
 #### W3.3 decision: the ULI2 arm is an adapter, and Q22's fourth term is a compile-time pairing (2026-12-02)
 
@@ -3842,19 +3849,19 @@ command line keeps the default `backend-flac`, and a FLAC codec at a ULI2 chain 
 not compile without `input-replay`, which `album-rom` does not set. `git blame` puts it on `18c0dab0`
 (2026-12-01, #217's neighbourhood on `main`), not on W3.3, and no host gate builds the bin, which is
 how it survived: `album-seam-test`, `album-geometry-test` and both ULI2 gates are `--lib`/`--test`
-only. **This is not allowed to be quietly deferred past W3.4** — `make album-rom BACKEND=uli2` is
-W3.4's gate and `album-test` is its witness, so it is recorded as W3.4's first step and a prerequisite
-of that row in `crates/uli-lite/PLAN-OF-RECORD.md` → "W3 — the app switch", and the same row carries a
+only. **This is not allowed to be quietly deferred** — it is the first thing W3.4a does, and
+`make album-rom BACKEND=uli2` cannot even be attempted until it is green, so it is recorded as
+`W3.4 step 0` inside W3.4a in `crates/uli-lite/PLAN-OF-RECORD.md` → "W3 — the app switch", and that row carries a
 second shape-dependent refusal to fix while the bin is open (`assert!(MAX_BOUNDARY_FRAMES == 3)` is a
 560-sample/2,048-frame number and resolves to 1 at the 262,144-cycle ULI2 period).
 
 **What W3.3 does not do.** No ROM, no UI, no default switch: `backend-uli2` is off in `default`, and
-`album-rom BACKEND=uli2` is W3.4 — which starts from the red `make album-rom` recorded above, from the
+`album-rom BACKEND=uli2` is W3.4a — which starts from the red `make album-rom` recorded above, from the
 `MAX_BOUNDARY_FRAMES` pin, and from the fact that the ULI2 asset blob is not yet emitted
 halfword-aligned, so `GbaDecoder` would refuse it at open (`uli2.rs` names that requirement in its
 refusal rather than letting it surface as a bit error, and no host gate can reach it: the host arm uses
-the byte-reading reference decoder). No on-target pin folding (W3.5's hardware leg reuses the same fold
-unchanged). No second ULI2 configuration and no `SAMPLE-RATE.md` §2b tail — issue #218 and the
+the byte-reading reference decoder). No on-target pin folding in this row (W3.5 folds a bounded prefix on the target — 3,073 frames are
+~817 M cycles, which no boot path may spend). No second ULI2 configuration and no `SAMPLE-RATE.md` §2b tail — issue #218 and the
 assumed-rate inventory are untouched, deliberately. And no claim about the *product* decoder from a
 host test: `crates/uli-lite-gba`'s `tests/product_twin.rs` is the file that says the GBA decoder and
 the reference agree frame for frame, and the seam suite says in its own header that it is a claim

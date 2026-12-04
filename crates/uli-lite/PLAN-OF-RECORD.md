@@ -125,20 +125,39 @@ when the gate in the last column is measured and its result is recorded there.
 The W3 row above is one thread, not one PR. The app work has four independent risk surfaces —
 the backend adapter, the bake/manifest model, the 16,384 → 32,768 Hz geometry, and the
 ROM/UI/hardware behaviour — and each can be gated on its own. The ladder is below; **W3 is
-finished only when all five steps land**. App-side detail belongs to `ALBUM-PLAYER.md` §11
+finished only when every row lands**. App-side detail belongs to `ALBUM-PLAYER.md` §11
 Phase 5; this section is the index and the gate list.
+
+**Two terms ride on every row from W3.4a on, beyond that row's own gate.** One is `make check`.
+The other is the **memory gate**, defined once here because it is the term this ladder most
+easily forgets: the fixed image's `size -A` (parsed by the Makefile, and `.ewram` added to the
+filter it uses today — it prints `File`/`.text`/`.iwram`/`.bss` and would silently omit the
+section the ULI2 arm's ~100 KiB of code tables actually land in) must show **`.iwram` <= 32,768 B**
+and **EWRAM sections <= 262,144 B**, with the figures recorded per landing. Why it is not a
+formality: the FLAC product image measures `.text` 68,528–81,176 / `.iwram` 2,036 / `.bss` 42,608,
+while this arm adds `HotState`'s transform/FFT/overlap buffers (~8 KiB) and `ClassTables` to IWRAM
+plus the code tables to EWRAM — a roughly 5× jump in `.iwram` that has never been measured *in this
+image*, because `examples/uli_player` carries no scene, no art and no glyph atlas. `ALBUM-PLAYER.md`
+§10.2's budget table is the account this gate draws on — IWRAM measured at 26,496 of 32,768 in the
+codec's own arm (its "left for the app" column), EWRAM with the ULI2 state at ~96 KiB beside this
+app's ring and art — and that section already promises "the app adds the linker-map diff to its gate
+set, so a 200-byte surprise in `.iwram` is a red test rather than a silent playback failure". This
+row is where that promise gets a target: a parsed `size -A`, not a paragraph. A first link that
+overruns IWRAM is not something to discover on a cartridge.
 
 | step | scope | depends | gate |
 |---|---|---|---|
 | **W3.1 — backend geometry and rate** | Decide and record the `ALBM1`↔ULA2 asset model; parameterise `geometry.rs` for 32,768 Hz / 512-sample frames; make `meta::PRODUCT_RATE_HZ`, `nodiv::RATE_LOG2`, `playback_rate_for_stream`, period/ring/prefill and the compile-time pins per-backend. Keep FLAC as the only ROM backend. | W2's asset shape (the decision; geometry work can begin in parallel) | FLAC album unchanged; both geometry arms host-pinned; no 16,384 assumption left outside the FLAC arm; the ULA2/`ALBM1` decision is written down. |
 | **W3.2 — ULI2 bake and manifest** | Add `backend = "uli2"` to `album_bake.py` and `meta.rs`; add the ULA2 asset path (`scripts/uli_prep.py` + `crates/uli-enc` + Rust pin); emit `ALBM1` + generated assets/pins. No ROM playback yet. | W3.1's decision; W2's asset path | **done 2026-11-28.** A ULI2 bake produces a valid `ALBM1` + ULA2 asset; `make album-uli2-pack-check` (new) and the host reader accept it; the FLAC bake is unchanged and `make album-pack-check` still green. Field mapping recorded in `ALBUM-PLAYER.md` → "W3.2 decision" — **except its first rule ("a backend byte names a stream clock"), which the caller reopened and then re-ruled on 2026-12-01; the clock is declared by profile name since then — Q22 in `ALBUM-PLAYER.md` §15, rulings in `SAMPLE-RATE.md` §1b, what landed in §10.** |
 | **W3.3 — `backend-uli2` adapter** | Add the feature and `src/backend/uli2.rs`; link `uli-lite-gba`/`uli-playback`; wrap `UliSource` behind the app `PcmSource`; prove the three-arm seam. Stub-only still links no codec. Also Q22's fourth term, which first becomes expressible here: `format::admits_stream` on both codecs and the compile-time backend↔chain↔clock pairing assertion in `src/backend/mod.rs`. | W3.1, W3.2 | **done 2026-12-02.** `src/backend/uli2.rs` (`PcmSource` over `UliSource`, int8→int16 by `<< 8`, one track at a time, no auto-advance, re-seek for cold start) plus `make album-uli2-seam-test` (12 host legs, new): the manifest's clock reported and the codec's never, `ALBM1` metadata/timeline with the `ULA2` table cross-checked, whole-period boundaries on every track (the bake pads each track to a period, `scripts/album_bake.py::pad_to_period`; the arm refuses one that does not occupy whole periods, and the new leg *builds* the mid-period case by doctoring the container's track table so the refusal is witnessed rather than assumed — a mid-frame track otherwise closes with the **next** track's opening audio), the buffer contract, all three windows compared sample-for-sample against `uli-playback` over the reference decoder, the zero-low-byte widening, end/re-seek/cold-start, `Unsupported(Seek)`, the cost row recomputed from U4's cycles against `PERIOD_CYCLES`, and the whole-stream fold reproducing `assets::ULI2_DECODE_PINS`. `album-geometry-test` gained the two backend/chain pairing legs plus the leg that the coherent triple links (`--lib` only — the bin is W3.4's first step below); `album-uli2-pack-check` now runs under `--no-default-features --features backend-uli2,shape-uli2,clock-c32768`, because that command line kept the default `backend-flac` and a FLAC codec at a ULI2 chain is now a link error (a build with no codec still links — the fourth term is a question about a decoder, and there is none to ask), and `album-seam-test` still builds the stub-only arm with no codec at all. No ROM, no UI, no default switch, no on-target fold (W3.4/W3.5). |
-| **W3.4 step 0 — make the ROM main build again** (issue **#224**) | **Blocks every other row below. `make album-rom` is red on `main` and must be made green first.** `examples/album_player/src/album_play_main.rs:1028` (`Input::note_pass_cycles`) reads `event_passes`/`event_max_cycles`/`steady_max_cycles` — all `#[cfg(feature = "input-replay")]` fields — from a method that is not gated, so the ROM main does not compile without `input-replay`, which `album-rom` does not pass. It came in with `18c0dab0` (2026-12-01) and no host gate builds the bin (`album-seam-test`, `album-geometry-test` and both ULI2 gates are `--lib`/`--test` only), so nothing noticed; it is recorded here rather than in a PR body because W3.4 cannot start without it, and **it is not negotiable against the rest of this row's scope** — a phase whose artifact does not build has no witness at all. Same file, same step: `assert!(MAX_BOUNDARY_FRAMES == 3)` is a 560-sample/2,048-frame number and resolves to 1 at the ULI2 chain's 262,144-cycle period, so it must become derived rather than pinned before the bin compiles at that shape. Add a leg to `album-geometry-test` (or a `make album-rom` smoke build in `album-test`) that *builds the bin*, so the class of break cannot recur unseen. | nothing to wait for — and W3.4 proper waits on **this** | `make album-rom` exit 0 on the FLAC arm (the ROM builds and `agb-gbafix` fixes it), **plus a gate that builds the bin**, so a `cfg` mismatch in `album_play_main.rs` is a red gate rather than a surprise at the start of the next phase |
-| **W3.4 — ROM integration** | `make album-rom BACKEND=uli2` (the `BACKEND=` selector does not exist yet); the `ULA2` blob emitted halfword-aligned (`uli_lite::Aligned`) so `GbaDecoder` accepts it — today `src/backend/uli2.rs` refuses it by name, a refusal no host gate can reach; the feeder/ring cadence at the 16/8-chunk ULI2 depths; the app-side track hand-off at whole-period boundaries; and a **codec-agnostic verdict** for the `deep-audit` content proof — the arm folds the `ALBM1` asset region (which already covers these bytes and needs no decoder) and reports `pcm`/`fifo` as *named not-applicable* rather than comparing them to the zeros the `uli2` bake reserves (and `album-test`'s verdict grep grows the `n/a` arm to match — the relaxation that keeps an unimplemented proof from failing a correct run). Two items left this row after W3.3 settled them: the int8/fused output stage is decided (`Frame::l16 = None`), and the UI's clock/position arithmetic is already derived from `geometry` — the row **confirms** those, it does not rebuild them. | W3.3, and W3.4 step 0 above | `album-test` and `album-rom` under mGBA on the ULI2 arm: **zero underflows, period audit `coalesced=0 late=0`**, the pin checks green, pause/skip/advance exercised; the `flac` arm stays green. **Audio only — no UI-margin term** (ruled 2026-12-04, see the interface note below). |
-| **W3.5 — hardware and default switch** | Album-length ULI2 run on hardware; flip the default backend; keep FLAC as the A/B control and archive its product path as alternate. **The on-target decode fold comes back as a bounded instrument, not a boot cost**: 3,073 frames are ~817 M cycles (the host leg's figure) and no boot path may spend that, so the target folds the **first N frames** through the same fold and compares against the prefix of what `assets::ULI2_DECODE_PINS` records — enough to catch an ARM-vs-reference divergence on *these bytes*, which is the one claim the host leg cannot make. | W3.4 | Hardware run: zero underruns, clean period audit, audible; `BACKEND=uli2` builds from a fresh clone as the default; `BACKEND=flac` still passes. |
+| **W3.4a — the image exists** | **Blocks every row below — and it starts with `W3.4 step 0`, which keeps that name** (issue **#224**, cited by three docs and the issue itself): gate `Input::note_pass_cycles`, or move the three `input-replay`-only fields out of the `cfg`, and derive `MAX_BOUNDARY_FRAMES` instead of pinning the FLAC chain's 3; **add a leg that builds the bin**, since no album gate builds it today and that is how the break survived a week of greens. Then: the `BACKEND=` selector (it does not exist in the Makefile yet), the `ALBM1` ULI2 region emitted halfword-aligned (`uli_lite::Aligned`) so `GbaDecoder` accepts it rather than refusing it by name, and `make album-rom BACKEND=uli2` producing a `.gba` that `agb-gbafix` fixes. No audio-correctness claim in this row: a ROM that exists and boots is the claim. | W3.3 | `make album-rom BACKEND=uli2` exit 0, the image boots under mGBA to its verdict line, and `size -A` (incl. `.ewram`) is reported — see the **memory gate** below, which this row is where the ladder first applies it. The FLAC arm keeps building. |
+| **W3.4b — the chain plays the album** | The feeder/ring cadence at the ULI2 arm's 16/8-chunk depths, the app-side track hand-off at whole-period boundaries, prefill; pause/skip/advance on this arm. The int8/fused output stage and the position arithmetic are **confirmed, not built** — W3.3 settled the first (`Frame::l16 = None`) and `geometry` already derives the second. | W3.4a | `album-test` on the ULI2 arm: **zero underflows**, period audit `coalesced=0 late=0`, the pin checks green, the traversal reaching `ALBUM_END`; the `flac` arm stays green. **Audio only — no UI-margin term** (ruled 2026-12-04, see below). |
+| **W3.4c — the arm's integrity close-out** | The codec-agnostic verdict for `deep-audit`: the arm folds the `ALBM1` asset region (which covers these bytes and needs no decoder) and reports `pcm`/`fifo` as *named not-applicable* instead of comparing them against the zeros the `uli2` bake reserves, with `album-test`'s verdict grep growing the `n/a` arm. Plus the **memory gate**'s numbers taken on this image and recorded here. | W3.4b | Verdict line carries `assets=true` and `pcm`/`fifo` as `n/a`; the memory gate passes with its figures written into this row; the FLAC arm's verdict is unchanged. |
+| **W3.5 — hardware and default switch** | Album-length ULI2 run on hardware; flip the default backend; keep FLAC as the A/B control and archive its product path as alternate. **The on-target decode fold comes back as a bounded instrument, not a boot cost**: 3,073 frames are ~817 M cycles (the host leg's figure) and no boot path may spend that, so the target folds the **first N frames** through the same fold and compares against the prefix of what `assets::ULI2_DECODE_PINS` records — enough to catch an ARM-vs-reference divergence on *these bytes*, which is the one claim the host leg cannot make. | W3.4c | Hardware run: zero underruns, clean period audit, audible; `BACKEND=uli2` builds from a fresh clone as the default; `BACKEND=flac` still passes. |
 
 **Two tracks, and the interface between them (ruled 2026-12-04).** The ULI2 switchover and the
-album UI/layout work are **separate tracks**, and W3.4/W3.5 no longer gate on the UI's cost margin.
+album UI/layout work are **separate tracks**, and the three W3.4 rows plus W3.5 no longer gate on
+the UI's cost margin.
 The reason is the measurement, not an appetite for speed: the chain is a finished, benchmarked
 component (S8 acceptance MATCH, 24/24 frame-diff, U1–U5 met, U5 on hardware across three player ROMs
 with zero underruns), and its cost is *known and bounded* — 86.27% of the period at the worst frame,
@@ -157,7 +176,8 @@ with zero underruns), and its cost is *known and bounded* — 86.27% of the peri
   late re-arms from one 1 Hz redraw, of 16,553 periods). Whichever arm draws is gated on
   `underflows=0` and `late=0`, which is a property of the whole image and cannot be satisfied by
   arithmetic in advance. So the UI track is free to land after the switchover, and a *future* UI
-  change that eats the headroom fails W3.4's successor gates on the arm that draws it — not this row.
+  change that eats the headroom fails the ladder's later gates on the arm that draws it, not the
+switchover's rows.
 - **What re-couples them.** If the chain itself ever exceeds 95% — a second ULI2 configuration, a
   UI-mandated feature inside the decoder, a cost row re-tuned upward — the seam leg above goes red and
   the split is void until the numbers are re-taken. That is the tripwire; the ledger alone would only
@@ -166,6 +186,34 @@ with zero underruns), and its cost is *known and bounded* — 86.27% of the peri
 Consequence for the ladder's wording: `ALBUM-PLAYER.md` R1b stays open and stays the UI track's own
 question, and "an album-length lossy build waits on the app's UI cost" is no longer true of the
 *switchover* — it is true of shipping a UI on top of it.
+
+### After the switchover: one production artifact, one make rule (noted 2026-12-04)
+
+The Makefile now carries a *development* surface that has quietly become the interface: parallel
+rules that each build their own ROM for their own concern — `album-rom` for the product image,
+`album-test`/`album-card-test` for the replay-script and card witnesses, `album-diff-rom` for the
+page-fill pair, `uli-player-*` for the codec's player, and a probe/spike family under `examples/`.
+That is right while the components are being measured (a witness must be able to build one arm
+without the other), and wrong as a description of what ships.
+
+**The pass this note defers, and where it lands: after the audio switchover (W3.5), not inside it.**
+Then:
+
+- **Production ROMs get one rule, parameterised by backend** — `make album-rom BACKEND=flac|uli2`
+  (the selector W3.4a builds) — and **no separate "UI build" beside an "audio build"**. The
+  product artifact is one image whose backend, clock and chain are *flags with a compile-time
+  agreement check* (Q22's four terms, `src/backend/mod.rs`), not a family of near-duplicate targets
+  a reader has to diff to learn what ships.
+- **Development and test images are retired to `examples/` once development closes.** The replay
+  arm, the card arm, the page-fill pair, `uli_player`, `uli_bench` and the probes are instruments;
+  they keep existing, and they stop being `album-*` targets on the production surface. The test for
+  "is this production?" is the one this file already uses: a target named in an exit gate of the
+  shipping ladder.
+- **What is *not* part of the pass:** the gate structure. Every leg, floor and negative control
+  stays — this is about target names and which of them are product, not about what is witnessed.
+
+Deferred deliberately rather than forgotten: doing it before the switchover would move the rules
+under the feet of the very measurements W3.4a–c are taking.
 
 **Opened by the review of W3.2 (2026-12-01 → Q22 in `ALBUM-PLAYER.md` §15, and
 [`../../SAMPLE-RATE.md`](../../SAMPLE-RATE.md)).** The caller ruled that the clock is configured,
