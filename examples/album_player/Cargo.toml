@@ -150,6 +150,13 @@ state-word = []
 # uninitialised shows whatever was there. `make album-diff-rom` builds the pair so the two can be
 # flashed side by side. Off by default; a default build always includes the fill.
 no-page-fill = []
+# The Aseprite -> sprite workflow's visual witness, never a product image: draw the
+# tracked `assets/sprites/focus-ring.aseprite` at a fixed position in the scene region
+# (`surface::Painted`'s `ring`). Off by default — the product ROM draws no sprite until
+# UI-4 makes the ring the focus indicator, and with nothing referencing the asset the
+# linker drops its four OBJ tiles and one palette bank. `make album-ring-probe-rom`
+# builds the witness; `scripts/sprite_audit.py` is the gate that reads the file itself.
+ring-probe = []
 
 [[test]]
 name = "album_pack_host"

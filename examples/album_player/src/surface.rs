@@ -1379,6 +1379,8 @@ mod arm {
     use super::*;
     use agb::display::Graphics;
     use agb::display::Priority;
+    #[cfg(feature = "ring-probe")]
+    use agb::display::object::Object;
     use agb::display::tiled::{
         RegularBackground, RegularBackgroundSize, TileEffect, TileFormat, TileSet, TileSetting,
     };
@@ -1404,6 +1406,16 @@ mod arm {
         scene: RegularBackground,
         /// BG2: the glyphs, the control drawings and the bar, drawn over BG0.
         foreground: RegularBackground,
+        /// The `ring-probe` diagnostic's sprite; the field exists only in that build.
+        ///
+        /// **Not the focus indicator.** This exists so the Aseprite -> sprite path can be
+        /// *seen* in a ROM (`make album-ring-probe-rom`) while the indicator is still
+        /// [`Surface::draw_focus`]'s BG caret. `ring-probe` is off by default: the product
+        /// ROM draws no sprite, and because nothing references the asset the linker drops
+        /// its four tiles and one palette bank. UI-4 replaces this with a positioned
+        /// per-focus move and deletes the probe.
+        #[cfg(feature = "ring-probe")]
+        ring: Object,
     }
 
     impl Painted {
@@ -1467,6 +1479,8 @@ mod arm {
                 background,
                 scene,
                 foreground,
+                #[cfg(feature = "ring-probe")]
+                ring: ring_probe(),
             }
         }
 
@@ -1537,8 +1551,31 @@ mod arm {
             self.background.show(&mut frame);
             self.scene.show(&mut frame);
             self.foreground.show(&mut frame);
+            #[cfg(feature = "ring-probe")]
+            {
+                // An OAM frame is rebuilt by every `commit`, so a sprite shown once would
+                // vanish on the next one — the same rule UI-4's indicator keeps.
+                self.ring.show(&mut frame);
+            }
             frame.commit();
         }
+    }
+
+    /// Where `ring-probe` draws the tracked focus ring: the middle of the scene region, so the
+    /// picture is unmistakably *not* the indicator (which lives on the chrome band's item
+    /// cells). UI-4 replaces this position with `(cell * 8 - 4, row * 8 - 4)`.
+    #[cfg(feature = "ring-probe")]
+    const RING_PROBE_POS: (i32, i32) = ((240 - 16) / 2, (128 - 16) / 2);
+
+    /// The `ring-probe` diagnostic's object. In a product build this function does not exist,
+    /// so neither does the field, the `show` call, or any of the sprite's data in the image.
+    #[cfg(feature = "ring-probe")]
+    fn ring_probe() -> Object {
+        let mut ring = crate::focus_ring::vram::object();
+        // Above all three BGs, so no layer of the surface can hide the probe.
+        ring.set_priority(Priority::P0);
+        ring.set_pos(RING_PROBE_POS);
+        ring
     }
 
     /// Write the transparent page fill over every visible cell of `bg`, unless the hardware
