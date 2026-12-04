@@ -190,13 +190,33 @@ FLAC arm gives worst pass 1,226,752 → **1,219,584 c (−7,168)** and producer 
 the worst pass and +21,504 c on the worst producer frame** (+12.9 / +8.2 points of the ULI2 period, 86.27 %
 → 94.47 %), so it was reverted. Overrun at the guard: **8,304 → 4,768 B**.
 
-**The fix: shape the album ROM like the harnesses.** Split `main` into `boot()`, `run()` and `report()` so
-no frame is 1,443-line-sized (target ≤ ~2 KB, the harnesses' size; the budget allows 5.3 KB with a 1 KB
-callee stack), keep long-lived values in statics by access class, and keep the loop's hot fields
-(`producer.frames/pushed`, `idle`, `paint`, `commits`, `panes`) as **locals inside `run()`**, read from and
-written back to their home once per pass — which is what `uli_player` does with `PLAYER` in EWRAM and why
-its frame is 1,344 B. That moves no data, allocates **zero** IWRAM, and costs nothing in steady state; the
-hot-state-hoisting is what keeps the +33,792 c away.
+**Where the frame actually is, measured phase by phase** — stub one phase at a time and read the guard,
+so the next attempt starts from the data rather than from the shape that looked obvious:
+
+| build | frame | what it shows |
+|---|---:|---|
+| everything (cold data in EWRAM) | 11,160 B | the starting point |
+| report block removed (604 lines) | 10,480 B | report = **680 B** |
+| loop body stubbed (438 lines) | 10,928 B | loop = **232 B** |
+| **boot only** (loop + report stubbed) | **9,352 B** | boot = **~92 % of the frame** |
+
+So the split as first planned (loop out, report out) buys under 1 KB: the frame is **the boot half**, a
+~400-line sequence whose *data* is only ~3 KB (`Producer`/`Source` 2,848, `Pauses` 196, `Tilesets` 96,
+`Painted` 60, `Album`/`Track`/`View` ~100). The other ~6 KB is unattributed temporaries in the boot calls
+the app makes into `agb` — `Gba`, `Graphics::get`, `Painted::new` (which allocates backgrounds), the two
+`add_interrupt_handler` closures — whose stack slots the compiler is not reusing across one long frame.
+Five cheaper hypotheses were measured and are **rejected**, recorded so they are not retried:
+`#[inline(never)]` on `Uli2Source::open_at`, `GbaDecoder::new` and `UliSource::new` (0 B); `opt-level = 2`
+for the crate (148 B); report extraction (680 B); loop extraction (232 B); and `Box::new(T::new())` →
+`static mut T = T::new()` (−1,024 B of frame but **+13,312 c on the worst pass**, reproduced twice — the
+heap version turns out to be the cheaper cold home, the opposite of what the size argument suggested).
+
+**The fix is therefore to decompose the *boot* half**, which is cold code and carries no compute risk:
+`boot_surface()` (clock, tilesets, `Painted`, panes) and `boot_audio()` (manifest parse, pins,
+`open_source`, `start_track`, prefill, prime), so each function's temporaries are freed before the next
+begins and the peak is the largest one rather than their sum — target ≤ ~2 KiB each, the harnesses' size
+(`uli_player` 1,344 / `uli_bench` 1,744), which the budget affords with ~4 KiB of callee headroom. The loop
+and the report stay where they are: together they are 0.9 KB.
 
 **Two tracks, and the interface between them (ruled 2026-12-04).** The ULI2 switchover and the
 album UI/layout work are **separate tracks**, and the three W3.4 rows plus W3.5 no longer gate on
