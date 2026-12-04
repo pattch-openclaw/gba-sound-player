@@ -578,3 +578,25 @@ fn the_chrome_items_verbs_come_from_the_declaration() {
         Command::Transport(Verb::TrackNext)
     );
 }
+
+/// **A scene change takes the frame** (ALBUM-UI.md §2.2, added in UI-1d-b's review). The shell drops
+/// the repeat when the frame's edge changed the scene, and that rule is only sound because a repeat
+/// can never be the action that cycles the scene or reaches the transport: a repeat maps to `Nav`
+/// only (§2.3). The shell's half is a `[[bin]]` loop, so this is where the model's half is pinned —
+/// in the state where a wrong arm would show, i.e. a scene with rows and an edge policy.
+#[test]
+fn a_nav_never_asks_the_shell_for_a_scene_or_the_transport() {
+    for nav in [Nav::Up, Nav::Down, Nav::Left, Nav::Right] {
+        let mut ui = ui_with_list(4);
+        let context = ctx(SceneId::Blank, Edge::ExitToChrome);
+        // R8's entry, then the transfer axis: the focus is in the scene, on a row.
+        let _ = ui.dispatch(Action::Nav(Nav::Right), &context);
+        let _ = ui.dispatch(Action::Nav(Nav::Up), &context);
+        assert_eq!(ui.focus().map(|focus| focus.pane), Some(Pane::Scene));
+        let command = ui.dispatch(Action::Nav(nav), &context);
+        assert!(
+            !matches!(command, Command::Scene(_) | Command::Transport(_)),
+            "{nav:?} returned {command:?} — a Nav is a pane move, never a shell request"
+        );
+    }
+}

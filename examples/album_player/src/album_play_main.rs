@@ -4530,18 +4530,36 @@ mod rom {
             }
             // **The map flip (UI-1d-b).** The ISR posts masks; the model decides. The shell performs
             // what the model returned, and nothing below here maps a button.
+            // Two actions at most: the event's edge and its repeat. The array is sized to that, and
+            // the index below is the only thing that assumes it — a third channel would have to widen
+            // the array rather than silently truncate (review, 2026-12-03).
             let mut commands = [ui::Command::None; 2];
             let mut command_count = 0;
             if let Some(event) = event {
                 // §2.2's order: the edge first, the repeat second. The repeat can only produce a
                 // `Nav` (§2.3), so it can move the focus but never toggle the transport or a scene.
-                for mask in [event.pressed, event.repeated] {
+                let mut scene_changed = false;
+                for (channel, mask) in [event.pressed, event.repeated].into_iter().enumerate() {
+                    // **A scene change takes the frame** (§2.2, review 2026-12-03). An edge that
+                    // cycles the scene returns `Command::Scene`, and the repeat was armed while the
+                    // *old* scene was up: its `Nav` would be decided against the edge policy of the
+                    // scene the press has just left. So the repeat is dropped — one frame, one pane
+                    // decision. Only the edge can change the scene (a repeat is a `Nav`, §2.3), so
+                    // this can never drop a scene request; at worst it drops one step of a held
+                    // direction, and the burst resumes on its next 8-frame interval.
+                    if channel == 1 && scene_changed {
+                        break;
+                    }
                     let Some(action) = ui::action_for(mask) else {
                         continue;
                     };
                     let before = panes.focus();
-                    commands[command_count] = panes.dispatch(action, &ui::Context::empty(scene));
+                    let command = panes.dispatch(action, &ui::Context::empty(scene));
+                    commands[command_count] = command;
                     command_count += 1;
+                    if channel == 0 && matches!(command, ui::Command::Scene(_)) {
+                        scene_changed = true;
+                    }
                     if panes.focus() != before {
                         focus_moves = focus_moves.saturating_add(1);
                         focus_dirty = true;
