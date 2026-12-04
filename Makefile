@@ -2960,7 +2960,6 @@ album-snapshots: album-bake
 album-preview-check: album-bake
 	@tmp=$$(mktemp -d); \
 	  for state in $(SNAPSHOT_STATES); do \
-	    case $$state in boot) want="";; focus-*) want="$${state#focus-}";; esac; \
 	    ( cd $(GATE_NEUTRAL_CWD) && $(CARGO) run --quiet --release \
 	        --manifest-path $(ALBUM_MANIFEST) --target $(HOST_TRIPLE) --bin album-preview -- \
 	        $$tmp/$$state ) || { echo "album-preview-check: the instrument failed on $$state"; rm -rf $$tmp; exit 1; }; \

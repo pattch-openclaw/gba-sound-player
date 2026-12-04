@@ -1108,11 +1108,7 @@ nobody can use later.
 And one new Make target, because it is what makes taste cheap: **`make album-preview
 LAYOUT=A TITLE=… ART=cover.png`** — a host composite of one variant at 1× and 4× (ASCII +
 PNG) built by the same code that bakes, under §12.1's one-implementation rule, the same
-rule that makes A14's web UI a skin rather than a rewrite. **From UI-1d-a it also takes
-`ALBUM_PREVIEW_FOCUS=<item id>`**, which draws the focus caret under that chrome item: until
-the shell has a focus of its own (R8's zero state is what it passes), that is the only way to
-see §4.2's indicator as pixels rather than as a test's ASCII row — `make album-preview
-ALBUM_PREVIEW_FOCUS=play_pause`. **The set a reviewer can see is tracked**:
+rule that makes A14's web UI a skin rather than a rewrite. **Until UI-4 it also took `ALBUM_PREVIEW_FOCUS=<item id>`, which drew the caret tile under that item** — the stopgap that made §4.2's indicator visible as pixels before the shell had a focus of its own. UI-4 made the indicator an OBJ and the shell supplies a real focus, so the argument is gone twice over: `preview.rs` composites BG cells and cannot draw a sprite (§10 C19). The placement rule is pinned by `album_surface_host`'s `focus_sprite_xy` leg, and the picture of a focused screen is the ROM's (and the cart's, §13 AP-7a leg (5)). **The set a reviewer can see is tracked**:
 `examples/album_player/tests/snapshots/` holds one 1x render per state the instrument can show, beside
 its character grid, and `make album-preview-check` regenerates into a temp directory and compares
 byte-for-byte (with a flipped-byte negative control, and a refusal if the tracked set is not the one
