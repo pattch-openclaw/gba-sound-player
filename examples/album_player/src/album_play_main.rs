@@ -785,6 +785,16 @@ mod rom {
     /// timeout, which is what PR-3a's `wait_for_room` was bounded for.
     const WEDGE_PASSES: u32 = (RING_CHUNKS as u32 + 2) * 4096;
 
+    /// How long a pending scene paint may wait, in video frames, before it is forced onto a pass
+    /// that also carries a producer frame (ALBUM-UI.md §9.2, ALBUM-PLAYER.md §10.6).
+    ///
+    /// This is a **caller ruling**, not an optimisation: *visible lag is not important for this
+    /// project; only audible artifacts are.* Without it the "a pass carries a frame or a paint" rule
+    /// degenerates into "never paint" whenever the transport is behind — a wedge no existing leg
+    /// would catch. 20 video frames ≈ 335 ms at 59.73 Hz. A forced paint is clamped to
+    /// [`surface::PAINT_CELLS_PER_PASS`], so forcing never puts more than the budget beside a frame.
+    const PAINT_DEADLINE_FRAMES: u32 = 20;
+
     /// How many input events this ROM keeps for its end-of-run log.
     ///
     /// Bounded on purpose: an `agb::println!` is a semihosting trap, and this list is filled from
@@ -1498,53 +1508,125 @@ mod rom {
         ui_bg.commit(gfx, focus);
     }
 
-    /// Paint one scene into the region, **without presenting it** (2b PR-(3); UI-1d-b moved the commit
-    /// to the pass's one site).
+    /// **UI-5's resumable scene paint** (ALBUM-UI.md §9.2, ALBUM-PLAYER.md §10.6).
     ///
-    /// A scene entry is painted on its own pass rather than waiting for `paint.due()`: a card that
-    /// appeared on the next whole second would be up to a second late, and a press is judged by what
-    /// happens next. The caller presents it at [`present`] and suppresses the chrome refresh on that
-    /// pass, so §5.7's at-most-one-commit invariant holds by construction rather than by three
-    /// writers agreeing.
-    fn paint_scene(
+    /// One scene entry is two `Writes` batches — the region's blank fill (480 cells) and the scene's
+    /// content (≤256 here) — and a pass may apply only [`surface::PAINT_CELLS_PER_PASS`] of them when
+    /// the ring is below its prefill depth, when the pass pushed a producer frame, or when the
+    /// entry's deadline expired. `batch`/`offset` are where the next pass resumes. The batch is
+    /// rebuilt from scratch each pass: the map write is the cost this budget bounds, and rebuilding
+    /// 480 `Write`s is a few thousand cycles against the ~440 k c the write itself costs.
+    ///
+    /// The batches are applied in order because §5.2's backing rule is why the blank fill exists: a
+    /// scene must cover the rectangle the previous scene left, and its content rides on top.
+    struct ScenePaint {
+        scene: surface::SceneId,
+        /// 0 is the blank fill, 1 is the content. `Blank` has only batch 0.
+        batch: u8,
+        /// Cells of the current batch already applied.
+        offset: usize,
+        /// Passes this entry has painted on — the `spread=` witness (ACT-3).
+        passes: u32,
+    }
+
+    impl ScenePaint {
+        const fn new(scene: surface::SceneId) -> Self {
+            Self {
+                scene,
+                batch: 0,
+                offset: 0,
+                passes: 0,
+            }
+        }
+
+        /// How many batches this scene has: `blank` is the fill alone, every other scene adds content.
+        const fn batches(&self) -> u8 {
+            if matches!(self.scene, surface::SceneId::Blank) {
+                1
+            } else {
+                2
+            }
+        }
+
+        /// Whether every batch has been applied.
+        const fn done(&self) -> bool {
+            self.batch >= self.batches()
+        }
+
+        /// Build one batch into `writes` and return its cell count.
+        fn build(
+            scene: surface::SceneId,
+            batch: u8,
+            album: &Album<'static>,
+            writes: &mut surface::Writes,
+            tiles: &surface::Tilesets,
+        ) -> usize {
+            if batch == 0 {
+                surface::Surface::paint_blank(writes);
+            } else {
+                build_scene_content(scene, album, writes, tiles);
+            }
+            writes.len()
+        }
+
+        /// Apply up to `budget` cells, advancing through batches as each is exhausted, and return
+        /// how many cells reached the map.
+        fn apply(
+            &mut self,
+            budget: usize,
+            album: &Album<'static>,
+            writes: &mut surface::Writes,
+            ui_bg: &mut surface::Painted,
+            tiles: &surface::Tilesets,
+        ) -> usize {
+            let mut applied = 0usize;
+            while applied < budget && !self.done() {
+                let len = Self::build(self.scene, self.batch, album, writes, tiles);
+                let remaining = len.saturating_sub(self.offset);
+                if remaining == 0 {
+                    self.batch += 1;
+                    self.offset = 0;
+                    continue;
+                }
+                let take = remaining.min(budget - applied);
+                ui_bg.apply_scene_range(writes, self.offset, take, tiles);
+                self.offset += take;
+                applied += take;
+                if self.offset == len {
+                    self.batch += 1;
+                    self.offset = 0;
+                }
+            }
+            if applied != 0 {
+                self.passes = self.passes.saturating_add(1);
+            }
+            applied
+        }
+    }
+
+    /// Build one scene's **content** batch (batch 1 of [`ScenePaint`]): the art cover or the title
+    /// card. The region's blank fill is batch 0 and is `paint_blank`'s.
+    fn build_scene_content(
         scene: surface::SceneId,
         album: &Album<'static>,
         writes: &mut surface::Writes,
-        ui_bg: &mut surface::Painted,
         tiles: &surface::Tilesets,
     ) {
-        // §5.2's backing rule, and the reason it is a *scene* rule rather than a style note:
-        // the scene background is one map shared by every scene. Without this fill, entering
-        // the card from the art scene leaves the 128x128 cover visible in the cells the card
-        // does not write, and entering art from the card leaves its text around the cover —
-        // the same scene would look different depending on where Select came from. The flat
-        // region fill is every scene's backing; content is written over it in a second batch
-        // because fill (480 cells) + card (up to 352) is over one `Writes` batch.
-        surface::Surface::paint_blank(writes);
-        ui_bg.apply_scene(writes, tiles);
-        if scene != surface::SceneId::Blank {
-            writes.clear();
-            match scene {
-                surface::SceneId::Art => {
-                    if let Some(image) = &tiles.art_image {
-                        surface::Surface::paint_art(writes, image, tiles.art_bank);
-                    }
-                }
-                surface::SceneId::TitleCard => {
-                    surface::Surface::paint_card(
-                        writes,
-                        &card_for(album),
-                        tiles
-                            .art_image
-                            .as_ref()
-                            .map(|image| (image, tiles.art_bank)),
-                    );
-                }
-                surface::SceneId::Blank => {}
-            }
-            ui_bg.apply_scene(writes, tiles);
+        match scene {
+            surface::SceneId::Art => match &tiles.art_image {
+                Some(image) => surface::Surface::paint_art(writes, image, tiles.art_bank),
+                None => writes.clear(),
+            },
+            surface::SceneId::TitleCard => surface::Surface::paint_card(
+                writes,
+                &card_for(album),
+                tiles
+                    .art_image
+                    .as_ref()
+                    .map(|image| (image, tiles.art_bank)),
+            ),
+            surface::SceneId::Blank => writes.clear(),
         }
-        // Presented by the caller's single site, not here.
     }
 
     /// The title card's strings, from the album's own manifest (2b PR-(3)).
@@ -1702,10 +1784,10 @@ mod rom {
     /// drift from the run every other term is measured on. The two edges sit between the resume's
     /// release (166) and the first focus press (200) — the quietest stretch in the script, where a
     /// scene change cannot change the skip arithmetic the gate reads.
-    #[cfg(feature = "input-replay")]
+    #[cfg(feature = "replay-script-card")]
     const CARD_REPLAY_SCRIPT: [(u32, u16); 50] = card_replay_script();
 
-    #[cfg(feature = "input-replay")]
+    #[cfg(feature = "replay-script-card")]
     const fn card_replay_script() -> [(u32, u16); 50] {
         let mut out = [(0u32, 0u16); 50];
         // Two `R` edges: with `art` in the registry (2b PR-(4b)) the cycle is
@@ -1729,7 +1811,33 @@ mod rom {
         out
     }
 
-    // ------------------------------------------------------- R13's diagnostic scenarios
+    /// The gate script plus **one `R` edge immediately after a skip** — UI-5's ACT-3 witness
+    /// (ALBUM-UI.md §9.2). The skip's truncate leaves the ring at its `SKIP_PRIME_CHUNKS` re-prime,
+    /// and the producer has not yet refilled it to `PREFILL_SAMPLES`, so the scene entry lands on the
+    /// **shallowest** ring this app can present. That is the one product risk §9.2 names, and it is
+    /// why the entry must spread under the cell budget rather than paint whole: the gate reads
+    /// `spread>0` and `underflows=0` from the `paint:` and `feed:` lines. The insert sits between the
+    /// first skip's release (236) and the next gate press (260) — a few frames after the hand-off,
+    /// inside the refill window, and far enough from the next press for the debounce.
+    #[cfg(feature = "replay-script-act3")]
+    const ACT3_REPLAY_SCRIPT: [(u32, u16); 48] = act3_replay_script();
+
+    #[cfg(feature = "replay-script-act3")]
+    const fn act3_replay_script() -> [(u32, u16); 48] {
+        let mut out = [(0u32, 0u16); 48];
+        let inset = [(248u32, keys::BTN_R), (254, 0)];
+        let mut i = 0;
+        let mut inserted = 0;
+        while i < GATE_REPLAY_SCRIPT.len() {
+            while inserted < inset.len() && inset[inserted].0 < GATE_REPLAY_SCRIPT[i].0 {
+                out[i + inserted] = inset[inserted];
+                inserted += 1;
+            }
+            out[i + inserted] = GATE_REPLAY_SCRIPT[i];
+            i += 1;
+        }
+        out
+    }
 
     /// R13's scenarios, in the same `(frame, mask)` units as [`GATE_REPLAY_SCRIPT`]: three press
     /// histories from the 2026-11-17 hardware session, so the emulator can be asked which of them a
@@ -1851,24 +1959,33 @@ mod rom {
 
     // The selection itself: one compiled-in script per build, chosen by feature. A gate build names
     // none of the three, so it gets the script `make album-test` asserts on.
-    #[cfg(all(feature = "input-replay", feature = "replay-script-card"))]
+    #[cfg(all(feature = "input-replay", feature = "replay-script-act3"))]
+    const REPLAY_SCRIPT: &[(u32, u16)] = &ACT3_REPLAY_SCRIPT;
+    #[cfg(all(
+        feature = "input-replay",
+        feature = "replay-script-card",
+        not(feature = "replay-script-act3")
+    ))]
     const REPLAY_SCRIPT: &[(u32, u16)] = &CARD_REPLAY_SCRIPT;
     #[cfg(all(
         feature = "input-replay",
         feature = "replay-script-a",
-        not(feature = "replay-script-card")
+        not(feature = "replay-script-card"),
+        not(feature = "replay-script-act3")
     ))]
     const REPLAY_SCRIPT: &[(u32, u16)] = REPLAY_SCRIPT_A;
     #[cfg(all(
         feature = "input-replay",
         feature = "replay-script-b",
-        not(feature = "replay-script-card")
+        not(feature = "replay-script-card"),
+        not(feature = "replay-script-act3")
     ))]
     const REPLAY_SCRIPT: &[(u32, u16)] = REPLAY_SCRIPT_B;
     #[cfg(all(
         feature = "input-replay",
         feature = "replay-script-c",
-        not(feature = "replay-script-card")
+        not(feature = "replay-script-card"),
+        not(feature = "replay-script-act3")
     ))]
     const REPLAY_SCRIPT: &[(u32, u16)] = REPLAY_SCRIPT_C;
     #[cfg(all(
@@ -1877,7 +1994,8 @@ mod rom {
             feature = "replay-script-a",
             feature = "replay-script-b",
             feature = "replay-script-c",
-            feature = "replay-script-card"
+            feature = "replay-script-card",
+            feature = "replay-script-act3"
         ))
     ))]
     const REPLAY_SCRIPT: &[(u32, u16)] = &GATE_REPLAY_SCRIPT;
@@ -1900,6 +2018,16 @@ mod rom {
     compile_error!(
         "replay-script-card and a diagnostic script are two different key scripts; pick one"
     );
+    #[cfg(all(
+        feature = "replay-script-act3",
+        any(
+            feature = "replay-script-a",
+            feature = "replay-script-b",
+            feature = "replay-script-c",
+            feature = "replay-script-card"
+        )
+    ))]
+    compile_error!("replay-script-act3 and another script are two different key scripts; pick one");
 
     /// The track a direction command moves to, §5.3's wrap at the album's ends.
     ///
@@ -4449,6 +4577,26 @@ mod rom {
         let mut halt: Option<&'static str> = None;
         // Passes in a row with a full ring and no frame due — the wedge bound ([`WEDGE_PASSES`]).
         let mut idle: u32 = 0;
+        // UI-5's counters (ALBUM-UI.md §9.2's ACT-1..4), kept here because they are the loop's own
+        // actions and no library needs them: a pass is one turn of this loop, a push is one producer
+        // frame, and `pushed` is whether *this* pass carried one — the boolean the paint decision and
+        // ACT-1 read. They are printed after the drain, never from inside the loop.
+        let mut passes: u32 = 0;
+        let mut pushes: u32 = 0;
+        let mut pushes_with_paint: u32 = 0;
+        let mut paint_passes: u32 = 0;
+        let mut paint_max_cells: usize = 0;
+        let mut paint_mixed_over: u32 = 0;
+        let mut paint_wait_max: u32 = 0;
+        let mut paint_spread: u32 = 0;
+        let mut paint_forced: u32 = 0;
+        // The entry in flight (UI-5): a scene command parks `pending_scene`, and a paint that must
+        // spread keeps this job until both batches are on the map. `scene_pending_at` is the video
+        // frame the entry was latched on — the deadline's origin, kept apart from a skip's
+        // `pending_at` below because the two waits are different quantities.
+        let mut scene_job: Option<ScenePaint> = None;
+        let mut scene_pending_at: u32 = 0;
+        let loop_start_frame = frame_latch();
         'frames: loop {
             // Where this pass starts on the video clock. The reaction gate's bound is the widest pass
             // the run shows ([`Input::pass_max`]): a take happens at the top of a pass and drains a
@@ -4469,6 +4617,8 @@ mod rom {
             } else {
                 None
             };
+            // Whether *this* pass pushes a producer frame — UI-5's "or", and ACT-1's other input.
+            let mut pushed = false;
             // The producer runs while the transport is a feeding state — `Playing`, or `Repriming`,
             // where the new track's audio has to reach the ring behind the skip's silence cover.
             if transport_state().feeds() {
@@ -4493,7 +4643,10 @@ mod rom {
                     #[cfg(feature = "input-replay")]
                     let frame_clock = audio_clock();
                     match producer.push_one() {
-                        Ok(_) => {}
+                        Ok(_) => {
+                            pushed = true;
+                            pushes = pushes.saturating_add(1);
+                        }
                         Err(Halt::Ended) => {
                             agb::println!(
                                 "[album-rom] FAIL the stream ended at frame {} of {}",
@@ -4588,11 +4741,16 @@ mod rom {
                 .find(|command| !matches!(command, ui::Command::None))
                 .unwrap_or(ui::Command::None);
             if let ui::Command::Scene(next) = command {
-                // §5.3's Select: one step through the implemented scenes, in the order the
-                // generated registry declares them (§5.2). The paint is deferred to the
-                // frame slice; audio keeps playing, because a scene is not a transport state.
+                // §5.3's Select (now the `R` shoulder): one step through the implemented scenes, in
+                // the order the generated registry declares them (§5.2). The paint is deferred to
+                // the paint-budget block below; audio keeps playing, because a scene is not a
+                // transport state. A new edge resets any entry still in flight: the one-slot latch
+                // keeps the *newest* target, and its blank fill covers whatever the abandoned entry
+                // had already written.
                 scene = next;
                 pending_scene = Some(scene);
+                scene_pending_at = frame_latch();
+                scene_job = None;
                 scene_changes = scene_changes.wrapping_add(1);
                 last_scene = scene;
                 // Every implemented scene declares `focus = "none"`, so the pane holds no rows and a
@@ -4669,14 +4827,59 @@ mod rom {
                     _ => {}
                 }
             }
-            // A scene change paints on its own pass rather than waiting for the clock latch.
-            let scene_committed = match pending_scene.take() {
-                Some(next) => {
-                    paint_scene(next, &album, &mut ui_writes, &mut ui_bg, &tilesets);
-                    true
+            // ---- UI-5: the paint budget (ALBUM-UI.md §9.2, ALBUM-PLAYER.md §10.6).
+            //
+            // A pass carries a producer frame **or** a large scene paint, never both: a scene entry
+            // paints only on a pass whose producer block pushed nothing. Liveness is the deadline —
+            // a pending paint is forced after `PAINT_DEADLINE_FRAMES` video frames whatever the
+            // producer is doing — and while the ring is below its prefill depth the entry is spread
+            // under `surface::PAINT_CELLS_PER_PASS`, so a paint never blocks the producer on the
+            // shallowest ring. An idle pass on a healthy ring paints the entry whole; a pushed pass
+            // (a forced paint) and every pass on a shallow ring are held to the cell budget.
+            let mut scene_committed = false;
+            if let Some(next) = pending_scene {
+                let waited = frame_latch().wrapping_sub(scene_pending_at);
+                let forced = waited >= PAINT_DEADLINE_FRAMES;
+                if !pushed || forced {
+                    let job = scene_job.get_or_insert_with(|| ScenePaint::new(next));
+                    let budget = if pushed || !ring_refilled() {
+                        surface::PAINT_CELLS_PER_PASS
+                    } else {
+                        usize::MAX
+                    };
+                    let scene_cells =
+                        job.apply(budget, &album, &mut ui_writes, &mut ui_bg, &tilesets);
+                    if scene_cells != 0 {
+                        scene_committed = true;
+                        paint_passes = paint_passes.saturating_add(1);
+                        paint_max_cells = paint_max_cells.max(scene_cells);
+                        if pushed {
+                            pushes_with_paint = pushes_with_paint.saturating_add(1);
+                            // ACT-1: a pass that pushed must not also write more than the budget.
+                            // The clamp above makes this unreachable; counting it is how a
+                            // regression that removed the clamp would show up.
+                            if scene_cells > surface::PAINT_CELLS_PER_PASS {
+                                paint_mixed_over = paint_mixed_over.saturating_add(1);
+                            }
+                        }
+                        if forced {
+                            paint_forced = paint_forced.saturating_add(1);
+                        }
+                        // ACT-2 reads the wait to an entry's *first* paint; the later passes of a
+                        // spread entry are bounded by the budget, not by the deadline.
+                        if job.passes == 1 && waited > paint_wait_max {
+                            paint_wait_max = waited;
+                        }
+                    }
+                    if job.done() {
+                        if job.passes > 1 {
+                            paint_spread = paint_spread.saturating_add(1);
+                        }
+                        scene_job = None;
+                        pending_scene = None;
+                    }
                 }
-                None => false,
-            };
+            }
             // **One commit site per pass** (ALBUM-UI.md §4.2, F6's `commits=`): the clock/bar reader,
             // a scene entry and a focus move all only *apply* cells, and this pass presents them at
             // most once. The scene pass suppresses the chrome refresh — its latch stays due — so a
@@ -4882,6 +5085,7 @@ mod rom {
             }
             #[cfg(feature = "input-replay")]
             note_pass(frame_latch().wrapping_sub(pass_start));
+            passes = passes.saturating_add(1);
             if let Some(entry) = pass_clock
                 && transport_state().pass_timeable()
             {
@@ -4894,6 +5098,9 @@ mod rom {
                 );
             }
         }
+        // The loop's own video-frame span, read before the drain serves its last frames: ACT-4's
+        // idle duty cycle is this loop's pushes over the frames it ran, not the drain's.
+        let loop_video_frames = frame_latch().wrapping_sub(loop_start_frame);
         if halt.is_none() && producer.frames != producer.total_frames {
             agb::println!(
                 "[album-rom] FAIL frame count {} does not match the pin's {}",
@@ -5167,6 +5374,31 @@ mod rom {
                 event.cells
             );
         }
+        // UI-5's witness (ALBUM-UI.md §9.2's ACT-1..4), in this run's own numbers. `mixed_over=` is
+        // ACT-1 (a pass that pushed a frame *and* wrote more than the budget — structurally 0 because
+        // the budget is clamped on a pushed pass, and printed so a regression that removed the clamp
+        // is visible); `wait_max <= deadline` is ACT-2; `pushes / video_frames` is ACT-4's idle duty
+        // cycle; `spread=` is ACT-3's witness when a shallow ring forces an entry across passes.
+        agb::println!(
+            "[album-rom] paint: passes={} pushes={} video_frames={} paint_passes={} pushes_with_paint={} max_cells={} budget={} wait_max={} deadline={} spread={} forced={} mixed_over={} [{}]",
+            passes,
+            pushes,
+            loop_video_frames,
+            paint_passes,
+            pushes_with_paint,
+            paint_max_cells,
+            surface::PAINT_CELLS_PER_PASS,
+            paint_wait_max,
+            PAINT_DEADLINE_FRAMES,
+            paint_spread,
+            paint_forced,
+            paint_mixed_over,
+            if paint_mixed_over == 0 && paint_wait_max <= PAINT_DEADLINE_FRAMES {
+                "PASS"
+            } else {
+                "FAIL"
+            }
+        );
         // The skip rows' take→hand-off bound is this run's own: the worst main-loop pass it measured,
         // in feeder periods, plus the deferral (`take_to_handoff_bound`). A cart's slower pass raises
         // the bound instead of failing a correct run (R13).
