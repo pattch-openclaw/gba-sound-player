@@ -210,8 +210,9 @@ fn f2_each_action_has_exactly_one_owner() {
     let mut ui = ui_with_list(3);
     ui.dispatch(Action::Nav(Nav::Down), &items3); // R8 entry: chrome, item 0
 
-    // In the chrome: Down is a no-op, Left/Right ring, and none of them is a transport command.
-    for nav in [Nav::Down, Nav::Right, Nav::Left] {
+    // In the chrome: Left/Right ring, and neither is a transport command. (`Down` enters the scene
+    // below, since either vertical direction is the transfer axis — ruled 2026-12-05.)
+    for nav in [Nav::Right, Nav::Left] {
         assert_eq!(
             ui.dispatch(Action::Nav(nav), &items3),
             Command::None,
@@ -235,14 +236,25 @@ fn f2_each_action_has_exactly_one_owner() {
     assert_eq!(ui.dispatch(Action::Back, &items3), Command::None);
     assert_eq!(ui.focus(), before);
 
-    // Up is the one Nav that changes pane, and only because the scene has items.
+    // Up **or** Down changes pane (ruled 2026-12-05), and only because the scene has items.
+    assert_eq!(ui.dispatch(Action::Nav(Nav::Down), &items3), Command::None);
+    assert_eq!(
+        ui.focus(),
+        Some(Focus {
+            pane: Pane::Scene,
+            item: 0
+        }),
+        "Down did not enter the list"
+    );
+    ui.dispatch(Action::Back, &items3);
     assert_eq!(ui.dispatch(Action::Nav(Nav::Up), &items3), Command::None);
     assert_eq!(
         ui.focus(),
         Some(Focus {
             pane: Pane::Scene,
             item: 0
-        })
+        }),
+        "Up did not enter the list"
     );
 
     // In the scene: Nav never transports, Activate asks the shell to retarget to the focused row
@@ -346,9 +358,9 @@ fn f4_both_panes_remember_their_positions() {
     );
 }
 
-/// **R3/R4 — the transfer axis is spatial, and the scene declares its own edge.** `Up` is the only way
-/// in and only when the scene has items; `Down` in the chrome is a no-op; a scene's last row leaves or
-/// wraps as it declares.
+/// **R3/R4 — the transfer axis is spatial, and the scene declares its own edge.** `Up` **or** `Down`
+/// enters the scene (ruled 2026-12-05), and only when it has items; a scene's last row leaves or wraps
+/// as it declares.
 #[test]
 fn the_transfer_axis_and_the_scene_edge_are_declared() {
     let empty = Context::empty(SceneId::Art);
@@ -370,8 +382,21 @@ fn the_transfer_axis_and_the_scene_edge_are_declared() {
         "Down in the chrome moved the focus"
     );
 
-    // With items: Up enters, Down at the last row exits to the chrome's remembered item.
+    // With items: Down enters too, at the same declared row.
     let items = ctx(SceneId::Art, Edge::ExitToChrome);
+    let mut ui = ui_with_list(2);
+    ui.dispatch(Action::Nav(Nav::Right), &items); // entry: chrome item 0
+    ui.dispatch(Action::Nav(Nav::Down), &items); // Down enters at row 0
+    assert_eq!(
+        ui.focus(),
+        Some(Focus {
+            pane: Pane::Scene,
+            item: 0
+        }),
+        "Down did not enter the scene at the declared row"
+    );
+
+    // Up enters the same way, and a step past the last row exits to the chrome's remembered item.
     let mut ui = ui_with_list(2);
     ui.dispatch(Action::Nav(Nav::Right), &items); // entry: chrome item 0
     ui.dispatch(Action::Nav(Nav::Right), &items); // chrome: 1
@@ -669,27 +694,29 @@ fn a_scene_change_takes_the_frame() {
     assert_eq!(alone.moves, 0);
 }
 
-/// **F3 — the pane handoff reaches the list and returns.** `Up` enters the list at the declared
-/// cold-entry row (`now_playing`, U3), `Down` past the last row leaves for the chrome's remembered
-/// item, `B` returns, and a re-entry restores the scene's remembered cursor (R5).
+/// **F3 — the pane handoff reaches the list and returns.** `Up` **or** `Down` enters the list
+/// (ruled 2026-12-05), and a *cold* entry focuses the **first** row (`enter = "first"`) whatever the
+/// transport is playing — the now-playing row is a `*` mark, not the cursor. `Down` past the last row
+/// leaves for the chrome's remembered item, and a re-entry restores the scene's remembered cursor.
 #[test]
 fn f3_the_pane_handoff_reaches_the_list_and_returns() {
-    let cold = Context::for_scene(SceneId::List, 5); // track 5 is playing; the album has 12 rows
+    // Track 5 is playing; the cold entry must still start at row 0 (the ruling), not row 5.
+    let cold = Context::for_scene(SceneId::List, 5);
     let mut ui = Ui::new();
     ui.show_scene(SceneState::List(List::with_rows(12)));
-    // R8/U13: the first D-pad press enters the chrome; `Up` is the transfer (R3).
+    // R8/U13: the first D-pad press enters the chrome; then `Down` is the transfer (R3, amended).
     ui.dispatch(Action::Nav(Nav::Right), &cold);
-    assert_eq!(ui.dispatch(Action::Nav(Nav::Up), &cold), Command::None);
+    assert_eq!(ui.dispatch(Action::Nav(Nav::Down), &cold), Command::None);
     assert_eq!(
         ui.focus(),
         Some(Focus {
             pane: Pane::Scene,
-            item: 5
+            item: 0
         }),
-        "the cold entry did not focus the now-playing row (enter = now_playing)"
+        "the cold entry did not focus the first row (enter = first)"
     );
-    // Six more rows reach the last one; one more is the declared `exit_to_chrome`.
-    for _ in 0..6 {
+    // Eleven rows reach the last one; one more is the declared `exit_to_chrome`.
+    for _ in 0..11 {
         ui.dispatch(Action::Nav(Nav::Down), &cold);
     }
     assert_eq!(
@@ -813,7 +840,7 @@ fn the_scene_interaction_fields_are_the_declared_ones() {
         .find(|decl| decl.id == "list")
         .expect("the spec declares the list");
     assert_eq!(list.focus, "items");
-    assert_eq!(list.enter, "now_playing");
+    assert_eq!(list.enter, "first");
 }
 
 /// **A scene focus cannot outlive the scene's items.** `L`/`R` are global, so cycling from the list

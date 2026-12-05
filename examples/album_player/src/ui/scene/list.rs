@@ -6,8 +6,9 @@
 //! [`crate::surface::Surface::paint_list`] draws the window; the shell composes the titles and the
 //! now-playing mark.
 //!
-//! **Cold entry vs re-entry.** `enter` follows the scene's declared `enter = "now_playing"`: a cold
-//! entry focuses the row the transport is on (§1.6, U3). Once the list has been entered, the
+//! **Cold entry vs re-entry.** The list declares `enter = "first"` (ruled 2026-12-05): the first
+//! time the pane takes the list's focus it starts at the **first row**, whatever the transport is
+//! playing — the now-playing row is a `*` mark, not the cursor. Once the list has been entered, the
 //! remembered cursor wins (R5) — that is what `entered` records.
 //!
 //! **A row activation** is §1.6's only scene activation that reaches the transport: `A` asks the
@@ -81,14 +82,16 @@ impl List {
         self.clamp_scroll();
     }
 
-    /// §3's `enter`: a remembered cursor wins on re-entry (R5); a cold entry uses the declared
-    /// `enter = "now_playing"` policy and focuses the track the transport is on. Either way the
-    /// window is moved so the cursor is visible.
-    pub fn enter(&mut self, ctx: &Context) -> usize {
+    /// §3's `enter`: a remembered cursor wins on re-entry (R5); a cold entry follows the declared
+    /// `enter = "first"` policy and starts at row 0. Either way the window is moved so the cursor is
+    /// visible. The transport's position is deliberately **not** consulted: the now-playing row is
+    /// the caller's mark, and a first entry that jumped to it would be a second, unexplained cursor
+    /// (ruled 2026-12-05).
+    pub fn enter(&mut self, _ctx: &Context) -> usize {
         if self.entered {
             self.cursor = clamp(self.cursor, self.rows);
         } else {
-            self.cursor = clamp(ctx.now_playing, self.rows);
+            self.cursor = 0;
             self.entered = true;
         }
         self.ensure_visible();

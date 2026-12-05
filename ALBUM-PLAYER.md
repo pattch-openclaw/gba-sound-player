@@ -1842,7 +1842,7 @@ one state cell — so read that file before reading the rest of this section as 
 | Right/L = next track, Left/R = previous | **gone**: both are navigation/scene-cycle keys; skipping is the `next`/`previous` *items*, activated with `A` |
 | Down = restart the track | **gone**: the chrome's ring is three items (`previous`, `play_pause`, `next`) and the `restart` drawing is retired (`ALBUM-UI.md` U4). Restarting survives **inside `previous`**, as a position rule: past 2 s of the current visit it restarts the track, under that it goes back a track — the CD-player model, so two presses in succession go back two tracks (`ALBUM-UI.md` §4.5) |
 | Select = cycle the scene | **superseded**: `L`/`R` cycle; `Select` unbound and reserved |
-| Up = — | **changed**: `Up` is the pane transfer into the scene |
+| Up = — | **changed**: `Up` **or** `Down` is the pane transfer into the scene (ruled 2026-12-05) |
 | B reserved | **changed**: `B` is "back to the chrome" in the album; still the game's action button in the game scene |
 
 The `L + R + Start` BIOS chord and the hold-`L`-at-boot `WAITCNT` arm survive untouched (both are
@@ -3520,8 +3520,8 @@ that rather than promote an internal constant into a headline.
 
 **The rule.** A pass may carry **a producer frame** or **a large scene paint**, not both. A pending
 scene entry (`Select` → `pending_scene`) is painted on a pass whose producer block pushed nothing,
-forced within **20 video frames** (≈335 ms), and spread under a cell budget when the ring is below the
-prefill depth. The behaviour half — the deadline, the tie-break, the legs, and the order it lands in —
+forced within **20 video frames** (≈335 ms; applied one pass early, because a pass cannot be
+preempted), and spread under a cell budget when the ring is below the prefill depth. The behaviour half — the deadline, the tie-break, the legs, and the order it lands in —
 is `ALBUM-UI.md` §9.2. This section is what it costs and how the ceiling is derived.
 
 **Why a rule is needed at all.** The loop's steady-state model of a pass is *one producer frame + one

@@ -245,9 +245,10 @@ pub struct Context {
     /// scene's own, so the pane's kind holds it and there is one source of truth for "does this scene
     /// have rows" — which is the question `Up` asks before it enters (§1.4).
     pub edge: Edge,
-    /// The track the transport is on, as the paint shows it: the cold-entry `now_playing` row (§1.6,
-    /// U3) and the list's mark. The shell reads it from its own transport; the model never asks the
-    /// transport anything (that is the split that keeps this host-testable).
+    /// The track the transport is on. A scene whose declared `enter` is `now_playing` would read it;
+    /// the list declares `first` (ruled 2026-12-05), so its cold entry ignores it, and the list's
+    /// now-playing `*` mark is composed by the shell from its own transport. Kept on the context
+    /// because the *scene contract* exposes it, not because the list uses it.
     pub now_playing: usize,
 }
 
@@ -600,9 +601,11 @@ impl Ui {
 
     /// §1.3–§1.4's movement: R8's entry, the transfer axis, and the pane's own navigation.
     ///
-    /// The shell's part is the **handoff** — the zero state, `Up` as the only way in and only when the
-    /// scene has something to focus, `Down` doing nothing below the chrome. What the focused pane does
-    /// with a direction is the pane's: [`Chrome::nav`] for the ring, [`Scene::handle`] for rows.
+    /// The shell's part is the **handoff** — the zero state, and **`Up` or `Down`** as the way into
+    /// the scene, and only when it has something to focus (ruled 2026-12-05: either vertical
+    /// direction enters; the entry row is the scene's declared `enter` policy, not the direction).
+    /// What the focused pane does with a direction is the pane's: [`Chrome::nav`] for the ring,
+    /// [`Scene::handle`] for rows.
     fn nav(&mut self, nav: Nav, ctx: &Context) {
         let Some(focus) = self.focus else {
             // R8's entry: the chrome, first item — and the chrome remembers it (R5). The direction is
@@ -615,12 +618,14 @@ impl Ui {
             Pane::Chrome => match self.chrome.nav(nav) {
                 // R2: the ring, which wraps.
                 Some(item) => self.focus_chrome(item),
-                // R3: the chrome has no vertical axis — `Up` is the transfer axis and `Down` is a
-                // no-op, because there is nothing below the bottom pane (§1.4).
+                // R3: the chrome has no vertical axis of its own — `Up` **and** `Down` are the
+                // pane-transfer axis (§1.4, amended 2026-12-05), so either enters the scene.
                 None => {
-                    // §1.4: `Up` is the only way in, and only when the scene has something to hand
-                    // the focus to — the kind's own `items()`, not a count the shell passed in.
-                    if nav == Nav::Up && self.scene.items() > 0 {
+                    // §1.4: either vertical direction enters, and only when the scene has something
+                    // to hand the focus to — the kind's own `items()`, not a count the shell passed
+                    // in. The row is the scene's `enter` policy (first on a cold entry, remembered
+                    // after), never the direction: both keys land on the same row.
+                    if matches!(nav, Nav::Up | Nav::Down) && self.scene.items() > 0 {
                         let row = self.scene.enter(ctx);
                         self.focus_scene(row);
                     }

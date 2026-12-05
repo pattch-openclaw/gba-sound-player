@@ -2357,8 +2357,8 @@ album-paint-test: toolchain-check album-bake
 	@echo "album-paint-test passed: a Select immediately after a skip spread under the cell budget across passes, ACT-1/ACT-2 hold, and the ring never underflowed"
 
 # LIST's runtime witness: the scene pane and the track list. The script walks the cycle to the list
-# (blank -> art -> list), transfers the focus in with `Up` (the cold entry focuses the now-playing
-# row, track 1), moves two rows to the short final track and activates it. The assertions are the
+# (blank -> art -> list), transfers the focus in with `Up` or `Down` (the cold entry focuses the
+# **first** row, `enter = "first"`), moves three rows to the short final track and activates it. The assertions are the
 # scene summary (`last=list`), the skip row the activation produced (`→track 3`, content_at=5), a
 # real list window on the paint line (`max_cells` >= one window, `mixed_over=0`), and the audio
 # ledger (`underflows=0`, `end=ALBUM_END`). The host model's F3/F7/F12 legs are `album_ui_host`'s.
@@ -2456,9 +2456,12 @@ album-sprites-check:
 	@python3 scripts/sprite_audit.py --self-test
 	@python3 scripts/sprite_audit.py --scan $(ALBUM_CRATE_DIR) $(SPRITE_SRC_DIR)
 
+# The human artifact, and the **only** build that names `product-start`: it opens on the record's
+# first track (track 0). The gate arms keep track 1, whose 4.3-minute master would make a scripted
+# traversal pay for nothing (the `START_TRACK` doc explains the split).
 album-player-rom: album-bake
 	cd $(ALBUM_CRATE_DIR) && $(CARGO) build --release --target $(TARGET_SPEC) --bin album-play \
-	  --no-default-features --features "backend-flac arm-kernel"
+	  --no-default-features --features "backend-flac arm-kernel product-start"
 	agb-gbafix $(ALBUM_ROM_BIN) -o $(ALBUM_FAST_ROM)
 	@ls -l $(ALBUM_FAST_ROM)
 	@size -A $(ALBUM_ROM_BIN) | grep -E '^(File|\.text|\.iwram|\.bss)'

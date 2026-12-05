@@ -1010,7 +1010,14 @@ impl Surface {
                 let mut col = 0;
                 while col < cols {
                     let (tile, bank, source) = if col == 0 {
-                        list_cell(if row == window.cursor { b'>' } else { b' ' }, tile_row)
+                        list_cell(
+                            if window.cursor == Some(row) {
+                                b'>'
+                            } else {
+                                b' '
+                            },
+                            tile_row,
+                        )
                     } else if col == 1 {
                         list_cell(
                             if window.now_playing == Some(row) {
@@ -1345,8 +1352,10 @@ fn fmt_counts<'a>(n_tracks: u32, seconds: u32, buf: &'a mut [u8]) -> &'a str {
 pub struct ListWindow<'a> {
     /// One title per row, `""` past the album's end.
     pub titles: [&'a str; LIST_WINDOW],
-    /// The focused row, `0..LIST_WINDOW`.
-    pub cursor: usize,
+    /// The focused row, `0..LIST_WINDOW` — **`None` when the scene pane does not hold the focus**
+    /// (R8's zero state, or the chrome focused). A cursor marker with no focus is a lie the list
+    /// drew on every scene paint before 2026-12-05; the now-playing mark is independent of it.
+    pub cursor: Option<usize>,
     /// The now-playing row, `0..LIST_WINDOW`, or `None` when it is scrolled out of the window.
     pub now_playing: Option<usize>,
 }

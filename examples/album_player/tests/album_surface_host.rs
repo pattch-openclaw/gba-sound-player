@@ -1367,7 +1367,7 @@ fn the_list_paints_its_whole_window_with_glyph_markers() {
     }
     let window = surface::ListWindow {
         titles,
-        cursor: 1,
+        cursor: Some(1),
         now_playing: Some(2),
     };
     let mut writes = surface::Writes::new();
@@ -1426,6 +1426,39 @@ fn the_list_paints_its_whole_window_with_glyph_markers() {
         at(2, region_top + 4).source,
         surface::Source::Glyph,
         "the title cell is not a glyph"
+    );
+
+    // No focus: no cursor marker anywhere, while the now-playing mark stays.
+    let mut unfocused = surface::Writes::new();
+    surface::Surface::paint_list(
+        &mut unfocused,
+        &surface::ListWindow {
+            titles,
+            cursor: None,
+            now_playing: Some(2),
+        },
+    );
+    for row in 0..surface::LIST_WINDOW {
+        let cell = unfocused
+            .as_slice()
+            .iter()
+            .find(|w| u32::from(w.x) == 0 && u32::from(w.y) == region_top + (row * 2) as u32)
+            .copied()
+            .expect("every list cell is written");
+        assert_eq!(
+            cell.source,
+            surface::Source::Chrome,
+            "row {row} drew a cursor marker without the scene focus"
+        );
+    }
+    assert_eq!(
+        unfocused
+            .as_slice()
+            .iter()
+            .find(|w| u32::from(w.x) == 1 && u32::from(w.y) == region_top + 4)
+            .map(|w| w.source),
+        Some(surface::Source::Glyph),
+        "the now-playing mark vanished when the cursor did"
     );
 }
 

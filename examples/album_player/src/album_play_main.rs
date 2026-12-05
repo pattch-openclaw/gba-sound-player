@@ -241,16 +241,18 @@ mod rom {
         geometry::CHUNK_SAMPLES as u16,
     );
 
-    /// **The track this image starts on: 1, and that is a fixture choice, not the album's.**
+    /// **The track this image starts on: 0 for a product build, 1 for a gate arm.**
     ///
-    /// The album starts at track 0, and §1's start-to-finish playthrough begins there; this image
-    /// says its own start out loud in the boot log so the number cannot be read as a property of the
-    /// album. The reason for 1 is the gate's clock: track 0 is the 4.3-minute full master
-    /// (`assets::TRACKS[0]`: 2,069 frames / 4,237,112 samples, 4:18), 8.6× the clip's 491,520
-    /// samples, so a run starting at 0 plays 9,457,264 album samples (~9.6 min of audio) against
-    /// this one's 5,220,152 (~5.3 min) for no extra proof — same code, same feeder, same traversal.
-    /// A product build starts at 0; a gate build starts at 1. There is deliberately **no** feature or
-    /// make knob for it: each artifact is one image, and the log names which start it used.
+    /// The album starts at track 0, and §1's start-to-finish playthrough begins there. The gate's 1
+    /// is the clock: track 0 is the 4.3-minute full master (`assets::TRACKS[0]`: 2,069 frames /
+    /// 4,237,112 samples, 4:18), 8.6× the clip's 491,520 samples, so a scripted run starting at 0
+    /// would play 9,457,264 album samples (~9.6 min) against 5,220,152 (~5.3 min) for no extra proof.
+    /// `product-start` is the one knob `make album-player-rom` sets: the human artifact opens on the
+    /// record's first track, while `album-rom`, `album-test` and every scene arm keep 1. The boot log
+    /// prints the number this image actually used, so neither start can be read as the album's.
+    #[cfg(feature = "product-start")]
+    const START_TRACK: usize = 0;
+    #[cfg(not(feature = "product-start"))]
     const START_TRACK: usize = 1;
 
     /// The audited whole-track fold's caps, in frames: **512** for one track, **1,024** for a whole
@@ -793,6 +795,11 @@ mod rom {
     /// degenerates into "never paint" whenever the transport is behind — a wedge no existing leg
     /// would catch. 20 video frames ≈ 335 ms at 59.73 Hz. A forced paint is clamped to
     /// [`surface::PAINT_CELLS_PER_PASS`], so forcing never puts more than the budget beside a frame.
+    ///
+    /// The deadline is applied **one pass early** (this pass's wait plus the previous pass's span),
+    /// because a pass cannot be preempted mid-frame: waiting for the first pass *at* 20 can paint at
+    /// 21–24 on a run whose passes are a producer frame long, which is a pass's granularity rather
+    /// than a liveness failure. Forcing early keeps `wait_max ≤ 20` true as measured.
     const PAINT_DEADLINE_FRAMES: u32 = 20;
 
     /// How many input events this ROM keeps for its end-of-run log.
@@ -1539,6 +1546,9 @@ mod rom {
         scroll: usize,
         cursor: usize,
         now_playing: usize,
+        /// Whether the scene pane holds the focus. The cursor marker is drawn only when it does;
+        /// the now-playing mark is independent (ruled 2026-12-05).
+        focused: bool,
     }
 
     impl ScenePaint {
@@ -1660,10 +1670,15 @@ mod rom {
             row += 1;
         }
         let window = surface::LIST_WINDOW;
-        let cursor = list
-            .cursor
-            .saturating_sub(list.scroll)
-            .min(window.saturating_sub(1));
+        let cursor = if list.focused {
+            Some(
+                list.cursor
+                    .saturating_sub(list.scroll)
+                    .min(window.saturating_sub(1)),
+            )
+        } else {
+            None
+        };
         let now_playing =
             if list.now_playing >= list.scroll && list.now_playing < list.scroll + window {
                 Some(list.now_playing - list.scroll)
@@ -1876,15 +1891,17 @@ mod rom {
     const ACT3_REPLAY_SCRIPT: [(u32, u16); 48] = act3_replay_script();
 
     /// **`LIST`'s replay arm**: walk the scene cycle to the list, transfer the focus in with `Up`,
-    /// move to the third row, and activate it. The cold entry focuses the now-playing row (track 1,
-    /// the gate's start), so two `Down`s reach the short final track; `A` retargets the transport to
-    /// it through the ordinary skip hand-off, and the album then plays out and ends on its own.
+    /// move to the fourth row, and activate it. The cold entry is the **first** row (`enter =
+    /// "first"`, ruled 2026-12-05), so three `Down`s reach the short final track; `A` retargets the
+    /// transport to it through the ordinary skip hand-off, and the album then plays out and ends on
+    /// its own. (`Up` and `Down` are both transfer keys; this arm uses `Up` and the host legs cover
+    /// `Down`.)
     ///
     /// The script is deliberately tiny: its assertions are the scene summary (`last=list`), the
     /// skip row (`→track=3`, `content_at=5`), the paint line (a real list window painted), and the
     /// audio ledger (`underflows=0`). It is not a second traversal witness (`album-test` owns that).
     #[cfg(feature = "replay-script-list")]
-    const LIST_REPLAY_SCRIPT: [(u32, u16); 14] = [
+    const LIST_REPLAY_SCRIPT: [(u32, u16); 16] = [
         (8, keys::BTN_RIGHT),
         (14, 0),
         (20, keys::BTN_R),
@@ -1897,8 +1914,10 @@ mod rom {
         (86, 0),
         (100, keys::BTN_DOWN),
         (106, 0),
-        (120, keys::BTN_A),
+        (120, keys::BTN_DOWN),
         (126, 0),
+        (140, keys::BTN_A),
+        (146, 0),
     ];
 
     #[cfg(feature = "replay-script-act3")]
@@ -4473,7 +4492,7 @@ mod rom {
         }
         let after_ui = clock.read();
         agb::println!(
-            "[album-rom] start_track={} (this gate starts at track 1; the product plays the record from its first track)",
+            "[album-rom] start_track={} (the gate arms start at track 1; a product build starts at the record's first track)",
             START_TRACK
         );
         // §14 R5's gap, stated rather than implied: R5 promises a named `DATA ERROR`, a skip forward
@@ -4709,14 +4728,19 @@ mod rom {
         let mut scene_job: Option<ScenePaint> = None;
         let mut scene_pending_at: u32 = 0;
         let mut list_track = producer.track;
+        // The previous pass's span in video frames, so the paint deadline can be applied one pass
+        // early: a pass cannot be preempted, and forcing on the first pass *at* 20 can land the paint
+        // at 21–24 on a run whose passes are a producer frame long.
+        let mut last_pass_frames: u32 = 0;
         let loop_start_frame = frame_latch();
         'frames: loop {
             // Where this pass starts on the video clock. The reaction gate's bound is the widest pass
             // the run shows ([`Input::pass_max`]): a take happens at the top of a pass and drains a
             // slot filled during the pass before, so no take can wait longer than one pass. Only the
             // REPLAY arm measures it — it is the arm with a scripted press to time.
+            let pass_top = frame_latch();
             #[cfg(feature = "input-replay")]
-            let pass_start = frame_latch();
+            let pass_start = pass_top;
             // The pass's cost in cycles of the audio clock, for the bound both the `reaction` term
             // and the skip rows are gated against (R13: the pass's length belongs to the machine, so
             // the run measures it rather than borrowing an emulator's). A frozen chain has no clock
@@ -5005,7 +5029,10 @@ mod rom {
             let mut scene_committed = false;
             if let Some(next) = pending_scene {
                 let waited = frame_latch().wrapping_sub(scene_pending_at);
-                let forced = waited >= PAINT_DEADLINE_FRAMES;
+                // Force on the pass whose wait plus the previous pass's span reaches the deadline:
+                // the pass cannot be preempted mid-frame, so waiting for `waited >= 20` alone can
+                // paint at 21–24 and overshoot the liveness bound by one pass.
+                let forced = waited.saturating_add(last_pass_frames) >= PAINT_DEADLINE_FRAMES;
                 if !pushed || forced {
                     let job = scene_job.get_or_insert_with(|| {
                         ScenePaint::new(
@@ -5014,6 +5041,13 @@ mod rom {
                                 scroll: panes.scene_scroll(),
                                 cursor: panes.scene_item(),
                                 now_playing: producer.track,
+                                focused: matches!(
+                                    panes.focus(),
+                                    Some(ui::Focus {
+                                        pane: ui::Pane::Scene,
+                                        ..
+                                    })
+                                ),
                             },
                         )
                     });
@@ -5261,6 +5295,7 @@ mod rom {
             #[cfg(feature = "input-replay")]
             note_pass(frame_latch().wrapping_sub(pass_start));
             passes = passes.saturating_add(1);
+            last_pass_frames = frame_latch().wrapping_sub(pass_top);
             if let Some(entry) = pass_clock
                 && transport_state().pass_timeable()
             {
