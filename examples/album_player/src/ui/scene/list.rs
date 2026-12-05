@@ -1,11 +1,11 @@
-//! `ui/scene/list.rs` — the track list (A11, PR-(6)): the first scene kind with interaction.
+//! `ui/scene/list.rs` — the track list (A11, `LIST`): the first scene kind with interaction.
 //!
 //! **Sparse on purpose, and load-bearing anyway.** The list is the only scene `layout_spec.toml`
 //! declares with `focus = "items"`, so it is the only kind that can take the focus — which is why the
 //! pane handoff, the ring's neighbour, and every one of `ALBUM-UI.md` §1's movement rules can be
 //! *witnessed* here while the region still shows a cover. What this file has today is the **row model**:
 //! a row count, a remembered cursor (R5), and the declared edge policy (R4). What it does not have yet,
-//! because PR-(6) owns them:
+//! because `LIST` owns them:
 //!
 //! - **`paint`** — the rows, the now-playing mark, the fit/elision rules (§5.5), which live in
 //!   `surface.rs` for every scene and will grow a `paint_list` there;
@@ -14,8 +14,8 @@
 //! - **the scroll offset** — §1.7's second kind of model state; a cursor is not yet a window.
 //!
 //! Until those land, `handle` answers `Ignored` to `Activate` — honestly, because there is no transport
-//! retarget to perform yet — and the row arithmetic below is what UI-2's list inherits rather than
-//! rewrites. The `rows` count is the **album's** `n_tracks` when the shell supplies it (UI-2); the host
+//! retarget to perform yet — and the row arithmetic below is what the list (`LIST`) inherits rather than
+//! rewrites. The `rows` count is the **album's** `n_tracks` when the shell supplies it (`LIST`); the host
 //! legs supply small counts to exercise both edge policies.
 
 use super::super::{Action, Context, Edge, Handled, Nav};
@@ -56,7 +56,7 @@ impl List {
 
     /// §3's `enter`: a remembered cursor wins on re-entry (R5), clamped so a shorter album cannot focus
     /// a row that is not there. The declared `enter` policy (`now_playing`, §1.6) is what a *cold* entry
-    /// uses; it is UI-2's, because it reads the transport's current track.
+    /// uses; it is `LIST`'s, because it reads the transport's current track.
     pub fn enter(&mut self, _ctx: &Context) -> usize {
         self.cursor = clamp(self.cursor, self.rows);
         self.cursor
@@ -71,7 +71,7 @@ impl List {
     pub fn handle(&mut self, action: Action, ctx: &Context) -> Handled {
         match action {
             Action::Nav(nav) => self.step(nav, ctx),
-            // §1.6's row activation: the transport retarget, which PR-(6) and F12/F14 own. `Ignored`
+            // §1.6's row activation: the transport retarget, which `LIST` and F12/F14 own. `Ignored`
             // rather than a guess, because there is nothing to retarget yet.
             Action::Activate => Handled::Ignored,
             // The shell routes the global keys itself; these never arrive. Answering rather than

@@ -4754,7 +4754,7 @@ mod rom {
                 scene_changes = scene_changes.wrapping_add(1);
                 last_scene = scene;
                 // Every implemented scene declares `focus = "none"`, so the pane holds no rows and a
-                // focus that was in the chrome simply stays there (§1.5). UI-2 installs the list.
+                // focus that was in the chrome simply stays there (§1.5). The list (`LIST`) installs it.
                 panes.show_scene(ui::scene::SceneState::Unfocusable);
             }
             if let ui::Command::Transport(verb) = command

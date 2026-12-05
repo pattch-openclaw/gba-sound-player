@@ -12,7 +12,7 @@
 //! | **L4** | the tile-pool leg: stand up art + chrome + a 30x8 list at the 16 px pitch from one shared atlas, then read what agb actually allocated from the maps and the tile data |
 //!
 //! **No product code draws any of this.** The probe is the instrument; the phase
-//! that promotes it is 2b PR-(5), and only if AP-3c says the presentation path
+//! that promotes it is `CHROME-OBJ`, and only if AP-3c says the presentation path
 //! should move.
 //!
 //! ## Why the pool leg reads maps instead of refcounts

@@ -3,9 +3,9 @@
 //! **What this file is, and what it is not.** It drives the *model* — panes, the ring, the zero state,
 //! the transfer axis, the remembered positions — against contexts the ROM cannot produce yet, because
 //! every scene this ROM implements has `items() == 0` (`SceneId::IMPLEMENTED` is `art`, `title_card`,
-//! `blank` until PR-(6)). So the scene-pane legs here use two and three items the list will have, and
+//! `blank` until `LIST`). So the scene-pane legs here use two and three items the list will have, and
 //! they are honest as *model* legs: the rules are `ALBUM-UI.md` §1.3–§1.5's, and the rung's ROM legs
-//! are the chrome's alone (§9's leg map: F3/F7 belong to UI-2).
+//! are the chrome's alone (§9's leg map: F3/F7 belong to `LIST`).
 //!
 //! What this file deliberately does **not** do: press a button, or assert anything about how a press is
 //! *delivered*. The delivery half (an ISR-posted mask reaching a pane, with `dropped = 0`) is F13's and
@@ -29,8 +29,8 @@ fn ctx(scene: SceneId, edge: Edge) -> Context {
 }
 
 /// A `Ui` whose scene pane holds a list of `rows` rows — the kind every scene leg below drives. The
-/// ROM cannot produce this yet (`layout_spec.toml` declares `list` with `focus = "items"`, and PR-(6)
-/// implements it), which is why §9's leg map gives the pane handoff to UI-2 and these legs to the host.
+/// ROM cannot produce this yet (`layout_spec.toml` declares `list` with `focus = "items"`, and `LIST`
+/// implements it), which is why §9's leg map gives the pane handoff to `LIST` and these legs to the host.
 fn ui_with_list(rows: usize) -> Ui {
     let mut ui = Ui::new();
     ui.show_scene(SceneState::List(List::with_rows(rows)));
@@ -163,7 +163,7 @@ fn f1_the_chrome_ring_wraps_in_both_directions() {
     assert_eq!(ui.focus_item(), Some(0));
 }
 
-/// **The pane takes its item count from the scene's kind** (§3). This is the shape UI-2 fills: a `Ui`
+/// **The pane takes its item count from the scene's kind** (§3). This is the shape `LIST` fills: a `Ui`
 /// whose pane holds the list has rows, and the *same* `Ui` told that an item-less scene is up has none —
 /// which is the difference between `Up` entering and `Up` staying in the chrome (§1.4).
 #[test]
@@ -238,7 +238,7 @@ fn f2_each_action_has_exactly_one_owner() {
         })
     );
 
-    // In the scene: Nav never transports, Activate is the scene's business (UI-2), Back returns to the
+    // In the scene: Nav never transports, Activate is the scene's business (`LIST`), Back returns to the
     // chrome's remembered item, and a horizontal step is `Ignored` rather than falling through.
     for action in [
         Action::Nav(Nav::Down),

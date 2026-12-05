@@ -2275,7 +2275,7 @@ ART_ROW_NOT_FIREABLE_YET = (
     "album.toml's [art], which D2 keeps a `config-section` refusal through 2a",
 )
 
-#: ALBUM-UI.md §6's eleventh id, which has no input until UI-3 lands the `boot` scene:
+#: ALBUM-UI.md §6's eleventh id, which has no input until `BOOT` lands the `boot` scene:
 #: "a boot scene may not be in the `L`/`R` ring". Counted the way `art-box-not-derived`
 #: is — named and not fired, with the reason — rather than claimed as an eleventh green:
 #: a tool that fired this today would be firing on a scene the spec cannot declare yet.
@@ -2283,7 +2283,7 @@ SCENE_BOOT_ROW_NOT_FIREABLE_YET = (
     "scene-boot-and-cycled",
     "the boot scene declares `cycle = true`, or a `cycle = false` scene is the only implemented one",
     "the ring's *emptiness* is refused today (`scene-ring-empty`); the boot half needs a "
-    "scene marked as the boot screen, which is UI-3's (ALBUM-UI.md §7, U15)",
+    "scene marked as the boot screen, which is `BOOT`'s (ALBUM-UI.md §7, U15)",
 )
 
 #: Element kinds the spec may declare. Anything else is a spec error: §5.0's
@@ -2966,7 +2966,7 @@ class VariantSpec:
         # tileset does not have would be a pool claim about nothing.
         self.focus_art_tiles = _int(doc, "focus_art_tiles", where, 0)
         # AP-6's OBJ-side ceiling (§5.1, §13 AP-6): the variant's budget against the
-        # separate 32 KiB pool, the chrome's §5.7 reservation as a *projection* (PR-(5)
+        # separate 32 KiB pool, the chrome's §5.7 reservation as a *projection* (`CHROME-OBJ`
         # has not landed), and the focus ring as a resident. Declared so a later viz or
         # the chrome migration can be summed against something, and so a term above the
         # hardware pool is a bake refusal rather than a run-time `Ran out of …` panic.
@@ -4278,7 +4278,7 @@ def numbers_block(facts: VariantFacts) -> list[str]:
         rows.append(f"scene_{scene.name}_kind={scene.kind}")
         rows.append(f"scene_{scene.name}_resident={str(scene.resident).lower()}")
         # ALBUM-UI.md §3/§6: the interaction half of the schema, printed rather than
-        # emitted as constants nothing reads yet — UI-2 is the first consumer, and a
+        # emitted as constants nothing reads yet — `LIST` is the first consumer, and a
         # generated field with no reader is the dead constant the plan refuses. The
         # report is what makes the declaration auditable in the meantime.
         rows.append(f"scene_{scene.name}_focus={scene.focus}")

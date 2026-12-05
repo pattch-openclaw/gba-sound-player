@@ -23,7 +23,7 @@ use crate::layout;
 /// makes — the ring step (R2), where `Activate` goes, what "remembered" means (R5) — lives here, and
 /// the same three questions are asked of a scene at [`Scene`]. `Ui` then has no per-pane branches
 /// beyond routing, which is what keeps the dispatcher from growing an arm per scene: a new scene
-/// fills in [`Scene`]'s bodies (UI-2's `SceneState`), it does not add a `match` arm here.
+/// fills in [`Scene`]'s bodies (`LIST`'s `SceneState`), it does not add a `match` arm here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Chrome {
     /// The remembered item (R5): where `Back` and a scene's `ExitToChrome` edge return to.
