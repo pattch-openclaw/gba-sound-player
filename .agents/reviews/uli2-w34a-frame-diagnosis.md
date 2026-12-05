@@ -96,7 +96,9 @@ FAIL the sample ledger is short — the verdict cannot pass
 
 The `total_frames` fix makes the producer's counts agree (`1280/1280`); the remaining failure is the
 chain's own underflow/ledger term and the track 2 → 3 transition (the 300 s gate reaches `visits=2`).
-That is W3.4b's "the chain plays the album" row, not W3.4a. `album-uli2-rom-test`'s underflow check is
+That is W3.4b's "the chain plays the album" row, not W3.4a. The concrete suspect list
+(EWRAM ring depth, the missing per-pass line, the leash, the frame-count basis) is in
+`crates/uli-lite/PLAN-OF-RECORD.md` → "W3.4b investigation brief (2026-12-05)". `album-uli2-rom-test`'s underflow check is
 therefore red on a W3.4b condition even though the memory gate passes.
 
 ## 7. Bundling
