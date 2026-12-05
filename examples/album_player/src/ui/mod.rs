@@ -50,7 +50,7 @@
 use crate::keys::{BTN_A, BTN_B, BTN_DOWN, BTN_L, BTN_LEFT, BTN_R, BTN_RIGHT, BTN_START, BTN_UP};
 
 // The two panes. **One file per pane, and one file per scene kind when scenes gain behaviour**
-// (UI-2): this module is the router and the vocabulary the panes share, so a new scene adds a file
+// (`LIST`): this module is the router and the vocabulary the panes share, so a new scene adds a file
 // under `ui/scene/` and an arm in the dispatcher's *kind* — never an arm here.
 //
 // `crate::chrome` is the band's *art* (the authored tiles); `chrome` here is the band's *interaction*
@@ -185,10 +185,10 @@ pub const fn action_for(pressed: u16) -> Option<Action> {
 ///
 /// The identity-not-position rule: the verb is read from the declared item, so a re-laid-out chrome
 /// cannot silently change what `previous` does. §4.5's position-dependent `previous` is a
-/// *target-selection* rule and belongs to UI-2 (F12), not here.
+/// *target-selection* rule and belongs to `LIST` (F12), not here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verb {
-    /// `track_prev`: the previous track (UI-2 adds §4.5's 2-second target rule).
+    /// `track_prev`: the previous track (`LIST` adds §4.5's 2-second target rule).
     TrackPrev,
     /// `transport_toggle`: the faded pause/resume.
     TransportToggle,
@@ -236,7 +236,7 @@ pub enum Edge {
 
 /// What the shell must tell the model about the scene it is showing (§3's contract, as the shell sees
 /// it). **UI-1d supplies `items = 0`** for every implemented scene, which is why the pane handoff has
-/// no ROM legs until UI-2 lands the list (§9's leg map): `Up` from the chrome stays in the chrome, and
+/// no ROM legs until `LIST` lands (§9's leg map): `Up` from the chrome stays in the chrome, and
 /// the transfer's positive branch is witnessed here on the host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Context {
@@ -283,11 +283,11 @@ pub enum Handled {
     /// The pane kept the action and put its focus on this item.
     Handled(usize),
     /// The pane asked for the focus back in the chrome — a scene's declared edge (§1.3 R4, §1.6), or
-    /// (UI-2) a row activation that retargets the transport.
+    /// (`LIST`) a row activation that retargets the transport.
     Leave,
     /// Understood, nothing to do. The shell does nothing else with the action.
     Ignored,
-    /// The pane reaches the transport. UI-2's `A` on a list row is the first producer of this; UI-1d's
+    /// The pane reaches the transport. `LIST`'s `A` on a list row is the first producer of this; UI-1d's
     /// scenes never are.
     Command(Command),
 }

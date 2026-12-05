@@ -9,7 +9,7 @@
 //!
 //! `list.rs` is the first, because the list is the only scene `layout_spec.toml` declares with
 //! `focus = "items"`. The kinds that declare `focus = "none"` — `art`, `title_card`, `blank` today,
-//! `boot` when UI-3 lands — have **no interaction state and no file**: they can never take the focus
+//! `boot` when `BOOT` lands — have **no interaction state and no file**: they can never take the focus
 //! (§1.2: "a declared decision, not an error"), they need no `handle`, and their drawing is already
 //! `surface::paint_*`. A file per item-less kind would be four copies of `Ignored`. When one of them
 //! gains interaction (a credits page with a page-down, a card whose `A` returns to the list) it gets
@@ -32,10 +32,10 @@ use list::List;
 /// not an assumption this file makes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SceneState {
-    /// A scene declaring `focus = "none"` — `art`, `title_card`, `blank` (and `boot`, UI-3). No
+    /// A scene declaring `focus = "none"` — `art`, `title_card`, `blank` (and `boot`, `BOOT`). No
     /// interaction state, no file, and `items() == 0` by declaration.
     Unfocusable,
-    /// The track list (PR-(6)): the only declared scene with `focus = "items"`.
+    /// The track list (`LIST`): the only declared scene with `focus = "items"`.
     List(List),
 }
 
@@ -123,7 +123,7 @@ impl Scene {
     }
 
     /// §3's `enter`: the remembered item wins on re-entry (R5); the declared `enter` policy is what a
-    /// *cold* entry uses, and that is UI-2's (the policy is printed in `layout_report.txt` today, not
+    /// *cold* entry uses, and that is `LIST`'s (the policy is printed in `layout_report.txt` today, not
     /// emitted as a constant, because nothing has read it yet).
     pub fn enter(&mut self, ctx: &Context) -> usize {
         self.state.enter(ctx)
