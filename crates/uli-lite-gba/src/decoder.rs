@@ -1250,6 +1250,13 @@ impl fmt::Debug for GbaDecoder<'_, '_> {
     }
 }
 
+/// Scratch for [`GbaDecoder::seek_track`]'s discarded preroll output (see the comment there).
+/// The seek is cold — once per track boundary — so this is `.bss`, not the hot `HotState`.
+#[cfg(target_arch = "arm")]
+static mut SEEK_OUT_L: [i8; M] = [0; M];
+#[cfg(target_arch = "arm")]
+static mut SEEK_OUT_R: [i8; M] = [0; M];
+
 impl<'a, 's> GbaDecoder<'a, 's> {
     /// Parse `album`'s tables into `tables`, copy the per-class slice into
     /// `class`, reset `hot`, and position at frame 0. The caller owns the
@@ -1645,9 +1652,28 @@ impl<'a, 's> GbaDecoder<'a, 's> {
         self.frame = tr.preroll_frame;
         self.g_prev = tr.g_prev as i32;
         self.hot.reset_overlap();
-        let mut out8l = [0i8; M];
-        let mut out8r = [0i8; M];
-        self.decode_frame(&mut out8l, &mut out8r, None, None)?;
+        // The preroll's output is **discarded**, so it does not need 1,024 B of the caller's
+        // stack. On the ROM this path is `Uli2Source::start_track` (1,216 B) -> `seek_track`
+        // (1,184 B) -> `decode_frame` (192 B) -> `dec_chan` (168 B), and the two local `[i8; M]`
+        // arrays are the whole difference between the ULI2 arm fitting its 6,392 B stack and
+        // not (W3.4a's canary: 3,092 B free was needed, 1,024 B of it here). A seek happens at
+        // a track boundary, not per frame, so a shared `.bss` pair is the same cold access
+        // class the stack was. Host builds keep the arrays local: parallel host tests must not
+        // share a `static mut`.
+        #[cfg(target_arch = "arm")]
+        let (out8l, out8r): (&mut [i8], &mut [i8]) = unsafe {
+            (
+                &mut *core::ptr::addr_of_mut!(SEEK_OUT_L),
+                &mut *core::ptr::addr_of_mut!(SEEK_OUT_R),
+            )
+        };
+        #[cfg(not(target_arch = "arm"))]
+        let mut host_l = [0i8; M];
+        #[cfg(not(target_arch = "arm"))]
+        let mut host_r = [0i8; M];
+        #[cfg(not(target_arch = "arm"))]
+        let (out8l, out8r): (&mut [i8], &mut [i8]) = (&mut host_l, &mut host_r);
+        self.decode_frame(out8l, out8r, None, None)?;
         Ok(tr.skip as usize)
     }
 

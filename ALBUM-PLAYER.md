@@ -3463,14 +3463,17 @@ failure. **Named mechanism (2026-12-04):** the **memory gate** in
 **And the stack, because the two are one budget**: the BIOS leaves SP at 0x03007F00, so every byte
 `.iwram` claims comes straight out of the stack, and a frame that overruns it lands *inside* the
 placed statics — which presents as `Jumped to invalid address: <data>`, not as a stack overflow.
-W3.4a measured the ULI2 arm at **26,120 B placed, 6,392 B of stack left, and a 14,648 B `main`
-frame**; `album_play_main.rs` compares SP with `__iwram_end` at entry and refuses by name, and
-`make album-uli2-rom-test` reports it as the gate's failure. The fix in progress is **placement by
-access class**: the cold buffers (`Writes`, `Surface`, the run ledgers) moved to EWRAM for
-**−7,168 c on the worst pass** and noise on the producer frame, while `Producer`/`Source` stay on the
-stack because moving them cost **+33,792 c / +21,504 c** (+12.9 / +8.2 points of the ULI2 period).
-Overrun 8,304 → **4,768 B**; the rest is spill and comes out by moving the loop body into its own
-function with hot counters hoisted into locals.
+W3.4a first measured the ULI2 arm at **26,120 B placed, 6,392 B of stack left, and an 11,160 B
+`main` frame**; `album_play_main.rs` compares SP with `__iwram_end` at entry and refuses by name.
+The **landed 2026-12-05 fix** takes the frame to **4,408 B, overrun 0**, with `.iwram` unchanged: the
+cold residents (`Writes`, `Surface`, the run ledgers, `focus_log`) are const-initialised `.ewram`
+statics instead of `Box::new(T::new())` construction temporaries; the ULI2 `Producer` borrows its one
+`Uli2Source` instead of copying it three times (the FLAC arm keeps it by value — the borrow measured
++22,528 c on that arm's worst pass); `open_source` is kept out of line; and `GbaDecoder::seek_track`
+uses a shared `.bss` preroll scratch instead of 1,024 B of stack. The placement law still holds:
+`Producer`/`Source` stay on the stack because moving them cost **+33,792 c / +21,504 c** (+12.9 /
++8.2 points of the ULI2 period). The FLAC A/B is **1,220,608 c** (baseline 1,219,584, noise),
+`verdict PASSED`, `underflows=0`; the ULI2 arm's remaining underflows/ledger are the W3.4b chain.
 It rides on every row of that ladder from W3.4a, because the ULI2 arm's IWRAM footprint is where
 
 

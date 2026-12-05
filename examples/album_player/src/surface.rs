@@ -1378,6 +1378,18 @@ pub use arm::{Painted, Tilesets};
 mod arm {
     use super::*;
     use agb::display::Graphics;
+
+    /// `Painted::new`'s boot-only write batch. A by-value `Writes::new()` here is a 3,608 B stack
+    /// temporary in the ROM main's frame (W3.4a's measured defect); const-initialised in `.ewram`
+    /// it costs no stack and the same EWRAM wait states the heap batch had.
+    #[unsafe(link_section = ".ewram")]
+    static mut BOOT_WRITES: Writes = Writes::new();
+
+    /// `Painted::new`'s boot-only `Surface` (828 B, four 252 B `Cells` plus the bar/icon state).
+    /// The same rule as `BOOT_WRITES`: a by-value `Surface::new()` here is a stack temporary in the
+    /// ROM main's frame even though the *live* surface is already a `.ewram` static.
+    #[unsafe(link_section = ".ewram")]
+    static mut BOOT_SURFACE: Surface = Surface::new();
     use agb::display::Priority;
     #[cfg(feature = "ring-probe")]
     use agb::display::object::Object;
@@ -1460,20 +1472,20 @@ mod arm {
                 }
             }
 
-            let mut writes = Writes::new();
+            let writes = unsafe { &mut *core::ptr::addr_of_mut!(BOOT_WRITES) };
 
-            page_fill(&mut background, &mut writes, tiles);
-            let mut s = Surface::new();
-            s.paint_static(&mut writes);
-            apply_to(&mut background, &writes, tiles);
+            page_fill(&mut background, writes, tiles);
+            let s = unsafe { &mut *core::ptr::addr_of_mut!(BOOT_SURFACE) };
+            s.paint_static(writes);
+            apply_to(&mut background, writes, tiles);
 
-            page_fill(&mut scene, &mut writes, tiles);
-            Surface::paint_blank(&mut writes);
-            apply_to(&mut scene, &writes, tiles);
+            page_fill(&mut scene, writes, tiles);
+            Surface::paint_blank(writes);
+            apply_to(&mut scene, writes, tiles);
 
-            page_fill(&mut foreground, &mut writes, tiles);
-            s.paint_icons(&mut writes);
-            apply_to(&mut foreground, &writes, tiles);
+            page_fill(&mut foreground, writes, tiles);
+            s.paint_icons(writes);
+            apply_to(&mut foreground, writes, tiles);
 
             Self {
                 background,
