@@ -439,9 +439,9 @@ The defect predates this PR; the PR exposed it.
 
 ##### The plan
 
-Ordered, each step independently checkable. Steps 1–3 are the defect; step 4 makes it gated; step 5
-recovers the rest of the bench's margin. The interface sketch is documentation of the shape, not
-code.
+Ordered, each step independently checkable. Steps 1 and 3 are the defect; step 4 is the witness;
+step 2 is optional. The fused arm's residual margin is **out of this set** (see "Out of scope"
+below). The interface sketch is documentation of the shape, not code.
 
 **Step 1 — the seam carries a form, not only a buffer.** Add to `PcmSource` a capability and a
 second output form, with the default preserving every existing arm:
@@ -463,18 +463,45 @@ fn pull_planar(&mut self, l: &mut [u8], r: &mut [u8]) -> Result<usize, SourceErr
 and `pull_frame`'s contract note (`:238-243`) says int16 is the default form rather than the only
 one — the trait doc is where the next reader will look, so it moves with the code.
 
-- `backend/uli2.rs` overrides both (`frame_form → PlanarBytes`, `pull_planar` = the prototype's
-  body, including the `eos`/`resync`/`end_of_track` logic — it is a one-for-one copy of
-  `pull_frame`'s control flow).
-- `backend/flac.rs`, `backend/stub.rs`: unchanged (defaults).
-- `Producer::next_frame` branches **once at open** on `frame_form()` and keeps two loops; the
-  `PlanarBytes` arm writes straight into `bytes_l/bytes_r` and skips the widen, the de-interleave
-  and `convert_frame`. No per-frame `if codec` — this is §4.2 rule 2's capability pattern.
-- A host leg in `album_uli2_seam_host.rs` proves the two forms agree sample-for-sample on the
-  fixture (the identity §4.2 rule 4 claims) and that the FLAC arm reports the default form. The
-  existing 12 seam legs keep exercising `pull_frame`.
-- Acceptance: underflows 0; producer frame worst ≤ 249,036 c (95 %); `make album-uli2-rom-test`
-  exit 0; FLAC `album-test` still `1,229,824 c`, `PASSED`, `underflows=0`.
+**Implementation order, so the refactor is verifiable before behaviour changes:**
+
+1. Factor `Uli2Source::pull_frame`'s decode into one private helper — `eos` check → `resync` seek →
+   `source.pull` into `self.left/right` → `end_of_track` → return the stamp. `pull_frame` then only
+   widens; `pull_planar` only copies `as u8`. **Do not copy the control flow** into the second
+   method: the prototype did, and a copied `eos`/`resync`/`end_of_track` block is the one place a
+   future edit can silently diverge. The 12 existing seam legs must stay green across this refactor
+   on their own.
+2. Add `FrameForm`, the defaulted `frame_form()`, the defaulted `pull_planar()`, and
+   `Capability::PlanarBytes` with its `Display` arm. Every existing impl (stub, flac,
+   `FakeSource` in `album_seam_host.rs`) inherits the default; no test changes.
+3. Override both in `backend/uli2.rs` (the helper from 1 does the work).
+4. Add the host form-equality leg (below).
+5. Change `Producer::next_frame` to read `frame_form()` **once at open**, store it, and branch. The
+   i16 arm is the current code, byte-for-byte; the planar arm calls `pull_planar(&mut self.bytes_l,
+   &mut self.bytes_r)` and returns `n`, skipping the widen, the de-interleave and
+   `convert_frame`. No per-frame `if codec` — §4.2 rule 2's capability pattern.
+6. `backend/flac.rs`, `backend/stub.rs`: no changes (defaults).
+
+**Tests and acceptance — this is the bar, not a summary:**
+
+- **Host.** A new leg in `album_uli2_seam_host.rs` pulls the whole fixture both ways and asserts the
+  two forms are byte-identical sample-for-sample (the identity §4.2 rule 4 claims), plus
+  `frame_form()` is `PlanarBytes` for ULI2 and `InterleavedI16` for FLAC/stub. `make
+  album-uli2-seam-test` green, all 12 existing legs included.
+- **ULI2 ROM, both scripts.** `make album-uli2-rom-test` exits 0: memory gate (`.iwram` 26,120 /
+  32,768), stack guard, `late=0 coalesced=0`, and `underflows=0` on the **default gate script
+  *and* on `replay-script-card`**. The prototype's green run had `paint_passes=0`, so the card scene
+  with live audio is the one path it did **not** witness; the acceptance must not repeat that gap.
+  If the card leg needs its own make target, it is step 4's.
+- **The number.** The gate arm prints `producer frame worst` / mean; record them. The prototype's
+  are **244,736 c worst (93.3 %) / 189,604 mean (72.3 %)** against 262,144; a materially higher
+  worst is a stop-and-look, not a pass.
+- **FLAC unchanged.** `make album-test` **1,229,824 c**, `verdict PASSED`, `underflows=0`;
+  `make album-seam-test` 68; `make album-geometry-test` 8; `make check` clean. The FLAC arm takes
+  the default form, so this is a regression check on the default path, not on the new one.
+- **Placement.** `.iwram` 26,120 and EWRAM 128,280 unchanged; report the `.text` delta.
+- **Rollback is one line:** `frame_form()` returning `InterleavedI16` restores the old path with no
+  data-path change, because the i16 arm is untouched.
 
 **Step 2 — per-frame scratch out of the heap (optional; not needed for green).** The prototype
 kept the five `Vec`s (`album_play_main.rs:3817-3821`) and still reached 0 underflows, so this is a
@@ -503,10 +530,18 @@ structural checks it can (`underflows=0`, `late=0 coalesced=0`) and prints
 pipeline. Acceptance: the arm prints its frame; `underflows=0`; `late=0 coalesced=0`; the full
 `album-test` parity is written into W3.4c's row as the next consumer.
 
-**Step 5 — recover the remaining margin (optional, measured first).** The fused worst is 93.3 %:
-the `as u8` cast (~1,024 samples) and the per-pass `critical_section` machinery (`has_room`, the
-`TRANSPORT.tick`, the second `STATS` borrow) are the candidates, and `uli_player` shows the shape
-that avoids them. Do not spend the UI's margin without measuring these first.
+**Out of scope: the residual margin.** The fused arm is **244,736 c worst / 189,604 mean** against
+the bench's **226,152 / 200,624** — worse in the tail by 18,584 c, *better* on the mean by 11,020 c.
+The fused arm is inside the 95 % rule by 4,300 c (1.6 points), where the bench implied 13.73, so the
+UI track's headroom has shrunk and the record says so (§10.2c). **That is not this fix set and it is
+not conditionally included.** The residual is unattributed: it can be the fixture's own worst frame
+(the album blob's decode cost was never measured before this investigation), the measurement window
+(it brackets `push_one` with IRQs live), or app machinery inside `push_one` (the cast into a
+`Vec`, the adapter, the stats). The first action is to attribute it — same blob through the
+bench/player path; stage-split the worst frame; subtract the feeder ISR's contribution — and only
+then decide whether the lever is the encoder's cap, the instrument, or a code change. No LOC
+estimate is given because an unattributed bucket has no size; the UI-margin track owns the
+measurement, and W3.5's hardware run is where it matters.
 
 ##### Scope and sequencing (evaluated in isolation, 2026-12-05)
 
@@ -520,7 +555,6 @@ and 93.3 %.
 | 2 static scratch | `album_play_main.rs` | ~40 | low | no | optional, later |
 | 3 proof takes the i16 form | `album_play_main.rs` | ~20 | medium: pin identity | no (deep-audit only) | **#228** |
 | 4 image-measured gate | `Makefile`, seam test, docs | ~60 | low | witness only | **#228** |
-| 5 remaining margin | Producer/transport | — | medium | no | separate |
 
 Blast radius, measured rather than assumed:
 
@@ -546,8 +580,8 @@ Blast radius, measured rather than assumed:
 then the proof/gate) — because the gate is red, the fix is small and controlled, and the A/B above
 is the evidence. If #228 must stay strictly "W3.4a: the image exists", stack
 `feat/uli2-output-form` on it instead; the record and the plan support either, and the diagnosis
-commit (`7feae5e`) already travels with #228. Step 2 is optional, step 5 and the housekeeping are
-separate work.
+commit (`7feae5e`) already travels with #228. Step 2 is optional; the residual margin and the
+housekeeping (leash, gate honesty) are separate work and are not part of this recommendation.
 
 **Separate housekeeping (not the underflow cause).**
 
