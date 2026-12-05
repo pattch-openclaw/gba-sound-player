@@ -1352,3 +1352,130 @@ fn the_art_scene_backs_the_region_so_the_card_cannot_show_through_it() {
         }
     }
 }
+
+/// **`LIST`'s window paints the whole declared window, inside the region, with glyph markers.**
+///
+/// The list is a scene: its repaint is the window, not a changed-cell diff, so every one of
+/// `LIST_WINDOW × cells × 2` tile cells is written (480 at this variant) and no cell leaves the
+/// region. The cursor and now-playing marks are glyphs in the first two columns (U10: a marker, not a
+/// hue inversion), and a title cell is a glyph from the atlas.
+#[test]
+fn the_list_paints_its_whole_window_with_glyph_markers() {
+    let mut titles = [""; surface::LIST_WINDOW];
+    for (i, title) in ["zero", "one", "two"].iter().enumerate() {
+        titles[i] = title;
+    }
+    let window = surface::ListWindow {
+        titles,
+        cursor: Some(1),
+        now_playing: Some(2),
+    };
+    let mut writes = surface::Writes::new();
+    surface::Surface::paint_list(&mut writes, &window);
+    let e = &layout::ELEMENTS[surface::LIST];
+    let cols = (e.w / chrome::TILE_PX) as usize;
+    assert_eq!(
+        writes.len(),
+        surface::LIST_WINDOW * cols * glyphs::TILE_ROWS_PER_LINE,
+        "the list did not paint its whole window"
+    );
+    assert_eq!(writes.dropped(), 0, "the list's batch overflowed");
+    let region_top = surface::REGION_ROW;
+    let region_bottom = region_top + layout::REGION.rows;
+    for w in writes.as_slice() {
+        assert!(
+            u32::from(w.y) >= region_top && u32::from(w.y) < region_bottom,
+            "list wrote row {} outside the scene region",
+            w.y
+        );
+        assert!(
+            u32::from(w.x) < layout::SCREEN_COLS,
+            "list wrote column {} off screen",
+            w.x
+        );
+    }
+    let at = |x: u32, y: u32| {
+        writes
+            .as_slice()
+            .iter()
+            .find(|w| u32::from(w.x) == x && u32::from(w.y) == y)
+            .copied()
+            .expect("every list cell is written")
+    };
+    // Row 1 is the cursor; row 0 is not. The marker is a glyph, and an unmarked column 0 is the fill.
+    let cursor = at(0, region_top + 2);
+    let plain = at(0, region_top);
+    assert_eq!(
+        cursor.source,
+        surface::Source::Glyph,
+        "the cursor marker is not a glyph"
+    );
+    assert_eq!(
+        plain.source,
+        surface::Source::Chrome,
+        "an unmarked row drew a marker"
+    );
+    assert_ne!(cursor.tile, plain.tile);
+    // Row 2 is the now-playing mark (column 1) and its title starts at column 2.
+    assert_eq!(
+        at(1, region_top + 4).source,
+        surface::Source::Glyph,
+        "the now-playing mark is not a glyph"
+    );
+    assert_eq!(
+        at(2, region_top + 4).source,
+        surface::Source::Glyph,
+        "the title cell is not a glyph"
+    );
+
+    // No focus: no cursor marker anywhere, while the now-playing mark stays.
+    let mut unfocused = surface::Writes::new();
+    surface::Surface::paint_list(
+        &mut unfocused,
+        &surface::ListWindow {
+            titles,
+            cursor: None,
+            now_playing: Some(2),
+        },
+    );
+    for row in 0..surface::LIST_WINDOW {
+        let cell = unfocused
+            .as_slice()
+            .iter()
+            .find(|w| u32::from(w.x) == 0 && u32::from(w.y) == region_top + (row * 2) as u32)
+            .copied()
+            .expect("every list cell is written");
+        assert_eq!(
+            cell.source,
+            surface::Source::Chrome,
+            "row {row} drew a cursor marker without the scene focus"
+        );
+    }
+    assert_eq!(
+        unfocused
+            .as_slice()
+            .iter()
+            .find(|w| u32::from(w.x) == 1 && u32::from(w.y) == region_top + 4)
+            .map(|w| w.source),
+        Some(surface::Source::Glyph),
+        "the now-playing mark vanished when the cursor did"
+    );
+}
+
+/// **The list window is the declared `text_rows`, and one window fits one `Writes` batch.** Both are
+/// compile-time facts in `surface.rs`; this leg reads them where a reviewer can see them, because a
+/// window that outgrew the batch would drop cells and a window that disagreed with the box would
+/// draw past its declared rows.
+#[test]
+fn the_list_window_is_the_declared_text_rows_and_fits_one_batch() {
+    let e = &layout::ELEMENTS[surface::LIST];
+    assert_eq!(
+        surface::LIST_WINDOW as u32,
+        e.text_rows,
+        "LIST_WINDOW is not the element's declared text_rows"
+    );
+    assert!(
+        surface::LIST_WINDOW * (e.wt as usize) * glyphs::TILE_ROWS_PER_LINE <= surface::MAX_WRITES,
+        "one list window does not fit one Writes batch"
+    );
+}

@@ -83,6 +83,15 @@ impl Default for SceneState {
     }
 }
 
+/// Which kind is up. `List` is the only kind with items; every `focus = "none"` kind shares
+/// `Unfocusable`, and **the list is kept even while another kind is up** — that is what makes R5's
+/// remembered cursor survive a scene excursion.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Unfocusable,
+    List,
+}
+
 /// The scene **pane** (§3): which kind is up, and the handoff.
 ///
 /// The shell tells it which scene is showing ([`Scene::show`]) — the same event that paints the region —
@@ -90,43 +99,62 @@ impl Default for SceneState {
 /// the kind is what lets a kind be *replaced* (art → list) without the shell knowing which one it holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Scene {
-    state: SceneState,
+    kind: Kind,
+    list: List,
 }
 
 impl Scene {
-    /// No scene's kind installed: `Unfocusable`, the state of every implemented scene today (R8's boot
-    /// frame shows `art`, which declares `focus = "none"`).
+    /// No scene's kind installed: `Unfocusable`, the state of every `focus = "none"` scene (R8's boot
+    /// frame shows a declared scene, which here is `blank`).
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            state: SceneState::Unfocusable,
+            kind: Kind::Unfocusable,
+            list: List::new(),
         }
     }
 
     /// The shell's scene change: the pane now holds `state`'s kind. Called from the same place that
-    /// paints the new scene, so the two cannot disagree about what is up.
+    /// paints the new scene, so the two cannot disagree about what is up. **The list's model is not
+    /// replaced when another kind is shown**: the cursor and scroll are the scene's (R5), and a fresh
+    /// `List` value only supplies the album's row count.
     pub fn show(&mut self, state: SceneState) {
-        self.state = state;
+        match state {
+            SceneState::Unfocusable => self.kind = Kind::Unfocusable,
+            SceneState::List(incoming) => {
+                self.kind = Kind::List;
+                self.list.set_rows(incoming.items());
+            }
+        }
     }
 
     /// The kind the pane holds — for the shell and the host legs to read, never to mutate behind the
     /// pane's back.
     #[must_use]
     pub const fn state(&self) -> SceneState {
-        self.state
+        match self.kind {
+            Kind::Unfocusable => SceneState::Unfocusable,
+            Kind::List => SceneState::List(self.list),
+        }
     }
 
     /// §3's `items()`.
     #[must_use]
     pub const fn items(&self) -> usize {
-        self.state.items()
+        match self.kind {
+            Kind::Unfocusable => 0,
+            Kind::List => self.list.items(),
+        }
     }
 
     /// §3's `enter`: the remembered item wins on re-entry (R5); the declared `enter` policy is what a
-    /// *cold* entry uses, and that is `LIST`'s (the policy is printed in `layout_report.txt` today, not
-    /// emitted as a constant, because nothing has read it yet).
+    /// *cold* entry uses, and that is the list's (`enter = "now_playing"`, read from the generated
+    /// registry by the shell's [`Context`]).
     pub fn enter(&mut self, ctx: &Context) -> usize {
-        self.state.enter(ctx)
+        match self.kind {
+            Kind::Unfocusable => 0,
+            Kind::List => self.list.enter(ctx),
+        }
     }
 
     /// §1.6's `leave`: a notification, not a veto. The kind keeps its cursor (R5), so `Back` and a
@@ -135,13 +163,29 @@ impl Scene {
 
     /// §3's `handle`, delegated to the kind.
     pub fn handle(&mut self, action: Action, ctx: &Context) -> Handled {
-        self.state.handle(action, ctx)
+        match self.kind {
+            Kind::Unfocusable => Handled::Ignored,
+            Kind::List => self.list.handle(action, ctx),
+        }
     }
 
     /// The remembered item (R5).
     #[must_use]
     pub const fn remembered(&self) -> usize {
-        self.state.remembered()
+        match self.kind {
+            Kind::Unfocusable => 0,
+            Kind::List => self.list.cursor(),
+        }
+    }
+
+    /// The list's scroll offset (0 when the scene does not scroll). The shell reads it to compose the
+    /// list paint.
+    #[must_use]
+    pub const fn scroll(&self) -> usize {
+        match self.kind {
+            Kind::Unfocusable => 0,
+            Kind::List => self.list.scroll(),
+        }
     }
 }
 

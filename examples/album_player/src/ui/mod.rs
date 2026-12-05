@@ -235,9 +235,8 @@ pub enum Edge {
 }
 
 /// What the shell must tell the model about the scene it is showing (§3's contract, as the shell sees
-/// it). **UI-1d supplies `items = 0`** for every implemented scene, which is why the pane handoff has
-/// no ROM legs until `LIST` lands (§9's leg map): `Up` from the chrome stays in the chrome, and
-/// the transfer's positive branch is witnessed here on the host.
+/// it). The shell shows a list with its row count (`SceneState::List`) and supplies `now_playing`
+/// here; an item-less scene has `items() == 0`, so `Up` from the chrome stays in the chrome.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Context {
     /// The scene on screen.
@@ -246,17 +245,78 @@ pub struct Context {
     /// scene's own, so the pane's kind holds it and there is one source of truth for "does this scene
     /// have rows" — which is the question `Up` asks before it enters (§1.4).
     pub edge: Edge,
+    /// The track the transport is on. A scene whose declared `enter` is `now_playing` would read it;
+    /// the list declares `first` (ruled 2026-12-05), so its cold entry ignores it, and the list's
+    /// now-playing `*` mark is composed by the shell from its own transport. Kept on the context
+    /// because the *scene contract* exposes it, not because the list uses it.
+    pub now_playing: usize,
 }
 
 impl Context {
-    /// The context UI-1d's ROM can produce: every implemented scene declares `focus = "none"`, so the
-    /// pane holds [`scene::SceneState::Unfocusable`] and no scene can take the focus yet (§9's leg map).
+    /// The context UI-1d's ROM could produce: every implemented scene declared `focus = "none"`.
     #[must_use]
     pub const fn empty(scene: SceneId) -> Self {
         Self {
             scene,
             edge: Edge::ExitToChrome,
+            now_playing: 0,
         }
+    }
+
+    /// The context `LIST`'s ROM produces: the scene's **declared** edge (from the generated registry)
+    /// and the track the transport is on. `scene_edge` reads `layout::SCENES`, so the policy the pane
+    /// enforces is the one the spec declares rather than a second copy in this file (D9).
+    #[must_use]
+    pub fn for_scene(scene: SceneId, now_playing: usize) -> Self {
+        Self {
+            scene,
+            edge: scene_edge(scene.id()),
+            now_playing,
+        }
+    }
+}
+
+/// A scene's declared edge policy (R4), read from `layout::SCENES`. An id with no declaration, or an
+/// unknown value, falls back to `exit_to_chrome` — the spec's default and the bake's default, so the
+/// fallback is the declaration rather than a third policy.
+fn scene_edge(id: &str) -> Edge {
+    let mut i = 0;
+    while i < crate::layout::SCENES.len() {
+        let decl = &crate::layout::SCENES[i];
+        if decl.id.as_bytes() == id.as_bytes() {
+            return if decl.edge.as_bytes() == b"wrap" {
+                Edge::Wrap
+            } else {
+                Edge::ExitToChrome
+            };
+        }
+        i += 1;
+    }
+    Edge::ExitToChrome
+}
+
+/// §4.5/F12's dwell threshold: a `previous` press inside the first two seconds restarts the track;
+/// after it, the press goes back one track. Two seconds at the declared clock, not a stored number.
+pub const PREVIOUS_DWELL_SAMPLES: u32 = 2 * crate::geometry::RATE_HZ;
+
+/// §4.5/F12's `previous` target, as one rule: **the current track at 0** when the visit has played
+/// for at least [`PREVIOUS_DWELL_SAMPLES`], otherwise the previous track with `0 → last` wrapping.
+///
+/// A target index, not a verb: the shell re-opens whatever this names through its ordinary skip
+/// hand-off, so "restart" and "the previous track" are the same operation with a different index.
+/// Host-testable because it reads only its arguments — the threshold is the declared clock's, and
+/// the visit is the *painted* one, which is what makes the paused rule (F14) the same function.
+#[must_use]
+pub const fn previous_target(track: usize, visit_samples: u32, n_tracks: usize) -> usize {
+    if n_tracks == 0 {
+        return 0;
+    }
+    if visit_samples >= PREVIOUS_DWELL_SAMPLES {
+        track
+    } else if track == 0 {
+        n_tracks - 1
+    } else {
+        track - 1
     }
 }
 
@@ -268,6 +328,10 @@ pub enum Command {
     None,
     /// A transport verb, from a chrome item's `Activate` or from the global `Start`.
     Transport(Verb),
+    /// **`LIST`'s row activation**: retarget the transport to this absolute track. Distinct from
+    /// [`Command::Transport`] because a verb says *direction* and a row says *which* — the shell
+    /// re-opens the named track through its ordinary hand-off, so the two share one path.
+    Track(usize),
     /// The scene the cycle moved to. The shell paints it (and UI-5 decides *when*).
     Scene(SceneId),
 }
@@ -375,11 +439,35 @@ impl Ui {
         self.scene.remembered()
     }
 
+    /// The scene's scroll offset — the first visible row of a list window, 0 for a kind that does not
+    /// scroll. The shell reads it to compose the list paint; it never sets it (§5.1: the scene owns
+    /// its cursor and scroll).
+    #[must_use]
+    pub const fn scene_scroll(&self) -> usize {
+        self.scene.scroll()
+    }
+
     /// The shell's scene change: the pane now holds this kind. Called from the place that paints the new
     /// scene, so the pane and the region cannot disagree about what is up. Neither pane's remembered
     /// position is touched (§1.5).
     pub fn show_scene(&mut self, state: scene::SceneState) {
         self.scene.show(state);
+        // A scene focus cannot outlive the scene's items. `L`/`R` are global and deliberately do
+        // not touch the remembered positions (R5), but cycling away from the list to a
+        // `focus = "none"` scene would otherwise leave the focus held by a pane with nothing to
+        // navigate — no indicator, and every D-pad press a no-op. The chrome's remembered item is
+        // where §1.5 says a scene's edge returns, so that is where this returns too.
+        if self.scene.items() == 0
+            && matches!(
+                self.focus,
+                Some(Focus {
+                    pane: Pane::Scene,
+                    ..
+                })
+            )
+        {
+            self.focus_chrome(self.chrome.cursor());
+        }
     }
 
     /// The kind the pane holds — the shell's and the host legs' witness.
@@ -513,9 +601,11 @@ impl Ui {
 
     /// §1.3–§1.4's movement: R8's entry, the transfer axis, and the pane's own navigation.
     ///
-    /// The shell's part is the **handoff** — the zero state, `Up` as the only way in and only when the
-    /// scene has something to focus, `Down` doing nothing below the chrome. What the focused pane does
-    /// with a direction is the pane's: [`Chrome::nav`] for the ring, [`Scene::handle`] for rows.
+    /// The shell's part is the **handoff** — the zero state, and **`Up` or `Down`** as the way into
+    /// the scene, and only when it has something to focus (ruled 2026-12-05: either vertical
+    /// direction enters; the entry row is the scene's declared `enter` policy, not the direction).
+    /// What the focused pane does with a direction is the pane's: [`Chrome::nav`] for the ring,
+    /// [`Scene::handle`] for rows.
     fn nav(&mut self, nav: Nav, ctx: &Context) {
         let Some(focus) = self.focus else {
             // R8's entry: the chrome, first item — and the chrome remembers it (R5). The direction is
@@ -528,12 +618,14 @@ impl Ui {
             Pane::Chrome => match self.chrome.nav(nav) {
                 // R2: the ring, which wraps.
                 Some(item) => self.focus_chrome(item),
-                // R3: the chrome has no vertical axis — `Up` is the transfer axis and `Down` is a
-                // no-op, because there is nothing below the bottom pane (§1.4).
+                // R3: the chrome has no vertical axis of its own — `Up` **and** `Down` are the
+                // pane-transfer axis (§1.4, amended 2026-12-05), so either enters the scene.
                 None => {
-                    // §1.4: `Up` is the only way in, and only when the scene has something to hand
-                    // the focus to — the kind's own `items()`, not a count the shell passed in.
-                    if nav == Nav::Up && self.scene.items() > 0 {
+                    // §1.4: either vertical direction enters, and only when the scene has something
+                    // to hand the focus to — the kind's own `items()`, not a count the shell passed
+                    // in. The row is the scene's `enter` policy (first on a cold entry, remembered
+                    // after), never the direction: both keys land on the same row.
+                    if matches!(nav, Nav::Up | Nav::Down) && self.scene.items() > 0 {
                         let row = self.scene.enter(ctx);
                         self.focus_scene(row);
                     }

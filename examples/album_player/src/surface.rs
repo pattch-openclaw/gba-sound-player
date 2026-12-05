@@ -365,6 +365,15 @@ pub const CARD_YEAR: Option<usize> = element_index_opt("card_year");
 pub const CARD_COUNTS: Option<usize> = element_index_opt("card_counts");
 pub const CARD_ART: Option<usize> = element_index_opt("card_art");
 
+/// §5.2's `list` element — the track window (`LIST`). Every variant this tree ships declares it,
+/// because a list scene with no `list` element would have no rectangle to draw in, which the
+/// bake's scene derivation refuses.
+pub const LIST: usize = element_index("list");
+
+/// How many track rows the list's box holds: its declared `text_rows`, derived from `h / row_px` by
+/// the generator (§11's D9), never a constant in this file. It is the window the list scrolls under.
+pub const LIST_WINDOW: usize = layout::ELEMENTS[LIST].text_rows as usize;
+
 /// A card is declared whole or not at all: four spans and its picture are one scene, and
 /// a variant that declared only some of them would paint a card with a hole in it at
 /// run time. The 8 px instrument (A) declares none, which is why these are `Option`s.
@@ -379,8 +388,8 @@ const _: () = assert!(
 /// The scenes this ROM implements, in the spec's order (§5.2's registry).
 ///
 /// It is a **filtered view** of the generated `layout::SCENES`: the spec declares
-/// `art`, `list`, `title_card` and `blank`, and this PR implements the latter two. A
-/// host leg proves every id here exists in `layout::SCENES` and that this relative
+/// `art`, `list`, `title_card` and `blank`, and this ROM implements all four. A host leg
+/// proves every id here exists in `layout::SCENES` and that this relative
 /// order is the spec's, so `Select`'s cycle is checked against the declaration rather
 /// than against a match arm nobody rereads. Scenes land by extending this table, not
 /// by rewriting the cycle.
@@ -388,6 +397,8 @@ const _: () = assert!(
 pub enum SceneId {
     /// A8: the album's cover in the region (2b PR-(4b)).
     Art,
+    /// A11: the track list (`LIST`) — the one scene with `focus = "items"`.
+    List,
     /// A12: the album's title card, with the cover's centre crop when `[art]` exists.
     TitleCard,
     /// 2a's flat region fill — the boot scene under option (c).
@@ -395,26 +406,32 @@ pub enum SceneId {
 }
 
 impl SceneId {
-    /// The implemented scenes, in `layout::SCENES` order. `title_card` precedes
-    /// `blank` because the spec declares it first; the order is the registry's, not
-    /// this file's taste.
-    pub const IMPLEMENTED: [SceneId; 3] = [SceneId::Art, SceneId::TitleCard, SceneId::Blank];
+    /// The implemented scenes, in `layout::SCENES` order. `list` precedes `title_card` because the
+    /// spec declares it first; the order is the registry's, not this file's taste.
+    pub const IMPLEMENTED: [SceneId; 4] = [
+        SceneId::Art,
+        SceneId::List,
+        SceneId::TitleCard,
+        SceneId::Blank,
+    ];
 
     /// The spec's name for this scene, as `layout::SCENES[].id` spells it.
     #[must_use]
     pub const fn id(self) -> &'static str {
         match self {
             SceneId::Art => "art",
+            SceneId::List => "list",
             SceneId::TitleCard => "title_card",
             SceneId::Blank => "blank",
         }
     }
 
-    /// The next implemented scene — §5.3's `Select`, one press per step.
+    /// The next implemented scene — §5.3's scene cycle (`L`/`R`), one press per step.
     #[must_use]
     pub const fn next(self) -> SceneId {
         match self {
-            SceneId::Art => SceneId::TitleCard,
+            SceneId::Art => SceneId::List,
+            SceneId::List => SceneId::TitleCard,
             SceneId::TitleCard => SceneId::Blank,
             SceneId::Blank => SceneId::Art,
         }
@@ -443,6 +460,7 @@ const fn same_scene(a: SceneId, b: SceneId) -> bool {
     matches!(
         (a, b),
         (SceneId::Art, SceneId::Art)
+            | (SceneId::List, SceneId::List)
             | (SceneId::TitleCard, SceneId::TitleCard)
             | (SceneId::Blank, SceneId::Blank)
     )
@@ -971,6 +989,65 @@ impl Surface {
         );
     }
 
+    /// Paint the **track list's window** into the scene region (`LIST`, §5.2's `list` row).
+    ///
+    /// One text line per row, a cursor marker in column 0 and a now-playing marker in column 1; every
+    /// cell of the window is written, so a list repaint is the whole window (8 rows × 60 cells) rather
+    /// than a changed-cell diff. That is deliberate: the list is a **scene**, and §5.1's element diff
+    /// is the foreground's rule — a scene paint is one rectangle, and UI-5 schedules and spreads it.
+    /// The marker is a glyph, not a palette inversion (U10: R7 refuses hue alone).
+    pub fn paint_list(writes: &mut Writes, window: &ListWindow<'_>) {
+        writes.clear();
+        let e = &layout::ELEMENTS[LIST];
+        let cols = (e.w / chrome::TILE_PX) as usize;
+        let title_cols = cols.saturating_sub(2);
+        let mut row = 0;
+        while row < LIST_WINDOW {
+            let line = line_for(window.titles[row], title_cols);
+            let bytes = line.as_str().as_bytes();
+            let mut tile_row = 0;
+            while tile_row < glyphs::TILE_ROWS_PER_LINE {
+                let mut col = 0;
+                while col < cols {
+                    let (tile, bank, source) = if col == 0 {
+                        list_cell(
+                            if window.cursor == Some(row) {
+                                b'>'
+                            } else {
+                                b' '
+                            },
+                            tile_row,
+                        )
+                    } else if col == 1 {
+                        list_cell(
+                            if window.now_playing == Some(row) {
+                                b'*'
+                            } else {
+                                b' '
+                            },
+                            tile_row,
+                        )
+                    } else {
+                        match bytes.get(col - 2).copied() {
+                            Some(byte) => list_cell(byte, tile_row),
+                            None => (chrome::FILL_SCENE, chrome::BANK_TEXT, Source::Chrome),
+                        }
+                    };
+                    writes.push(Write {
+                        x: (e.xt + col as u32) as u8,
+                        y: (e.yt + (row * glyphs::TILE_ROWS_PER_LINE + tile_row) as u32) as u8,
+                        tile,
+                        bank,
+                        source,
+                    });
+                    col += 1;
+                }
+                tile_row += 1;
+            }
+            row += 1;
+        }
+    }
+
     /// Bring the foreground map up to date with `view`, appending only the cells that changed.
     ///
     /// The writes go to the foreground background: glyphs, the bar, and the transparent page tile in
@@ -1266,6 +1343,38 @@ fn fmt_counts<'a>(n_tracks: u32, seconds: u32, buf: &'a mut [u8]) -> &'a str {
 
 /// The strings the card draws, separated from the album so the host gate can paint a
 /// card without a baked manifest. The app fills this from `meta::Album`.
+/// One visible window of the track list (`LIST`): the titles in the window, and the window-local
+/// cursor and now-playing rows.
+///
+/// Window-local because the list model owns `scroll`: the paint must not know which absolute track a
+/// row is, only that `cursor` is the focused row of *this* window — the same split §5.2 gives every
+/// scene (the shell composes the data, the surface draws the rectangle).
+pub struct ListWindow<'a> {
+    /// One title per row, `""` past the album's end.
+    pub titles: [&'a str; LIST_WINDOW],
+    /// The focused row, `0..LIST_WINDOW` — **`None` when the scene pane does not hold the focus**
+    /// (R8's zero state, or the chrome focused). A cursor marker with no focus is a lie the list
+    /// drew on every scene paint before 2026-12-05; the now-playing mark is independent of it.
+    pub cursor: Option<usize>,
+    /// The now-playing row, `0..LIST_WINDOW`, or `None` when it is scrolled out of the window.
+    pub now_playing: Option<usize>,
+}
+
+/// One list cell: the glyph for `byte` at `tile_row`, or the opaque region fill when the character
+/// has no tile (space, a control byte, or past the line's end). The same glyph-vs-fill rule
+/// [`draw_text_on`] uses on the scene background, shared here so the two cannot draw differently.
+fn list_cell(byte: u8, tile_row: usize) -> (u16, u8, Source) {
+    match glyphs::tile_for(byte as char, tile_row) {
+        Some(tile) if tile != glyphs::BLANK_TILE => (tile, chrome::BANK_TEXT, Source::Glyph),
+        _ => (chrome::FILL_SCENE, chrome::BANK_TEXT, Source::Chrome),
+    }
+}
+
+const _: () = assert!(
+    LIST_WINDOW * (layout::ELEMENTS[LIST].wt as usize) * glyphs::TILE_ROWS_PER_LINE <= MAX_WRITES,
+    "the list window's whole repaint does not fit one Writes batch: the scene paint would drop cells"
+);
+
 pub struct Card<'a> {
     /// The album title (§5.2's card row).
     pub title: &'a str,

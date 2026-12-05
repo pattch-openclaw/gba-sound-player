@@ -240,7 +240,7 @@ kind = "text"
 resident = false
 min_visible_rows = 4         # §5.2: "a variant whose region holds under ~4 rows at its declared pitch, where a list has stopped being a list"
 focus = "items"
-enter = "now_playing"
+enter = "first"
 edge = "exit_to_chrome"
 
 [[variant.scene]]
@@ -508,7 +508,7 @@ kind = "text"
 resident = false
 min_visible_rows = 4
 focus = "items"
-enter = "now_playing"
+enter = "first"
 edge = "exit_to_chrome"
 
 [[variant.scene]]
