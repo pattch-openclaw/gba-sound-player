@@ -70,6 +70,7 @@ Run with `. .agents/env.sh`:
 | `make album-uli2-bake` then `make album-uli2-pack-check` | **W3.2, added 2026-11-28; clock vocabulary changed 2026-12-01 (Q22, `SAMPLE-RATE.md` §10); feature set changed 2026-12-02 (W3.3).** Bakes the tracked `examples/album_player/album_uli2.toml` through `uli_prep.py` + `crates/uli-enc` (needs `ULI_ENC_BIN`/`ULI_PIN_BIN`, which the target builds and passes) into one `ULA2` stream + an `ALBM1` with backend byte 2; the host half runs under `--no-default-features --features backend-uli2,shape-uli2,clock-c32768` — a **codec**, a **chain shape** and a **clock profile** are three separate flags since Q22/W3.3, a half-pair does not link, and a codec at a chain it does not name is a compile error (W3.3's fourth term) — re-encodes and compares bytes, and refuses a stale `.gfp`. 448 s measured 2026-11-28, re-run exit 0 on 2026-12-01, 2026-12-02 and 2026-12-03 (two encodes of 48 s of audio; the 12-03 run is on the merge of `main` past #217/#219/#221/#222). ULI2 stays non-default: no ROM backend yet (W3.4) |
 | `make album-uli2-seam-test` | **W3.3, added 2026-12-02; 12 legs since the whole-period rule landed with it.** The app's own `PcmSource` through `src/backend/uli2.rs` over the baked ULI2 album: 12 host legs, no corpus and no oracle. Asserts the manifest's clock is what the arm reports (never the codec's), `ALBM1`'s metadata/timeline while the `ULA2` track table is cross-checked beside it, that every track occupies whole 512-sample periods **and** that a doctored mid-period boundary is refused by name while an untouched track still starts (the bake pads each track — `pad_to_period` — because the chain plays whole periods and a mid-frame track would otherwise close with the **next** track's opening audio; the gapless cost of that choice is recorded in `ALBUM-PLAYER.md` §"W3.3 decision"), the buffer contract, all three windows in play order **sample-for-sample** against `uli-playback` over the portable reference decoder (incl. a seek into a middle track and a rewind), the zero-low-byte int8→int16 widening the FIFO byte makes exact, end-of-track/re-seek/cold-start, `Unsupported(Seek)`, the cost row re-derived from U4's cycle counts against `geometry::PERIOD_CYCLES`, and the whole-stream decode fold reproducing `assets::ULI2_DECODE_PINS`. Runs after `make album-uli2-bake`; needs no `GBA_AUDIO`; re-run exit 0, 12 on 2026-12-03 on the merged tree |
 | `make album-geometry-test` | **Q22, extended by W3.3.** Pins both clock profiles and both chain shapes host-side, asserts the two invalid shape/clock pairs (`clock-c32768` alone, `shape-uli2` alone) *fail to link* with the pairing rule named, and since W3.3 asserts the same for the two **backend/chain** pairs (`--features backend-uli2` alone = the ULI2 codec at the FLAC chain; `--features backend-flac,shape-uli2,clock-c32768` = the FLAC codec at the ULI2 chain) while requiring the coherent triple to link — compiled for the host **and** for `$(TARGET)`, so the
+| `make album-rom BACKEND=uli2` / `make album-uli2-rom-test` | **W3.4a, added 2026-12-04; the memory gate landed 2026-12-05.** One artifact, one rule, a flag: `BACKEND=flac|uli2` picks the bake, the three codec/chain/clock flags and the output name; `album-uli2-rom-test` builds the ULI2 image, checks the memory gate by *placed region* (`.iwram` ≤ 32,768, EWRAM ≤ 262,144, `.ewram` included in the filter) and runs it headless. The memory gate now holds: `.iwram` 26,120 B leaves 6,392 B of stack under the BIOS's 0x03007F00 SP, and the ROM main's frame is **4,312 B** (4,408 before the UI-4/5 merge; from 11,160; overrun **0**). **Placement follows the access class, and that is measured, not assumed**: cold buffers (`Writes`, `Surface`, run ledgers) cost nothing in EWRAM (−7,168 c on the worst pass), while the per-frame `Producer`/`Source` cost **+33,792 c / +21,504 c** when moved — +8.2 points of the ULI2 period, so they stay on the stack. The remainder was the cold construction temporaries and three copies of the 1,384 B `Uli2Source`; they are now const `.ewram` statics and one ULI2-only borrowed source, `open_source` is out of line, and `GbaDecoder::seek_track` uses a shared `.bss` preroll scratch. The W3.4b chain's underflows/ledger are separate. See PLAN-OF-RECORD's W3.4a row |
 ARM half of `src/backend/uli2.rs` (`GbaDecoder`, the `.ewram`/`.iwram` statics) is code a gate has
 actually compiled — exit 0, 8 legs |
 | `make uli-album-asset ULI_ALBUM_PY="$ULI_ALBUM_PY"` | available (runs the local `scripts/uli_prep.py` + `crates/uli-enc` + the Rust pin tool; no `GBA_AUDIO`; W2 landed 2026-11-27) |
@@ -166,13 +167,45 @@ on a bare checkout.
    next full build ~135 s (cold) instead of ~22 s (warm). Don't deep-clean to
    "make sure".
 
+13. **The memory profile is a *measured* quantity, and moving something between memories is a
+    performance change — never a tidying one.** Three pools, and each has a different access cost:
+    **IWRAM** (32 KiB) is code pinned there, hot state, and *the stack*; **EWRAM** (256 KiB) is data,
+    the ROM's `.ewram` tables, `.bss` and the heap; **VRAM** (96 KiB) is tiles, maps and palettes.
+    Move something and you change how many cycles each access costs, so **do not relocate data
+    without a stated reason, an A/B, and a re-run of the memory gate** — the two numbers below are
+    what this project has measured, and they are not symmetric:
+
+    - **`.iwram` and the stack are one budget.** The BIOS hands over `SP = 0x03007F00` and agb's
+      crt0 never moves it, so every byte `.iwram` claims is a byte the stack does not have. A frame
+      that overruns it lands *inside* the placed statics and presents as
+      `Jumped to invalid address: <a data value>` — which names nothing. The ROM compares SP with
+      `__iwram_end` at entry and refuses by name; `make album-uli2-rom-test` checks `.iwram` ≤
+      **32,768 B** and EWRAM ≤ **262,144 B** *by placed region* (`size -A` addresses, `.ewram`
+      included). The ULI2 arm is tight here: `.iwram` 26,120 B leaves **6,392 B** of stack; the ROM main's frame is **4,312 B** after the 2026-12-05 fix and the UI-4/5 merge.
+    - **Placement costs what the data's access class costs, not what the memory costs.** Measured on
+      this app (FLAC arm, `make album-test`, same replay script): moving the **cold** buffers —
+      `Writes`, `Surface`, the run ledgers, touched on a paint or a track boundary and read once —
+      to EWRAM is **free** (`worst pass` 1,226,752 → 1,219,584 c, i.e. −7,168, because the frame
+      shrank and its spill reloads went with it). Moving **per-frame** state — `Producer`/`Source` —
+      cost **+33,792 c on the worst pass and +21,504 c on the worst producer frame**, which is
+      **+8.2 points of the ULI2 period**: 86.27 % → 94.47 %, against the 95 % rule the ladder's UI
+      decoupling rests on. Same lesson for VRAM: a tile/palette change is a cost and a budget
+      (`tile_budget`, `POOL_*`, `image-tiles-over-budget`), gated by `album-art-check` /
+      `album-glyphs-test`, not something to adjust to make a number look better.
+
+    **When a relocation *is* warranted** — a real budget you can state ("the ULI2 arm leaves 6,392 B
+    and the frame needs more"), a memory you can name, and an A/B that shows the cost: do it, then
+    record the before/after in the plan of record and the gate. **When it is not** — a refactor, a
+    permutation of fields, "this looks tidier in EWRAM", a fix attempted because the page faulted —
+    stop and measure first: the difference between the two bullets above is a whole UI's headroom.
+
 ## Where to look
 
 - Build/test guide: `.agents/skills/gba-build-and-test/SKILL.md`
 - Product codec decision, gates, risks: `ULI2.md`
 - Sample-rate configuration (an open ruling, not implemented): `SAMPLE-RATE.md` — why a codec must
   not own a clock, the inventory of sites that do today, and the four questions to ask first
-- The live plan, S8 sub-steps, divergence inventory: `crates/uli-lite/PLAN-OF-RECORD.md`
+- The live plan, S8 sub-steps, divergence inventory: `crates/uli-lite/PLAN-OF-RECORD.md` — **W3.4b's current work is "the output form"**: the album seam's interleaved-int16 round trip is the measured cause of the ULI2 arm's underflows (376,832 → 244,736 c worst, 783 → 0 underflows with the fused form); the plan is in that section.
 - Measurement ledger: `crates/uli-lite/RECORD.md`
 - FLAC path: `FLAC.md`, `flac-docs/`
 - Album player: `ALBUM-PLAYER.md`

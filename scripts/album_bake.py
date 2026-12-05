@@ -1466,7 +1466,19 @@ const _: () = assert!(
 //! the path rather than a runtime default.
 
 /// The manifest, `assets/albm1.bin` (ALBM1 v{VERSION}).
-pub const ALBUM1: &[u8] = include_bytes!("../assets/albm1.bin");
+///
+/// **An aligned static, not a bare `include_bytes!`** (W3.4a). `include_bytes!` gives alignment 1,
+/// whatever the container says, and the ULI2 product decoder loads the `ULA2` stream inside this
+/// bundle with halfword reads (`uli_lite_gba::GbaDecoder` checks that once at open and refuses with
+/// `Error::UnalignedStream`). [`crate::aligned::Aligned`] makes the bundle 8-aligned and the region
+/// sits at a 4-aligned offset — the bake refuses any other, and the container's `stream_off` is even
+/// by its own parse rule — so the stream is halfword-aligned whatever the linker does with byte
+/// arrays. The FLAC arm is unaffected: same bytes, same `ALBUM1`.
+static ALBUM1_BLOB: crate::aligned::Aligned<{{ include_bytes!("../assets/albm1.bin").len() }}> =
+    crate::aligned::Aligned(*include_bytes!("../assets/albm1.bin"));
+
+/// The manifest bytes, [`ALBUM1_BLOB`]'s contents.
+pub static ALBUM1: &[u8] = &ALBUM1_BLOB.0;
 
 /// Tracks in the album (`ALBM1`'s header `n_tracks`).
 pub const N_TRACKS: u32 = {len(tracks)};

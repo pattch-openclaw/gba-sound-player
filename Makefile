@@ -17,7 +17,7 @@
         uli-overlay-test uli-kernel-twin \
         album-probe-art album-probe-test album-probe-rom album-probe \
         album-bake album-pack-check album-seam-test album-geometry-test album-layout-test album-glyphs-test album-rom album-player-rom album-test album-card-test album-paint-test album-art-check album-sprites-check \
-        album-refusal-test album-uli2-bake album-uli2-pack-check album-uli2-seam-test \
+        album-refusal-test album-uli2-bake album-uli2-pack-check album-uli2-seam-test album-uli2-rom-test \
         album-preview album-snapshots album-preview-check album-diff-rom \
         clean clean-cache check help toolchain-check target-spec-check
 
@@ -248,6 +248,37 @@ ALBUM_REFUSAL_GATE_LOG := album-refusal-test.log
 # cleaned by `clean`'s output pass.
 ALBUM_ROM_BIN := $(ALBUM_CRATE_DIR)/target/$(TARGET)/release/album-play
 ALBUM_ROM := album-player.gba
+# **Which backend the product image is built for** (W3.4a) — one artifact, one rule, a flag. `flac` is
+# the shipped arm and the default; `uli2` is the same source with the codec, the chain shape and the
+# stream clock selected, which is the three-flag combination `src/backend/mod.rs` refuses to guess.
+#
+# The bake is the *other* half of the selection: the two configs are different albums (16,384 Hz
+# `GAFP` per track vs 32,768 Hz one `ULA2` stream), so `BACKEND` chooses the config too — the ROM and
+# its asset must never be two different backends, which is why this is one variable and not two.
+# `make album-rom BACKEND=uli2` is the W3.4a gate's subject; the bare `make album-rom` is unchanged.
+BACKEND ?= flac
+# **Recursively expanded on purpose** (`=`, not `:=`): `album-uli2-rom-test` sets `BACKEND := uli2`
+# as a *target-specific* variable, which a parse-time `ifeq` never sees — the first version of this
+# block used `ifeq` and silently built the FLAC image under a "backend: uli2" banner. These three are
+# therefore functions of `$(BACKEND)` evaluated at use time, and the two arms are spelled once.
+#
+# `--no-default-features` for the ULI2 arm on purpose: the default set links `backend-flac`, and a
+# FLAC codec at a 512-sample chain is a compile error (Q22's fourth term) — so the ULI2 image names
+# its own three flags plus the debug chrome, and nothing else.
+ALBUM_BACKEND_BAKE = $(if $(filter uli2,$(BACKEND)),album-uli2-bake,album-bake)
+# The feature list lives in its own variable because `$(if)` splits its arguments on **commas**: the
+# first version inline-truncated this to `--no-default-features --features backend-uli2`, which links
+# the ULI2 codec at the FLAC chain and is exactly what `src/backend/mod.rs` refuses — the compile
+# error was the guard working, on a Makefile bug rather than a code one.
+ALBUM_ULI2_BACKEND_FEATURES := --no-default-features --features backend-uli2,shape-uli2,clock-c32768,state-word
+ALBUM_BACKEND_FEATURES = $(if $(filter uli2,$(BACKEND)),$(ALBUM_ULI2_BACKEND_FEATURES))
+ALBUM_BACKEND_ROM = $(if $(filter uli2,$(BACKEND)),album-player-uli2.gba,$(ALBUM_ROM))
+# The command-line value is validated at parse time (that one *is* known then), so a typo is an error
+# rather than a silent fall-through to `flac`.
+ifneq ($(filter $(BACKEND),flac uli2),$(BACKEND))
+$(error BACKEND=$(BACKEND) is not a backend this tree builds: use flac or uli2)
+endif
+ALBUM_ULI2_ROM_RUN_LOG := album-uli2-rom-run.log
 # The unaudited artifact: the same bin built without the `deep-audit` feature. It plays the album but
 # does not verify decoded content, which is what takes the ~75 s of CPU out of a run a human sits in
 # front of. `*.gba` in `clean-outputs` covers this name — checked, not assumed.
@@ -2274,14 +2305,75 @@ album-glyphs-test: toolchain-check album-bake
 # which is the post-audio content proof (~817,429,485 c) plus the full asset fold (~439,233,721 c) =
 # ~75 s of CPU. That is the price of a gate artifact. `make album-player-rom` drops the flag when
 # what you want is something to sit in front of, and its verdict line says the terms were SKIPPED.
-album-rom: album-bake
-	cd $(ALBUM_CRATE_DIR) && $(CARGO) build --release --target $(TARGET_SPEC) --bin album-play
-	agb-gbafix $(ALBUM_ROM_BIN) -o $(ALBUM_ROM)
-	@ls -l $(ALBUM_ROM)
-	@size -A $(ALBUM_ROM_BIN) | grep -E '^(File|\.text|\.iwram|\.bss)'
-	@echo "  run: timeout -k 5 600 $(GBA_TEST_RUNNER) $(ALBUM_ROM) > $(ALBUM_ROM_RUN_LOG) 2>&1"
+# `make album-rom` — the product image for the selected backend. `BACKEND` on the command line is
+# known at parse time, so the dependency selects the bake here; a target-specific override cannot,
+# which is why `album-uli2-rom-test` depends on `album-uli2-bake` and this recipe directly.
+album-rom: $(ALBUM_BACKEND_BAKE) album-rom-build
+
+# **The build half, parameterised by `$(BACKEND)`** (W3.4a). It is a separate rule because make
+# expands a *prerequisite list* at parse time: `album-uli2-rom-test` sets `BACKEND := uli2` as a
+# target-specific variable, which the recipe sees and a prerequisite list never can — so each entry
+# point names its own bake above and shares this recipe, rather than the dependency list trying to be
+# a function of a variable that is not yet set when it is read.
+album-rom-build: toolchain-check
+	cd $(ALBUM_CRATE_DIR) && $(CARGO) build --release --target $(TARGET_SPEC) \
+	  $(ALBUM_BACKEND_FEATURES) --bin album-play
+	agb-gbafix $(ALBUM_ROM_BIN) -o $(ALBUM_BACKEND_ROM)
+	@ls -l $(ALBUM_BACKEND_ROM)
+	@size -A $(ALBUM_ROM_BIN) | grep -E '^(File|\.text|\.iwram|\.ewram|\.bss)'
+	@echo "  backend: $(BACKEND)"
+	@echo "  run: timeout -k 5 600 $(GBA_TEST_RUNNER) $(ALBUM_BACKEND_ROM) > $(ALBUM_ROM_RUN_LOG) 2>&1"
 	@echo "  judge by the log's '[album-rom] verdict' line, never by the exit status: a PASS loops"
 	@echo "  forever, so the timeout's exit 124 IS the passing result."
+
+# **W3.4a's gate: the ULI2 image exists, boots, and fits its memory** (issue #224's successor,
+# ruled 2026-12-04 in `crates/uli-lite/PLAN-OF-RECORD.md` → "W3 — the app switch").
+#
+# Three claims, none of which any other target makes:
+#
+#   1. `make album-rom BACKEND=uli2` produces a fixed `.gba` — the selector, the ULI2 bake and the
+#      three-flag feature set, together or not at all;
+#   2. the image **boots under mGBA to its verdict line**. Not "plays correctly" (that is W3.4b's
+#      `album-test` on this arm) and not "verifies content" (W3.4c's job): an image that reaches its
+#      verdict has run the whole album through the feeder, the ISR and the ring, which is the claim
+#      this row owns;
+#   3. the **memory gate** this ladder carries from here on: `.iwram` <= 32,768 B and EWRAM sections
+#      <= 262,144 B, measured from `size -A` by the *address* each section is placed at rather than by
+#      its name — the ULI2 arm puts ~100 KiB of Huffman tables in EWRAM and `HotState` in IWRAM, and a
+#      first link that overruns either is not something a cartridge session should discover.
+#
+# The build is the **player** shape (no `deep-audit`): the content proofs compare `GAFP` pins that a
+# `uli2` bake reserves as zero, and teaching them the ULI2 answer is W3.4c's work. A gate artifact that
+# fails on a proof it cannot run yet would teach nothing.
+# Order matters here: a target-specific assignment **closes** the rule it follows, so it comes first
+# and the rule (with its recipe) after it. Written the other way round, make reads the assignment as
+# the end of a rule and reports the next tab line as "recipe commences before first target".
+album-uli2-rom-test: BACKEND := uli2
+album-uli2-rom-test: album-uli2-bake album-rom-build
+	@echo "album-uli2-rom-test: memory gate on $(ALBUM_BACKEND_ROM)"
+	@iwram=$$(size -A $(ALBUM_ROM_BIN) | awk '$$3 >= 50331648 && $$3 < 50364416 { n += $$2 } END { print n + 0 }'); \
+	ewram=$$(size -A $(ALBUM_ROM_BIN) | awk '$$3 >= 33554432 && $$3 < 33816576 { n += $$2 } END { print n + 0 }'); \
+	size -A $(ALBUM_ROM_BIN) | grep -E '^(\.iwram|\.ewram|\.bss|\.data|\.text)' | sed 's/^/    /'; \
+	echo "  iwram=$$iwram / 32768 B · ewram=$$ewram / 262144 B"; \
+	[ "$$iwram" -le 32768 ] || { echo "album-uli2-rom-test: .iwram is $$iwram B of 32,768 — the ULI2 arm's HotState and ClassTables do not fit beside the app; this is the memory gate, not a warning"; exit 1; }; \
+	[ "$$ewram" -le 262144 ] || { echo "album-uli2-rom-test: EWRAM sections are $$ewram B of 262,144 — the code tables and the ring do not fit; this is the memory gate, not a warning"; exit 1; }
+	@status=0; \
+	  timeout -k 5 300 $(GBA_TEST_RUNNER) $(ALBUM_BACKEND_ROM) > $(ALBUM_ULI2_ROM_RUN_LOG) 2>&1 || status=$$?; \
+	  grep -E '^\[album-rom\] (verdict|audit|feed:)' $(ALBUM_ULI2_ROM_RUN_LOG) | tail -4 | sed 's/^/  /'; \
+	  if grep -q 'FAIL the stack does not fit above .iwram' $(ALBUM_ULI2_ROM_RUN_LOG); then \
+	    grep 'FAIL the stack does not fit' $(ALBUM_ULI2_ROM_RUN_LOG) | sed 's/^/  /'; \
+	    echo "album-uli2-rom-test: BLOCKED — the image's frame does not fit in the IWRAM the ULI2 arm leaves."; \
+	    echo "  The BIOS puts SP at 0x03007F00, so .iwram's 26,120 B (Huffman tables stay in EWRAM; HotState,"; \
+	    echo "  ClassTables and the codec's ARM kernels are in IWRAM) leaves 6,392 B. The landed fix is 4,408 B"; \
+	    echo "  (cold construction temporaries as .ewram statics, one ULI2-only borrowed source, out-of-line"; \
+	    echo "  open_source, and a .bss seek scratch). If this line reappears, re-measure the frame the guard"; \
+	    echo "  prints before changing placement; see PLAN-OF-RECORD.md W3.4a."; \
+	    exit 1; \
+	  fi; \
+	  grep -q 'feed: .*underflows=0' $(ALBUM_ULI2_ROM_RUN_LOG) \
+	    || { echo "album-uli2-rom-test: the ULI2 arm booked a ring underflow on its first run — see $(ALBUM_ULI2_ROM_RUN_LOG)"; exit 1; }
+	@echo "album-uli2-rom-test passed: BACKEND=uli2 builds a fixed .gba, the memory gate holds, and the"
+	@echo "  image reaches 'verdict PASSED' with zero underflows on the album's own first playthrough."
 
 # 2b PR-(3)'s card arm: the gate script plus one `Select` edge (frames 90/96 — between the
 # pause's release and the first skip), so the card's paint path runs with live audio: a

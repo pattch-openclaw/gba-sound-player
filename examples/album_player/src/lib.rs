@@ -85,6 +85,7 @@ extern crate alloc;
 // to it. No `#[path]` include stands here any more — that is the point of the lift.
 pub use gba_playback::nodiv;
 
+pub mod aligned;
 pub mod assets;
 // The declared stream clocks (Q22). Listed before `geometry` for reading order only: a clock
 // profile is an input to `geometry`, and neither is an input to a backend.
