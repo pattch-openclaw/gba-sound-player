@@ -138,6 +138,9 @@ replay-script-card = ["input-replay"]
 # paint. Separate from the card's script, whose two edges sit on a healthy ring; this one exists to
 # paint while the skip's truncate has left the ring at its re-prime.
 replay-script-act3 = ["input-replay"]
+# LIST: the gate script plus a walk to the list, two rows down and an activation of the short final
+# track — the scene pane's own runtime witness.
+replay-script-list = ["input-replay"]
 # The transport's debug word in `keylabels` (`PLAYING`/`PAUSED`/`PRIME`/...). ON in `default`
 # today, because it is the one channel that names the five transient states and because AP-3's
 # boot composite asserts it — but it is **debug chrome, not the product's state signal**: that is

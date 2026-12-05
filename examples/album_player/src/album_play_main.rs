@@ -1521,6 +1521,10 @@ mod rom {
     /// scene must cover the rectangle the previous scene left, and its content rides on top.
     struct ScenePaint {
         scene: surface::SceneId,
+        /// The list's window and marks, captured when the paint was requested (`LIST` only; ignored
+        /// by every other scene). Captured rather than read live so a spread paint of one entry is
+        /// internally consistent; a cursor move resets the job with a fresh capture.
+        list: ListPaint,
         /// 0 is the blank fill, 1 is the content. `Blank` has only batch 0.
         batch: u8,
         /// Cells of the current batch already applied.
@@ -1529,10 +1533,19 @@ mod rom {
         passes: u32,
     }
 
+    /// The list's paint inputs, captured from the model and the transport when a paint is requested.
+    #[derive(Clone, Copy)]
+    struct ListPaint {
+        scroll: usize,
+        cursor: usize,
+        now_playing: usize,
+    }
+
     impl ScenePaint {
-        const fn new(scene: surface::SceneId) -> Self {
+        const fn new(scene: surface::SceneId, list: ListPaint) -> Self {
             Self {
                 scene,
+                list,
                 batch: 0,
                 offset: 0,
                 passes: 0,
@@ -1557,6 +1570,7 @@ mod rom {
         fn build(
             scene: surface::SceneId,
             batch: u8,
+            list: ListPaint,
             album: &Album<'static>,
             writes: &mut surface::Writes,
             tiles: &surface::Tilesets,
@@ -1564,7 +1578,7 @@ mod rom {
             if batch == 0 {
                 surface::Surface::paint_blank(writes);
             } else {
-                build_scene_content(scene, album, writes, tiles);
+                build_scene_content(scene, list, album, writes, tiles);
             }
             writes.len()
         }
@@ -1581,7 +1595,7 @@ mod rom {
         ) -> usize {
             let mut applied = 0usize;
             while applied < budget && !self.done() {
-                let len = Self::build(self.scene, self.batch, album, writes, tiles);
+                let len = Self::build(self.scene, self.batch, self.list, album, writes, tiles);
                 let remaining = len.saturating_sub(self.offset);
                 if remaining == 0 {
                     self.batch += 1;
@@ -1604,10 +1618,11 @@ mod rom {
         }
     }
 
-    /// Build one scene's **content** batch (batch 1 of [`ScenePaint`]): the art cover or the title
-    /// card. The region's blank fill is batch 0 and is `paint_blank`'s.
+    /// Build one scene's **content** batch (batch 1 of [`ScenePaint`]): the art cover, the title
+    /// card, or the list window. The region's blank fill is batch 0 and is `paint_blank`'s.
     fn build_scene_content(
         scene: surface::SceneId,
+        list: ListPaint,
         album: &Album<'static>,
         writes: &mut surface::Writes,
         tiles: &surface::Tilesets,
@@ -1617,6 +1632,7 @@ mod rom {
                 Some(image) => surface::Surface::paint_art(writes, image, tiles.art_bank),
                 None => writes.clear(),
             },
+            surface::SceneId::List => build_list_window(list, album, writes),
             surface::SceneId::TitleCard => surface::Surface::paint_card(
                 writes,
                 &card_for(album),
@@ -1627,6 +1643,41 @@ mod rom {
             ),
             surface::SceneId::Blank => writes.clear(),
         }
+    }
+
+    /// Compose the list's visible window and hand it to the surface: the titles at `scroll..` and the
+    /// window-local cursor and now-playing rows. Empty rows past the album's end stay `""`, which the
+    /// paint fills opaquely (§5.2's backing rule).
+    fn build_list_window(list: ListPaint, album: &Album<'static>, writes: &mut surface::Writes) {
+        let n = album.n_tracks() as usize;
+        let mut titles = [""; surface::LIST_WINDOW];
+        let mut row = 0;
+        while row < surface::LIST_WINDOW {
+            let index = list.scroll + row;
+            if index < n {
+                titles[row] = album.track_title(index as u32);
+            }
+            row += 1;
+        }
+        let window = surface::LIST_WINDOW;
+        let cursor = list
+            .cursor
+            .saturating_sub(list.scroll)
+            .min(window.saturating_sub(1));
+        let now_playing =
+            if list.now_playing >= list.scroll && list.now_playing < list.scroll + window {
+                Some(list.now_playing - list.scroll)
+            } else {
+                None
+            };
+        surface::Surface::paint_list(
+            writes,
+            &surface::ListWindow {
+                titles,
+                cursor,
+                now_playing,
+            },
+        );
     }
 
     /// The title card's strings, from the album's own manifest (2b PR-(3)).
@@ -1777,26 +1828,28 @@ mod rom {
         (2366, 0),
     ];
 
-    /// The gate script plus the card arm's two scene edges (2b PR-(3); UI-1d-b moved the cycle from
-    /// `Select` to the `R` shoulder, ALBUM-UI.md §1.5).
+    /// The gate script plus the card arm's **three** scene edges (2b PR-(3); UI-1d-b moved the cycle
+    /// from `Select` to the `R` shoulder, and `LIST` put the list into the cycle, ALBUM-UI.md §1.5).
     ///
     /// Built from [`GATE_REPLAY_SCRIPT`] by a `const fn` rather than copied, so the card arm cannot
-    /// drift from the run every other term is measured on. The two edges sit between the resume's
-    /// release (166) and the first focus press (200) — the quietest stretch in the script, where a
-    /// scene change cannot change the skip arithmetic the gate reads.
+    /// drift from the run every other term is measured on. The edges sit between the resume's release
+    /// (166) and the first focus press (200) — the quietest stretch in the script, where a scene change
+    /// cannot change the skip arithmetic the gate reads.
     #[cfg(feature = "replay-script-card")]
-    const CARD_REPLAY_SCRIPT: [(u32, u16); 50] = card_replay_script();
+    const CARD_REPLAY_SCRIPT: [(u32, u16); 52] = card_replay_script();
 
     #[cfg(feature = "replay-script-card")]
-    const fn card_replay_script() -> [(u32, u16); 50] {
-        let mut out = [(0u32, 0u16); 50];
-        // Two `R` edges: with `art` in the registry (2b PR-(4b)) the cycle is
-        // blank → art → title_card, so the card is the second step.
+    const fn card_replay_script() -> [(u32, u16); 52] {
+        let mut out = [(0u32, 0u16); 52];
+        // Three `R` edges: the cycle is blank → art → list → title_card, so the card is the third
+        // step (`LIST` inserted the list between art and the card).
         let inset = [
             (150u32, keys::BTN_R),
             (156, 0),
-            (180, keys::BTN_R),
-            (186, 0),
+            (168, keys::BTN_R),
+            (174, 0),
+            (186, keys::BTN_R),
+            (192, 0),
         ];
         let mut i = 0;
         let mut inserted = 0;
@@ -1821,6 +1874,32 @@ mod rom {
     /// inside the refill window, and far enough from the next press for the debounce.
     #[cfg(feature = "replay-script-act3")]
     const ACT3_REPLAY_SCRIPT: [(u32, u16); 48] = act3_replay_script();
+
+    /// **`LIST`'s replay arm**: walk the scene cycle to the list, transfer the focus in with `Up`,
+    /// move to the third row, and activate it. The cold entry focuses the now-playing row (track 1,
+    /// the gate's start), so two `Down`s reach the short final track; `A` retargets the transport to
+    /// it through the ordinary skip hand-off, and the album then plays out and ends on its own.
+    ///
+    /// The script is deliberately tiny: its assertions are the scene summary (`last=list`), the
+    /// skip row (`→track=3`, `content_at=5`), the paint line (a real list window painted), and the
+    /// audio ledger (`underflows=0`). It is not a second traversal witness (`album-test` owns that).
+    #[cfg(feature = "replay-script-list")]
+    const LIST_REPLAY_SCRIPT: [(u32, u16); 14] = [
+        (8, keys::BTN_RIGHT),
+        (14, 0),
+        (20, keys::BTN_R),
+        (26, 0),
+        (40, keys::BTN_R),
+        (46, 0),
+        (60, keys::BTN_UP),
+        (66, 0),
+        (80, keys::BTN_DOWN),
+        (86, 0),
+        (100, keys::BTN_DOWN),
+        (106, 0),
+        (120, keys::BTN_A),
+        (126, 0),
+    ];
 
     #[cfg(feature = "replay-script-act3")]
     const fn act3_replay_script() -> [(u32, u16); 48] {
@@ -1958,34 +2037,44 @@ mod rom {
     ];
 
     // The selection itself: one compiled-in script per build, chosen by feature. A gate build names
-    // none of the three, so it gets the script `make album-test` asserts on.
-    #[cfg(all(feature = "input-replay", feature = "replay-script-act3"))]
+    // none of them, so it gets the script `make album-test` asserts on.
+    #[cfg(all(feature = "input-replay", feature = "replay-script-list"))]
+    const REPLAY_SCRIPT: &[(u32, u16)] = &LIST_REPLAY_SCRIPT;
+    #[cfg(all(
+        feature = "input-replay",
+        feature = "replay-script-act3",
+        not(feature = "replay-script-list")
+    ))]
     const REPLAY_SCRIPT: &[(u32, u16)] = &ACT3_REPLAY_SCRIPT;
     #[cfg(all(
         feature = "input-replay",
         feature = "replay-script-card",
-        not(feature = "replay-script-act3")
+        not(feature = "replay-script-act3"),
+        not(feature = "replay-script-list")
     ))]
     const REPLAY_SCRIPT: &[(u32, u16)] = &CARD_REPLAY_SCRIPT;
     #[cfg(all(
         feature = "input-replay",
         feature = "replay-script-a",
         not(feature = "replay-script-card"),
-        not(feature = "replay-script-act3")
+        not(feature = "replay-script-act3"),
+        not(feature = "replay-script-list")
     ))]
     const REPLAY_SCRIPT: &[(u32, u16)] = REPLAY_SCRIPT_A;
     #[cfg(all(
         feature = "input-replay",
         feature = "replay-script-b",
         not(feature = "replay-script-card"),
-        not(feature = "replay-script-act3")
+        not(feature = "replay-script-act3"),
+        not(feature = "replay-script-list")
     ))]
     const REPLAY_SCRIPT: &[(u32, u16)] = REPLAY_SCRIPT_B;
     #[cfg(all(
         feature = "input-replay",
         feature = "replay-script-c",
         not(feature = "replay-script-card"),
-        not(feature = "replay-script-act3")
+        not(feature = "replay-script-act3"),
+        not(feature = "replay-script-list")
     ))]
     const REPLAY_SCRIPT: &[(u32, u16)] = REPLAY_SCRIPT_C;
     #[cfg(all(
@@ -1995,7 +2084,8 @@ mod rom {
             feature = "replay-script-b",
             feature = "replay-script-c",
             feature = "replay-script-card",
-            feature = "replay-script-act3"
+            feature = "replay-script-act3",
+            feature = "replay-script-list"
         ))
     ))]
     const REPLAY_SCRIPT: &[(u32, u16)] = &GATE_REPLAY_SCRIPT;
@@ -2028,6 +2118,17 @@ mod rom {
         )
     ))]
     compile_error!("replay-script-act3 and another script are two different key scripts; pick one");
+    #[cfg(all(
+        feature = "replay-script-list",
+        any(
+            feature = "replay-script-a",
+            feature = "replay-script-b",
+            feature = "replay-script-c",
+            feature = "replay-script-card",
+            feature = "replay-script-act3"
+        )
+    ))]
+    compile_error!("replay-script-list and another script are two different key scripts; pick one");
 
     /// The track a direction command moves to, §5.3's wrap at the album's ends.
     ///
@@ -2049,6 +2150,17 @@ mod rom {
             // The toggle never asks for a target: it is the faded pause/resume in place, and the
             // dispatcher routes it to its own arm.
             ui::Verb::TransportToggle => track,
+        }
+    }
+
+    /// The pane's kind for `scene`: a [`List`] carrying the album's row count (`LIST`), or
+    /// `Unfocusable`. The list's *values* — cursor, scroll, entered — stay in the model; this only
+    /// supplies the count, and `Scene::show` keeps the remembered position (R5).
+    fn scene_state_for(scene: surface::SceneId, album: &Album<'static>) -> ui::scene::SceneState {
+        if matches!(scene, surface::SceneId::List) {
+            ui::scene::SceneState::List(ui::scene::list::List::with_rows(album.n_tracks() as usize))
+        } else {
+            ui::scene::SceneState::Unfocusable
         }
     }
 
@@ -4596,6 +4708,7 @@ mod rom {
         // `pending_at` below because the two waits are different quantities.
         let mut scene_job: Option<ScenePaint> = None;
         let mut scene_pending_at: u32 = 0;
+        let mut list_track = producer.track;
         let loop_start_frame = frame_latch();
         'frames: loop {
             // Where this pass starts on the video clock. The reaction gate's bound is the widest pass
@@ -4723,14 +4836,32 @@ mod rom {
             // are the model's rules and both are host legs, so the shell only performs what it is
             // handed.
             let dispatched = match event {
-                Some(event) => {
-                    panes.dispatch_event(event.pressed, event.repeated, &ui::Context::empty(scene))
-                }
+                Some(event) => panes.dispatch_event(
+                    event.pressed,
+                    event.repeated,
+                    &ui::Context::for_scene(scene, producer.track),
+                ),
                 None => ui::Dispatched::NONE,
             };
             if dispatched.moves != 0 {
                 focus_moves = focus_moves.saturating_add(u32::from(dispatched.moves));
                 focus_dirty = true;
+                // A list row move is a **scene** repaint, not the foreground's: the cursor and the
+                // window live in the scene background, so the paint is re-requested with the model's
+                // new state (UI-5 schedules it; a cursor move on a shallow ring spreads).
+                if scene == surface::SceneId::List
+                    && matches!(
+                        panes.focus(),
+                        Some(ui::Focus {
+                            pane: ui::Pane::Scene,
+                            ..
+                        })
+                    )
+                {
+                    pending_scene = Some(scene);
+                    scene_pending_at = frame_latch();
+                    scene_job = None;
+                }
             }
             // At most one non-`None` command per frame: an edge and a repeat that both move the focus
             // return `None`, and the two that reach the transport or the registry are edge-only.
@@ -4753,9 +4884,9 @@ mod rom {
                 scene_job = None;
                 scene_changes = scene_changes.wrapping_add(1);
                 last_scene = scene;
-                // Every implemented scene declares `focus = "none"`, so the pane holds no rows and a
-                // focus that was in the chrome simply stays there (§1.5). The list (`LIST`) installs it.
-                panes.show_scene(ui::scene::SceneState::Unfocusable);
+                // Every `focus = "none"` scene leaves the pane item-less, so a focus that was in the
+                // chrome simply stays there (§1.5); the list installs its rows (`LIST`).
+                panes.show_scene(scene_state_for(scene, &album));
             }
             if let ui::Command::Transport(verb) = command
                 && !matches!(verb, ui::Verb::TransportToggle)
@@ -4763,9 +4894,36 @@ mod rom {
                 // A skip's first step only: the transport issues the ramp-out and the track's
                 // arithmetic is kept here. A command the state machine will not take (paused, or a
                 // transition already in flight) is counted rather than dropped in silence.
+                //
+                // **F12's target rule is `previous`'s and only its.** `TrackNext` is the next track
+                // (wrapping); `TrackPrev` restarts the current track when the visit has already played
+                // two seconds, and goes back one track otherwise — one function, host-tested, so the
+                // "restart" and "previous" cases cannot disagree.
+                let target = match verb {
+                    ui::Verb::TrackNext => neighbour(producer.track, verb, n_tracks),
+                    ui::Verb::TrackPrev => {
+                        ui::previous_target(producer.track, paint.visit, n_tracks)
+                    }
+                    ui::Verb::TransportToggle => producer.track,
+                };
                 match critical_section::with(|cs| TRANSPORT.borrow_ref_mut(cs).skip()) {
                     Step::FadeOut => {
-                        pending = Some(neighbour(producer.track, verb, n_tracks));
+                        pending = Some(target);
+                        pending_auto = false;
+                        pending_at = handler_entries();
+                    }
+                    Step::Ignored => skips.ignored = skips.ignored.saturating_add(1),
+                    _ => {}
+                }
+            }
+            if let ui::Command::Track(index) = command {
+                // `LIST`'s row activation: retarget the transport to an absolute track. While playing
+                // this is the ordinary skip hand-off with a different index; while paused the target
+                // is deferred to the resume, and that shell half is `PAUSED-SEEK` (F14's application;
+                // the choice is `previous_target`'s and lands here). A refused press is counted.
+                match critical_section::with(|cs| TRANSPORT.borrow_ref_mut(cs).skip()) {
+                    Step::FadeOut => {
+                        pending = Some(index);
                         pending_auto = false;
                         pending_at = handler_entries();
                     }
@@ -4827,6 +4985,14 @@ mod rom {
                     _ => {}
                 }
             }
+            // A track change while the list is up repaints its now-playing mark (the mark is a scene
+            // cell, so it rides the same scene paint as a cursor move).
+            if scene == surface::SceneId::List && producer.track != list_track {
+                list_track = producer.track;
+                pending_scene = Some(scene);
+                scene_pending_at = frame_latch();
+                scene_job = None;
+            }
             // ---- UI-5: the paint budget (ALBUM-UI.md §9.2, ALBUM-PLAYER.md §10.6).
             //
             // A pass carries a producer frame **or** a large scene paint, never both: a scene entry
@@ -4841,7 +5007,16 @@ mod rom {
                 let waited = frame_latch().wrapping_sub(scene_pending_at);
                 let forced = waited >= PAINT_DEADLINE_FRAMES;
                 if !pushed || forced {
-                    let job = scene_job.get_or_insert_with(|| ScenePaint::new(next));
+                    let job = scene_job.get_or_insert_with(|| {
+                        ScenePaint::new(
+                            next,
+                            ListPaint {
+                                scroll: panes.scene_scroll(),
+                                cursor: panes.scene_item(),
+                                now_playing: producer.track,
+                            },
+                        )
+                    });
                     let budget = if pushed || !ring_refilled() {
                         surface::PAINT_CELLS_PER_PASS
                     } else {

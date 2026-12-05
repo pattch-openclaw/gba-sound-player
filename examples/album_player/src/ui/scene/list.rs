@@ -1,45 +1,58 @@
 //! `ui/scene/list.rs` — the track list (A11, `LIST`): the first scene kind with interaction.
 //!
-//! **Sparse on purpose, and load-bearing anyway.** The list is the only scene `layout_spec.toml`
-//! declares with `focus = "items"`, so it is the only kind that can take the focus — which is why the
-//! pane handoff, the ring's neighbour, and every one of `ALBUM-UI.md` §1's movement rules can be
-//! *witnessed* here while the region still shows a cover. What this file has today is the **row model**:
-//! a row count, a remembered cursor (R5), and the declared edge policy (R4). What it does not have yet,
-//! because `LIST` owns them:
+//! The list is the one scene `layout_spec.toml` declares with `focus = "items"`, so it is the one
+//! kind that can take the focus. This file is its **model**: the row count (`ALBM1`'s `n_tracks`),
+//! the remembered cursor (R5), the scroll offset (§1.7), and the declared edge (R4).
+//! [`crate::surface::Surface::paint_list`] draws the window; the shell composes the titles and the
+//! now-playing mark.
 //!
-//! - **`paint`** — the rows, the now-playing mark, the fit/elision rules (§5.5), which live in
-//!   `surface.rs` for every scene and will grow a `paint_list` there;
-//! - **`A` on a row** — §1.6's *only* scene activation that reaches the transport (the retarget), and
-//!   F12/F14's deferred-target rule (U14/U16);
-//! - **the scroll offset** — §1.7's second kind of model state; a cursor is not yet a window.
+//! **Cold entry vs re-entry.** `enter` follows the scene's declared `enter = "now_playing"`: a cold
+//! entry focuses the row the transport is on (§1.6, U3). Once the list has been entered, the
+//! remembered cursor wins (R5) — that is what `entered` records.
 //!
-//! Until those land, `handle` answers `Ignored` to `Activate` — honestly, because there is no transport
-//! retarget to perform yet — and the row arithmetic below is what the list (`LIST`) inherits rather than
-//! rewrites. The `rows` count is the **album's** `n_tracks` when the shell supplies it (`LIST`); the host
-//! legs supply small counts to exercise both edge policies.
+//! **A row activation** is §1.6's only scene activation that reaches the transport: `A` asks the
+//! shell to retarget to this row ([`super::super::Command::Track`]). `previous`'s *target choice* is
+//! the shell's (F12); this file says *which* row the listener chose.
+//!
+//! **The window** is the declared `text_rows` (`LIST_WINDOW`), not a number here: D9's rule is that
+//! a screen's geometry is derived once, and the list is the first scene to scroll under one. A cursor
+//! move keeps the cursor inside that window; a re-entry keeps the scroll too.
 
-use super::super::{Action, Context, Edge, Handled, Nav};
+use super::super::{Action, Command, Context, Edge, Handled, Nav};
+use crate::surface::LIST_WINDOW;
 
-/// The list's model state: how many rows, and which one the cursor is on.
+/// The list's model state: how many rows, which one the cursor is on, and where the window starts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct List {
     rows: usize,
     cursor: usize,
+    scroll: usize,
+    entered: bool,
 }
 
 impl List {
     /// An empty list — no album loaded yet, and the state a host leg starts from before `with_rows`.
     #[must_use]
     pub const fn new() -> Self {
-        Self { rows: 0, cursor: 0 }
+        Self {
+            rows: 0,
+            cursor: 0,
+            scroll: 0,
+            entered: false,
+        }
     }
 
-    /// A list of `rows` rows, cursor at the first. The shell passes the album's `n_tracks`; the host
-    /// legs pass the same number a future album would, so the edge rules are exercised at more than one
-    /// size.
+    /// A list of `rows` rows, cursor at the first and not yet entered. The shell passes the album's
+    /// `n_tracks`; the host legs pass the same number a future album would, so the edge rules are
+    /// exercised at more than one size.
     #[must_use]
     pub const fn with_rows(rows: usize) -> Self {
-        Self { rows, cursor: 0 }
+        Self {
+            rows,
+            cursor: 0,
+            scroll: 0,
+            entered: false,
+        }
     }
 
     /// §3's `items()`: `ALBM1`'s track count, never a spec constant (§6's `scene-items-not-derived`).
@@ -54,11 +67,31 @@ impl List {
         self.cursor
     }
 
-    /// §3's `enter`: a remembered cursor wins on re-entry (R5), clamped so a shorter album cannot focus
-    /// a row that is not there. The declared `enter` policy (`now_playing`, §1.6) is what a *cold* entry
-    /// uses; it is `LIST`'s, because it reads the transport's current track.
-    pub fn enter(&mut self, _ctx: &Context) -> usize {
-        self.cursor = clamp(self.cursor, self.rows);
+    /// The first visible row (the window's scroll offset, §1.7).
+    #[must_use]
+    pub const fn scroll(&self) -> usize {
+        self.scroll
+    }
+
+    /// The shell's album changed size: keep the cursor and the scroll inside it. Deliberately does
+    /// **not** reset `entered` — a re-bake is not a re-entry, and R5's remembered cursor still wins.
+    pub fn set_rows(&mut self, rows: usize) {
+        self.rows = rows;
+        self.cursor = clamp(self.cursor, rows);
+        self.clamp_scroll();
+    }
+
+    /// §3's `enter`: a remembered cursor wins on re-entry (R5); a cold entry uses the declared
+    /// `enter = "now_playing"` policy and focuses the track the transport is on. Either way the
+    /// window is moved so the cursor is visible.
+    pub fn enter(&mut self, ctx: &Context) -> usize {
+        if self.entered {
+            self.cursor = clamp(self.cursor, self.rows);
+        } else {
+            self.cursor = clamp(ctx.now_playing, self.rows);
+            self.entered = true;
+        }
+        self.ensure_visible();
         self.cursor
     }
 
@@ -66,14 +99,21 @@ impl List {
     ///
     /// Rows only: a 1-D list has no horizontal axis, so `Left`/`Right` are `Ignored` — the canonical
     /// case for that answer, and never a fall-through to the chrome (R1, U11). A step past either end
-    /// follows the scene's declared `edge` (R4): `ExitToChrome` asks the shell for the handoff, `Wrap`
-    /// rolls over.
+    /// follows the scene's declared `edge` (R4): `ExitToChrome` asks the shell for the handoff,
+    /// `Wrap` rolls over.
     pub fn handle(&mut self, action: Action, ctx: &Context) -> Handled {
         match action {
             Action::Nav(nav) => self.step(nav, ctx),
-            // §1.6's row activation: the transport retarget, which `LIST` and F12/F14 own. `Ignored`
-            // rather than a guess, because there is nothing to retarget yet.
-            Action::Activate => Handled::Ignored,
+            // §1.6's row activation: retarget the transport to this row. The shell performs it
+            // through its ordinary hand-off, so "restart this track" and "open that track" are one
+            // operation with a different index (§Command::Track).
+            Action::Activate => {
+                if self.rows == 0 {
+                    Handled::Ignored
+                } else {
+                    Handled::Command(Command::Track(self.cursor))
+                }
+            }
             // The shell routes the global keys itself; these never arrive. Answering rather than
             // panicking keeps this a total function of §3's inputs.
             Action::Back | Action::TransportToggle | Action::ScenePrev | Action::SceneNext => {
@@ -112,7 +152,31 @@ impl List {
             }
         };
         self.cursor = next;
+        self.ensure_visible();
         Handled::Handled(next)
+    }
+
+    /// Keep the cursor inside the declared window: a window larger than the list shows everything
+    /// from row 0, and the scroll never points past `rows - window` (the largest first row that still
+    /// fills the window).
+    fn ensure_visible(&mut self) {
+        if self.rows <= LIST_WINDOW {
+            self.scroll = 0;
+            return;
+        }
+        if self.cursor < self.scroll {
+            self.scroll = self.cursor;
+        } else if self.cursor >= self.scroll + LIST_WINDOW {
+            self.scroll = self.cursor + 1 - LIST_WINDOW;
+        }
+        self.clamp_scroll();
+    }
+
+    fn clamp_scroll(&mut self) {
+        let max = self.rows.saturating_sub(LIST_WINDOW);
+        if self.scroll > max {
+            self.scroll = max;
+        }
     }
 }
 

@@ -16,16 +16,23 @@ use album_player::keys::{
     BTN_A, BTN_B, BTN_DOWN, BTN_L, BTN_LEFT, BTN_R, BTN_RIGHT, BTN_SELECT, BTN_START, BTN_UP,
 };
 use album_player::layout;
-use album_player::surface::SceneId;
+use album_player::surface::{LIST_WINDOW, SceneId};
 use album_player::ui::chrome::{next_item, prev_item, verb_for, verb_of_item};
 use album_player::ui::scene::SceneState;
 use album_player::ui::scene::list::List;
-use album_player::ui::{Action, Command, Context, Edge, Focus, Nav, Pane, Ui, Verb, action_for};
+use album_player::ui::{
+    Action, Command, Context, Edge, Focus, Nav, PREVIOUS_DWELL_SAMPLES, Pane, Ui, Verb, action_for,
+    previous_target,
+};
 
 /// A context for the scene on screen and its declared edge policy. The **row count is the kind's**
 /// (§3's `items()`), so it is installed on the pane, not passed here.
 fn ctx(scene: SceneId, edge: Edge) -> Context {
-    Context { scene, edge }
+    Context {
+        scene,
+        edge,
+        now_playing: 0,
+    }
 }
 
 /// A `Ui` whose scene pane holds a list of `rows` rows — the kind every scene leg below drives. The
@@ -238,19 +245,26 @@ fn f2_each_action_has_exactly_one_owner() {
         })
     );
 
-    // In the scene: Nav never transports, Activate is the scene's business (`LIST`), Back returns to the
-    // chrome's remembered item, and a horizontal step is `Ignored` rather than falling through.
-    for action in [
-        Action::Nav(Nav::Down),
-        Action::Nav(Nav::Right),
-        Action::Activate,
-    ] {
+    // In the scene: Nav never transports, Activate asks the shell to retarget to the focused row
+    // (`LIST`'s only scene activation that reaches the transport), Back returns to the chrome's
+    // remembered item, and a horizontal step is `Ignored` rather than falling through.
+    for action in [Action::Nav(Nav::Down), Action::Nav(Nav::Right)] {
         assert_eq!(
             ui.dispatch(action, &items3),
             Command::None,
             "{action:?} left the scene"
         );
+        assert_eq!(
+            ui.focus().map(|f| f.pane),
+            Some(Pane::Scene),
+            "{action:?} left the scene"
+        );
     }
+    assert_eq!(
+        ui.dispatch(Action::Activate, &items3),
+        Command::Track(ui.scene_item()),
+        "A on a list row did not ask for the row's track"
+    );
     ui.dispatch(Action::Back, &items3);
     assert_eq!(
         ui.focus(),
@@ -321,7 +335,7 @@ fn f4_both_panes_remember_their_positions() {
     let other = ctx(SceneId::Art, Edge::ExitToChrome);
     assert!(matches!(
         ui.dispatch(Action::SceneNext, &other),
-        Command::Scene(SceneId::TitleCard)
+        Command::Scene(SceneId::List)
     ));
     assert_eq!(
         ui.focus(),
@@ -472,7 +486,7 @@ fn r8_the_zero_state_ignores_everything_but_start_and_the_cycle() {
     assert_eq!(ui.focus(), None, "Start moved the focus");
     assert!(matches!(
         ui.dispatch(Action::SceneNext, &c),
-        Command::Scene(SceneId::TitleCard)
+        Command::Scene(SceneId::List)
     ));
     assert_eq!(ui.focus(), None, "the scene cycle moved the focus");
 }
@@ -653,4 +667,151 @@ fn a_scene_change_takes_the_frame() {
     assert!(matches!(alone.commands[0], Command::Scene(SceneId::Art)));
     assert_eq!(alone.commands[1], Command::None);
     assert_eq!(alone.moves, 0);
+}
+
+/// **F3 — the pane handoff reaches the list and returns.** `Up` enters the list at the declared
+/// cold-entry row (`now_playing`, U3), `Down` past the last row leaves for the chrome's remembered
+/// item, `B` returns, and a re-entry restores the scene's remembered cursor (R5).
+#[test]
+fn f3_the_pane_handoff_reaches_the_list_and_returns() {
+    let cold = Context::for_scene(SceneId::List, 5); // track 5 is playing; the album has 12 rows
+    let mut ui = Ui::new();
+    ui.show_scene(SceneState::List(List::with_rows(12)));
+    // R8/U13: the first D-pad press enters the chrome; `Up` is the transfer (R3).
+    ui.dispatch(Action::Nav(Nav::Right), &cold);
+    assert_eq!(ui.dispatch(Action::Nav(Nav::Up), &cold), Command::None);
+    assert_eq!(
+        ui.focus(),
+        Some(Focus {
+            pane: Pane::Scene,
+            item: 5
+        }),
+        "the cold entry did not focus the now-playing row (enter = now_playing)"
+    );
+    // Six more rows reach the last one; one more is the declared `exit_to_chrome`.
+    for _ in 0..6 {
+        ui.dispatch(Action::Nav(Nav::Down), &cold);
+    }
+    assert_eq!(
+        ui.focus(),
+        Some(Focus {
+            pane: Pane::Scene,
+            item: 11
+        })
+    );
+    ui.dispatch(Action::Nav(Nav::Down), &cold);
+    assert_eq!(
+        ui.focus(),
+        Some(Focus {
+            pane: Pane::Chrome,
+            item: 0
+        }),
+        "the list's last row did not exit to the chrome"
+    );
+    // Back in: the remembered row, not the cold policy.
+    ui.dispatch(Action::Nav(Nav::Up), &cold);
+    assert_eq!(ui.scene_item(), 11, "a re-entry did not restore the cursor");
+    assert_eq!(ui.dispatch(Action::Back, &cold), Command::None);
+    assert_eq!(
+        ui.focus(),
+        Some(Focus {
+            pane: Pane::Chrome,
+            item: 0
+        })
+    );
+    ui.dispatch(Action::Nav(Nav::Up), &cold);
+    assert_eq!(
+        ui.scene_item(),
+        11,
+        "the scene forgot its cursor across Back"
+    );
+}
+
+/// **F7 — the focus is the list's cursor, and the window follows it** (R5/§1.7). A row move moves
+/// the focus *and* the scroll under the declared window, and an activation names the cursor's
+/// absolute track rather than a window-local row.
+#[test]
+fn f7_the_focus_is_the_lists_cursor_and_the_window_follows_it() {
+    let c = Context::for_scene(SceneId::List, 0);
+    let mut ui = Ui::new();
+    ui.show_scene(SceneState::List(List::with_rows(12)));
+    ui.dispatch(Action::Nav(Nav::Right), &c); // R8's chrome entry
+    ui.dispatch(Action::Nav(Nav::Up), &c); // the transfer into the list, row 0
+    assert_eq!(ui.scene_item(), 0);
+    assert_eq!(ui.scene_scroll(), 0);
+    let max_scroll = 12 - LIST_WINDOW;
+    for row in 1..=11 {
+        ui.dispatch(Action::Nav(Nav::Down), &c);
+        assert_eq!(ui.scene_item(), row, "the focus is not the list's cursor");
+        assert_eq!(
+            ui.scene_scroll(),
+            row.saturating_sub(LIST_WINDOW - 1).min(max_scroll),
+            "the window did not follow the cursor at row {row}"
+        );
+    }
+    // A row activation names the absolute track the cursor is on.
+    assert_eq!(ui.dispatch(Action::Activate, &c), Command::Track(11));
+    assert_eq!(
+        LIST_WINDOW, 8,
+        "the list window is not the element's declared text_rows"
+    );
+}
+
+/// **F12 — `previous` restarts inside the dwell and goes back after it** (§4.5, U14). The rule is
+/// one function of the *painted* visit: under two seconds it is the previous track (wrapping), and
+/// from two seconds it is the current track at 0. F14's paused target choice is the same function
+/// on the displayed visit (0 after a press), which is why the sequence below is also its witness.
+#[test]
+fn f12_previous_restarts_inside_the_dwell_and_goes_back_after_it() {
+    // Under the dwell: back one track, wrapping at 0.
+    assert_eq!(previous_target(2, 0, 3), 1);
+    assert_eq!(previous_target(0, 0, 3), 2);
+    // At and past the dwell: the current track, at 0 (the shell re-opens it).
+    assert_eq!(
+        previous_target(2, PREVIOUS_DWELL_SAMPLES, 3),
+        2,
+        "the dwell boundary did not restart the current track"
+    );
+    assert_eq!(previous_target(2, PREVIOUS_DWELL_SAMPLES + 1, 3), 2);
+    // One sample short is still the previous track.
+    assert_eq!(previous_target(2, PREVIOUS_DWELL_SAMPLES - 1, 3), 1);
+    // The paused sequence (F14's choice half): each press reads the displayed visit, which is 0
+    // after the first, so two presses go back two tracks rather than restarting.
+    let mut target = 2;
+    target = previous_target(target, 0, 3);
+    assert_eq!(target, 1);
+    target = previous_target(target, 0, 3);
+    assert_eq!(target, 0);
+    // An empty album has no target; the shell never calls it, but the function is total.
+    assert_eq!(previous_target(0, 0, 0), 0);
+}
+
+/// **The interaction fields the shell reads are the declared ones** (D9: one rule, one copy). The
+/// list's `focus`/`enter`/`edge` live in `layout_spec.toml` and are emitted into `layout::SCENES`;
+/// the model's edge comes from there, not from a second table in `ui.rs`.
+#[test]
+fn the_scene_interaction_fields_are_the_declared_ones() {
+    for scene in SceneId::IMPLEMENTED {
+        let decl = layout::SCENES
+            .iter()
+            .find(|decl| decl.id == scene.id())
+            .unwrap_or_else(|| panic!("{} is implemented but not declared", scene.id()));
+        let expected = if decl.edge == "wrap" {
+            Edge::Wrap
+        } else {
+            Edge::ExitToChrome
+        };
+        assert_eq!(
+            Context::for_scene(scene, 0).edge,
+            expected,
+            "{}'s declared edge is not what the model reads",
+            scene.id()
+        );
+    }
+    let list = layout::SCENES
+        .iter()
+        .find(|decl| decl.id == "list")
+        .expect("the spec declares the list");
+    assert_eq!(list.focus, "items");
+    assert_eq!(list.enter, "now_playing");
 }

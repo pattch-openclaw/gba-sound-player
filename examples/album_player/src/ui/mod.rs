@@ -235,9 +235,8 @@ pub enum Edge {
 }
 
 /// What the shell must tell the model about the scene it is showing (§3's contract, as the shell sees
-/// it). **UI-1d supplies `items = 0`** for every implemented scene, which is why the pane handoff has
-/// no ROM legs until `LIST` lands (§9's leg map): `Up` from the chrome stays in the chrome, and
-/// the transfer's positive branch is witnessed here on the host.
+/// it). The shell shows a list with its row count (`SceneState::List`) and supplies `now_playing`
+/// here; an item-less scene has `items() == 0`, so `Up` from the chrome stays in the chrome.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Context {
     /// The scene on screen.
@@ -246,17 +245,77 @@ pub struct Context {
     /// scene's own, so the pane's kind holds it and there is one source of truth for "does this scene
     /// have rows" — which is the question `Up` asks before it enters (§1.4).
     pub edge: Edge,
+    /// The track the transport is on, as the paint shows it: the cold-entry `now_playing` row (§1.6,
+    /// U3) and the list's mark. The shell reads it from its own transport; the model never asks the
+    /// transport anything (that is the split that keeps this host-testable).
+    pub now_playing: usize,
 }
 
 impl Context {
-    /// The context UI-1d's ROM can produce: every implemented scene declares `focus = "none"`, so the
-    /// pane holds [`scene::SceneState::Unfocusable`] and no scene can take the focus yet (§9's leg map).
+    /// The context UI-1d's ROM could produce: every implemented scene declared `focus = "none"`.
     #[must_use]
     pub const fn empty(scene: SceneId) -> Self {
         Self {
             scene,
             edge: Edge::ExitToChrome,
+            now_playing: 0,
         }
+    }
+
+    /// The context `LIST`'s ROM produces: the scene's **declared** edge (from the generated registry)
+    /// and the track the transport is on. `scene_edge` reads `layout::SCENES`, so the policy the pane
+    /// enforces is the one the spec declares rather than a second copy in this file (D9).
+    #[must_use]
+    pub fn for_scene(scene: SceneId, now_playing: usize) -> Self {
+        Self {
+            scene,
+            edge: scene_edge(scene.id()),
+            now_playing,
+        }
+    }
+}
+
+/// A scene's declared edge policy (R4), read from `layout::SCENES`. An id with no declaration, or an
+/// unknown value, falls back to `exit_to_chrome` — the spec's default and the bake's default, so the
+/// fallback is the declaration rather than a third policy.
+fn scene_edge(id: &str) -> Edge {
+    let mut i = 0;
+    while i < crate::layout::SCENES.len() {
+        let decl = &crate::layout::SCENES[i];
+        if decl.id.as_bytes() == id.as_bytes() {
+            return if decl.edge.as_bytes() == b"wrap" {
+                Edge::Wrap
+            } else {
+                Edge::ExitToChrome
+            };
+        }
+        i += 1;
+    }
+    Edge::ExitToChrome
+}
+
+/// §4.5/F12's dwell threshold: a `previous` press inside the first two seconds restarts the track;
+/// after it, the press goes back one track. Two seconds at the declared clock, not a stored number.
+pub const PREVIOUS_DWELL_SAMPLES: u32 = 2 * crate::geometry::RATE_HZ;
+
+/// §4.5/F12's `previous` target, as one rule: **the current track at 0** when the visit has played
+/// for at least [`PREVIOUS_DWELL_SAMPLES`], otherwise the previous track with `0 → last` wrapping.
+///
+/// A target index, not a verb: the shell re-opens whatever this names through its ordinary skip
+/// hand-off, so "restart" and "the previous track" are the same operation with a different index.
+/// Host-testable because it reads only its arguments — the threshold is the declared clock's, and
+/// the visit is the *painted* one, which is what makes the paused rule (F14) the same function.
+#[must_use]
+pub const fn previous_target(track: usize, visit_samples: u32, n_tracks: usize) -> usize {
+    if n_tracks == 0 {
+        return 0;
+    }
+    if visit_samples >= PREVIOUS_DWELL_SAMPLES {
+        track
+    } else if track == 0 {
+        n_tracks - 1
+    } else {
+        track - 1
     }
 }
 
@@ -268,6 +327,10 @@ pub enum Command {
     None,
     /// A transport verb, from a chrome item's `Activate` or from the global `Start`.
     Transport(Verb),
+    /// **`LIST`'s row activation**: retarget the transport to this absolute track. Distinct from
+    /// [`Command::Transport`] because a verb says *direction* and a row says *which* — the shell
+    /// re-opens the named track through its ordinary hand-off, so the two share one path.
+    Track(usize),
     /// The scene the cycle moved to. The shell paints it (and UI-5 decides *when*).
     Scene(SceneId),
 }
@@ -373,6 +436,14 @@ impl Ui {
     #[must_use]
     pub const fn scene_item(&self) -> usize {
         self.scene.remembered()
+    }
+
+    /// The scene's scroll offset — the first visible row of a list window, 0 for a kind that does not
+    /// scroll. The shell reads it to compose the list paint; it never sets it (§5.1: the scene owns
+    /// its cursor and scroll).
+    #[must_use]
+    pub const fn scene_scroll(&self) -> usize {
+        self.scene.scroll()
     }
 
     /// The shell's scene change: the pane now holds this kind. Called from the place that paints the new

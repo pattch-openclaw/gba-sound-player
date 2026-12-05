@@ -40,10 +40,12 @@ commit site per pass, and the two re-scripted arms — and **UI-4 (the ring) lan
 own PR, independent of the chrome-as-OBJ work (ruled 2026-12-03: the ring may cross the chrome band's
 boundary, so the item icons stay BG tiles and the ring needs none of `CHROME-OBJ`'s shadow —
 `ALBUM-UI.md` §4.2, U19, §10 C18). **UI-5 (§10.6) landed 2026-12-04**, immediately before `LIST`,
-because the list is the first scene whose paint does not fit one pass. **So the remaining work is
-`LIST` → `BOOT`, with `CHROME-OBJ` independent of them (either order).**
+because the list is the first scene whose paint does not fit one pass. **`LIST` landed 2026-12-05** —
+the bake emits the scene's `focus`/`enter`/`edge`, the cycle now has four implemented scenes
+(`blank → art → list → title_card`), and `make album-list-test` is its runtime witness. **So the
+remaining work is `BOOT`, with `CHROME-OBJ` and `PAUSED-SEEK` independent of it.**
 
-**Naming (2026-12-05).** The remaining work is named by what it delivers — `LIST`, `BOOT`, `CHROME-OBJ`, `BADGE`, `VIZ`, `PRODUCTION` — not by a second number. The canonical old→new table and the convention (slug-titled PRs; `AP-N` is a **gate**, not a step; landed `UI-N` and phase-local `PR-(N)` are aliases) is `ALBUM-UI.md` §9.
+**Naming (2026-12-05).** The remaining work is named by what it delivers — `BOOT`, `CHROME-OBJ`, `PAUSED-SEEK`, `BADGE`, `VIZ`, `PRODUCTION` (and `LIST`, landed) — not by a second number. The canonical old→new table and the convention (slug-titled PRs; `AP-N` is a **gate**, not a step; landed `UI-N` and phase-local `PR-(N)` are aliases) is `ALBUM-UI.md` §9.
 
 It is a plan to be argued with, a scope
 statement, and a budget the first probe ROM has to contradict usefully — and it did:
@@ -3558,7 +3560,7 @@ cells of content, summed against the budget (a whole card measures `max_cells=73
 pushes **nothing** is not a mixed pass and may paint the whole entry — its price is bounded by the
 full steady bound, not by the producer's share plus headroom; only a **forced** paint (which shares
 the pass with a frame) and every pass on a shallow ring are clamped to `N`. The **list's** window
-repaint (704 writes ≈ 874 k c at the 16 px pitch, AP-3b) does not fit `N`, so it can only paint whole
+repaint (measured 480 cell-addressed writes; the 704-write mean-advance bound is AP-3b's) does not fit `N`, so it can only paint whole
 on a pass that pushes nothing and spreads when forced or shallow — which is why this had to land
 before **`LIST`**, not after.
 
@@ -4284,7 +4286,7 @@ re-baselines the input path and gives the cart a focus at all; `LIST`'s ROM legs
 UI-4 and `CHROME-OBJ` no longer share a window (2026-12-03), because the ring stopped needing the
 chrome-as-OBJ path. **UI-5 — the paint budget (§10.6, `ALBUM-UI.md` §9.2) — landed
 2026-12-04 immediately before `LIST`**, and that placement is the finding rather than a preference:
-the list's window repaint is 704 writes ≈ 874 k c, which is *more* than one pass may carry under
+the list's window repaint is 480 cell-addressed writes (704 at AP-3b's mean-advance bound), which is *more* than one pass may carry beside a frame under
 the rule, so the rule has to exist before the first scene that needs it. UI-5 does not depend on
 `CHROME-OBJ` and should not wait for it.
 
