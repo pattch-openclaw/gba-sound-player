@@ -1976,7 +1976,7 @@ album-seam-test: toolchain-check
 	  [ $$status -eq 0 ] \
 	    || { tail -n 40 $(abspath $(ALBUM_SEAM_GATE_LOG)); echo "album-seam-test: ui.rs's focus-model legs (album_ui_host) did not pass — see $(abspath $(ALBUM_SEAM_GATE_LOG))"; exit 1; }; \
 	  u=$$(sed -n 's/^test result: ok\. \([0-9][0-9]*\) passed.*/\1/p' $(abspath $(ALBUM_SEAM_GATE_LOG)) | tail -1); \
-	  [ -n "$$u" ] && [ "$$u" -ge 18 ] || { echo "album-seam-test: collected '$$u' focus-model tests, needs >= 18 — the ring, one owner, state survival, the transfer axis, the zero state, the cycle, the map and the verb table are the whole of what ALBUM-UI.md §1-§2 can be witnessed against until the list lands"; exit 1; }
+	  [ -n "$$u" ] && [ "$$u" -ge 19 ] || { echo "album-seam-test: collected '$$u' focus-model tests, needs >= 19 — the ring, one owner, state survival, the transfer axis, the zero state, the cycle, the map and the verb table are the whole of what ALBUM-UI.md §1-§2 can be witnessed against until the list lands"; exit 1; }
 	@cd $(GATE_NEUTRAL_CWD) && \
 	  $(CARGO) build --release --manifest-path $(ALBUM_MANIFEST) --target $(HOST_TRIPLE) \
 	    --no-default-features --features backend-stub >> $(abspath $(ALBUM_SEAM_GATE_LOG)) 2>&1 \

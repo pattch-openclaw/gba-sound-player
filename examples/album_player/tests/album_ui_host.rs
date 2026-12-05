@@ -815,3 +815,36 @@ fn the_scene_interaction_fields_are_the_declared_ones() {
     assert_eq!(list.focus, "items");
     assert_eq!(list.enter, "now_playing");
 }
+
+/// **A scene focus cannot outlive the scene's items.** `L`/`R` are global, so cycling from the list
+/// to a `focus = "none"` scene returns the focus to the chrome's remembered item rather than leaving
+/// it held by a pane with nothing to navigate; the list's remembered cursor survives.
+#[test]
+fn a_scene_change_away_from_an_item_less_scene_returns_the_focus_to_the_chrome() {
+    let list = Context::for_scene(SceneId::List, 0);
+    let mut ui = Ui::new();
+    ui.show_scene(SceneState::List(List::with_rows(4)));
+    ui.dispatch(Action::Nav(Nav::Right), &list); // R8's chrome entry
+    ui.dispatch(Action::Nav(Nav::Up), &list); // into the list
+    assert!(matches!(
+        ui.focus(),
+        Some(Focus {
+            pane: Pane::Scene,
+            ..
+        })
+    ));
+    // The shell shows the next scene; it declares `focus = "none"`.
+    ui.show_scene(SceneState::Unfocusable);
+    assert_eq!(
+        ui.focus(),
+        Some(Focus {
+            pane: Pane::Chrome,
+            item: 0
+        }),
+        "the focus stayed in a scene with no items"
+    );
+    // The list keeps its cursor for the next entry (R5).
+    ui.show_scene(SceneState::List(List::with_rows(4)));
+    ui.dispatch(Action::Nav(Nav::Up), &list);
+    assert_eq!(ui.scene_item(), 0);
+}

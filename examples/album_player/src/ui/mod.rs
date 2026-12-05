@@ -451,6 +451,22 @@ impl Ui {
     /// position is touched (§1.5).
     pub fn show_scene(&mut self, state: scene::SceneState) {
         self.scene.show(state);
+        // A scene focus cannot outlive the scene's items. `L`/`R` are global and deliberately do
+        // not touch the remembered positions (R5), but cycling away from the list to a
+        // `focus = "none"` scene would otherwise leave the focus held by a pane with nothing to
+        // navigate — no indicator, and every D-pad press a no-op. The chrome's remembered item is
+        // where §1.5 says a scene's edge returns, so that is where this returns too.
+        if self.scene.items() == 0
+            && matches!(
+                self.focus,
+                Some(Focus {
+                    pane: Pane::Scene,
+                    ..
+                })
+            )
+        {
+            self.focus_chrome(self.chrome.cursor());
+        }
     }
 
     /// The kind the pane holds — the shell's and the host legs' witness.
