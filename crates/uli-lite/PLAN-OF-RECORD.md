@@ -476,28 +476,78 @@ one — the trait doc is where the next reader will look, so it moves with the c
 - Acceptance: underflows 0; producer frame worst ≤ 249,036 c (95 %); `make album-uli2-rom-test`
   exit 0; FLAC `album-test` still `1,229,824 c`, `PASSED`, `underflows=0`.
 
-**Step 2 — per-frame scratch out of the heap.** Replace the five `Vec`s
-(`album_play_main.rs:3817-3821`) with statics, and in the `PlanarBytes` arm write directly into the
-ring chunk rather than through `bytes_*`. Precedents: `uli_player:151-152`,
-`uli_bench/gate.rs:286-287`. This is the placement law the PR already measured: hot data must not
-live in EWRAM (the rejected hot move was +8.2 points). Acceptance: `.iwram`/EWRAM reported
-unchanged or better; frame mean not worse.
+**Step 2 — per-frame scratch out of the heap (optional; not needed for green).** The prototype
+kept the five `Vec`s (`album_play_main.rs:3817-3821`) and still reached 0 underflows, so this is a
+refinement, not part of the defect. Replace them with statics (`uli_player:151-152`,
+`uli_bench/gate.rs:286-287`), but note what it buys: the default `.bss` is **EWRAM too** (the ELF
+places it at 0x0201…), so this removes the allocator and the per-access `Vec` header indirection,
+**not** the EWRAM access class; buying IWRAM for 2 KB of scratch would eat the stack the PR just
+recovered, so it is not proposed. Do **not** add a ring write-in-place API for this: `RingFeed` has
+none, the prototype needed none, and it would be unmeasured scope. Acceptance: frame mean not worse;
+`.iwram`/`.bss` reported.
 
-**Step 3 — the deep-audit fold.** `deep-audit`'s `pcm` pin folds `Producer.left/right` (i32) via
-`fold_i16le_stereo` (`album_play_main.rs:4240`), which a `PlanarBytes` arm does not fill. Fold the
-byte form instead, or convert only in the cold audit pass (it is off the audio deadline and already
-a 75 s cost). W3.4c depends on this; the pin must MATCH, not be skipped.
+**Step 3 — the deep-audit proof takes the i16 form explicitly.** `proof` walks `next_frame()` and
+folds `Producer.left/right` (i32) with `fold_i16le_stereo` (`album_play_main.rs:4116-4140,4240`); a
+`PlanarBytes` playback arm would not fill those. `proof` is a cold re-decode (already ~75 s, off the
+audio deadline), so the smallest correct change is for `proof` to call `pull_frame` and the existing
+widen/convert itself, independent of the playback form. That keeps `fnv_pcm` defined the same way
+on both arms — the pin must MATCH, not be skipped — and decouples this step from step 1. ~20 lines;
+W3.4c still owns the arm's pin story.
 
 **Step 4 — gate the image's own number.** `make album-uli2-test` (new): the ULI2 arm built with
-`input-replay` + `deep-audit` and run under the same checks as `album-test`, printing
+`input-replay` **only** — not `deep-audit`: this arm's `pcm`/`fifo` pins are W3.4c's, and the `uli2`
+bake reserves them as zeros, so the full `album-test` parity cannot pass yet. It runs the same
+structural checks it can (`underflows=0`, `late=0 coalesced=0`) and prints
 `input: pass worst` / `producer frame worst` against `PERIOD_CYCLES`. Then rebase the seam test's
 `226_152` assertions on that measured frame, so the 95 % rule is a statement about the shipped
-pipeline. Acceptance: the arm prints its frame; `underflows=0`; `late=0 coalesced=0`.
+pipeline. Acceptance: the arm prints its frame; `underflows=0`; `late=0 coalesced=0`; the full
+`album-test` parity is written into W3.4c's row as the next consumer.
 
 **Step 5 — recover the remaining margin (optional, measured first).** The fused worst is 93.3 %:
 the `as u8` cast (~1,024 samples) and the per-pass `critical_section` machinery (`has_room`, the
 `TRANSPORT.tick`, the second `STATS` borrow) are the candidates, and `uli_player` shows the shape
 that avoids them. Do not spend the UI's margin without measuring these first.
+
+##### Scope and sequencing (evaluated in isolation, 2026-12-05)
+
+The fix set is not one block. Measured against "what turns the gate green", **only step 1 is
+required**: the prototype kept the five `Vec`s and the existing proof and still reached 0 underflows
+and 93.3 %.
+
+| step | files | net lines (est.) | risk | needed for green | proposal |
+|---|---|---:|---|---|---|
+| 1 seam form + ULI2 override + Producer arm | `pcm.rs`, `backend/uli2.rs`, `album_play_main.rs`, 1 test | ~150–200 | low–medium: one trait addition with a default, one ROM call site | **yes** | **#228** |
+| 2 static scratch | `album_play_main.rs` | ~40 | low | no | optional, later |
+| 3 proof takes the i16 form | `album_play_main.rs` | ~20 | medium: pin identity | no (deep-audit only) | **#228** |
+| 4 image-measured gate | `Makefile`, seam test, docs | ~60 | low | witness only | **#228** |
+| 5 remaining margin | Producer/transport | — | medium | no | separate |
+
+Blast radius, measured rather than assumed:
+
+- `pull_frame` has **one** production call site (`Producer::next_frame`,
+  `album_play_main.rs:3841`) and three impls (stub, flac, uli2); the other ~25 call sites are host
+  tests. A defaulted trait method changes none of them, and the `FakeSource` in
+  `album_seam_host.rs:1461` inherits the default.
+- The proper ULI2 override is **smaller** than the prototype: factor `pull_frame`'s decode (`eos` →
+  `resync` seek → `source.pull` → `end_of_track`) into one private helper that writes
+  `self.left/right`, then `pull_frame` widens and `pull_planar` copies `as u8`. The prototype copied
+  the control flow; the factored version does not, and a reviewer will ask for that.
+- The change is orthogonal to the PR's memory/asset/selector work: it touches the seam, the producer
+  and one test. It cannot confound the PR's zero-compute-cost A/B — FLAC is the default arm and its
+  path is the default trait method, byte-for-byte unchanged.
+- Step 4 is replay-only until W3.4c (see above). Step 2 is a refinement, not a placement fix: the
+  `Vec`s are already EWRAM, so statics remove the allocator and indirection, not the access class.
+  The ring write-in-place idea is dropped (no API, no measured need).
+- The one real trap is the audit pin: `proof` reads the i32 `left/right`, so a fused playback arm
+  must not change the audit's path. Step 3 makes that explicit and is 20 lines; leaving it implicit
+  is how a `fnv_pcm` mismatch would appear only on the gate arm.
+
+**Recommendation.** Land steps 1, 3 and 4 in **#228** as one additional commit — or as two (the seam;
+then the proof/gate) — because the gate is red, the fix is small and controlled, and the A/B above
+is the evidence. If #228 must stay strictly "W3.4a: the image exists", stack
+`feat/uli2-output-form` on it instead; the record and the plan support either, and the diagnosis
+commit (`7feae5e`) already travels with #228. Step 2 is optional, step 5 and the housekeeping are
+separate work.
 
 **Separate housekeeping (not the underflow cause).**
 
