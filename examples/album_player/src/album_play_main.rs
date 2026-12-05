@@ -4859,6 +4859,7 @@ mod rom {
             // applies §2.2's order (edge, then repeat) and "a scene change takes the frame" — both
             // are the model's rules and both are host legs, so the shell only performs what it is
             // handed.
+            let focus_before = panes.focus();
             let dispatched = match event {
                 Some(event) => panes.dispatch_event(
                     event.pressed,
@@ -4870,18 +4871,27 @@ mod rom {
             if dispatched.moves != 0 {
                 focus_moves = focus_moves.saturating_add(u32::from(dispatched.moves));
                 focus_dirty = true;
-                // A list row move is a **scene** repaint, not the foreground's: the cursor and the
-                // window live in the scene background, so the paint is re-requested with the model's
-                // new state (UI-5 schedules it; a cursor move on a shallow ring spreads).
-                if scene == surface::SceneId::List
-                    && matches!(
-                        panes.focus(),
-                        Some(ui::Focus {
-                            pane: ui::Pane::Scene,
-                            ..
-                        })
-                    )
-                {
+                // The list's cursor lives in the **scene** background, so every focus move that
+                // touches the scene pane re-requests a paint with the model's new state: entering it
+                // (draw the cursor), moving within it (move the cursor), and **leaving it** (clear
+                // the cursor — otherwise a `>`, which is not the chrome's ring, stays on the map
+                // while the chrome is focused). The chrome's own ring is the foreground's and needs
+                // no scene paint. UI-5 schedules the paint; a move on a shallow ring spreads.
+                let was_scene = matches!(
+                    focus_before,
+                    Some(ui::Focus {
+                        pane: ui::Pane::Scene,
+                        ..
+                    })
+                );
+                let is_scene = matches!(
+                    panes.focus(),
+                    Some(ui::Focus {
+                        pane: ui::Pane::Scene,
+                        ..
+                    })
+                );
+                if scene == surface::SceneId::List && (was_scene || is_scene) {
                     pending_scene = Some(scene);
                     scene_pending_at = frame_latch();
                     scene_job = None;
