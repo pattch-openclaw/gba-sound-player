@@ -3510,7 +3510,7 @@ that rather than promote an internal constant into a headline.
 
 ---
 
-### 10.6 The paint budget: what one main-loop pass may carry *(measured 2026-12-01)*
+### 10.6 The paint budget: what one main-loop pass may carry *(measured 2026-12-01; **landed 2026-12-04 as UI-5**)*
 
 **The rule.** A pass may carry **a producer frame** or **a large scene paint**, not both. A pending
 scene entry (`Select` → `pending_scene`) is painted on a pass whose producer block pushed nothing,
@@ -3547,19 +3547,29 @@ bound.
 533 k  /  917 c per cell (AP-3b, measured)            ≈  581 cells
 ```
 
-So **≈570 cells per pass** for this variant, and the rule is `N × 917 c + commit ≤ headroom`, re-derived
-per variant from the same three numbers rather than chosen. One card entry (480 cells) fits a single
-deferred pass and needs no slicing; the **list's** window repaint (704 writes ≈ 874 k c at the 16 px
-pitch, AP-3b) does not — which is why this has to land before **PR-(6)**, not after.
+So **≈570 cells per pass** for this variant (`surface::PAINT_CELLS_PER_PASS`), and the rule is
+`N × 917 c + commit ≤ headroom`, re-derived per variant from the same three numbers rather than
+chosen. **`N` is per pass, and a scene entry is two batches:** the 480-cell region fill and up to 256
+cells of content, summed against the budget (a whole card measures `max_cells=736`). A pass that
+pushes **nothing** is not a mixed pass and may paint the whole entry — its price is bounded by the
+full steady bound, not by the producer's share plus headroom; only a **forced** paint (which shares
+the pass with a frame) and every pass on a shallow ring are clamped to `N`. The **list's** window
+repaint (704 writes ≈ 874 k c at the 16 px pitch, AP-3b) does not fit `N`, so it can only paint whole
+on a pass that pushes nothing and spreads when forced or shallow — which is why this had to land
+before **PR-(6)**, not after.
 
 **What it is not.** Not a partial commit (§5.7), and not a throughput win: slicing grows the commit
 count, each commit copies a whole map, and consecutive commits are <2 video frames apart, so they halt.
 Slicing is a *pass-length* tool only, spaced accordingly.
 
-**Its witness** (`ALBUM-UI.md` §9.2's ACT-1…4): no pass writes >N scene cells and pushes a frame; the
-pending paint's worst wait is printed and ≤20 frames; `Select` immediately after a skip holds
-`underflows=0`; and the producer's idle duty cycle is printed, because the deferral rests on idle
-passes being the common case — measured at ≈0.13 pushes per video frame and ≈45 % idle in audio time.
+**Its witness** (`ALBUM-UI.md` §9.2's ACT-1…4), all read from the `paint:` line: `mixed_over=0` (no
+pass writes >N scene cells *and* pushes a frame), `wait_max ≤ deadline=20`, and `pushes ÷ video_frames`
+(the idle duty cycle). **Measured when it landed (2026-12-04):** the healthy-ring card arm is
+`max_cells=736 spread=0 wait_max=0 mixed_over=0` (one whole entry on an idle pass); the shallow-ring
+ACT-3 arm (`replay-script-act3`, one `R` a few frames after a skip) is `spread=1 max_cells=570
+wait_max=20 forced=2 mixed_over=0 underflows=0`; and the gate arm's duty cycle is **2,892 pushes /
+21,430 video frames = 0.135**, matching the ≈0.13 predicted here. Gates: `album-test` (ACT-1/2/4),
+`album-card-test` (the whole-entry path), and the new `make album-paint-test` (ACT-3).
 
 ## 11. Phases, each demoable, each with an exit gate
 

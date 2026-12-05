@@ -16,7 +16,7 @@
         uli-player-cross uli-player-cross-rom \
         uli-overlay-test uli-kernel-twin \
         album-probe-art album-probe-test album-probe-rom album-probe \
-        album-bake album-pack-check album-seam-test album-geometry-test album-layout-test album-glyphs-test album-rom album-player-rom album-test album-card-test album-art-check album-sprites-check \
+        album-bake album-pack-check album-seam-test album-geometry-test album-layout-test album-glyphs-test album-rom album-player-rom album-test album-card-test album-paint-test album-art-check album-sprites-check \
         album-refusal-test album-uli2-bake album-uli2-pack-check album-uli2-seam-test \
         album-preview album-snapshots album-preview-check album-diff-rom \
         clean clean-cache check help toolchain-check target-spec-check
@@ -264,6 +264,8 @@ ALBUM_REPLAY_ROM := album-player-replay.gba
 ALBUM_TEST_LOG := album-test.log
 ALBUM_CARD_ROM := album-card.gba
 ALBUM_CARD_LOG := album-card-test.log
+ALBUM_PAINT_ROM := album-paint.gba
+ALBUM_PAINT_LOG := album-paint-test.log
 ALBUM_ART_LOG := album-art-test.log
 
 # --- the core and its overlay -------------------------------------------------
@@ -2305,8 +2307,50 @@ album-card-test: toolchain-check album-bake
 	  grep -q 'feed: .*underflows=0' $(ALBUM_CARD_LOG) \
 	    || { echo "album-card-test: the ring booked an underflow across the card's paint — see $(ALBUM_CARD_LOG)"; exit 1; }; \
 	  grep -q 'card=declared' $(ALBUM_CARD_LOG) \
-	    || { echo "album-card-test: the boot line does not say the card is declared — this build is not the one the test names"; exit 1; }
-	@echo "album-card-test passed: the R edges painted the title card, the verdict holds, and the ring never underflowed"
+	    || { echo "album-card-test: the boot line does not say the card is declared — this build is not the one the test names"; exit 1; }; \
+	  cmixed=$$(sed -n 's/^\[album-rom\] paint: .* mixed_over=\([0-9][0-9]*\) .*/\1/p' $(ALBUM_CARD_LOG)); \
+	  cwait=$$(sed -n 's/^\[album-rom\] paint: .* wait_max=\([0-9][0-9]*\) .*/\1/p' $(ALBUM_CARD_LOG)); \
+	  ccells=$$(sed -n 's/^\[album-rom\] paint: .* max_cells=\([0-9][0-9]*\) .*/\1/p' $(ALBUM_CARD_LOG)); \
+	  [ -n "$$cmixed" ] && [ "$$cmixed" -eq 0 ] \
+	    || { echo "album-card-test: ACT-1 failed — a pass carried a producer frame and more than the cell budget (mixed_over='$$cmixed')"; exit 1; }; \
+	  [ -n "$$cwait" ] && [ "$$cwait" -le 20 ] \
+	    || { echo "album-card-test: ACT-2 failed — a pending paint waited '$$cwait' video frames, past the 20-frame deadline"; exit 1; }; \
+	  [ -n "$$ccells" ] && [ "$$ccells" -ge 1 ] \
+	    || { echo "album-card-test: the paint line names no painted cells — the card did not go through the budget path"; exit 1; }
+	@echo "album-card-test passed: the R edges painted the title card, the verdict holds, the ring never underflowed, and ACT-1/ACT-2 hold"
+
+# UI-5's ACT-3: the gate script plus one `Select` edge **immediately after a skip**, so the entry is
+# painted on the shallowest ring this app can present — the truncate has left the ring at its
+# `SKIP_PRIME_CHUNKS` re-prime, below `PREFILL_SAMPLES`, and the producer has not refilled it yet.
+# That is the one product risk `ALBUM-UI.md` §9.2 names. `spread>0` is the witness that the entry was
+# carried across passes under the cell budget instead of painted whole; `underflows=0` is that it did
+# not starve the audio. Its siblings are ACT-1/ACT-2/ACT-4 on the `paint:` line `album-test` and
+# `album-card-test` already read.
+album-paint-test: toolchain-check album-bake
+	cd $(ALBUM_CRATE_DIR) && $(CARGO) build --release --target $(TARGET_SPEC) --bin album-play \
+	  --features "input-replay deep-audit replay-script-act3"
+	agb-gbafix $(ALBUM_ROM_BIN) -o $(ALBUM_PAINT_ROM)
+	@status=0; \
+	  timeout -k 5 240 $(GBA_TEST_RUNNER) $(ALBUM_PAINT_ROM) > $(ALBUM_PAINT_LOG) 2>&1 || status=$$?; \
+	  [ $$status -eq 124 ] \
+	    && echo "album-paint-test: the runner ended at the leash (exit 124), which is the pass path" \
+	    || echo "album-paint-test: the runner exited $$status; the log is still the verdict"; \
+	  grep -q '^\[album-rom\] verdict PASSED' $(ALBUM_PAINT_LOG) \
+	    || { echo "album-paint-test: no 'verdict PASSED' line — see $(ALBUM_PAINT_LOG)"; exit 1; }; \
+	  grep -q 'feed: .*underflows=0' $(ALBUM_PAINT_LOG) \
+	    || { echo "album-paint-test: the ring booked an underflow across the shallow-ring paint — ACT-3's audio half failed"; exit 1; }; \
+	  pspread=$$(sed -n 's/^\[album-rom\] paint: .* spread=\([0-9][0-9]*\) .*/\1/p' $(ALBUM_PAINT_LOG)); \
+	  [ -n "$$pspread" ] && [ "$$pspread" -ge 1 ] \
+	    || { echo "album-paint-test: ACT-3 failed — spread='$$pspread', the shallow-ring entry painted whole instead of spreading under the cell budget"; exit 1; }; \
+	  pmixed=$$(sed -n 's/^\[album-rom\] paint: .* mixed_over=\([0-9][0-9]*\) .*/\1/p' $(ALBUM_PAINT_LOG)); \
+	  [ -n "$$pmixed" ] && [ "$$pmixed" -eq 0 ] \
+	    || { echo "album-paint-test: ACT-1 failed on this arm — a pass carried a producer frame and more than the cell budget (mixed_over='$$pmixed')"; exit 1; }; \
+	  pwait=$$(sed -n 's/^\[album-rom\] paint: .* wait_max=\([0-9][0-9]*\) .*/\1/p' $(ALBUM_PAINT_LOG)); \
+	  [ -n "$$pwait" ] && [ "$$pwait" -le 20 ] \
+	    || { echo "album-paint-test: ACT-2 failed — a pending paint waited '$$pwait' video frames, past the 20-frame deadline"; exit 1; }; \
+	  grep -q '^\[album-rom\] paint: .* \[PASS\]$$' $(ALBUM_PAINT_LOG) \
+	    || { echo "album-paint-test: the paint line is not [PASS] — see $(ALBUM_PAINT_LOG)"; exit 1; }
+	@echo "album-paint-test passed: a Select immediately after a skip spread under the cell budget across passes, ACT-1/ACT-2 hold, and the ring never underflowed"
 
 # The same ROM, built without `deep-audit`: a **player** artifact, not a gate artifact. It plays the
 # album and runs every always-on witness (the ALBM1 structure fold, the per-track tripwires, the pin
@@ -2534,6 +2578,19 @@ album-test: toolchain-check album-bake
 	    || { echo "album-test: the worst *steady* pass $$psteady c is past its own measured bound $$pbound c"; exit 1; }; \
 	  [ "$$pworst" -ge "$$psteady" ] \
 	    || { echo "album-test: the all-passes worst $$pworst c is below the steady worst $$psteady c — the split is not measuring what it says (every steady pass is a pass)"; exit 1; }; \
+	  ppush=$$(sed -n 's/^\[album-rom\] paint: passes=[0-9][0-9]* pushes=\([0-9][0-9]*\) .*/\1/p' $(ALBUM_TEST_LOG)); \
+	  pframes=$$(sed -n 's/^\[album-rom\] paint: .* video_frames=\([0-9][0-9]*\) .*/\1/p' $(ALBUM_TEST_LOG)); \
+	  pmixed=$$(sed -n 's/^\[album-rom\] paint: .* mixed_over=\([0-9][0-9]*\) .*/\1/p' $(ALBUM_TEST_LOG)); \
+	  pwait=$$(sed -n 's/^\[album-rom\] paint: .* wait_max=\([0-9][0-9]*\) .*/\1/p' $(ALBUM_TEST_LOG)); \
+	  pbundle=$$(sed -n 's/^\[album-rom\] paint: .* budget=\([0-9][0-9]*\) .*/\1/p' $(ALBUM_TEST_LOG)); \
+	  [ -n "$$ppush" ] && [ "$$ppush" -ge 1 ] && [ -n "$$pframes" ] && [ "$$pframes" -ge 1 ] \
+	    || { echo "album-test: ACT-4's idle duty cycle is not printed (pushes='$$ppush', video_frames='$$pframes')"; exit 1; }; \
+	  [ -n "$$pmixed" ] && [ "$$pmixed" -eq 0 ] \
+	    || { echo "album-test: ACT-1 failed — a pass carried a producer frame and more than the cell budget (mixed_over='$$pmixed')"; exit 1; }; \
+	  [ -n "$$pwait" ] && [ "$$pwait" -le 20 ] \
+	    || { echo "album-test: ACT-2 failed — a pending paint waited '$$pwait' video frames, past the 20-frame deadline"; exit 1; }; \
+	  [ -n "$$pbundle" ] && [ "$$pbundle" -eq 570 ] \
+	    || { echo "album-test: the printed paint budget is '$$pbundle', not 570 (surface::PAINT_CELLS_PER_PASS) — the line is not the budget this gate names"; exit 1; }; \
 	  pp=$$(( (pworst + 573439) / 573440 )); [ "$$pp" -ge 1 ] || pp=1; \
 	  sbound=$$(sed -n 's/^\[album-rom\] skip: skips=[0-9][0-9]* .*take→hand-off<=\([0-9][0-9]*\) periods.*/\1/p' $(ALBUM_TEST_LOG)); \
 	  [ -n "$$sbound" ] && [ "$$sbound" -eq $$((pp + 1)) ] \

@@ -127,6 +127,29 @@ pub const MAX_CELLS: usize = 60;
 /// The most characters a drawn line can hold: the widest declared text element, in cells.
 pub const MAX_LINE: usize = layout::SCREEN_COLS as usize;
 
+/// The most **scene** cells one main-loop pass may apply while it also carries a producer frame
+/// (ALBUM-UI.md §9.2, ALBUM-PLAYER.md §10.6) — the paint budget's *N*.
+///
+/// Derived, not chosen, from the same measured terms the steady pass bound is built from; the
+/// arithmetic is §10.6's and is reproduced here so the number cannot drift from its reason:
+///
+/// ```text
+/// steady bound            2,007,360 c  (producer max 1,029,120 + period 573,440 + vblank 280,896)
+/// worst steady pass      −1,211,392 c
+///                        =  795,968 c of headroom
+/// worst commit           −  263,168 c
+///                        =  532,800 c for the cells
+///                        ÷      917 c per cell (AP-3b, measured)
+///                        =      581 cells; rounded **down** to 570
+/// ```
+///
+/// A pass that pushes **no** producer frame paints a whole entry and is not held to this (its pass
+/// is bounded by the full steady bound, not by the producer's share + headroom). The constant is
+/// platform-free because it is a cost per cell against a measured pass, not a hardware fact; a
+/// variant re-derives it from its own three measurements (§10.6). One card entry is two batches of
+/// 480 + ≤256 cells, so it fits this budget in two passes when a paint must spread.
+pub const PAINT_CELLS_PER_PASS: usize = 570;
+
 /// The scene vocabulary lives in `gba-scene` since 2b PR-(4): a scene crate writes cells into
 /// a rectangle and the application owns the backgrounds. Re-exported here so every existing
 /// `surface::Writes` / `surface::Source` use-site (and the 2a host legs) is unchanged.
@@ -1429,6 +1452,21 @@ mod arm {
             apply_to(&mut self.scene, writes, tiles);
         }
 
+        /// Apply the slice `writes[from..from + count]` to the **scene** map (UI-5).
+        ///
+        /// A paint that must be spread under [`PAINT_CELLS_PER_PASS`] applies only the cells its
+        /// pass can carry; the caller keeps the batch and the offset. Out-of-range bounds are
+        /// clamped rather than trusted, so a short batch cannot read past its own `len`.
+        pub fn apply_scene_range(
+            &mut self,
+            writes: &Writes,
+            from: usize,
+            count: usize,
+            tiles: &Tilesets,
+        ) {
+            apply_range(&mut self.scene, writes, from, count, tiles);
+        }
+
         /// Show the three backgrounds into one frame and commit it.
         ///
         /// The show order fixes the BG numbers: background BG0, scene BG1, foreground BG2 — the
@@ -1590,7 +1628,22 @@ mod arm {
     }
 
     fn apply_to(bg: &mut RegularBackground, writes: &Writes, tiles: &Tilesets) {
-        for w in writes.as_slice() {
+        apply_range(bg, writes, 0, writes.len(), tiles);
+    }
+
+    /// Apply `writes[from..from + count]`, clamped to the batch. The one map-write loop both the
+    /// whole-batch and the sliced path use, so a slice and a whole apply cannot paint differently.
+    fn apply_range(
+        bg: &mut RegularBackground,
+        writes: &Writes,
+        from: usize,
+        count: usize,
+        tiles: &Tilesets,
+    ) {
+        let writes = writes.as_slice();
+        let start = from.min(writes.len());
+        let end = from.saturating_add(count).min(writes.len());
+        for w in &writes[start..end] {
             bg.set_tile(
                 (w.x as i32, w.y as i32),
                 tiles.for_source(w.source),
