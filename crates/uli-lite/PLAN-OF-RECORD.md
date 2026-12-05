@@ -151,7 +151,7 @@ overruns IWRAM is not something to discover on a cartridge.
 | **W3.2 — ULI2 bake and manifest** | Add `backend = "uli2"` to `album_bake.py` and `meta.rs`; add the ULA2 asset path (`scripts/uli_prep.py` + `crates/uli-enc` + Rust pin); emit `ALBM1` + generated assets/pins. No ROM playback yet. | W3.1's decision; W2's asset path | **done 2026-11-28.** A ULI2 bake produces a valid `ALBM1` + ULA2 asset; `make album-uli2-pack-check` (new) and the host reader accept it; the FLAC bake is unchanged and `make album-pack-check` still green. Field mapping recorded in `ALBUM-PLAYER.md` → "W3.2 decision" — **except its first rule ("a backend byte names a stream clock"), which the caller reopened and then re-ruled on 2026-12-01; the clock is declared by profile name since then — Q22 in `ALBUM-PLAYER.md` §15, rulings in `SAMPLE-RATE.md` §1b, what landed in §10.** |
 | **W3.3 — `backend-uli2` adapter** | Add the feature and `src/backend/uli2.rs`; link `uli-lite-gba`/`uli-playback`; wrap `UliSource` behind the app `PcmSource`; prove the three-arm seam. Stub-only still links no codec. Also Q22's fourth term, which first becomes expressible here: `format::admits_stream` on both codecs and the compile-time backend↔chain↔clock pairing assertion in `src/backend/mod.rs`. | W3.1, W3.2 | **done 2026-12-02.** `src/backend/uli2.rs` (`PcmSource` over `UliSource`, int8→int16 by `<< 8`, one track at a time, no auto-advance, re-seek for cold start) plus `make album-uli2-seam-test` (12 host legs, new): the manifest's clock reported and the codec's never, `ALBM1` metadata/timeline with the `ULA2` table cross-checked, whole-period boundaries on every track (the bake pads each track to a period, `scripts/album_bake.py::pad_to_period`; the arm refuses one that does not occupy whole periods, and the new leg *builds* the mid-period case by doctoring the container's track table so the refusal is witnessed rather than assumed — a mid-frame track otherwise closes with the **next** track's opening audio), the buffer contract, all three windows compared sample-for-sample against `uli-playback` over the reference decoder, the zero-low-byte widening, end/re-seek/cold-start, `Unsupported(Seek)`, the cost row recomputed from U4's cycles against `PERIOD_CYCLES`, and the whole-stream fold reproducing `assets::ULI2_DECODE_PINS`. `album-geometry-test` gained the two backend/chain pairing legs plus the leg that the coherent triple links (`--lib` only — the bin is W3.4's first step below); `album-uli2-pack-check` now runs under `--no-default-features --features backend-uli2,shape-uli2,clock-c32768`, because that command line kept the default `backend-flac` and a FLAC codec at a ULI2 chain is now a link error (a build with no codec still links — the fourth term is a question about a decoder, and there is none to ask), and `album-seam-test` still builds the stub-only arm with no codec at all. No ROM, no UI, no default switch, no on-target fold (W3.4/W3.5). |
 | **W3.4a — the image exists** | `W3.4 step 0` closed 2026-12-04 (#224: the `input-replay` split gated on `main` by `043b95a`; `MAX_BOUNDARY_FRAMES` pinned per shape and `open_source` keyed on any codec, with `album-geometry-test` now compiling `--bin album-play` for both shapes — #226). Then: the `BACKEND=flac\|uli2` selector, the `ALBUM1` region emitted halfword-aligned (`src/aligned.rs`), and `make album-uli2-rom-test`, which builds the image, checks the memory gate by *placed region* and runs it headless. **Landed 2026-12-05**: the ROM main's frame is **4,312 B** (4,408 before main's UI-4/5; that merge grew the paint-budget state to 4,552, and moving the cold `Pauses` ledger to `.ewram` recovers it; from 11,160) and the memory gate holds; the image boots to its verdict line. See "W3.4a: the frame, not the placement" below for the numbers and the fix. The W3.4b chain's underflows/ledger remain; see the W3.4b investigation brief below. | W3.3 | `make album-rom BACKEND=uli2` produces a fixed `.gba`; the image boots under mGBA to its verdict line; `size -A` (incl. `.ewram`) is reported, with the stack term counted |
-| **W3.4b — the chain plays the album** | The feeder/ring cadence at the ULI2 arm's 16/8-chunk depths, the app-side track hand-off at whole-period boundaries, prefill; pause/skip/advance on this arm. The int8/fused output stage and the position arithmetic are **confirmed, not built** — W3.3 settled the first (`Frame::l16 = None`) and `geometry` already derives the second. | W3.4a | `album-test` on the ULI2 arm: **zero underflows**, period audit `coalesced=0 late=0`, the pin checks green, the traversal reaching `ALBUM_END`; the `flac` arm stays green. **Audio only — no UI-margin term** (ruled 2026-12-04, see below). See the W3.4b investigation brief below for the measured suspects (EWRAM ring depth, per-pass line, leash, frame-count basis). |
+| **W3.4b — the chain plays the album** | The feeder/ring cadence at the ULI2 arm's 16/8-chunk depths, the app-side track hand-off at whole-period boundaries, prefill; pause/skip/advance on this arm. The **output form** is this row's defect: the seam's interleaved-int16 round trip costs ~101k c/frame and measures 376,832 c worst (144 % of the period); the fused form is designed and measured at 244,736 c worst (93.3 %) — see "W3.4b: the output form" below. The position arithmetic is **confirmed, not built** (`geometry` already derives it). | W3.4a | `album-test` on the ULI2 arm: **zero underflows**, the **producer frame measured and recorded against the period (≤ 249,036 c = 95 %)**, period audit `coalesced=0 late=0`, the pin checks green, the traversal reaching `ALBUM_END`; the `flac` arm stays green. **Audio only — no UI-margin term** (ruled 2026-12-04, see below). See the W3.4b investigation brief below for the measured suspects (EWRAM ring depth, per-pass line, leash, frame-count basis). |
 | **W3.4c — the arm's integrity close-out** | The codec-agnostic verdict for `deep-audit`: the arm folds the `ALBM1` asset region (which covers these bytes and needs no decoder) and reports `pcm`/`fifo` as *named not-applicable* instead of comparing them against the zeros the `uli2` bake reserves, with `album-test`'s verdict grep growing the `n/a` arm. Plus the **memory gate**'s numbers taken on this image and recorded here. | W3.4b | Verdict line carries `assets=true` and `pcm`/`fifo` as `n/a`; the memory gate passes with its figures written into this row; the FLAC arm's verdict is unchanged. |
 | **W3.5 — hardware and default switch** | Album-length ULI2 run on hardware; flip the default backend; keep FLAC as the A/B control and archive its product path as alternate. **The on-target decode fold comes back as a bounded instrument, not a boot cost**: 3,073 frames are ~817 M cycles (the host leg's figure) and no boot path may spend that, so the target folds the **first N frames** through the same fold and compares against the prefix of what `assets::ULI2_DECODE_PINS` records — enough to catch an ARM-vs-reference divergence on *these bytes*, which is the one claim the host leg cannot make. | W3.4c | Hardware run: zero underruns, clean period audit, audible; `BACKEND=uli2` builds from a fresh clone as the default; `BACKEND=flac` still passes. |
 
@@ -230,6 +230,10 @@ The FLAC A/B was **1,220,608 c** before the merge (baseline 1,219,584, noise); a
 UI-5 the merged arm is **1,229,824 c**, `verdict PASSED`, `underflows=0`; the ULI2 arm's remaining `underflows=370` / ledger is the W3.4b chain.
 
 #### W3.4b investigation brief (2026-12-05)
+
+**Superseded 2026-12-05 (second pass): the cause is measured — see "W3.4b: the output form"
+below. Items 1 (ring depth) and 3 (histogram) are not the lever; item 2 (the per-pass line) is
+what found it. The plan lives in that section.**
 
 The memory fix lands W3.4a. The ULI2 arm now boots but books `underflows=370` over
 `handler_entries=2167` and `FAIL the sample ledger is short` at the track-2 boundary. This is
@@ -321,6 +325,208 @@ switchover's rows.
 Consequence for the ladder's wording: `ALBUM-PLAYER.md` R1b stays open and stays the UI track's own
 question, and "an album-length lossy build waits on the app's UI cost" is no longer true of the
 *switchover* — it is true of shipping a UI on top of it.
+
+#### W3.4b: the output form — diagnosis and plan (2026-12-05, second pass)
+
+**This supersedes the suspect list in the brief above.** The underflow was measured, not modelled,
+and the cause is a *seam shape*, not the codec, the bake, the sample rate, the memory placement, the
+ring depth, or the leash. A temporary prototype of the fix was built, measured and reverted (tree
+clean); it took `underflows` from 783 to **0** on the replay arm and `make album-uli2-rom-test` from
+exit 1 to **exit 0**, with no change to `.iwram`, EWRAM, the decoder, the bake, or the geometry.
+
+**The one-line cause.** The app's `PcmSource` seam is interleaved **int16**, so the ULI2 arm widens
+the decoder's planar **int8** into i16, de-interleaves that back into planar i32, and converts it
+back to the FIFO's u8 — a lossless round trip that ends where it started. It costs **~101,000
+cycles per 512-sample frame mean / ~132,000 worst** (≈197 c/sample), which is ~6.5 M c/s at 64
+frames/s — **~39 % of the 16.78 MHz CPU spent converting bytes to a form and back**. The bench's
+measured chain is 226,152 c worst (86.27 %); the app's frame is 376,832 c worst (144 %), and the
+difference is almost entirely this.
+
+##### The three pipelines, and the one that is different
+
+| | C reference (`gba-audio`) | Rust `uli_player` | Rust `uli_bench` gate | **Album app (this PR)** |
+|---|---|---|---|---|
+| period | 512 / 262,144 c | 512 / 262,144 c | 512 / 262,144 c | 512 / 262,144 c |
+| decoder output | int16 planar → IWRAM | **int8 planar** | **int8 planar** | int8 planar |
+| decode → DMA passes | 1 convert → **int8 ring** | **1 cast → ring** | **1 cast → ring** | **4–5 passes, round trip** |
+| intermediates | statics, IWRAM/EWRAM | `static mut [i8; 512]` | `static mut [u8; 512]` | **5 heap `Vec`s in EWRAM** |
+| measured | **73.63 %** gate (167,222 frames, 0 underruns) | 94.5–95.9 % hw, 1 Hz text UI | **86.27 %** gate, 0 starved / 16,552 | **144 % worst, 369–783 underflows** |
+
+- C reference: decode in the main loop into int16 IWRAM `pcm_l/pcm_r`, one conversion pass into an
+  int8 EWRAM ring, and the DMA's `SAD` **is** that ring (`gba-audio/src/audio/audio.c:26-27,70-71`,
+  `audio_dsp.c:117`, `audio_conv.iwram.c:121-125`; ULI2 hop and period in
+  `src/uli/uli_format.h:62`, `uli_dec_ref.h:49,65`). The bake enforces the *same* CPU model at
+  `--cap 74` of 262,144 (`encoder/uli_enc.c:267,323`).
+- Rust players: `examples/uli_player/src/main.rs:151-152` (`static mut [i8; 512]`) → one cast →
+  `Player::feed` → ring (`:683-691`); `examples/uli_bench/src/gate.rs:375-383` decodes with
+  `decode_frame` and casts to `u8` into stack buffers before `push_bytes`.
+- Album app: `examples/album_player/src/backend/uli2.rs:486-499` asks the decoder for its int8 form
+  (`Frame { l16: None }`) and immediately widens it to interleaved i16; then
+  `album_play_main.rs:3840-3873` de-interleaves it into `Vec<i32>` and calls `convert_frame`; then
+  `:3884-3920` pushes the `Vec<u8>`s. All five buffers are heap `Vec`s (`:3817-3821`).
+- The round trip is the identity: `fifo_byte` maps i16→u8 with `>> 8`
+  (`crates/gba-playback/src/playback.rs:62-66`), and `convert_frame` is `fit_gate` + two
+  `pack_fifo` passes (`:197-239,163-186,246-280`). The decoder was told not to produce int16, and
+  the seam then requires it.
+
+##### What is *not* the cause (each ruled out by a measurement or a source fact)
+
+| suspect | evidence |
+|---|---|
+| sample rate / geometry | The C reference is the **same** ULI2 configuration: 32,768 Hz, hop 512, 262,144-c period (`uli_format.h:62`, `uli_dec_ref.h:49`). It runs 167,222 frames, 0 underruns, 73.63 % gate. |
+| the codec, kernels, features | The album build keeps `uli-lite-gba`'s defaults (`asm-fft/pre/ola/post/ms`, `iwram-tables`): `backend-uli2 = [dep:uli-lite, dep:uli-playback, dep:uli-lite-gba]` (`examples/album_player/Cargo.toml:97`) keeps the dependency's default features (verified with `cargo tree -e features`). Same kernels and tables as the bench. |
+| the bake / asset density | Rust enforces the same model and cap as C: `CYCLE_PERIOD = 262_144`, `cap_cycles(74) = 193_986` (`crates/uli-enc/src/rd.rs:78,196,490,666`). The album fixture and `biomaster.uli` are the same profile: density 12,738 vs 12,734 B/s; `est_max` **193,986 (74.00 %)** on both; `est_mean` 176,604 vs 177,900. The bake also pads tracks to whole periods (`scripts/album_bake.py::pad_to_period`), so no boundary arithmetic is on the ROM. |
+| memory placement | `.iwram` 26,120 / 32,768; the hot path (decoder, `Producer`, source) stayed on the stack; the cold move measured **−7,168 c** on FLAC; moving the hot residents was measured at **+33,792 / +21,504 c** and rejected. The round trip exists on `main` and is unrelated to this PR's placement work. |
+| ring depth (the brief's item 1) | A **mean of 111 % of a period** is not a depth problem: a deeper ring decides *when* the first starve happens, not the average. The ULI2 ring is 16 chunks / 250 ms; the FLAC ring is 36 / 1,230 ms. Depth is a transient-spike lever only (see "separate housekeeping"). |
+| the leash | 300 s at this emulator's ~9× slowdown cannot cover a 48 s album (~430 s needed). That explains `ledger=false` only; the 369 underflows occur in steady play at ~34 s of audio, well inside the leash. |
+| `.ewram` initialisation / alignment | `.ewram` is `> ewram AT> rom` (PROGBITS) and is copied by BIOS `CpuSet` in `agb`'s `entrypoint.s`; the non-zero `Writes`/`Surface` initialisers are present in the ROM bytes. The `Aligned<8>` bundle is correct for the decoder's halfword reads. |
+
+##### The staged measurement (album fixture, ULI2 replay arm, `input-replay`)
+
+Cycle deltas read from the audio clock around each stage, summed over 3,162 frames; the stage
+maxima are not the same frame, which is why they do not add to the total worst.
+
+| stage (512-sample frame) | worst | mean |
+|---|---:|---:|
+| pull = decode + **i8→i16 widen** | 243,200 c | 204,321 c |
+| **de-interleave i16→i32** | **101,376 c** | **50,699 c** |
+| **convert_frame i32→i8** | **61,440 c** | **30,506 c** |
+| push to ring | 38,400 c | 4,569 c |
+| **total producer frame** | **376,832 c (144 %)** | **290,942 c (111 %)** |
+
+The mean stages sum to 290,095 c against the measured 290,942 c (847 c of timer-read overhead), so
+the attribution is closed. The bench's own row is 226,152 worst / 200,624 mean
+(`PLAN-OF-RECORD.md:14-19`). `paint_passes=0` in this run: paint was not a factor.
+
+##### The controlled A/B that proves it
+
+A temporary `pull_frame_bytes` on `Uli2Source` (decoder's planar int8 → `as u8` → the same
+`push_bytes`) and a `cfg(backend-uli2)` branch in `Producer::next_frame`, with everything else
+untouched. Same asset, same arm, same script:
+
+| | round trip (HEAD) | fused | delta |
+|---|---:|---:|---:|
+| producer frame worst | 376,832 c (144 %) | **244,736 c (93.3 %)** | −132,096 |
+| producer frame mean | 290,942 c (111 %) | **189,604 c (72.3 %)** | −101,338 |
+| underflows (replay, 200 s) | 783 / 3,978 | **0 / 3,669** | — |
+| `make album-uli2-rom-test` | **369** → exit 1 | **0** → **exit 0** | — |
+| `.iwram` / EWRAM | 26,120 / 128,280 | unchanged | — |
+
+The fused worst (93.3 %) is inside the 95 % rule but above the bench's 86.27 %; the remaining
+difference is the `as u8` cast loop over 1,024 samples plus the app's per-pass loop machinery. That
+is the next headroom target, not part of this defect.
+
+##### Why it surfaced on ULI2 and not on FLAC
+
+FLAC pays the de-interleave + convert too (its seam is genuinely int16, so no widen leg), but it
+has half the samples per second (16,384 Hz), so the same per-sample conversion costs half as much
+per second, and its period is 573,440 c. The same latent defect stays inside the budget there.
+ULI2 adds the widen leg and doubles the sample rate, so the round trip alone crosses the period.
+The defect predates this PR; the PR exposed it.
+
+##### Why every gate was green
+
+- The bench (`examples/uli_bench/src/gate.rs`) calls `decode_frame` directly and **bypasses the
+  seam**, so 86.27 % was never measured on the shipped code path.
+- `make album-uli2-seam-test` asserts the bench's constant: `permille(226_152)`,
+  `226_152u64 < period`, `226_152 + ui_share_cycles < period`
+  (`examples/album_player/tests/album_uli2_seam_host.rs:630-671`). The "95 % rule" therefore
+  validates a number from a different pipeline than the one the ROM runs.
+- `FrameCostModel::ULI2` (`examples/album_player/src/pcm.rs:174-185`) imports the same bench row,
+  so the ROM's own budget print is the bench's number.
+- The brief's item 2 ("the missing ULI2 `input: pass worst`") was the right instrument — nobody had
+  built it. The stage table above is what it finds.
+
+##### The plan
+
+Ordered, each step independently checkable. Steps 1–3 are the defect; step 4 makes it gated; step 5
+recovers the rest of the bench's margin. The interface sketch is documentation of the shape, not
+code.
+
+**Step 1 — the seam carries a form, not only a buffer.** Add to `PcmSource` a capability and a
+second output form, with the default preserving every existing arm:
+
+```rust
+/// The channel form this source hands over without a round trip. Asked once, at open.
+enum FrameForm { InterleavedI16, PlanarBytes }
+
+fn frame_form(&self) -> FrameForm { FrameForm::InterleavedI16 }   // default: FLAC, stub
+
+/// One frame as the FIFO's bytes, planar per channel. Native for ULI2 (planar int8 `as u8`);
+/// the default form's callers keep `pull_frame`. Only required when `frame_form()` says so.
+fn pull_planar(&mut self, l: &mut [u8], r: &mut [u8]) -> Result<usize, SourceError> {
+    Err(SourceError::Unsupported(Capability::PlanarBytes))
+}
+```
+
+`Capability` gains `PlanarBytes` with its `Display` arm (`examples/album_player/src/pcm.rs:53-65`),
+and `pull_frame`'s contract note (`:238-243`) says int16 is the default form rather than the only
+one — the trait doc is where the next reader will look, so it moves with the code.
+
+- `backend/uli2.rs` overrides both (`frame_form → PlanarBytes`, `pull_planar` = the prototype's
+  body, including the `eos`/`resync`/`end_of_track` logic — it is a one-for-one copy of
+  `pull_frame`'s control flow).
+- `backend/flac.rs`, `backend/stub.rs`: unchanged (defaults).
+- `Producer::next_frame` branches **once at open** on `frame_form()` and keeps two loops; the
+  `PlanarBytes` arm writes straight into `bytes_l/bytes_r` and skips the widen, the de-interleave
+  and `convert_frame`. No per-frame `if codec` — this is §4.2 rule 2's capability pattern.
+- A host leg in `album_uli2_seam_host.rs` proves the two forms agree sample-for-sample on the
+  fixture (the identity §4.2 rule 4 claims) and that the FLAC arm reports the default form. The
+  existing 12 seam legs keep exercising `pull_frame`.
+- Acceptance: underflows 0; producer frame worst ≤ 249,036 c (95 %); `make album-uli2-rom-test`
+  exit 0; FLAC `album-test` still `1,229,824 c`, `PASSED`, `underflows=0`.
+
+**Step 2 — per-frame scratch out of the heap.** Replace the five `Vec`s
+(`album_play_main.rs:3817-3821`) with statics, and in the `PlanarBytes` arm write directly into the
+ring chunk rather than through `bytes_*`. Precedents: `uli_player:151-152`,
+`uli_bench/gate.rs:286-287`. This is the placement law the PR already measured: hot data must not
+live in EWRAM (the rejected hot move was +8.2 points). Acceptance: `.iwram`/EWRAM reported
+unchanged or better; frame mean not worse.
+
+**Step 3 — the deep-audit fold.** `deep-audit`'s `pcm` pin folds `Producer.left/right` (i32) via
+`fold_i16le_stereo` (`album_play_main.rs:4240`), which a `PlanarBytes` arm does not fill. Fold the
+byte form instead, or convert only in the cold audit pass (it is off the audio deadline and already
+a 75 s cost). W3.4c depends on this; the pin must MATCH, not be skipped.
+
+**Step 4 — gate the image's own number.** `make album-uli2-test` (new): the ULI2 arm built with
+`input-replay` + `deep-audit` and run under the same checks as `album-test`, printing
+`input: pass worst` / `producer frame worst` against `PERIOD_CYCLES`. Then rebase the seam test's
+`226_152` assertions on that measured frame, so the 95 % rule is a statement about the shipped
+pipeline. Acceptance: the arm prints its frame; `underflows=0`; `late=0 coalesced=0`.
+
+**Step 5 — recover the remaining margin (optional, measured first).** The fused worst is 93.3 %:
+the `as u8` cast (~1,024 samples) and the per-pass `critical_section` machinery (`has_room`, the
+`TRANSPORT.tick`, the second `STATS` borrow) are the candidates, and `uli_player` shows the shape
+that avoids them. Do not spend the UI's margin without measuring these first.
+
+**Separate housekeeping (not the underflow cause).**
+
+- **Leash:** the ULI2 gate's 300 s cannot carry a 48 s album at ~9× slowdown (2,166 periods ≈ 33.8 s
+  of audio in 300 s). Raise it (~480 s) or judge the ledger on a shorter run.
+- **Ring depth:** only a transient-spike lever. If a *single* pass after fusion exceeds the 250 ms
+  lead, deepen it; do not deepen it to fix an average.
+- **Gate honesty:** `album-uli2-rom-test`'s closing message says "reaches 'verdict PASSED'", but its
+  checks are memory + stack + `underflows=0`; it passed with `verdict FAILED` (leash) in the A/B.
+  Either check the verdict or change the sentence.
+- **Gapless:** the whole-period padding rule (`backend/uli2.rs` header) is unchanged by this plan;
+  it is a separate product decision.
+
+##### Where this lands
+
+In **#228**, before merge, as a docs commit plus the step 1–3 change. Reasons: (i) the fix is a
+~40-line seam change with a controlled A/B; (ii) merging with the round trip intact would record
+the wrong diagnosis (the brief's ring-depth lead) and send W3.4b at the one lever that cannot work;
+(iii) W3.4a's claim — the image exists, fits memory, boots to its verdict — is unaffected either way.
+
+##### Reproduction
+
+- Stage table: temporary counters around `pull_frame` / the de-interleave / `convert_frame` /
+  `push_bytes` in `Producer::next_frame`/`push_one`, read from the audio clock
+  (`audio_clock`/`handler_samples × TICKS_PER_SAMPLE`), printed under `input-replay`.
+- A/B: `Uli2Source::pull_frame_bytes` + a `cfg(backend-uli2)` branch in `next_frame`, built
+  `--no-default-features --features backend-uli2,shape-uli2,clock-c32768,state-word,input-replay`,
+  run under `mgba-test-runner` for 200 s; and `make album-uli2-rom-test` for the gate.
+- The measurements are recorded above; the temporary patch was reverted and the tree left clean.
 
 ### After the switchover: one production artifact, one make rule (noted 2026-12-04)
 

@@ -205,7 +205,7 @@ on a bare checkout.
 - Product codec decision, gates, risks: `ULI2.md`
 - Sample-rate configuration (an open ruling, not implemented): `SAMPLE-RATE.md` — why a codec must
   not own a clock, the inventory of sites that do today, and the four questions to ask first
-- The live plan, S8 sub-steps, divergence inventory: `crates/uli-lite/PLAN-OF-RECORD.md`
+- The live plan, S8 sub-steps, divergence inventory: `crates/uli-lite/PLAN-OF-RECORD.md` — **W3.4b's current work is "the output form"**: the album seam's interleaved-int16 round trip is the measured cause of the ULI2 arm's underflows (376,832 → 244,736 c worst, 783 → 0 underflows with the fused form); the plan is in that section.
 - Measurement ledger: `crates/uli-lite/RECORD.md`
 - FLAC path: `FLAC.md`, `flac-docs/`
 - Album player: `ALBUM-PLAYER.md`
