@@ -1,4 +1,4 @@
-# The tracked preview set (ALBUM-UI.md §4.2, §9.1; `make album-snapshots`)
+# The tracked preview set (ALBUM-UI.md §9.1; `make album-snapshots`)
 
 One **1x** render of the surface per state the instrument can show, beside the character grid the
 same run writes. These are committed because they are *not* build output in §2.3's sense: they are
@@ -9,13 +9,17 @@ below refuses a picture that this tree no longer draws.
 | state | what it is |
 |---|---|
 | `boot-1x.png` | the zero state: the boot frame, **no focus and no indicator** (R8) — the screen the ROM shows |
-| `focus-previous-1x.png` | the caret under `previous` |
-| `focus-play_pause-1x.png` | the caret under `play_pause` |
-| `focus-next-1x.png` | the caret under `next` |
+
+**Why one state and not four.** Until UI-4 the set also carried `focus-previous`, `focus-play_pause`
+and `focus-next`, drawn with the caret tile under the focused item. The indicator is an **OBJ** now,
+and this composite draws BG cells only — it cannot draw a sprite (§10 C19) — so keeping those states
+would emit three files byte-identical to `boot`. The placement rule is pinned by
+`album_surface_host`'s `focus_sprite_xy` leg, and the picture of a focused screen is the ROM's (and
+the cartridge's: `ALBUM-PLAYER.md`'s AP-7a leg (5)).
 
 Each PNG's grid is the file beside it (`<name>-1x.png.txt`), one character per cell: `=` band fill,
-`<`/`B`/`>` the three items, `^` the focus caret, `_` the region, digits and letters the text. **The
-grid is what a diff reads**; the PNG is what a person looks at.
+`<`/`B`/`>` the three items, `_` the region, digits and letters the text. **The grid is what a diff
+reads**; the PNG is what a person looks at.
 
 ## Refresh, and the gate
 

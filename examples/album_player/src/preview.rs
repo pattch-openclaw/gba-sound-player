@@ -191,10 +191,6 @@ pub fn cell_char(cell: Option<&Write>) -> char {
             chrome::ICON_PAUSE => 'B',
             chrome::ICON_PREV => '<',
             chrome::ICON_NEXT => '>',
-            // The focus caret (ALBUM-UI.md §4.2): a chevron pointing up at the item above it. '^' is
-            // the mnemonic the authored bitmap draws, so a composite that shows it in the wrong cell
-            // reads as wrong rather than as an unknown tile.
-            chrome::ICON_FOCUS => '^',
             t if (chrome::BAR_FIRST..chrome::BAR_FIRST + chrome::BAR_TILES as u16).contains(&t) => {
                 match t - chrome::BAR_FIRST {
                     0 => ':',

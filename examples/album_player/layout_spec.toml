@@ -142,13 +142,28 @@ bar_cells = 18
 # `chrome::transport_icon` swaps them on a state change, it does not allocate a
 # new slot). `select` and `down` are retired (ALBUM-UI.md U4/U17), which is the
 # 10 -> 8 the pool moves by.
-chrome_art_tiles = 9
-# The focus indicator's authored tiles (ALBUM-UI.md §4.2, option A). **1 from UI-1**,
-# when the caret tile exists: the term is declared here so the pool audit can see it,
-# and its value tracks the tileset that exists rather than the design. It goes back to
-# 0 if UI-4's 16x16 ring replaces the caret with an OBJ (PR-(5)), where the term
-# becomes `obj_focus_entries`/`obj_focus_tiles` instead.
-focus_art_tiles = 1
+chrome_art_tiles = 8
+# The focus indicator is an OBJ from UI-4 (ALBUM-UI.md §4.2 option C, §9): the caret
+# tile is retired, so the BG chrome term is back to 8. `focus-indicator-over-budget`
+# is what holds the two together — a caret tile here without a tileset entry is the
+# unaudited tile G6 exists to stop.
+focus_art_tiles = 0
+# AP-6's OBJ-side ceiling (ALBUM-PLAYER.md §5.1, §13 AP-6). The separate 32 KiB OBJ
+# pool is 1,024 4bpp tiles, 128 OAM entries, 16 VPAL banks, at most 64 entries on a
+# scanline. These are this variant's *budget* against that pool: a term above the pool
+# is refused at bake (`obj-pool-over-run`) and so is the resident + projected sum above
+# the budget (`obj-over-budget`). The chrome's §5.7 reservation is a projection until
+# PR-(5) lands; the focus ring is resident from UI-4.
+obj_tiles = 1024
+obj_entries = 128
+obj_vpal_banks = 16
+obj_per_line = 64
+obj_chrome_tiles = 206
+obj_chrome_entries = 56
+obj_chrome_banks = 1
+obj_focus_tiles = 4
+obj_focus_entries = 1
+obj_focus_banks = 1
 
 # 2a's baseline text mechanism (§5.5a): the static glyph atlas, addressed by index,
 # so a repeated letter is one tile. The alternative is today's
@@ -419,11 +434,26 @@ image_tiles = 256
 # spec that owns the number, and recorded here rather than silently edited.
 bar_cells = 80
 
-chrome_art_tiles = 9         # as A: 4 backdrop fills + one tile per declared item (3) + the play_pause item's second drawing + the focus caret
-# The focus indicator's authored tiles (ALBUM-UI.md §4.2, option A). **1 from UI-1**,
-# when the caret tile exists: the term is declared here so the pool audit can see it,
-# and its value tracks the tileset that exists rather than the design.
-focus_art_tiles = 1
+chrome_art_tiles = 8         # as A: 4 backdrop fills + one tile per declared item (3) + the play_pause item's second drawing; the focus ring is an OBJ, not a tile
+# The focus indicator is an OBJ from UI-4 (ALBUM-UI.md §4.2 option C, §9): the caret
+# tile is retired and the ring's terms are the `obj_focus_*` pair below.
+focus_art_tiles = 0
+# AP-6's OBJ-side ceiling (ALBUM-PLAYER.md §5.1, §13 AP-6). The separate 32 KiB OBJ
+# pool is 1,024 4bpp tiles, 128 OAM entries, 16 VPAL banks, at most 64 entries on a
+# scanline. These are this variant's *budget* against that pool: a term above the pool
+# is refused at bake (`obj-pool-over-run`) and so is the resident + projected sum above
+# the budget (`obj-over-budget`). The chrome's §5.7 reservation is a projection until
+# PR-(5) lands; the focus ring is resident from UI-4.
+obj_tiles = 1024
+obj_entries = 128
+obj_vpal_banks = 16
+obj_per_line = 64
+obj_chrome_tiles = 206
+obj_chrome_entries = 56
+obj_chrome_banks = 1
+obj_focus_tiles = 4
+obj_focus_entries = 1
+obj_focus_banks = 1
 glyph_atlas = "static"
 
 [[variant.palette]]

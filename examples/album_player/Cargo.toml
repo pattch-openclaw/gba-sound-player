@@ -134,6 +134,10 @@ replay-script-b = ["input-replay"]
 replay-script-c = ["input-replay"]
 # 2b PR-(3): the gate script plus one `Select` edge — the card's runtime witness.
 replay-script-card = ["input-replay"]
+# UI-5: the gate script plus one `Select` edge **immediately after a skip** (ACT-3) — the shallow-ring
+# paint. Separate from the card's script, whose two edges sit on a healthy ring; this one exists to
+# paint while the skip's truncate has left the ring at its re-prime.
+replay-script-act3 = ["input-replay"]
 # The transport's debug word in `keylabels` (`PLAYING`/`PAUSED`/`PRIME`/...). ON in `default`
 # today, because it is the one channel that names the five transient states and because AP-3's
 # boot composite asserts it — but it is **debug chrome, not the product's state signal**: that is
@@ -150,13 +154,6 @@ state-word = []
 # uninitialised shows whatever was there. `make album-diff-rom` builds the pair so the two can be
 # flashed side by side. Off by default; a default build always includes the fill.
 no-page-fill = []
-# The Aseprite -> sprite workflow's visual witness, never a product image: draw the
-# tracked `assets/sprites/focus-ring.aseprite` at a fixed position in the scene region
-# (`surface::Painted`'s `ring`). Off by default — the product ROM draws no sprite until
-# UI-4 makes the ring the focus indicator, and with nothing referencing the asset the
-# linker drops its four OBJ tiles and one palette bank. `make album-ring-probe-rom`
-# builds the witness; `scripts/sprite_audit.py` is the gate that reads the file itself.
-ring-probe = []
 
 [[test]]
 name = "album_pack_host"

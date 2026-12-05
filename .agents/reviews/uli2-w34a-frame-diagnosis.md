@@ -8,11 +8,11 @@ Agent work note, not a product record. This closes the open question in
 
 | | before | after |
 |---|---:|---:|
-| ULI2 `main` frame | **11,160 B** | **4,408 B** |
+| ULI2 `main` frame | **11,160 B** | **4,312 B** (4,408 before the UI-4/5 merge) |
 | overrun at the guard | **4,768 B** | **0** |
 | `.iwram` | 26,120 B | 26,120 B (unchanged) |
-| EWRAM sections | 128,044 B | 128,044 B of 262,144 |
-| FLAC A/B worst pass | 1,219,584 c | **1,220,608 c** (+1,024, noise) |
+| EWRAM sections | 128,044 B | 128,084 B of 262,144 |
+| FLAC A/B worst pass | 1,219,584 c | **1,229,824 c** (post-UI-5; 1,220,608 before) |
 | FLAC verdict | PASSED | PASSED, `underflows=0` |
 
 `make album-uli2-rom-test` **passes the memory gate** and the ROM boots to its verdict line.
@@ -61,10 +61,10 @@ Measured steps (guard line):
 | + `open_source` `#[inline(never)]` | **4,408** |
 
 The FLAC arm was measured both ways: the borrow alone costs **+22,528 c** on its worst pass
-(1,220,608 → 1,243,136), so it is gated to `backend-uli2`. The FLAC arm with the gate is
-1,220,608 c (baseline 1,219,584, noise).
+(1,220,608 → 1,243,136 before the merge), so it is gated to `backend-uli2`. The merged UI-5 FLAC arm is
+1,229,824 c (1,220,608 before UI-5).
 
-## 4. Why 4,408 is the right target
+## 4. Why 4,312 is the right target
 
 A canary (paint `[__iwram_end, sp)` with `0xA5`, scan after each boot step) measured the decode
 depth before the seek-scratch fix at **3,092 B** below `sp`. With `__iwram_end = 0x03006608` and

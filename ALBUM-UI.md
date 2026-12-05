@@ -754,7 +754,7 @@ that owns them (§9).
 | **G3** | **`[[variant.control]] key` names a button, not an action**, so the schema cannot express "this is the `next` item" apart from "this is where the Right button's icon sits"; `A`/`B`/`L`/`R` are not expressible | §1.2, §6 | `[[variant.item]]` (this section) |
 | **G4** | **No declared focus order.** Nothing ties the item order to the slot geometry, so a ring can be built backwards and no gate can see it | §4.1, F1/F5 | declared order + `item-order-not-slot-order` |
 | **G5** | **The scene schema is tiles-only**: `kind`/`resident`/`shares_image` say what a scene *draws*, and nothing says whether it can take the focus or how it enters/leaves | §1.6, §3, UI-2 | `focus`/`enter`/`edge` fields + three refusals |
-| **G6** | **No indicator term in any budget.** Chrome tiles (10 today, 9 after U4's retirement) and the OBJ ceiling (AP-6's) both have no focus-indicator line, so either option in §4.2 would be an *unaudited* tile | §4.2, R14's rule | `focus_art_tiles` (BG) or `obj_focus_*` (sprite) + `focus-indicator-over-budget`. **Still open; the source-side half landed 2026-12-04** (`make album-sprites-check` audits the sprite the ring is made of), but no variant-level term or refusal exists, so the *indicator* is still the unaudited line |
+| **G6** | **No indicator term in any budget.** Chrome tiles (10 today, 9 after U4's retirement) and the OBJ ceiling (AP-6's) both have no focus-indicator line, so either option in §4.2 would be an *unaudited* tile | §4.2, R14's rule | `focus_art_tiles` (BG) or `obj_focus_*` (sprite) + `focus-indicator-over-budget`. **Closed 2026-12-04 (UI-4):** the variant declares `obj_focus_entries`/`obj_focus_tiles`/`obj_focus_banks`, `obj-over-budget` refuses a sum above the OBJ budget, and `focus_ring.rs`'s consts assert the code against the spec. The source-side half is `make album-sprites-check` |
 | **G7** | **Scenes are functions, not stateful objects.** `SceneId` is an enum and `surface.rs` paints each scene from `(album, scene)`; there is no place a cursor or a scroll offset could live | §1.7, §3 | the `scene/` structs + the `SceneState` enum (U8) |
 | **G8** | **No item-count declaration, and there must not be one for `list`** — the count is `ALBM1`'s `n_tracks`. The schema has `min_visible_rows` (a floor), not an item count, and the audit must not start reading one | §1.2, §6 | stated here; `scene-items-not-derived` refuses the temptation |
 | **G9** | **No prompt/hint element, and the art scene has no text element.** The `title_card` has four spans and an 80×80 picture; the caller's boot screen is cover + "PRESS START" | §7, U9 | U9's ruling; a declared span (card) or a backing-strip element (full-bleed) |
@@ -961,7 +961,8 @@ change, and the three rules that produced the cut are stated under the table.
 | **UI-1d-b — the map flip — LANDED 2026-12-03** | the ROM consumes `ui::action_for` and `Ui`: one `match` on `panes.dispatch(…)` over the frame's edge and then its repeat (§2.2's order; a scene change from the edge drops the repeat), and the four hand-written blocks are gone; **the ISR posts masks** (`keys::Detected { frame, pressed, repeated }`) so a repeat reaches a pane (G13), and the `NowPlaying`/`Cursor` vocabulary is **deleted with its last consumer replaced** (§9's rule (iii), §10 C2); **one commit site per pass** — the pass's `present()`, with `focus: moves= printed= commits= max_cells=` and a `cells=` on every move row (F6); and the two re-scripted arms — `album-test` (23 edges, 7 repeats, 8 skips, 2 pause pairs, and 80 held-direction frames walking the ring) and `album-card-test`'s two `Select` edges become two `R` shoulders. **`Keys::reset_repeat` is not here**: §8.1's leg map puts F13's boot-boundary half in UI-3, because it is the boot edge that needs the reset. **What it landed as:** `album-seam-test` 68 legs (the map leg is `album_ui_host`'s; the seam keeps the posting and delivery contract), `album-test`/`album-card-test` green, `album-preview-check`/`album-layout-test`/`make check` green | UI-1d-a | this PR, before PR-(5) |
 | **UI-2 — the scene pane and the list** | the `SceneState` enum and `items`/`enter`/`leave`/`handle`, `list` with cursor, scroll, now-playing mark, enter/leave; **F3, F7, F14**, and **F12** — see the leg map below, because the `previous` rule is a *target-selection* rule and belongs beside U16's deferred target, not beside the dispatcher | UI-1d; the list's geometry is already declared; PR-(6) already owns the list's content | 2b PR-(6), which already owns "scroll, cursor, now-playing mark" |
 | **UI-3 — the boot flow** | `Boot::Unstarted` + `State::Idle`; the **`boot` scene** (five spans + prompt, `cycle = false`) is what is up; `Start` arms audio *and* enters the default scene; the leash condition (G16); `Keys::reset_repeat` on the boot edge (G14, F13's other half); the three AP-1 terms restated in the same PR, including the scene entry | UI-1d (focus); **U9a ruled: C**; **U15 ruled: its own scene** | its own PR (§5.2/§5.3 say so) |
-| **UI-4 — the focus ring** | the **16×16 hollow ring** (ruled 2026-11-28): `obj_focus_entries`/`obj_focus_tiles`, the OAM placement — **centred on the item's cell at `(cell − 4)`, overhanging the band by 4 px into the title band (ruled acceptable 2026-12-03)** — and the caret's retirement (`focus_art_tiles` → 0). **The asset is already authored and tracked (2026-12-04, PR #227):** `assets/sprites/focus-ring.aseprite`, read through `include_aseprite!` by `src/focus_ring.rs`, with `make album-sprites-check` as its gate — so this PR authors no art, and its reviewer-facing witness is that audit's unpacking report plus the caller's inspection of the `ring-probe` ROM (§10 C19) | AP-6's **declared** OBJ ceiling must exist: the source-side audit landed with PR #227 (`album-sprites-check`), but no `[variant.obj]` term and no `focus-indicator-over-budget` id does, and a declared sprite is still invisible to every BG-side refusal. **Not PR-(5)**: the 2026-12-03 ruling drops the icons-as-sprites geometry, and one entry needs none of PR-(5)'s shadow/DMA3 present | **its own PR**, after UI-1d-b and independent of PR-(5) (it was "inside PR-(5)" until 2026-12-03; §10 C18) |
+| **UI-4 — the focus ring — LANDED 2026-12-04** | the **16×16 hollow ring** (ruled 2026-11-28): `obj_focus_entries`/`obj_focus_tiles`, the OAM placement — **centred on the item's cell at `(cell − 4)`, overhanging the band by 4 px into the title band (ruled acceptable 2026-12-03)** — and the caret's retirement (`focus_art_tiles` → 0). **The asset is already authored and tracked (2026-12-04, PR #227):** `assets/sprites/focus-ring.aseprite`, read through `include_aseprite!` by `src/focus_ring.rs`, with `make album-sprites-check` as its gate — so it authored no art, and its reviewer-facing witness is that audit's unpacking report plus the caller's inspection of the `ring-probe` ROM (§10 C19) | AP-6's **declared** OBJ ceiling must exist: the source-side audit landed with PR #227 (`album-sprites-check`), but no `[variant.obj]` term and no `focus-indicator-over-budget` id does, and a declared sprite is still invisible to every BG-side refusal. **Not PR-(5)**: the 2026-12-03 ruling drops the icons-as-sprites geometry, and one entry needs none of PR-(5)'s shadow/DMA3 present | **landed** as its own PR, after UI-1d-b and independent of PR-(5) (it was "inside PR-(5)" until 2026-12-03; §10 C18): the ring is the indicator, `focus_art_tiles` is 0, and the caret and the probe are gone |
+| **UI-5 — the paint budget — LANDED 2026-12-04** | §9.2's rule as its own PR: a pass carries a decode frame **or** a large scene paint, never both; a pending paint is forced within 20 video frames; and a paint never blocks the producer when the ring is below its prefill, where an entry is instead spread under the cell budget (*N* = 570 cells, `surface::PAINT_CELLS_PER_PASS`). **What it landed as:** the loop's `pushed` boolean, a resumable `ScenePaint` (two batches, `batch`/`offset`, rebuilt each pass) with `surface::Painted::apply_scene_range`, and a `paint:` line (`passes= pushes= video_frames= paint_passes= pushes_with_paint= max_cells= budget= wait_max= deadline= spread= forced= mixed_over=`). Its legs are **ACT-1…4**: `album-test` reads ACT-1/2/4 (gate arm: `mixed_over=0`, `wait_max=0`, duty **0.135** = 2,892 ÷ 21,430 — the gate script paints no scene, so its ACT-1/2 are the printed vacuous case and the card/paint arms are the real ones); `album-card-test` pins the healthy-ring whole-entry path (`max_cells=736`, `spread=0`, `wait_max=0`); **the new `make album-paint-test`** owns ACT-3 (`replay-script-act3`, one `R` after a skip: `spread=1`, `max_cells=570`, `wait_max=20`, `forced=2`, `underflows=0`) | UI-1d (it changes the `R` arm's scheduling) and **must land before PR-(6)**: the list's window repaint is 704 writes ≈ 874 k c, more than one pass may carry. It does **not** depend on PR-(5) | **landed** as its own PR, before UI-2/PR-(6) (§9.2, `ALBUM-PLAYER.md` §10.6) |
 
 **The three rules the cut produced, stated so a later rung is not scoped the same way twice.**
 
@@ -1084,7 +1085,7 @@ open today.
   audio) in a measured worst of 1,153,024 c — **55 % of real time**, with the 1,230 ms ring / 547 ms
   prefill absorbing the jitter and `underflows=0` across 10,491 periods.
 
-### 9.2 The paint budget: a pass carries a decode frame **or** a paint, never both *(approved in principle 2026-12-01; its own PR)*
+### 9.2 The paint budget: a pass carries a decode frame **or** a paint, never both *(approved in principle 2026-12-01; **landed 2026-12-04 as UI-5**)*
 
 §9.1 leaves one class unbounded by design: the event pass. This section is the rule that bounds it, and
 it is **not** part of UI-1b — it changes the loop's scheduling, so it needs its own witness.
@@ -1106,13 +1107,23 @@ the ring at its 5-period re-prime). So: **when the ring is below the prefill dep
 spread across passes under the cell budget below; when it is not, the entry is painted whole on the
 first idle pass.** The audio is never blocked by a paint; the paint is always bounded by cell count.
 
-**The cell budget, derived rather than chosen.** A pass may write at most *N* scene cells, where *N* is
-whatever keeps `N × 917 c` (AP-3b's measured per-cell price) plus one commit inside the steady bound's
-headroom: `producer max + period + vblank − steady pass worst ≈ 800 k c`, less the commit's measured
-worst 263,168 c, leaves ≈ 530 k c ⇒ **N ≈ 570 cells** for this variant. One card entry (480 cells)
-therefore fits a single deferred pass and needs no slicing; the **list's** window repaint
-(704 writes ≈ 874 k at the 16 px pitch, AP-3b) does not, which is why this rule has to exist before
-**PR-(6)** rather than after it.
+**The cell budget, derived rather than chosen.** A pass that also **pushes a producer frame** may
+write at most *N* scene cells, where *N* is whatever keeps `N × 917 c` (AP-3b's measured per-cell
+price) plus one commit inside the steady bound's headroom: `producer max + period + vblank − steady
+pass worst ≈ 800 k c`, less the commit's measured worst 263,168 c, leaves ≈ 530 k c ⇒ **N ≈ 570
+cells** for this variant (`surface::PAINT_CELLS_PER_PASS`).
+
+**`N` is a per-pass budget, not a per-batch one, and that settles the one accounting question this
+rule opened.** A scene entry is **two** `Writes` batches — the 480-cell region fill and up to 256
+cells of content (a whole card measures `max_cells=736`; the art scene likewise) — and a pass counts
+both. A pass that pushes **nothing** is not a mixed pass and is **not** held to `N`: it may paint the
+whole entry, because its price is bounded by the full steady bound rather than by the producer's
+share plus headroom. That is why "painted whole on the first idle pass" and "spread under *N* when
+shallow" are both true and neither needs a third rule: the entry spreads only when it must share a
+pass with a frame (the deadline) or when the ring is below prefill. The **list's** window repaint
+(704 writes ≈ 874 k at the 16 px pitch, AP-3b) does not fit `N`, so it can only be painted whole on a
+pass that pushes nothing and is spread (`N` per pass) whenever it is forced or the ring is shallow —
+which is why this rule has to exist before **PR-(6)** rather than after it.
 
 **What this is not: partial commits.** The question came up and the answer is no, for three reasons
 that should stop it being re-proposed:
@@ -1135,24 +1146,37 @@ a large paint, not both; a pending paint is forced within 20 video frames; a pai
 producer when the ring is below the prefill depth.* It belongs beside §4.2's commit invariant because
 it is the same kind of rule — a bound on what one pass may do.
 
-**Legs it owes** (none exists; the probe that found §9.1 was reverted):
+**Legs it owes — all four landed 2026-12-04, and each is read from the `paint:` line rather than a
+screenshot:**
 - **ACT-1 · no mixed pass.** No pass writes more than *N* scene cells *and* pushes a producer frame —
-  a replay arm reading two new log fields (this pass's `pushed=` and `cells=`), not a screenshot.
-- **ACT-2 · the deadline.** The largest wait a pending paint saw is printed and ≤ 20 frames, so the
-  liveness rule is witnessed rather than assumed.
+  the line's `mixed_over=`, gated at 0 in `album-test`, `album-card-test` and `album-paint-test`. It
+  is structurally 0: a pushed pass's budget is clamped to `N`, and the counter is printed so a
+  regression that removed the clamp is visible.
+- **ACT-2 · the deadline.** `wait_max=` is the largest wait a pending paint's *first* pass saw, and
+  `deadline=20` is printed beside it; gated `≤ 20` in all three arms. Measured: **0** on the
+  card's healthy ring, **20** on the shallow-ring ACT-3 arm (a pass cannot be preempted mid-frame, so
+  the first pass at or after frame 20 is the one that forces).
 - **ACT-3 · the shallow-ring press.** `Select` **immediately after a skip**, asserting `underflows=0`
-  and the entry's spread. Today's card script cannot produce that state, which is exactly why the one
-  real product risk this work exposed is invisible to every gate we have.
-- **ACT-4 · the premise.** The producer's idle duty cycle is printed (pushes ÷ video frames), because
-  the deferral's whole value rests on idle passes being the common case — and the measurement says
-  they are: ≈0.13 pushes per video frame, each occupying ~4 video frames, ≈45 % idle in audio time.
+  and the entry's spread. `replay-script-act3` inserts one `R` edge at frame 248, a few frames after
+  the first skip's hand-off while the ring is still below `PREFILL_SAMPLES`; `make album-paint-test`
+  reads `spread=1` and `underflows=0` from the run (measured: `spread=1 forced=2 max_cells=570
+  wait_max=20 mixed_over=0`).
+- **ACT-4 · the premise.** The producer's idle duty cycle is printed as `pushes=` ÷ `video_frames=`, because
+  the deferral's whole value rests on idle passes being the common case. Measured on the gate arm:
+  **2,892 pushes / 21,430 video frames = 0.135**, matching the ≈0.13 this section predicted.
   Note the earlier pass *counts* in this investigation are not trustworthy for this (the probe's own
   clock reads changed pass lengths by 3×); the push/frame counters are.
 
-**Home and order.** Its own PR — **UI-5** — after **UI-1d** (it changes the `Select` arm's scheduling)
-and **before PR-(6)**, whose list is the first scene whose paint exceeds one pass. It does not depend
-on **PR-(5)**'s chrome-as-OBJ path and should not wait for it. `ALBUM-PLAYER.md` §10.6 is the budget
-half of this rule; §5.7 is why the partial-commit route is closed.
+**Where the counters live, and why.** In the ROM's loop (`album_play_main.rs`), not a library: they are
+this loop's own actions (a pass, a push, a pass's `pushed` and `cells`), and a host twin cannot witness
+what a real transport does to them. `album-test` reads ACT-1/2/4 from the gate arm, `album-card-test`
+pins the healthy-ring whole-entry path (`max_cells=736`, `spread=0`, `wait_max=0`), and
+`album-paint-test` owns ACT-3.
+
+**Home and order.** Its own PR — **UI-5** — landed 2026-12-04, after **UI-1d** and **before PR-(6)**,
+whose list is the first scene whose paint exceeds one pass. It does not depend on **PR-(5)**'s
+chrome-as-OBJ path. `ALBUM-PLAYER.md` §10.6 is the budget half of this rule; §5.7 is why the
+partial-commit route is closed.
 
 ## 10. What this supersedes, and what it leaves alone
 

@@ -96,11 +96,10 @@ pub const ICON_TILES: usize = 4;
 /// full tile. At this variant's 1 px cells every residue is reachable, which is why it is 8 + 1.
 pub const BAR_TILES: usize = 9;
 
-/// The focus indicator's authored tiles (ALBUM-UI.md §4.2, option A, 2026-11-28): **one** caret,
-/// drawn in the chrome band's *lower* row under the focused item's cell. One tile is the whole term
-/// (`focus_art_tiles = 1` in the spec), and it is a BG tile rather than a sprite because UI-1 must
-/// not build the OAM path — the 16x16 ring is UI-4's, inside PR-(5).
-pub const FOCUS_TILES: usize = 1;
+/// The focus indicator's authored tiles. **0 since UI-4** (2026-12-04): the indicator is
+/// `focus_ring`'s 16x16 OBJ — declared as `obj_focus_entries`/`obj_focus_tiles` in the
+/// variant — and the UI-1 caret this term used to pay for is retired (R6: one indicator).
+pub const FOCUS_TILES: usize = 0;
 
 /// Every tile this module authors, in tileset order.
 pub const TILE_COUNT: usize = FILL_TILES + ICON_TILES + FOCUS_TILES + BAR_TILES;
@@ -130,13 +129,8 @@ pub const ICON_PREV: u16 = 6;
 /// The `next` item: a right-pointing triangle and a bar.
 pub const ICON_NEXT: u16 = 7;
 
-/// The focus caret: an upward chevron, so it points at the item above it. Shape-bearing by
-/// construction (nothing else in the row is a chevron) and drawn one tile lower than the items, which
-/// is the only reason a one-tile indicator works at all in a two-row band.
-pub const ICON_FOCUS: u16 = 8;
-
 /// The first bar pattern: an empty column. `BAR_TILES` of them run from 0 to 8 filled pixels.
-pub const BAR_FIRST: u16 = 9;
+pub const BAR_FIRST: u16 = 8;
 
 /// The `play_pause` item's drawing for the transport's state (§5.3, ruled 2026-11-27).
 ///
@@ -209,13 +203,6 @@ const PAUSE_BITS: [u8; 8] = [
 /// `Left`/`L` — a bar and a left-pointing triangle: previous track.
 const PREV_BITS: [u8; 8] = [
     0b11000000, 0b11000110, 0b11000111, 0b11000111, 0b11000111, 0b11000111, 0b11000110, 0b11000000,
-];
-
-/// The focus caret (ALBUM-UI.md §4.2, option A): a chevron pointing up at the cell above it, drawn in
-/// the band's *lower* row so a one-tile indicator is legible under an item one row up. Shape-bearing
-/// by construction — nothing else in the row is a chevron (R7: shape, not hue).
-const FOCUS_BITS: [u8; 8] = [
-    0b00011000, 0b00111100, 0b01111110, 0b00011000, 0b00011000, 0b00000000, 0b00000000, 0b00000000,
 ];
 
 /// `Right`/`R` — a right-pointing triangle and a bar: next track, the mirror of [`PREV_BITS`].
@@ -329,8 +316,8 @@ const fn bar(filled: usize) -> [u8; TILE_BYTES] {
     out
 }
 
-/// Every tile this module authors, in tileset order: the four fills, the four drawings, the focus
-/// caret, the nine bar patterns (§5.1's declared terms, in the order the constants above name).
+/// Every tile this module authors, in tileset order: the four fills, the four drawings, and the
+/// nine bar patterns (§5.1's declared terms, in the order the constants above name).
 pub const TILES: [[u8; TILE_BYTES]; TILE_COUNT] = [
     solid(0),         // FILL_PAGE
     solid(2),         // FILL_SCENE
@@ -340,7 +327,6 @@ pub const TILES: [[u8; TILE_BYTES]; TILE_COUNT] = [
     pack(PAUSE_BITS), // ICON_PAUSE
     pack(PREV_BITS),  // ICON_PREV
     pack(NEXT_BITS),  // ICON_NEXT
-    pack(FOCUS_BITS), // ICON_FOCUS
     bar(0),           // BAR_FIRST + 0
     bar(1),
     bar(2),
@@ -468,12 +454,11 @@ const _: () = assert!(
 );
 
 // One more, and it is the one a diffuse palette would silently break: §5.6 says a state must be
-// carried by more than hue, so two drawings that differ must differ in shape. The four icons and the
-// focus caret are pairwise different bitmaps, which is the cheap half of that rule — and
-// it is the *whole* of both the play/pause indication's claim (those two tiles are the state signal
-// with no word on) and the caret's (R7: a focus a palette inversion cannot carry must carry a shape).
+// carried by more than hue, so two drawings that differ must differ in shape. The four icon drawings
+// are pairwise different bitmaps, which is the cheap half of that rule — and it is the *whole* of the
+// play/pause indication's claim (those two tiles are the state signal with no word on).
 const fn icons_are_distinct() -> bool {
-    let icons = [PLAY_BITS, PAUSE_BITS, PREV_BITS, NEXT_BITS, FOCUS_BITS];
+    let icons = [PLAY_BITS, PAUSE_BITS, PREV_BITS, NEXT_BITS];
     let mut i = 0;
     while i < icons.len() {
         let mut j = i + 1;
@@ -565,12 +550,11 @@ pub mod vram {
 mod tests {
     use super::*;
 
-    const ICONS: [([u8; 8], u16); 5] = [
+    const ICONS: [([u8; 8], u16); 4] = [
         (PLAY_BITS, ICON_PLAY),
         (PAUSE_BITS, ICON_PAUSE),
         (PREV_BITS, ICON_PREV),
         (NEXT_BITS, ICON_NEXT),
-        (FOCUS_BITS, ICON_FOCUS),
     ];
 
     /// Unpack a 4bpp tile row the way the hardware does: low nibble is the left pixel.

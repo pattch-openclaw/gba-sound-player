@@ -16,7 +16,7 @@
         uli-player-cross uli-player-cross-rom \
         uli-overlay-test uli-kernel-twin \
         album-probe-art album-probe-test album-probe-rom album-probe \
-        album-bake album-pack-check album-seam-test album-geometry-test album-layout-test album-glyphs-test album-rom album-player-rom album-ring-probe-rom album-test album-card-test album-art-check album-sprites-check \
+        album-bake album-pack-check album-seam-test album-geometry-test album-layout-test album-glyphs-test album-rom album-player-rom album-test album-card-test album-paint-test album-art-check album-sprites-check \
         album-refusal-test album-uli2-bake album-uli2-pack-check album-uli2-seam-test album-uli2-rom-test \
         album-preview album-snapshots album-preview-check album-diff-rom \
         clean clean-cache check help toolchain-check target-spec-check
@@ -283,11 +283,6 @@ ALBUM_ULI2_ROM_RUN_LOG := album-uli2-rom-run.log
 # does not verify decoded content, which is what takes the ~75 s of CPU out of a run a human sits in
 # front of. `*.gba` in `clean-outputs` covers this name — checked, not assumed.
 ALBUM_FAST_ROM := album-player-fast.gba
-# The Aseprite -> sprite workflow's visual witness: the unaudited player with `ring-probe` on, which
-# draws the tracked `assets/sprites/focus-ring.aseprite` at a fixed position so a human can see that
-# the asset reached OBJ VRAM. A diagnostic, never a product image: the feature is off by default and
-# the default ROM links none of the sprite's data. `*.gba` covers this name.
-ALBUM_RING_PROBE_ROM := album-ring-probe.gba
 # The hardware differential pair (§13 AP-7a's Quick-Boot question): the same unaudited player built
 # with the explicit page fill (default) and with `no-page-fill`, which leaves agb's reserved blank VRAM
 # tile in the visible map. Flash both and read which one lights up; see `album-diff-rom`.
@@ -300,6 +295,8 @@ ALBUM_REPLAY_ROM := album-player-replay.gba
 ALBUM_TEST_LOG := album-test.log
 ALBUM_CARD_ROM := album-card.gba
 ALBUM_CARD_LOG := album-card-test.log
+ALBUM_PAINT_ROM := album-paint.gba
+ALBUM_PAINT_LOG := album-paint-test.log
 ALBUM_ART_LOG := album-art-test.log
 
 # --- the core and its overlay -------------------------------------------------
@@ -2080,7 +2077,7 @@ album-layout-test: toolchain-check album-bake
 	  tail -n 25 $(abspath $(ALBUM_LAYOUT_GATE_LOG)); \
 	  [ $$status -eq 0 ] \
 	    || { echo "album-layout-test: the layout self-test refused — see $(ALBUM_LAYOUT_GATE_LOG)"; exit 1; }; \
-	  grep -q '^  register rows fired: 19 of 19$$' $(abspath $(ALBUM_LAYOUT_GATE_LOG)) \
+	  grep -q '^  register rows fired: 21 of 21$$' $(abspath $(ALBUM_LAYOUT_GATE_LOG)) \
 	    || { echo "album-layout-test: §9.0's register did not fire all of its rows by id (2a's nine + ALBUM-UI.md §6's ten interaction rows) — see $(ALBUM_LAYOUT_GATE_LOG)"; exit 1; }; \
 	  grep -q '^  budget rows fired: 2 of 2$$' $(abspath $(ALBUM_LAYOUT_GATE_LOG)) \
 	    || { echo "album-layout-test: the two budget rows 2b PR-(1) re-homed (over-budget, over-track-count) did not both fire by id — see $(ALBUM_LAYOUT_GATE_LOG)"; exit 1; }; \
@@ -2151,7 +2148,7 @@ album-layout-test: toolchain-check album-bake
 	  [ $$status -eq 0 ] \
 	    || { tail -n 60 $(abspath $(ALBUM_LAYOUT_GATE_LOG)); echo "album-layout-test: the surface's host legs did not pass — see $(ALBUM_LAYOUT_GATE_LOG)"; exit 1; }; \
 	  s=$$(sed -n 's/^test result: ok\. \([0-9][0-9]*\) passed.*/\1/p' $(abspath $(ALBUM_LAYOUT_GATE_LOG)) | tail -1); \
-	  [ -n "$$s" ] && [ "$$s" -ge 20 ] || { echo "album-layout-test: collected '$$s' surface tests, needs >= 20 — the boot frame, the redraw rule, the clock, the bar, the line cut, the tile indices, the tiles, the palettes, the two rectangles, the bar-cell conversion, the icon packing, the source-aware composite, the batch's overflow count, the page fill, the layered fall-through and the focus caret's two legs (ALBUM-UI.md §4.2, UI-1b: one cell in the band's lower row, a clear plus a set per move) are the whole of what 2a draws"; exit 1; }
+	  [ -n "$$s" ] && [ "$$s" -ge 20 ] || { echo "album-layout-test: collected '$$s' surface tests, needs >= 20 — the boot frame, the redraw rule, the clock, the bar, the line cut, the tile indices, the tiles, the palettes, the two rectangles, the bar-cell conversion, the icon packing, the source-aware composite, the batch's overflow count, the page fill, the layered fall-through and the focus ring's placement leg (ALBUM-UI.md §4.2 option C, UI-4: a 16x16 OBJ centred on the item's cell, with no map cells for the indicator) are the whole of what 2a draws"; exit 1; }
 	@echo "album-layout-test passed: §9.0's nine fireable 2a refusals each fired by id on a spec written"
 	@echo "  to be wrong about it, the measured face/interaction geometry reproduces from the tracked files"
 	@echo "  with every expected number labelled by its source, the declared bar grid reaches the ALBM1 header"
@@ -2167,10 +2164,10 @@ album-layout-test: toolchain-check album-bake
 	@echo "  bar fill position draws its own pixel count; a painted sample position converts to a bar cell;"
 	@echo "  the icon tiles pack left-pixel-low-nibble; the composite reads the tileset a write names; a"
 	@echo "  full batch reports its drops; the page fill covers every visible cell; the text layer falls"
-	@echo "  through to the band art; and no drawn line is longer than its box. The focus caret is one"
-	@echo "  cell in the chrome band's lower row, under the focused item (ALBUM-UI.md §4.2, UI-1b): a move"
-	@echo "  is a clear plus a set, a focus that has not moved writes nothing, and the zero state — what"
-	@echo "  the shell passes until UI-1d — draws no indicator at all. From 2b PR-(1) the scene"
+	@echo "  through to the band art; and no drawn line is longer than its box. The focus indicator is a"
+	@echo "  16x16 OBJ from UI-4 (ALBUM-UI.md §4.2 option C): the host leg pins the placement rule (the"
+	@echo "  item's cell moved 4 px up and left, on the screen for every slot) and asserts that a focus"
+	@echo "  move writes no map cells, because the ring is not on the map. From 2b PR-(1) the scene"
 	@echo "  schema is echoed as per-scene kind/resident/own-tile terms, the pool audit is a resident-set"
 	@echo "  walk (resident + projection, so a scene landing moves a term and changes no total), the two"
 	@echo "  re-homed cart verdicts fire by id, and the machine-readable report is byte-identical across"
@@ -2402,8 +2399,50 @@ album-card-test: toolchain-check album-bake
 	  grep -q 'feed: .*underflows=0' $(ALBUM_CARD_LOG) \
 	    || { echo "album-card-test: the ring booked an underflow across the card's paint — see $(ALBUM_CARD_LOG)"; exit 1; }; \
 	  grep -q 'card=declared' $(ALBUM_CARD_LOG) \
-	    || { echo "album-card-test: the boot line does not say the card is declared — this build is not the one the test names"; exit 1; }
-	@echo "album-card-test passed: the R edges painted the title card, the verdict holds, and the ring never underflowed"
+	    || { echo "album-card-test: the boot line does not say the card is declared — this build is not the one the test names"; exit 1; }; \
+	  cmixed=$$(sed -n 's/^\[album-rom\] paint: .* mixed_over=\([0-9][0-9]*\) .*/\1/p' $(ALBUM_CARD_LOG)); \
+	  cwait=$$(sed -n 's/^\[album-rom\] paint: .* wait_max=\([0-9][0-9]*\) .*/\1/p' $(ALBUM_CARD_LOG)); \
+	  ccells=$$(sed -n 's/^\[album-rom\] paint: .* max_cells=\([0-9][0-9]*\) .*/\1/p' $(ALBUM_CARD_LOG)); \
+	  [ -n "$$cmixed" ] && [ "$$cmixed" -eq 0 ] \
+	    || { echo "album-card-test: ACT-1 failed — a pass carried a producer frame and more than the cell budget (mixed_over='$$cmixed')"; exit 1; }; \
+	  [ -n "$$cwait" ] && [ "$$cwait" -le 20 ] \
+	    || { echo "album-card-test: ACT-2 failed — a pending paint waited '$$cwait' video frames, past the 20-frame deadline"; exit 1; }; \
+	  [ -n "$$ccells" ] && [ "$$ccells" -ge 1 ] \
+	    || { echo "album-card-test: the paint line names no painted cells — the card did not go through the budget path"; exit 1; }
+	@echo "album-card-test passed: the R edges painted the title card, the verdict holds, the ring never underflowed, and ACT-1/ACT-2 hold"
+
+# UI-5's ACT-3: the gate script plus one `Select` edge **immediately after a skip**, so the entry is
+# painted on the shallowest ring this app can present — the truncate has left the ring at its
+# `SKIP_PRIME_CHUNKS` re-prime, below `PREFILL_SAMPLES`, and the producer has not refilled it yet.
+# That is the one product risk `ALBUM-UI.md` §9.2 names. `spread>0` is the witness that the entry was
+# carried across passes under the cell budget instead of painted whole; `underflows=0` is that it did
+# not starve the audio. Its siblings are ACT-1/ACT-2/ACT-4 on the `paint:` line `album-test` and
+# `album-card-test` already read.
+album-paint-test: toolchain-check album-bake
+	cd $(ALBUM_CRATE_DIR) && $(CARGO) build --release --target $(TARGET_SPEC) --bin album-play \
+	  --features "input-replay deep-audit replay-script-act3"
+	agb-gbafix $(ALBUM_ROM_BIN) -o $(ALBUM_PAINT_ROM)
+	@status=0; \
+	  timeout -k 5 240 $(GBA_TEST_RUNNER) $(ALBUM_PAINT_ROM) > $(ALBUM_PAINT_LOG) 2>&1 || status=$$?; \
+	  [ $$status -eq 124 ] \
+	    && echo "album-paint-test: the runner ended at the leash (exit 124), which is the pass path" \
+	    || echo "album-paint-test: the runner exited $$status; the log is still the verdict"; \
+	  grep -q '^\[album-rom\] verdict PASSED' $(ALBUM_PAINT_LOG) \
+	    || { echo "album-paint-test: no 'verdict PASSED' line — see $(ALBUM_PAINT_LOG)"; exit 1; }; \
+	  grep -q 'feed: .*underflows=0' $(ALBUM_PAINT_LOG) \
+	    || { echo "album-paint-test: the ring booked an underflow across the shallow-ring paint — ACT-3's audio half failed"; exit 1; }; \
+	  pspread=$$(sed -n 's/^\[album-rom\] paint: .* spread=\([0-9][0-9]*\) .*/\1/p' $(ALBUM_PAINT_LOG)); \
+	  [ -n "$$pspread" ] && [ "$$pspread" -ge 1 ] \
+	    || { echo "album-paint-test: ACT-3 failed — spread='$$pspread', the shallow-ring entry painted whole instead of spreading under the cell budget"; exit 1; }; \
+	  pmixed=$$(sed -n 's/^\[album-rom\] paint: .* mixed_over=\([0-9][0-9]*\) .*/\1/p' $(ALBUM_PAINT_LOG)); \
+	  [ -n "$$pmixed" ] && [ "$$pmixed" -eq 0 ] \
+	    || { echo "album-paint-test: ACT-1 failed on this arm — a pass carried a producer frame and more than the cell budget (mixed_over='$$pmixed')"; exit 1; }; \
+	  pwait=$$(sed -n 's/^\[album-rom\] paint: .* wait_max=\([0-9][0-9]*\) .*/\1/p' $(ALBUM_PAINT_LOG)); \
+	  [ -n "$$pwait" ] && [ "$$pwait" -le 20 ] \
+	    || { echo "album-paint-test: ACT-2 failed — a pending paint waited '$$pwait' video frames, past the 20-frame deadline"; exit 1; }; \
+	  grep -q '^\[album-rom\] paint: .* \[PASS\]$$' $(ALBUM_PAINT_LOG) \
+	    || { echo "album-paint-test: the paint line is not [PASS] — see $(ALBUM_PAINT_LOG)"; exit 1; }
+	@echo "album-paint-test passed: a Select immediately after a skip spread under the cell budget across passes, ACT-1/ACT-2 hold, and the ring never underflowed"
 
 # The same ROM, built without `deep-audit`: a **player** artifact, not a gate artifact. It plays the
 # album and runs every always-on witness (the ALBM1 structure fold, the per-track tripwires, the pin
@@ -2475,23 +2514,6 @@ album-player-rom: album-bake
 	@size -A $(ALBUM_ROM_BIN) | grep -E '^(File|\.text|\.iwram|\.bss)'
 	@echo "  run: timeout -k 5 600 $(GBA_TEST_RUNNER) $(ALBUM_FAST_ROM) 2>&1 | grep '^\[album-rom\]'"
 	@echo "  this build does not verify decoded content: pcm/fifo/assets are SKIPPED, by design."
-
-# The Aseprite -> sprite path, made visible. `include_aseprite!` is a compile-time macro, so a
-# workflow review has two questions a host gate cannot answer: did the file actually reach the
-# image, and does the sprite draw correctly? This target builds the unaudited player with
-# `ring-probe`, which shows the tracked ring at the scene region's centre on every commit.
-#
-# The default build is unchanged: `ring-probe` is off, `surface::Painted` carries `None`, and
-# because nothing references the asset the linker drops its four OBJ tiles and one palette bank
-# (measured: the 128 bytes of packed tile data are absent from `album-player-fast.gba` and present
-# in this image). UI-4 makes the ring the focus indicator and deletes the probe.
-album-ring-probe-rom: album-bake
-	cd $(ALBUM_CRATE_DIR) && $(CARGO) build --release --target $(TARGET_SPEC) --bin album-play \
-	  --no-default-features --features "backend-flac arm-kernel ring-probe"
-	agb-gbafix $(ALBUM_ROM_BIN) -o $(ALBUM_RING_PROBE_ROM)
-	@ls -l $(ALBUM_RING_PROBE_ROM)
-	@echo "  the tracked ring is drawn at ((240-16)/2, (128-16)/2) = (112, 56) on every present."
-	@echo "  run: timeout -k 5 600 $(GBA_TEST_RUNNER) $(ALBUM_RING_PROBE_ROM) 2>&1 | grep '^\[album-rom\]'"
 
 # The hardware differential pair for the page-fill hypothesis (ALBUM-PLAYER.md §5.2's note; §13 AP-7a).
 # `album-player-fill.gba` is the fast player with the explicit transparent page fill over every visible
@@ -2648,6 +2670,19 @@ album-test: toolchain-check album-bake
 	    || { echo "album-test: the worst *steady* pass $$psteady c is past its own measured bound $$pbound c"; exit 1; }; \
 	  [ "$$pworst" -ge "$$psteady" ] \
 	    || { echo "album-test: the all-passes worst $$pworst c is below the steady worst $$psteady c — the split is not measuring what it says (every steady pass is a pass)"; exit 1; }; \
+	  ppush=$$(sed -n 's/^\[album-rom\] paint: passes=[0-9][0-9]* pushes=\([0-9][0-9]*\) .*/\1/p' $(ALBUM_TEST_LOG)); \
+	  pframes=$$(sed -n 's/^\[album-rom\] paint: .* video_frames=\([0-9][0-9]*\) .*/\1/p' $(ALBUM_TEST_LOG)); \
+	  pmixed=$$(sed -n 's/^\[album-rom\] paint: .* mixed_over=\([0-9][0-9]*\) .*/\1/p' $(ALBUM_TEST_LOG)); \
+	  pwait=$$(sed -n 's/^\[album-rom\] paint: .* wait_max=\([0-9][0-9]*\) .*/\1/p' $(ALBUM_TEST_LOG)); \
+	  pbundle=$$(sed -n 's/^\[album-rom\] paint: .* budget=\([0-9][0-9]*\) .*/\1/p' $(ALBUM_TEST_LOG)); \
+	  [ -n "$$ppush" ] && [ "$$ppush" -ge 1 ] && [ -n "$$pframes" ] && [ "$$pframes" -ge 1 ] \
+	    || { echo "album-test: ACT-4's idle duty cycle is not printed (pushes='$$ppush', video_frames='$$pframes')"; exit 1; }; \
+	  [ -n "$$pmixed" ] && [ "$$pmixed" -eq 0 ] \
+	    || { echo "album-test: ACT-1 failed — a pass carried a producer frame and more than the cell budget (mixed_over='$$pmixed')"; exit 1; }; \
+	  [ -n "$$pwait" ] && [ "$$pwait" -le 20 ] \
+	    || { echo "album-test: ACT-2 failed — a pending paint waited '$$pwait' video frames, past the 20-frame deadline"; exit 1; }; \
+	  [ -n "$$pbundle" ] && [ "$$pbundle" -eq 570 ] \
+	    || { echo "album-test: the printed paint budget is '$$pbundle', not 570 (surface::PAINT_CELLS_PER_PASS) — the line is not the budget this gate names"; exit 1; }; \
 	  pp=$$(( (pworst + 573439) / 573440 )); [ "$$pp" -ge 1 ] || pp=1; \
 	  sbound=$$(sed -n 's/^\[album-rom\] skip: skips=[0-9][0-9]* .*take→hand-off<=\([0-9][0-9]*\) periods.*/\1/p' $(ALBUM_TEST_LOG)); \
 	  [ -n "$$sbound" ] && [ "$$sbound" -eq $$((pp + 1)) ] \
@@ -2996,9 +3031,6 @@ help:
 	@echo "      with mgba-test-runner and read the [album-rom] ledger — exit 124 IS the pass),"
 	@echo "      album-player-rom -> $(ALBUM_FAST_ROM) (the same ROM built without deep-audit: no cold"
 	@echo "      re-decode, no asset fold, and the verdict says pcm/fifo/assets=SKIPPED),"
-	@echo "      album-ring-probe-rom -> $(ALBUM_RING_PROBE_ROM) (the Aseprite -> sprite workflow's visual"
-	@echo "      witness: the tracked ring drawn at the scene region's centre, with `ring-probe` on. A"
-	@echo "      diagnostic; the default ROM links none of the sprite's data),"
 	@echo "      album-test -> $(ALBUM_REPLAY_ROM) (AP-1's gate: the REPLAY arm run headless to the album's"
 	@echo "      end; every gated term, skip, pause and track-end advance asserted from $(ALBUM_TEST_LOG),"
 	@echo "      exit 124 being the pass path)."
@@ -3037,12 +3069,6 @@ help:
 # reader, and AP-3's host snapshot remains the geometry leg. What it shares with the ROM is the code
 # that decides the cells, so a picture that is wrong here is wrong on hardware for the same reason.
 #
-# **`ALBUM_PREVIEW_FOCUS=<item id>` draws the focus caret** (ALBUM-UI.md §4.2, UI-1d). It is the only
-# way to *see* the indicator until the shell has a focus of its own: the ROM passes `focus: None`,
-# R8's zero state, so the default picture is that screen. The value is resolved against
-# `layout::ITEM_SLOTS`, and the same `View` field the shell fills is what it sets, so the pixels are the
-# product's and only the value is an instrument's. Example:
-#   make album-preview ALBUM_PREVIEW_FOCUS=play_pause
 album-preview: album-bake
 	@cd $(GATE_NEUTRAL_CWD) && $(CARGO) run --quiet --release --manifest-path $(ALBUM_MANIFEST) \
 	  --target $(HOST_TRIPLE) --bin album-preview -- $(abspath $(ALBUM_PREVIEW))
@@ -3067,13 +3093,12 @@ album-preview: album-bake
 # that is not the one the states list declares — a picture added without the gate seeing it would be a
 # green that names nothing.
 SNAPSHOT_DIR := $(ALBUM_CRATE_DIR)/tests/snapshots
-SNAPSHOT_STATES := boot focus-previous focus-play_pause focus-next
+SNAPSHOT_STATES := boot
 
 album-snapshots: album-bake
 	@mkdir -p $(abspath $(SNAPSHOT_DIR))
 	@for state in $(SNAPSHOT_STATES); do \
-	  case $$state in boot) want="";; focus-*) want="$${state#focus-}";; esac; \
-	  ( cd $(GATE_NEUTRAL_CWD) && ALBUM_PREVIEW_FOCUS="$$want" $(CARGO) run --quiet --release \
+	  ( cd $(GATE_NEUTRAL_CWD) && $(CARGO) run --quiet --release \
 	      --manifest-path $(ALBUM_MANIFEST) --target $(HOST_TRIPLE) --bin album-preview -- \
 	      $(abspath $(SNAPSHOT_DIR))/$$state ) || exit 1; \
 	done
@@ -3084,8 +3109,7 @@ album-snapshots: album-bake
 album-preview-check: album-bake
 	@tmp=$$(mktemp -d); \
 	  for state in $(SNAPSHOT_STATES); do \
-	    case $$state in boot) want="";; focus-*) want="$${state#focus-}";; esac; \
-	    ( cd $(GATE_NEUTRAL_CWD) && ALBUM_PREVIEW_FOCUS="$$want" $(CARGO) run --quiet --release \
+	    ( cd $(GATE_NEUTRAL_CWD) && $(CARGO) run --quiet --release \
 	        --manifest-path $(ALBUM_MANIFEST) --target $(HOST_TRIPLE) --bin album-preview -- \
 	        $$tmp/$$state ) || { echo "album-preview-check: the instrument failed on $$state"; rm -rf $$tmp; exit 1; }; \
 	  done; \
