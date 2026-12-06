@@ -365,6 +365,15 @@ pub const CARD_YEAR: Option<usize> = element_index_opt("card_year");
 pub const CARD_COUNTS: Option<usize> = element_index_opt("card_counts");
 pub const CARD_ART: Option<usize> = element_index_opt("card_art");
 
+/// §5.2's `list` element — the track window (`LIST`). Every variant this tree ships declares it,
+/// because a list scene with no `list` element would have no rectangle to draw in, which the
+/// bake's scene derivation refuses.
+pub const LIST: usize = element_index("list");
+
+/// How many track rows the list's box holds: its declared `text_rows`, derived from `h / row_px` by
+/// the generator (§11's D9), never a constant in this file. It is the window the list scrolls under.
+pub const LIST_WINDOW: usize = layout::ELEMENTS[LIST].text_rows as usize;
+
 /// A card is declared whole or not at all: four spans and its picture are one scene, and
 /// a variant that declared only some of them would paint a card with a hole in it at
 /// run time. The 8 px instrument (A) declares none, which is why these are `Option`s.
@@ -379,8 +388,8 @@ const _: () = assert!(
 /// The scenes this ROM implements, in the spec's order (§5.2's registry).
 ///
 /// It is a **filtered view** of the generated `layout::SCENES`: the spec declares
-/// `art`, `list`, `title_card` and `blank`, and this PR implements the latter two. A
-/// host leg proves every id here exists in `layout::SCENES` and that this relative
+/// `art`, `list`, `title_card` and `blank`, and this ROM implements all four. A host leg
+/// proves every id here exists in `layout::SCENES` and that this relative
 /// order is the spec's, so `Select`'s cycle is checked against the declaration rather
 /// than against a match arm nobody rereads. Scenes land by extending this table, not
 /// by rewriting the cycle.
@@ -388,6 +397,8 @@ const _: () = assert!(
 pub enum SceneId {
     /// A8: the album's cover in the region (2b PR-(4b)).
     Art,
+    /// A11: the track list (`LIST`) — the one scene with `focus = "items"`.
+    List,
     /// A12: the album's title card, with the cover's centre crop when `[art]` exists.
     TitleCard,
     /// 2a's flat region fill — the boot scene under option (c).
@@ -395,26 +406,32 @@ pub enum SceneId {
 }
 
 impl SceneId {
-    /// The implemented scenes, in `layout::SCENES` order. `title_card` precedes
-    /// `blank` because the spec declares it first; the order is the registry's, not
-    /// this file's taste.
-    pub const IMPLEMENTED: [SceneId; 3] = [SceneId::Art, SceneId::TitleCard, SceneId::Blank];
+    /// The implemented scenes, in `layout::SCENES` order. `list` precedes `title_card` because the
+    /// spec declares it first; the order is the registry's, not this file's taste.
+    pub const IMPLEMENTED: [SceneId; 4] = [
+        SceneId::Art,
+        SceneId::List,
+        SceneId::TitleCard,
+        SceneId::Blank,
+    ];
 
     /// The spec's name for this scene, as `layout::SCENES[].id` spells it.
     #[must_use]
     pub const fn id(self) -> &'static str {
         match self {
             SceneId::Art => "art",
+            SceneId::List => "list",
             SceneId::TitleCard => "title_card",
             SceneId::Blank => "blank",
         }
     }
 
-    /// The next implemented scene — §5.3's `Select`, one press per step.
+    /// The next implemented scene — §5.3's scene cycle (`L`/`R`), one press per step.
     #[must_use]
     pub const fn next(self) -> SceneId {
         match self {
-            SceneId::Art => SceneId::TitleCard,
+            SceneId::Art => SceneId::List,
+            SceneId::List => SceneId::TitleCard,
             SceneId::TitleCard => SceneId::Blank,
             SceneId::Blank => SceneId::Art,
         }
@@ -443,6 +460,7 @@ const fn same_scene(a: SceneId, b: SceneId) -> bool {
     matches!(
         (a, b),
         (SceneId::Art, SceneId::Art)
+            | (SceneId::List, SceneId::List)
             | (SceneId::TitleCard, SceneId::TitleCard)
             | (SceneId::Blank, SceneId::Blank)
     )
@@ -576,6 +594,187 @@ const fn always_band_rows() -> u32 {
 const _: () = assert!(
     REGION_ROW == 0 && layout::REGION.rows + always_band_rows() == layout::SCREEN_ROWS,
     "the region is not the top of the screen with the always-shown bands beneath it"
+);
+
+// ---------------------------------------------------------------------------------------------
+// A text row: the generic half of a row-based scene (a list, a table, a credits page)
+// ---------------------------------------------------------------------------------------------
+
+/// What a **row mark** means, never what it looks like.
+///
+/// A row-based view says *which row carries which mark, in which column*; this module decides how a
+/// mark is drawn. That indirection is the entire point of the type. The list's cursor and its
+/// now-playing marker are two different facts — ALBUM-UI.md §1.6 R6's focus, and D13's "the current
+/// track stays visible while the focus is elsewhere" — and today they happen to be drawn the same
+/// way, one glyph in one column, because U10's R7 refuses a hue-only difference. No caller knows
+/// that: a sprite, a BG-paint, a palette role, or two different glyphs are all changes inside
+/// [`TextRow::cell`], and a new kind of indicator is one variant here plus whatever a view asks for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mark {
+    /// The row a pane's **focus** is on.
+    Focus,
+    /// The row that is the **current track**.
+    Current,
+}
+
+impl Mark {
+    /// Every kind of mark a view may place.
+    ///
+    /// A witness that asks "does any row carry a mark it should not" enumerates this rather than
+    /// listing variants, so a new kind of indicator is covered the day it is added.
+    pub const ALL: [Mark; 2] = [Mark::Focus, Mark::Current];
+
+    /// The character this mark draws, and the **only** place either character is written — a view asks
+    /// for a kind, and a witness asks what a kind looks like. Nothing in either is allowed to say
+    /// `b'>'`.
+    #[must_use]
+    pub const fn byte(self) -> u8 {
+        match self {
+            Self::Focus => b'>',
+            Self::Current => b'*',
+        }
+    }
+}
+
+/// A mark and the column it occupies. A row's marks are a fixed array of these with `None` for "no
+/// mark here", so a view never carries a length alongside them.
+#[derive(Clone, Copy)]
+pub struct MarkAt {
+    /// Column from the row's left edge, in cells. **Where** marks go is the view's layout — the
+    /// drawer only knows a mark claims a column the text may not.
+    pub col: usize,
+    /// What the mark means.
+    pub mark: Mark,
+}
+
+/// One **text line of a declared element**: its box, its backing cell, and [`draw`](Self::draw).
+///
+/// A `text_rows` element *is* that many of these at the declared pitch — §5.2's `list` row is 8 lines
+/// of 16 px in a 240×128 region — and every number in here is that element's, derived at compile time
+/// from the generated table. This is the row-based counterpart of [`draw_text_on`]: one write per
+/// cell, the same glyph-or-fill rule, and the same column-not-index rule that 2a PR-(3)'s first
+/// hardware run exists to remember. A scene composes rows and calls [`draw`](Self::draw); it does not
+/// walk cells.
+#[derive(Clone, Copy)]
+pub struct TextRow {
+    /// First map column of the line.
+    x: u32,
+    /// First map row of the line.
+    y: u32,
+    /// Columns the line spans.
+    cols: usize,
+    /// Map rows one line occupies (`row_px / 8`, so a 16 px line is two).
+    rows: usize,
+    /// The cell a column nothing drew takes: the element's band fill (§5.2's backing rule).
+    fill: u16,
+    fill_bank: u8,
+}
+
+impl TextRow {
+    /// The `line`-th text line of element `element`, from the generated layout and nothing else —
+    /// including its backing cell, which is the element's **band** fill because a scene covers the
+    /// rectangle it is given.
+    #[must_use]
+    pub const fn line(element: usize, line: usize) -> Self {
+        let e = &layout::ELEMENTS[element];
+        let (fill, fill_bank) = band_fill(e.band);
+        let rows = (e.row_px / chrome::TILE_PX) as usize;
+        Self {
+            x: e.xt,
+            y: e.yt + line as u32 * (e.row_px / chrome::TILE_PX),
+            cols: e.wt as usize,
+            rows,
+            fill,
+            fill_bank,
+        }
+    }
+
+    /// Draw the whole line: every mark naming this column, otherwise `text` from column `indent`,
+    /// otherwise the row's backing cell. **One write per cell**, which is what keeps a window of
+    /// `text_rows` lines inside one [`Writes`] batch — see [`text_windows_fit_one_batch`].
+    ///
+    /// The cut is over the columns the text may actually use: a mark column is not the title's, and
+    /// §5.5's elision marker belongs at the end of the text rather than at the end of the row.
+    pub fn draw<const N: usize>(
+        &self,
+        writes: &mut Writes,
+        indent: usize,
+        text: &str,
+        marks: [Option<MarkAt>; N],
+    ) {
+        let line = line_for(text, self.cols.saturating_sub(indent));
+        let bytes = line.as_str().as_bytes();
+        let mut col = 0;
+        while col < self.cols {
+            let mut mark = None;
+            let mut at = 0;
+            while at < N {
+                if let Some(m) = marks[at] {
+                    if m.col == col {
+                        mark = Some(m.mark);
+                    }
+                }
+                at += 1;
+            }
+            let byte = match mark {
+                Some(m) => Some(m.byte()),
+                // A column the marks do not claim and the text has reached: its character, or the
+                // fill past the end of the line (`line_for` has already elided it).
+                None if col >= indent => bytes.get(col - indent).copied(),
+                None => None,
+            };
+            self.cell(writes, col, byte);
+            col += 1;
+        }
+    }
+
+    /// Both tile rows of one cell: the glyph for `byte`, or this row's backing cell where there is
+    /// none — a space, a character the cut does not carry, or a column nothing drew.
+    fn cell(&self, writes: &mut Writes, col: usize, byte: Option<u8>) {
+        let mut row = 0;
+        while row < self.rows {
+            let (tile, bank, source) = match byte {
+                Some(b) => match glyphs::tile_for(b as char, row) {
+                    Some(tile) if tile != glyphs::BLANK_TILE => {
+                        (tile, chrome::BANK_TEXT, Source::Glyph)
+                    }
+                    _ => (self.fill, self.fill_bank, Source::Chrome),
+                },
+                None => (self.fill, self.fill_bank, Source::Chrome),
+            };
+            writes.push(Write {
+                x: (self.x + col as u32) as u8,
+                y: (self.y + row as u32) as u8,
+                tile,
+                bank,
+                source,
+            });
+            row += 1;
+        }
+    }
+}
+
+/// Whether one repaint of **every** declared text window fits a single [`Writes`] batch. A scene
+/// paints its whole rectangle (the element diff is the foreground's rule, not a scene's), so a
+/// multi-line element whose rows do not fit would silently drop cells: `Writes::push` reports the
+/// overflow, and a list missing its bottom rows is exactly the kind of thing a gate should refuse
+/// rather than a thing a person notices on hardware.
+const fn text_windows_fit_one_batch() -> bool {
+    let mut i = 0;
+    while i < layout::ELEMENTS.len() {
+        let e = &layout::ELEMENTS[i];
+        if streq(e.kind, "text")
+            && (e.text_rows * e.wt * (e.row_px / chrome::TILE_PX)) as usize > MAX_WRITES
+        {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+const _: () = assert!(
+    text_windows_fit_one_batch(),
+    "a declared text window's whole repaint does not fit one Writes batch: the paint would drop cells"
 );
 
 // ---------------------------------------------------------------------------------------------
