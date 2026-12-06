@@ -245,35 +245,58 @@ pub struct Context {
     /// scene's own, so the pane's kind holds it and there is one source of truth for "does this scene
     /// have rows" — which is the question `Up` asks before it enters (§1.4).
     pub edge: Edge,
-    /// The track the transport is on. A scene whose declared `enter` is `now_playing` would read it;
-    /// the list declares `first` (ruled 2026-12-05), so its cold entry ignores it, and the list's
-    /// now-playing `*` mark is composed by the shell from its own transport. Kept on the context
-    /// because the *scene contract* exposes it, not because the list uses it.
+    /// Its declared **cold-entry** policy (§1.6), read from the same generated row as `edge`.
+    pub enter: Enter,
+    /// The track the transport is on. A scene whose declared `enter` is `now_playing` reads it; the
+    /// list declares `first` (ruled 2026-12-05), so this spec's cold entry ignores it, and the list's
+    /// now-playing `*` mark is composed by the shell from its own transport.
     pub now_playing: usize,
 }
 
 impl Context {
-    /// The context UI-1d's ROM could produce: every implemented scene declared `focus = "none"`.
+    /// The context UI-1d's ROM could produce: hand-made policies, for a host leg that needs an edge
+    /// or an entry policy the shipped spec does not declare. A context read from the spec is
+    /// [`for_scene`](Self::for_scene).
     #[must_use]
     pub const fn empty(scene: SceneId) -> Self {
         Self {
             scene,
             edge: Edge::ExitToChrome,
+            enter: Enter::First,
             now_playing: 0,
         }
     }
 
-    /// The context `LIST`'s ROM produces: the scene's **declared** edge (from the generated registry)
-    /// and the track the transport is on. `scene_edge` reads `layout::SCENES`, so the policy the pane
-    /// enforces is the one the spec declares rather than a second copy in this file (D9).
+    /// The context `LIST`'s ROM produces: the scene's **declared** edge and entry policy (from the
+    /// generated registry) and the track the transport is on. `scene_edge`/`scene_enter` read
+    /// `layout::SCENES`, so the policy the pane enforces is the one the spec declares rather than a
+    /// second copy in this file (D9).
     #[must_use]
     pub fn for_scene(scene: SceneId, now_playing: usize) -> Self {
         Self {
             scene,
             edge: scene_edge(scene.id()),
+            enter: scene_enter(scene.id()),
             now_playing,
         }
     }
+}
+
+/// A scene's declared **cold-entry** policy (§1.6): which row the *first* handover focuses. The four
+/// values are the bake's `SCENE_ENTER` vocabulary (`scene-enter-not-a-policy` refuses anything else),
+/// and the vocabulary is repeated here on purpose: a spec that declares a policy this model does not
+/// implement would otherwise be a scene that silently enters somewhere its author did not write.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Enter {
+    /// The row the transport is playing, clamped into the list.
+    NowPlaying,
+    /// The first row (what `list` declares).
+    First,
+    /// The last row.
+    Last,
+    /// Whatever the scene still had; for a first entry, its first row. The scene keeps its position
+    /// across a focus loss under every policy (R5), so this only fixes the cold case.
+    Remembered,
 }
 
 /// A scene's declared edge policy (R4), read from `layout::SCENES`. An id with no declaration, or an
@@ -293,6 +316,44 @@ fn scene_edge(id: &str) -> Edge {
         i += 1;
     }
     Edge::ExitToChrome
+}
+
+/// A scene's declared entry policy (§1.6), read from the same generated row as [`scene_edge`]. An id
+/// with no declaration, or a value outside [`Enter`], falls back to `first` — the bake's default for
+/// the key, so again the fallback is the declaration rather than a fifth policy.
+fn scene_enter(id: &str) -> Enter {
+    let mut i = 0;
+    while i < crate::layout::SCENES.len() {
+        let decl = &crate::layout::SCENES[i];
+        if decl.id.as_bytes() == id.as_bytes() {
+            if decl.enter.as_bytes() == b"now_playing" {
+                return Enter::NowPlaying;
+            } else if decl.enter.as_bytes() == b"last" {
+                return Enter::Last;
+            } else if decl.enter.as_bytes() == b"remembered" {
+                return Enter::Remembered;
+            } else {
+                return Enter::First;
+            }
+        }
+        i += 1;
+    }
+    Enter::First
+}
+
+/// Whether the spec says this scene has items a thumb can reach (`focus = "items"`). The **only**
+/// place that answer is read: [`SceneState::declared`] is the only thing that turns it into a kind,
+/// so a scene with rows and a scene with a kind cannot drift apart (D9).
+fn scene_has_items(id: &str) -> bool {
+    let mut i = 0;
+    while i < crate::layout::SCENES.len() {
+        let decl = &crate::layout::SCENES[i];
+        if decl.id.as_bytes() == id.as_bytes() {
+            return decl.focus.as_bytes() == b"items";
+        }
+        i += 1;
+    }
+    false
 }
 
 /// §4.5/F12's dwell threshold: a `previous` press inside the first two seconds restarts the track;
@@ -346,8 +407,9 @@ pub enum Command {
 pub enum Handled {
     /// The pane kept the action and put its focus on this item.
     Handled(usize),
-    /// The pane asked for the focus back in the chrome — a scene's declared edge (§1.3 R4, §1.6), or
-    /// (`LIST`) a row activation that retargets the transport.
+    /// The pane asked for the focus back in the chrome: a scene's declared edge (§1.3 R4, §1.6), which
+    /// is its only producer today. A row activation is **not** this — it is [`Command`](Self::Command),
+    /// because the pane keeps the focus and asks the shell to move the transport instead.
     Leave,
     /// Understood, nothing to do. The shell does nothing else with the action.
     Ignored,

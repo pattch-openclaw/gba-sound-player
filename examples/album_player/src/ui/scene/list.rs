@@ -1,15 +1,24 @@
 //! `ui/scene/list.rs` — the track list (A11, `LIST`): the first scene kind with interaction.
 //!
-//! The list is the one scene `layout_spec.toml` declares with `focus = "items"`, so it is the one
-//! kind that can take the focus. This file is its **model**: the row count (`ALBM1`'s `n_tracks`),
-//! the remembered cursor (R5), the scroll offset (§1.7), and the declared edge (R4).
-//! [`crate::surface::Surface::paint_list`] draws the window; the shell composes the titles and the
-//! now-playing mark.
+//! The list is the one scene `layout_spec.toml` declares with `focus = "items"`, so it is the one kind
+//! that can take the focus. This file is the whole of it: the **model** (the row count, which is
+//! `ALBM1`'s `n_tracks`; the remembered cursor, R5; the scroll offset, §1.7; the declared edge, R4) and
+//! the **drawing** of what that model shows ([`paint`], [`Window`], [`Marks`]).
 //!
-//! **Cold entry vs re-entry.** The list declares `enter = "first"` (ruled 2026-12-05): the first
-//! time the pane takes the list's focus it starts at the **first row**, whatever the transport is
-//! playing — the now-playing row is a `*` mark, not the cursor. Once the list has been entered, the
-//! remembered cursor wins (R5) — that is what `entered` records.
+//! **Where the drawing lives, and why it is here.** A list's picture *is* its model — which row is the
+//! cursor, which row is playing, where the window starts — so the two cannot live in separate files
+//! without one of them knowing the other's business. `surface.rs` is asked for cells and nothing else:
+//! [`surface::TextRow`] gives a row of a declared element and [`surface::Mark`] says what a mark
+//! *means*; what the list decides is which rows exist, which column each mark sits in, and which
+//! titles to show. The row's glyph, palette bank and elision rule stay in the drawer, so a marker that
+//! becomes a sprite or a BG-paint is a change in `surface.rs` and not here (§5.2's split).
+//!
+//! **Cold entry vs re-entry.** The list declares `enter = "first"` (ruled 2026-12-05): the first time
+//! the pane takes the list's focus it starts at the **first row**, whatever the transport is playing —
+//! the now-playing row is a `*` mark, not the cursor. The policy is read from the declaration into
+//! [`Context::enter`] and honoured for all four of its values, because a declared vocabulary this
+//! model ignored would be a scene entering somewhere its author did not write. Once the list has been
+//! entered, the remembered cursor wins (R5) — that is what `entered` records.
 //!
 //! **A row activation** is §1.6's only scene activation that reaches the transport: `A` asks the
 //! shell to retarget to this row ([`super::super::Command::Track`]). `previous`'s *target choice* is
@@ -17,10 +26,12 @@
 //!
 //! **The window** is the declared `text_rows` (`LIST_WINDOW`), not a number here: D9's rule is that
 //! a screen's geometry is derived once, and the list is the first scene to scroll under one. A cursor
-//! move keeps the cursor inside that window; a re-entry keeps the scroll too.
+//! move keeps the cursor inside that window; a re-entry keeps the scroll too. The one place `scroll`
+//! becomes a window row is [`track_at`] and [`Marks::at`] — in this file, because it is this model's
+//! coordinate system.
 
-use super::super::{Action, Command, Context, Edge, Handled, Nav};
-use crate::surface::LIST_WINDOW;
+use super::super::{Action, Command, Context, Edge, Enter, Handled, Nav};
+use crate::surface::{self, LIST_WINDOW};
 
 /// The list's model state: how many rows, which one the cursor is on, and where the window starts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,15 +94,25 @@ impl List {
     }
 
     /// §3's `enter`: a remembered cursor wins on re-entry (R5); a cold entry follows the declared
-    /// `enter = "first"` policy and starts at row 0. Either way the window is moved so the cursor is
-    /// visible. The transport's position is deliberately **not** consulted: the now-playing row is
-    /// the caller's mark, and a first entry that jumped to it would be a second, unexplained cursor
-    /// (ruled 2026-12-05).
-    pub fn enter(&mut self, _ctx: &Context) -> usize {
+    /// `enter` policy, which the shell read off the registry into [`Context::enter`]. Either way the
+    /// window is moved so the cursor is visible.
+    ///
+    /// The four policies are the bake's vocabulary (`scene-enter-not-a-policy`), and all four are
+    /// honoured here rather than the one this spec happens to declare. A cold `now_playing` entry is
+    /// the one that reads the transport: the list declares `first` (ruled 2026-12-05), so on this tree
+    /// the transport's position never picks a cursor — the now-playing row is the caller's `*` mark.
+    pub fn enter(&mut self, ctx: &Context) -> usize {
         if self.entered {
             self.cursor = clamp(self.cursor, self.rows);
         } else {
-            self.cursor = 0;
+            self.cursor = match ctx.enter {
+                Enter::NowPlaying => clamp(ctx.now_playing, self.rows),
+                Enter::First => 0,
+                Enter::Last => clamp(self.rows.saturating_sub(1), self.rows),
+                // "Whatever the scene still had" — for a cold entry that is its first row, which is
+                // also what the scene has not forgotten.
+                Enter::Remembered => self.cursor,
+            };
             self.entered = true;
         }
         self.ensure_visible();
@@ -194,5 +215,163 @@ const fn clamp(i: usize, n: usize) -> usize {
         if n == 0 { 0 } else { n - 1 }
     } else {
         i
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The window: what the list shows, and the drawing that says so
+// ---------------------------------------------------------------------------------------------
+
+/// The list's columns, in cells from a row's left edge: [`MARK_COLUMNS`] marker columns, then the
+/// title. **This scene's** layout, not the drawer's: `surface` is told a mark is a mark, and only here
+/// is it decided that the cursor and the playing row take *different* columns so one row can carry
+/// both. Public because it is the list's layout *contract*: a witness that asks "does the title begin
+/// after the marker area?" asks it here rather than re-typing the number.
+pub const MARK_COLUMNS: usize = 2;
+
+/// The marker area has to fit inside the box the declaration gives the list, and every mark the
+/// drawer knows has to have a column in it. Both are the kind of thing that should fail the build,
+/// not a scene that quietly draws its third indicator one column too far right.
+const _: () = assert!(MARK_COLUMNS >= surface::Mark::ALL.len());
+const _: () = assert!(MARK_COLUMNS < crate::layout::ELEMENTS[surface::LIST].wt as usize);
+
+/// Which column a mark takes. A fact about this list's layout, not about a frame: a new kind of
+/// indicator is a variant in [`surface::Mark`], an arm here, and an arm in [`Marks::row`].
+#[must_use]
+pub const fn mark_column(mark: surface::Mark) -> usize {
+    match mark {
+        surface::Mark::Focus => 0,
+        surface::Mark::Current => 1,
+    }
+}
+
+/// The absolute track a window row shows.
+///
+/// The window mapping in one place, because `scroll` is this model's coordinate system: the shell names
+/// titles through this and never adds `scroll` to a row index itself. The caller bounds the result — a
+/// window that runs past the end of the list is real (a short album) and those rows have no title.
+#[must_use]
+pub const fn track_at(scroll: usize, row: usize) -> usize {
+    scroll + row
+}
+
+/// Which visible row carries which kind of mark, in **window-local** rows (`0..LIST_WINDOW`).
+///
+/// Two optional rows rather than a list of positions, because these are the two facts a list can be
+/// asked to show and they are independent: a cursor exists only while a pane holds the scene focus, and
+/// the playing row exists whether or not it is the cursor's row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Marks {
+    /// The focused row — `None` when the scene pane does not hold the focus (R8's zero state, or the
+    /// chrome focused). A cursor mark with no focus is a lie: the bug the 2026-12-05 review found.
+    pub focus: Option<usize>,
+    /// The row of the track being played, `None` when there is none.
+    pub current: Option<usize>,
+}
+
+impl Marks {
+    /// No marks: an unfocused pane over an album with no current track.
+    #[must_use]
+    pub const fn none() -> Self {
+        Self {
+            focus: None,
+            current: None,
+        }
+    }
+
+    /// The window-local rows for the **absolute** rows the model and the transport hold.
+    ///
+    /// A mark scrolled out of the window is absent, not clamped to its edge: a `*` pinned to the
+    /// bottom row would say the wrong track is playing.
+    #[must_use]
+    pub const fn at(scroll: usize, focus: Option<usize>, current: Option<usize>) -> Self {
+        Self {
+            focus: in_window(scroll, focus),
+            current: in_window(scroll, current),
+        }
+    }
+
+    /// Which window-local row carries this **kind** of mark, if any: the mapping from a mark to the
+    /// fact that backs it. It sits beside [`mark_column`] on purpose — a new kind of indicator has to
+    /// say both which row it comes from and which column it takes, or it does not build.
+    #[must_use]
+    pub const fn row(&self, mark: surface::Mark) -> Option<usize> {
+        match mark {
+            surface::Mark::Focus => self.focus,
+            surface::Mark::Current => self.current,
+        }
+    }
+}
+
+/// `row` as a window row, or `None` when it is outside the window that starts at `scroll`.
+const fn in_window(scroll: usize, row: Option<usize>) -> Option<usize> {
+    match row {
+        Some(row) if row >= scroll && row - scroll < LIST_WINDOW => Some(row - scroll),
+        _ => None,
+    }
+}
+
+/// One visible window of the list: the titles on screen and the marks on them, both in **window-local**
+/// rows.
+///
+/// This is the list's own input type, not the surface's. [`surface::TextRow`] takes a row of a declared
+/// element, an indent, a string and marks by meaning, and knows nothing about tracks; the shell builds
+/// a `Window` from the model and the transport, and [`paint`] draws it.
+pub struct Window<'a> {
+    /// One title per row, `""` past the album's end.
+    pub titles: [&'a str; LIST_WINDOW],
+    /// The marks on those rows.
+    pub marks: Marks,
+}
+
+impl Window<'_> {
+    /// An empty window: what a list with no rows draws.
+    #[must_use]
+    pub const fn empty() -> Self {
+        Self {
+            titles: [""; LIST_WINDOW],
+            marks: Marks::none(),
+        }
+    }
+}
+
+/// Draw the whole window: every row of the declared `list` element, backed opaquely, with its title
+/// and its marks.
+///
+/// This is a **scene** repaint rather than an element diff — §5.1's changed-cell rule is the
+/// foreground's, and a scene paint is one rectangle that UI-5 schedules and spreads (§9.2). The row
+/// geometry, a mark's glyph, its palette bank and §5.5's elision all belong to [`surface::TextRow`];
+/// which rows exist, which columns marks take and which titles to show belong here.
+pub fn paint(writes: &mut surface::Writes, window: &Window<'_>) {
+    writes.clear();
+    let mut row = 0;
+    while row < LIST_WINDOW {
+        let line = surface::TextRow::line(surface::LIST, row);
+        // One entry per kind the drawer knows, so a new kind is drawn the day it is named — and
+        // `mark_column` / `Marks::row` refuse to compile until it is given a column and a fact.
+        let mut marks = [None; surface::Mark::ALL.len()];
+        let mut at = 0;
+        while at < surface::Mark::ALL.len() {
+            let mark = surface::Mark::ALL[at];
+            marks[at] = mark_at(window.marks.row(mark), row, mark);
+            at += 1;
+        }
+        line.draw(writes, MARK_COLUMNS, window.titles[row], marks);
+        row += 1;
+    }
+}
+
+/// The mark for this row, if this kind is on `row` — at the column this list gives it.
+const fn mark_at(
+    marked: Option<usize>,
+    row: usize,
+    mark: surface::Mark,
+) -> Option<surface::MarkAt> {
+    match marked {
+        Some(r) if r == row => Some(surface::MarkAt {
+            col: mark_column(mark),
+            mark,
+        }),
+        _ => None,
     }
 }

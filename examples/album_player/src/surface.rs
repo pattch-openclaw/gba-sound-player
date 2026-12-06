@@ -597,6 +597,187 @@ const _: () = assert!(
 );
 
 // ---------------------------------------------------------------------------------------------
+// A text row: the generic half of a row-based scene (a list, a table, a credits page)
+// ---------------------------------------------------------------------------------------------
+
+/// What a **row mark** means, never what it looks like.
+///
+/// A row-based view says *which row carries which mark, in which column*; this module decides how a
+/// mark is drawn. That indirection is the entire point of the type. The list's cursor and its
+/// now-playing marker are two different facts — ALBUM-UI.md §1.6 R6's focus, and D13's "the current
+/// track stays visible while the focus is elsewhere" — and today they happen to be drawn the same
+/// way, one glyph in one column, because U10's R7 refuses a hue-only difference. No caller knows
+/// that: a sprite, a BG-paint, a palette role, or two different glyphs are all changes inside
+/// [`TextRow::cell`], and a new kind of indicator is one variant here plus whatever a view asks for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mark {
+    /// The row a pane's **focus** is on.
+    Focus,
+    /// The row that is the **current track**.
+    Current,
+}
+
+impl Mark {
+    /// Every kind of mark a view may place.
+    ///
+    /// A witness that asks "does any row carry a mark it should not" enumerates this rather than
+    /// listing variants, so a new kind of indicator is covered the day it is added.
+    pub const ALL: [Mark; 2] = [Mark::Focus, Mark::Current];
+
+    /// The character this mark draws, and the **only** place either character is written — a view asks
+    /// for a kind, and a witness asks what a kind looks like. Nothing in either is allowed to say
+    /// `b'>'`.
+    #[must_use]
+    pub const fn byte(self) -> u8 {
+        match self {
+            Self::Focus => b'>',
+            Self::Current => b'*',
+        }
+    }
+}
+
+/// A mark and the column it occupies. A row's marks are a fixed array of these with `None` for "no
+/// mark here", so a view never carries a length alongside them.
+#[derive(Clone, Copy)]
+pub struct MarkAt {
+    /// Column from the row's left edge, in cells. **Where** marks go is the view's layout — the
+    /// drawer only knows a mark claims a column the text may not.
+    pub col: usize,
+    /// What the mark means.
+    pub mark: Mark,
+}
+
+/// One **text line of a declared element**: its box, its backing cell, and [`draw`](Self::draw).
+///
+/// A `text_rows` element *is* that many of these at the declared pitch — §5.2's `list` row is 8 lines
+/// of 16 px in a 240×128 region — and every number in here is that element's, derived at compile time
+/// from the generated table. This is the row-based counterpart of [`draw_text_on`]: one write per
+/// cell, the same glyph-or-fill rule, and the same column-not-index rule that 2a PR-(3)'s first
+/// hardware run exists to remember. A scene composes rows and calls [`draw`](Self::draw); it does not
+/// walk cells.
+#[derive(Clone, Copy)]
+pub struct TextRow {
+    /// First map column of the line.
+    x: u32,
+    /// First map row of the line.
+    y: u32,
+    /// Columns the line spans.
+    cols: usize,
+    /// Map rows one line occupies (`row_px / 8`, so a 16 px line is two).
+    rows: usize,
+    /// The cell a column nothing drew takes: the element's band fill (§5.2's backing rule).
+    fill: u16,
+    fill_bank: u8,
+}
+
+impl TextRow {
+    /// The `line`-th text line of element `element`, from the generated layout and nothing else —
+    /// including its backing cell, which is the element's **band** fill because a scene covers the
+    /// rectangle it is given.
+    #[must_use]
+    pub const fn line(element: usize, line: usize) -> Self {
+        let e = &layout::ELEMENTS[element];
+        let (fill, fill_bank) = band_fill(e.band);
+        let rows = (e.row_px / chrome::TILE_PX) as usize;
+        Self {
+            x: e.xt,
+            y: e.yt + line as u32 * (e.row_px / chrome::TILE_PX),
+            cols: e.wt as usize,
+            rows,
+            fill,
+            fill_bank,
+        }
+    }
+
+    /// Draw the whole line: every mark naming this column, otherwise `text` from column `indent`,
+    /// otherwise the row's backing cell. **One write per cell**, which is what keeps a window of
+    /// `text_rows` lines inside one [`Writes`] batch — see [`text_windows_fit_one_batch`].
+    ///
+    /// The cut is over the columns the text may actually use: a mark column is not the title's, and
+    /// §5.5's elision marker belongs at the end of the text rather than at the end of the row.
+    pub fn draw<const N: usize>(
+        &self,
+        writes: &mut Writes,
+        indent: usize,
+        text: &str,
+        marks: [Option<MarkAt>; N],
+    ) {
+        let line = line_for(text, self.cols.saturating_sub(indent));
+        let bytes = line.as_str().as_bytes();
+        let mut col = 0;
+        while col < self.cols {
+            let mut mark = None;
+            let mut at = 0;
+            while at < N {
+                if let Some(m) = marks[at] {
+                    if m.col == col {
+                        mark = Some(m.mark);
+                    }
+                }
+                at += 1;
+            }
+            let byte = match mark {
+                Some(m) => Some(m.byte()),
+                // A column the marks do not claim and the text has reached: its character, or the
+                // fill past the end of the line (`line_for` has already elided it).
+                None if col >= indent => bytes.get(col - indent).copied(),
+                None => None,
+            };
+            self.cell(writes, col, byte);
+            col += 1;
+        }
+    }
+
+    /// Both tile rows of one cell: the glyph for `byte`, or this row's backing cell where there is
+    /// none — a space, a character the cut does not carry, or a column nothing drew.
+    fn cell(&self, writes: &mut Writes, col: usize, byte: Option<u8>) {
+        let mut row = 0;
+        while row < self.rows {
+            let (tile, bank, source) = match byte {
+                Some(b) => match glyphs::tile_for(b as char, row) {
+                    Some(tile) if tile != glyphs::BLANK_TILE => {
+                        (tile, chrome::BANK_TEXT, Source::Glyph)
+                    }
+                    _ => (self.fill, self.fill_bank, Source::Chrome),
+                },
+                None => (self.fill, self.fill_bank, Source::Chrome),
+            };
+            writes.push(Write {
+                x: (self.x + col as u32) as u8,
+                y: (self.y + row as u32) as u8,
+                tile,
+                bank,
+                source,
+            });
+            row += 1;
+        }
+    }
+}
+
+/// Whether one repaint of **every** declared text window fits a single [`Writes`] batch. A scene
+/// paints its whole rectangle (the element diff is the foreground's rule, not a scene's), so a
+/// multi-line element whose rows do not fit would silently drop cells: `Writes::push` reports the
+/// overflow, and a list missing its bottom rows is exactly the kind of thing a gate should refuse
+/// rather than a thing a person notices on hardware.
+const fn text_windows_fit_one_batch() -> bool {
+    let mut i = 0;
+    while i < layout::ELEMENTS.len() {
+        let e = &layout::ELEMENTS[i];
+        if streq(e.kind, "text")
+            && (e.text_rows * e.wt * (e.row_px / chrome::TILE_PX)) as usize > MAX_WRITES
+        {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+const _: () = assert!(
+    text_windows_fit_one_batch(),
+    "a declared text window's whole repaint does not fit one Writes batch: the paint would drop cells"
+);
+
+// ---------------------------------------------------------------------------------------------
 // What a frame should say
 // ---------------------------------------------------------------------------------------------
 
@@ -989,65 +1170,6 @@ impl Surface {
         );
     }
 
-    /// Paint the **track list's window** into the scene region (`LIST`, §5.2's `list` row).
-    ///
-    /// One text line per row, a cursor marker in column 0 and a now-playing marker in column 1; every
-    /// cell of the window is written, so a list repaint is the whole window (8 rows × 60 cells) rather
-    /// than a changed-cell diff. That is deliberate: the list is a **scene**, and §5.1's element diff
-    /// is the foreground's rule — a scene paint is one rectangle, and UI-5 schedules and spreads it.
-    /// The marker is a glyph, not a palette inversion (U10: R7 refuses hue alone).
-    pub fn paint_list(writes: &mut Writes, window: &ListWindow<'_>) {
-        writes.clear();
-        let e = &layout::ELEMENTS[LIST];
-        let cols = (e.w / chrome::TILE_PX) as usize;
-        let title_cols = cols.saturating_sub(2);
-        let mut row = 0;
-        while row < LIST_WINDOW {
-            let line = line_for(window.titles[row], title_cols);
-            let bytes = line.as_str().as_bytes();
-            let mut tile_row = 0;
-            while tile_row < glyphs::TILE_ROWS_PER_LINE {
-                let mut col = 0;
-                while col < cols {
-                    let (tile, bank, source) = if col == 0 {
-                        list_cell(
-                            if window.cursor == Some(row) {
-                                b'>'
-                            } else {
-                                b' '
-                            },
-                            tile_row,
-                        )
-                    } else if col == 1 {
-                        list_cell(
-                            if window.now_playing == Some(row) {
-                                b'*'
-                            } else {
-                                b' '
-                            },
-                            tile_row,
-                        )
-                    } else {
-                        match bytes.get(col - 2).copied() {
-                            Some(byte) => list_cell(byte, tile_row),
-                            None => (chrome::FILL_SCENE, chrome::BANK_TEXT, Source::Chrome),
-                        }
-                    };
-                    writes.push(Write {
-                        x: (e.xt + col as u32) as u8,
-                        y: (e.yt + (row * glyphs::TILE_ROWS_PER_LINE + tile_row) as u32) as u8,
-                        tile,
-                        bank,
-                        source,
-                    });
-                    col += 1;
-                }
-                tile_row += 1;
-            }
-            row += 1;
-        }
-    }
-
     /// Bring the foreground map up to date with `view`, appending only the cells that changed.
     ///
     /// The writes go to the foreground background: glyphs, the bar, and the transparent page tile in
@@ -1343,38 +1465,6 @@ fn fmt_counts<'a>(n_tracks: u32, seconds: u32, buf: &'a mut [u8]) -> &'a str {
 
 /// The strings the card draws, separated from the album so the host gate can paint a
 /// card without a baked manifest. The app fills this from `meta::Album`.
-/// One visible window of the track list (`LIST`): the titles in the window, and the window-local
-/// cursor and now-playing rows.
-///
-/// Window-local because the list model owns `scroll`: the paint must not know which absolute track a
-/// row is, only that `cursor` is the focused row of *this* window — the same split §5.2 gives every
-/// scene (the shell composes the data, the surface draws the rectangle).
-pub struct ListWindow<'a> {
-    /// One title per row, `""` past the album's end.
-    pub titles: [&'a str; LIST_WINDOW],
-    /// The focused row, `0..LIST_WINDOW` — **`None` when the scene pane does not hold the focus**
-    /// (R8's zero state, or the chrome focused). A cursor marker with no focus is a lie the list
-    /// drew on every scene paint before 2026-12-05; the now-playing mark is independent of it.
-    pub cursor: Option<usize>,
-    /// The now-playing row, `0..LIST_WINDOW`, or `None` when it is scrolled out of the window.
-    pub now_playing: Option<usize>,
-}
-
-/// One list cell: the glyph for `byte` at `tile_row`, or the opaque region fill when the character
-/// has no tile (space, a control byte, or past the line's end). The same glyph-vs-fill rule
-/// [`draw_text_on`] uses on the scene background, shared here so the two cannot draw differently.
-fn list_cell(byte: u8, tile_row: usize) -> (u16, u8, Source) {
-    match glyphs::tile_for(byte as char, tile_row) {
-        Some(tile) if tile != glyphs::BLANK_TILE => (tile, chrome::BANK_TEXT, Source::Glyph),
-        _ => (chrome::FILL_SCENE, chrome::BANK_TEXT, Source::Chrome),
-    }
-}
-
-const _: () = assert!(
-    LIST_WINDOW * (layout::ELEMENTS[LIST].wt as usize) * glyphs::TILE_ROWS_PER_LINE <= MAX_WRITES,
-    "the list window's whole repaint does not fit one Writes batch: the scene paint would drop cells"
-);
-
 pub struct Card<'a> {
     /// The album title (§5.2's card row).
     pub title: &'a str,

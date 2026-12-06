@@ -1976,7 +1976,7 @@ album-seam-test: toolchain-check
 	  [ $$status -eq 0 ] \
 	    || { tail -n 40 $(abspath $(ALBUM_SEAM_GATE_LOG)); echo "album-seam-test: ui.rs's focus-model legs (album_ui_host) did not pass — see $(abspath $(ALBUM_SEAM_GATE_LOG))"; exit 1; }; \
 	  u=$$(sed -n 's/^test result: ok\. \([0-9][0-9]*\) passed.*/\1/p' $(abspath $(ALBUM_SEAM_GATE_LOG)) | tail -1); \
-	  [ -n "$$u" ] && [ "$$u" -ge 19 ] || { echo "album-seam-test: collected '$$u' focus-model tests, needs >= 19 — the ring, one owner, state survival, the transfer axis, the zero state, the cycle, the map and the verb table are the whole of what ALBUM-UI.md §1-§2 can be witnessed against until the list lands"; exit 1; }
+	  [ -n "$$u" ] && [ "$$u" -ge 21 ] || { echo "album-seam-test: collected '$$u' focus-model tests, needs >= 21 — the ring, one owner, state survival, the transfer axis, the zero state, the cycle, the map, the verb table, the declared interaction fields including all four enter policies, and the pane's kind read from the declared focus are the whole of what ALBUM-UI.md §1-§3 can be witnessed against"; exit 1; }
 	@cd $(GATE_NEUTRAL_CWD) && \
 	  $(CARGO) build --release --manifest-path $(ALBUM_MANIFEST) --target $(HOST_TRIPLE) \
 	    --no-default-features --features backend-stub >> $(abspath $(ALBUM_SEAM_GATE_LOG)) 2>&1 \
@@ -2119,7 +2119,7 @@ album-layout-test: toolchain-check album-bake
 	  [ $$status -eq 0 ] \
 	    || { tail -n 60 $(abspath $(ALBUM_LAYOUT_GATE_LOG)); echo "album-layout-test: the surface's host legs did not pass — see $(ALBUM_LAYOUT_GATE_LOG)"; exit 1; }; \
 	  s=$$(sed -n 's/^test result: ok\. \([0-9][0-9]*\) passed.*/\1/p' $(abspath $(ALBUM_LAYOUT_GATE_LOG)) | tail -1); \
-	  [ -n "$$s" ] && [ "$$s" -ge 29 ] || { echo "album-layout-test: collected '$$s' surface tests, needs >= 29 — the boot frame, the redraw rule, the clock, the bar, the line cut, the tile indices, the tiles, the palettes, the two rectangles, the bar-cell conversion, the icon packing, the source-aware composite, the batch's overflow count, the page fill, the layered fall-through and the focus ring's placement leg (ALBUM-UI.md §4.2 option C, UI-4: a 16x16 OBJ centred on the item's cell, with no map cells for the indicator) are the whole of what 2a draws"; exit 1; }
+	  [ -n "$$s" ] && [ "$$s" -ge 32 ] || { echo "album-layout-test: collected '$$s' surface tests, needs >= 32 — the boot frame, the redraw rule, the clock, the bar, the line cut, the tile indices, the tiles, the palettes, the two rectangles, the bar-cell conversion, the icon packing, the source-aware composite, the batch's overflow count, the page fill, the layered fall-through, the focus ring's placement leg (ALBUM-UI.md §4.2 option C, UI-4: a 16x16 OBJ centred on the item's cell, with no map cells for the indicator), and the list scene drawing its own window through the generic text row with marks placed by kind (ALBUM-UI.md §5.2) are the whole of what 2a draws"; exit 1; }
 	@echo "album-layout-test passed: §9.0's nine fireable 2a refusals each fired by id on a spec written"
 	@echo "  to be wrong about it, the measured face/interaction geometry reproduces from the tracked files"
 	@echo "  with every expected number labelled by its source, the declared bar grid reaches the ALBM1 header"

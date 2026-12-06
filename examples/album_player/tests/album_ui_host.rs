@@ -21,16 +21,19 @@ use album_player::ui::chrome::{next_item, prev_item, verb_for, verb_of_item};
 use album_player::ui::scene::SceneState;
 use album_player::ui::scene::list::List;
 use album_player::ui::{
-    Action, Command, Context, Edge, Focus, Nav, PREVIOUS_DWELL_SAMPLES, Pane, Ui, Verb, action_for,
-    previous_target,
+    Action, Command, Context, Edge, Enter, Focus, Handled, Nav, PREVIOUS_DWELL_SAMPLES, Pane, Ui,
+    Verb, action_for, previous_target,
 };
 
 /// A context for the scene on screen and its declared edge policy. The **row count is the kind's**
-/// (§3's `items()`), so it is installed on the pane, not passed here.
+/// (§3's `items()`), so it is installed on the pane, not passed here. `enter` is the default because
+/// most legs never enter cold; a leg that asks what the shipped spec declares reads it with
+/// [`Context::for_scene`], and a leg that exercises a policy this spec does not declare sets it here.
 fn ctx(scene: SceneId, edge: Edge) -> Context {
     Context {
         scene,
         edge,
+        enter: Enter::First,
         now_playing: 0,
     }
 }
@@ -834,6 +837,18 @@ fn the_scene_interaction_fields_are_the_declared_ones() {
             "{}'s declared edge is not what the model reads",
             scene.id()
         );
+        let expected = match decl.enter {
+            "now_playing" => Enter::NowPlaying,
+            "last" => Enter::Last,
+            "remembered" => Enter::Remembered,
+            _ => Enter::First,
+        };
+        assert_eq!(
+            Context::for_scene(scene, 0).enter,
+            expected,
+            "{}'s declared entry policy is not what the model reads",
+            scene.id()
+        );
     }
     let list = layout::SCENES
         .iter()
@@ -841,6 +856,91 @@ fn the_scene_interaction_fields_are_the_declared_ones() {
         .expect("the spec declares the list");
     assert_eq!(list.focus, "items");
     assert_eq!(list.enter, "first");
+}
+
+/// **A pane's kind is the declaration's `focus`, read in one place.** `SceneState::declared` is the
+/// only thing in the tree that turns `focus = "items"` into a pane with rows: the shell hands it the
+/// album's row count and the spec says whether any of it is navigable. Asserted across every scene this
+/// ROM implements, so a scene that *gains* items gains a list pane rather than needing a new `if` in
+/// the shell — and this spec's exactly-one item scene is the reason `ui/scene/` has exactly one file.
+#[test]
+fn a_panes_kind_is_the_declarations_focus() {
+    let mut item_scenes = 0;
+    for scene in SceneId::IMPLEMENTED {
+        let decl = layout::SCENES
+            .iter()
+            .find(|decl| decl.id == scene.id())
+            .unwrap_or_else(|| panic!("{} is implemented but not declared", scene.id()));
+        let state = SceneState::declared(scene, 7);
+        match (decl.focus, &state) {
+            ("items", SceneState::List(list)) => {
+                item_scenes += 1;
+                assert_eq!(
+                    list.items(),
+                    7,
+                    "{}'s pane does not hold the rows the shell passed",
+                    decl.id
+                );
+            }
+            ("none", SceneState::Unfocusable) => {}
+            (focus, state) => panic!(
+                "{} declares focus = {focus} and the model gives {state:?}",
+                decl.id
+            ),
+        }
+    }
+    assert_eq!(
+        item_scenes, 1,
+        "the spec's item scenes and `ui/scene/`'s files are not the same list"
+    );
+}
+
+/// **A cold entry is the declared `enter` policy — all four values.** `LIST` declares `first` and F3
+/// rules that one case, but the model reads `Context::enter`, which is the generated field, and the
+/// bake's vocabulary has four values. Honouring only the shipped one would make a future declaration a
+/// scene entering somewhere nobody wrote, so all four are exercised here; and under every policy a
+/// *re-entry* is the remembered cursor (R5).
+#[test]
+fn a_cold_entry_follows_the_declared_enter_policy() {
+    const ROWS: usize = 12;
+    for (enter, want) in [
+        (Enter::First, 0),
+        (Enter::Last, ROWS - 1),
+        // The one policy that reads the transport at all.
+        (Enter::NowPlaying, 5),
+        // "Whatever the scene still had" — a list that has never been entered has row 0.
+        (Enter::Remembered, 0),
+    ] {
+        let c = Context {
+            scene: SceneId::List,
+            edge: Edge::Wrap,
+            enter,
+            now_playing: 5,
+        };
+        let mut list = List::with_rows(ROWS);
+        assert_eq!(list.enter(&c), want, "a cold entry under {enter:?}");
+        assert_eq!(
+            list.cursor(),
+            want,
+            "the cursor left after a cold entry under {enter:?}"
+        );
+        // The entry never leaves the cursor it chose off screen.
+        assert!(
+            list.scroll() <= want && want < list.scroll() + LIST_WINDOW,
+            "the window does not show the cursor a cold entry under {enter:?} chose"
+        );
+        // R5: the second entry is the remembered row, whatever the policy says.
+        let moved = match list.handle(Action::Nav(Nav::Up), &c) {
+            Handled::Handled(row) => row,
+            other => panic!("a row move under a wrapped edge returned {other:?}"),
+        };
+        assert_ne!(moved, want, "the row move did not move");
+        assert_eq!(
+            list.enter(&c),
+            moved,
+            "a re-entry under {enter:?} did not keep the remembered cursor"
+        );
+    }
 }
 
 /// **A scene focus cannot outlive the scene's items.** `L`/`R` are global, so cycling from the list

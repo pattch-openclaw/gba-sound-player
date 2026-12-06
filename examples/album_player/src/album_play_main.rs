@@ -1655,42 +1655,32 @@ mod rom {
         }
     }
 
-    /// Compose the list's visible window and hand it to the surface: the titles at `scroll..` and the
-    /// window-local cursor and now-playing rows. Empty rows past the album's end stay `""`, which the
-    /// paint fills opaquely (§5.2's backing rule).
+    /// Compose the list's visible window and hand it to the **scene's own painter**: the titles at
+    /// `scroll..`, named through the model's own [`list::track_at`] because the window mapping belongs
+    /// to the list, and the marks, from the model's cursor and the transport. `list::paint` draws the
+    /// rows; nothing here knows columns, glyphs, or cells (§5.2's split: the shell composes a view, the
+    /// scene draws it, the drawer writes cells).
     fn build_list_window(list: ListPaint, album: &Album<'static>, writes: &mut surface::Writes) {
+        use ui::scene::list::{Marks, Window, paint, track_at};
         let n = album.n_tracks() as usize;
         let mut titles = [""; surface::LIST_WINDOW];
         let mut row = 0;
         while row < surface::LIST_WINDOW {
-            let index = list.scroll + row;
-            if index < n {
-                titles[row] = album.track_title(index as u32);
+            let track = track_at(list.scroll, row);
+            if track < n {
+                titles[row] = album.track_title(track as u32);
             }
             row += 1;
         }
-        let window = surface::LIST_WINDOW;
-        let cursor = if list.focused {
-            Some(
-                list.cursor
-                    .saturating_sub(list.scroll)
-                    .min(window.saturating_sub(1)),
-            )
-        } else {
-            None
-        };
-        let now_playing =
-            if list.now_playing >= list.scroll && list.now_playing < list.scroll + window {
-                Some(list.now_playing - list.scroll)
-            } else {
-                None
-            };
-        surface::Surface::paint_list(
+        paint(
             writes,
-            &surface::ListWindow {
+            &Window {
                 titles,
-                cursor,
-                now_playing,
+                marks: Marks::at(
+                    list.scroll,
+                    list.focused.then_some(list.cursor),
+                    Some(list.now_playing),
+                ),
             },
         );
     }
@@ -1791,7 +1781,12 @@ mod rom {
     /// short and both resume: a run that ended paused would never reach its verdict, and a run with a
     /// minutes-long pause would only cost the gate wall-clock, since the audio clock is stopped for the
     /// whole frozen span.
-    #[cfg(feature = "input-replay")]
+    ///
+    /// Not compiled under `replay-script-list`: that arm is the one script that does **not** build on
+    /// this one (its walk is its own short `blank → art → list` sequence, and the pairwise
+    /// `compile_error!` guards below refuse it beside any other script), so under it this would be a
+    /// constant nothing reads — a warning rather than a fact.
+    #[cfg(all(feature = "input-replay", not(feature = "replay-script-list")))]
     const GATE_REPLAY_SCRIPT: [(u32, u16); 46] = [
         // R8's entry, then one held direction: the burst walks the ring and the repeats reach the
         // pane (G13). It ends on `play_pause`, which is why the next press is the pause.
@@ -2172,15 +2167,13 @@ mod rom {
         }
     }
 
-    /// The pane's kind for `scene`: a [`List`] carrying the album's row count (`LIST`), or
-    /// `Unfocusable`. The list's *values* — cursor, scroll, entered — stay in the model; this only
-    /// supplies the count, and `Scene::show` keeps the remembered position (R5).
+    /// The pane's state for `scene`: what the **declaration** says its pane holds, with the album's row
+    /// count as the rows. The list's *values* — cursor, scroll, entered — stay in the model; this only
+    /// supplies the count, and `Scene::show` keeps the remembered position (R5). There is no
+    /// `if scene == List` here: `focus = "items"` in the spec is the only place "does this scene have
+    /// rows" is written (D9), and `SceneState::declared` is the only thing that reads it.
     fn scene_state_for(scene: surface::SceneId, album: &Album<'static>) -> ui::scene::SceneState {
-        if matches!(scene, surface::SceneId::List) {
-            ui::scene::SceneState::List(ui::scene::list::List::with_rows(album.n_tracks() as usize))
-        } else {
-            ui::scene::SceneState::Unfocusable
-        }
+        ui::scene::SceneState::declared(scene, album.n_tracks() as usize)
     }
 
     // ------------------------------------------------------------------ feeder
@@ -4676,6 +4669,10 @@ mod rom {
         // `pending_scene`; the frame slice below paints it, so the card's map write and
         // the chrome's share one commit (§5.7's at-most-one-commit rule).
         let mut scene = surface::SceneId::Blank;
+        // The pane's kind comes from the **same rule** as a scene change (D9). `Ui::new()` cannot know
+        // the row count, and a pane installed only on `Command::Scene` happens to work today because
+        // `blank` declares no items — which is an assumption about the boot scene, not a rule.
+        panes.show_scene(scene_state_for(scene, &album));
         let mut pending_scene: Option<surface::SceneId> = None;
         // 2b PR-(3): the scene change is **recorded** here and printed after the drain, never
         // from inside the loop. `agb::println!` is a semihosting trap, and this file's own

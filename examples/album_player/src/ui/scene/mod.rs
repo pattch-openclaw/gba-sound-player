@@ -8,17 +8,25 @@
 //! ## One file per kind, and only the kinds that need one
 //!
 //! `list.rs` is the first, because the list is the only scene `layout_spec.toml` declares with
-//! `focus = "items"`. The kinds that declare `focus = "none"` — `art`, `title_card`, `blank` today,
-//! `boot` when `BOOT` lands — have **no interaction state and no file**: they can never take the focus
-//! (§1.2: "a declared decision, not an error"), they need no `handle`, and their drawing is already
-//! `surface::paint_*`. A file per item-less kind would be four copies of `Ignored`. When one of them
-//! gains interaction (a credits page with a page-down, a card whose `A` returns to the list) it gets
-//! `ui/scene/<kind>.rs` **and** the leg that exercises it.
+//! `focus = "items"`. A kind with interaction owns **both halves** of itself in its file: the model
+//! (rows, cursor, edge) and the drawing of what its state means (the list draws its own window, its
+//! own columns, its own marks). The kinds that declare `focus = "none"` — `art`, `title_card`,
+//! `blank` today, `boot` when `BOOT` lands — have **no interaction state and no file**: they can never
+//! take the focus (§1.2: "a declared decision, not an error"), they need no `handle`, and what they
+//! paint is a picture, not a view of their own state, so it stays `surface::paint_*`. A file per
+//! item-less kind would be four copies of `Ignored`. When one of them gains interaction (a credits
+//! page with a page-down, a card whose `A` returns to the list) it gets `ui/scene/<kind>.rs` — model
+//! **and** drawing — and the leg that exercises it.
+//!
+//! That is the split ALBUM-UI.md §5.2 draws: `surface.rs` stays a **drawer** (cells, glyphs, banks,
+//! what a *mark* looks like) and never decides what a scene means; a scene file decides what it shows
+//! and asks the drawer for cells. Neither knows the other's business.
 //!
 //! **Not `crate::scene`** (there is no such module) and not `crate::surface::SceneId`: that enum is the
 //! *registry* of scene ids; this module is their interaction.
 
-use super::{Action, Context, Handled};
+use super::{Action, Context, Handled, scene_has_items};
+use crate::surface::SceneId;
 
 pub mod list;
 
@@ -39,7 +47,66 @@ pub enum SceneState {
     List(List),
 }
 
+/// How many kinds in this enum can hold items: [`SceneState::List`], one.
+const ITEM_KINDS: usize = 1;
+
+/// How many scenes the spec declares with `focus = "items"`.
+const fn declared_item_scenes() -> usize {
+    let mut n = 0;
+    let mut i = 0;
+    while i < crate::layout::SCENES.len() {
+        if streq(crate::layout::SCENES[i].focus, "items") {
+            n += 1;
+        }
+        i += 1;
+    }
+    n
+}
+
+/// [`SceneState::declared`] turns a `focus = "items"` declaration into a kind, and that is only an
+/// honest mapping while the two counts agree. A second item scene in `layout_spec.toml` is a build
+/// failure here, with the fix named — add `ui/scene/<kind>.rs` and its `SceneState` variant, and raise
+/// [`ITEM_KINDS`] — rather than a scene that quietly behaves like the track list; and an item kind with
+/// no scene to fill it is the same mistake in the other direction.
+const _: () = assert!(
+    declared_item_scenes() == ITEM_KINDS,
+    "the declared count of `focus = \"items\"` scenes does not equal the number of item kinds in this enum: a scene with rows and no kind to own them, or a kind nothing declares"
+);
+
+/// Byte-for-byte string equality at compile time (a `==` on slices is not `const`); the same helper
+/// `surface.rs` and `ui/chrome.rs` carry for the same reason.
+const fn streq(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
 impl SceneState {
+    /// The state the **declaration** says this scene's pane holds, with `rows` items.
+    ///
+    /// The shell supplies the row count — ALBM1's track count is the application's data, and the spec
+    /// cannot know it — and the spec says whether any of it is navigable. That is the only reading of
+    /// `focus` in the tree (D9): a scene cannot have rows in the model and no kind to hold them, or a
+    /// kind the declaration says nothing about, and the shell does not decide twice whether a scene is
+    /// navigable.
+    #[must_use]
+    pub fn declared(scene: SceneId, rows: usize) -> Self {
+        if scene_has_items(scene.id()) {
+            Self::List(list::List::with_rows(rows))
+        } else {
+            Self::Unfocusable
+        }
+    }
+
     /// How many items this kind has. §3's `items()`; runtime data for the list, a constant for the rest.
     #[must_use]
     pub const fn items(&self) -> usize {
@@ -148,8 +215,8 @@ impl Scene {
     }
 
     /// §3's `enter`: the remembered item wins on re-entry (R5); the declared `enter` policy is what a
-    /// *cold* entry uses, and that is the list's (`enter = "now_playing"`, read from the generated
-    /// registry by the shell's [`Context`]).
+    /// *cold* entry uses, and that is read from the generated registry into [`Context::enter`] — for
+    /// `list`, `enter = "first"` (ruled 2026-12-05).
     pub fn enter(&mut self, ctx: &Context) -> usize {
         match self.kind {
             Kind::Unfocusable => 0,
