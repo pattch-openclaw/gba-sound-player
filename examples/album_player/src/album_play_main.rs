@@ -185,7 +185,7 @@ mod rom {
     use album_player::keys;
     use album_player::layout;
     use album_player::meta::{Album, Track};
-    use album_player::pcm::{PcmSource, SourceError};
+    use album_player::pcm::{FrameForm, PcmSource, SourceError};
     use album_player::position;
     use album_player::surface;
     use album_player::text;
@@ -3833,11 +3833,43 @@ mod rom {
             }
         }
 
-        /// One frame through the seam and into the two forms the rest of this file uses: the
-        /// decoder's i32 per channel (`convert_frame`'s and `fold_i16le_stereo`'s input — the
-        /// seam's interleaved i16 sign-extended back, which is lossless for both) and the FIFO byte
-        /// form the ring carries. `Ok(0)` is end of stream.
+        /// One frame through the seam into the FIFO byte form the ring carries, in the backend's
+        /// native form (W3.4b, "the output form"). `backend::FRAME_FORM` is a `const`, so this is a
+        /// compile-time branch and each image carries one arm. `Ok(0)` is end of stream.
         fn next_frame(&mut self) -> Result<usize, Halt> {
+            match backend::FRAME_FORM {
+                FrameForm::PlanarBytes => self.next_frame_planar(),
+                FrameForm::InterleavedI16 => self.next_frame_i16(),
+            }
+        }
+
+        /// The planar arm: the backend's bytes straight into `bytes_l`/`bytes_r`. No widen, no
+        /// de-interleave, no `convert_frame` — the identity round trip W3.4b measured at ~101,000 c
+        /// per frame. `left`/`right`/`interleaved` are not written here; [`Producer::proof`] takes
+        /// [`Producer::next_frame_i16`] explicitly.
+        fn next_frame_planar(&mut self) -> Result<usize, Halt> {
+            match self
+                .source
+                .pull_planar(&mut self.bytes_l, &mut self.bytes_r)
+            {
+                Ok(n) => Ok(n),
+                Err(error) => {
+                    agb::println!(
+                        "[album-rom] FAIL pull_planar at frame {}: {}",
+                        self.frames,
+                        error
+                    );
+                    Err(Halt::Failed)
+                }
+            }
+        }
+
+        /// The int16 arm: one frame through the seam's default form and into the two forms the rest
+        /// of this file uses: the decoder's i32 per channel (`convert_frame`'s and
+        /// `fold_i16le_stereo`'s input — the seam's interleaved i16 sign-extended back, which is
+        /// lossless for both) and the FIFO byte form the ring carries. Every arm has it; the proof
+        /// uses it on every arm so `fnv_pcm` keeps one definition.
+        fn next_frame_i16(&mut self) -> Result<usize, Halt> {
             let n = match self.source.pull_frame(&mut self.interleaved) {
                 Ok(n) => n,
                 Err(error) => {
@@ -4107,7 +4139,9 @@ mod rom {
                 let mut fold = 0u32;
                 loop {
                     let pull_start = clock.read();
-                    let n = match self.next_frame() {
+                    // The int16 form on every arm, whatever the playback form: `fnv_pcm` is
+                    // defined over it, and a cold re-decode is off the audio deadline (W3.4b step 3).
+                    let n = match self.next_frame_i16() {
                         Ok(0) => break,
                         Ok(n) => n,
                         Err(_) => {

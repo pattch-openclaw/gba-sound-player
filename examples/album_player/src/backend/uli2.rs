@@ -84,7 +84,9 @@
 use crate::clock_profiles::ClockProfile;
 use crate::geometry;
 use crate::meta::Album;
-use crate::pcm::{AlbumMeta, Capability, FrameCostModel, PcmSource, SourceError, TrackMeta};
+use crate::pcm::{
+    AlbumMeta, Capability, FrameCostModel, FrameForm, PcmSource, SourceError, TrackMeta,
+};
 
 use uli_lite::format::{self, M};
 use uli_playback::source::{Frame, UliSource};
@@ -102,6 +104,11 @@ use uli_playback::source::PcmSource as _;
 /// keeps the set ([`format::PROFILES`]); `format::admits_stream` searches it; and
 /// `uli_lite::Album::parse` applies that very search to a container's header, which is why the two
 /// answers cannot disagree.
+/// This codec's native frame form: the decoder's product output is planar int8, which **is** the
+/// FIFO byte (`as u8`), so the arm hands it over planar and the producer skips the int16 round trip
+/// (W3.4b). `pull_frame` still widens, for the proof and the host suites.
+pub const FRAME_FORM: FrameForm = FrameForm::PlanarBytes;
+
 pub const fn codec_admits(clock: &ClockProfile, frame_samples: u32) -> bool {
     format::admits_stream(clock.rate_hz, frame_samples)
 }
@@ -283,6 +290,69 @@ impl Uli2Source {
         Ok(region)
     }
 
+    /// One frame into `self.left`/`self.right` (the decoder's planar int8): the end-of-stream
+    /// check, the size check against `have` samples per channel of destination, the cold-start
+    /// re-seek and the end-of-track latch. Both output forms call this and only differ in how they
+    /// copy the scratch out, so the control flow exists once (W3.4b step 1). Returns `M`, or `0` at
+    /// end of stream.
+    fn decode_next(&mut self, have: usize) -> Result<usize, SourceError> {
+        if self.eos {
+            return Ok(0);
+        }
+        let need = M;
+        if have < need {
+            return Err(SourceError::BufferTooSmall { have, need });
+        }
+
+        if self.resync {
+            // §4.4's cold start: re-seek to the current track's first sample. The seek re-positions
+            // the bit reader, restores the frame's `g` state from the track entry, clears the
+            // **overlap** buffer (`p`) and decodes the preroll. It does not clear the transform and
+            // FFT buffers (`x`, `buf`) — only `Decoder::new`/`HotState::reset` does that — and it does
+            // not need to: the band loop writes every one of the `M` coefficients per frame and per
+            // channel, so no stale word reaches the output. That is what makes a re-seek equal
+            // "drop every bit of *decoded* state" for this codec; `tests/album_uli2_seam_host.rs`
+            // witnesses the equality on the portable decoder, byte for byte. No table is re-parsed,
+            // which is why this is not a rebuild.
+            let track = self.track;
+            let source = self
+                .source
+                .as_mut()
+                .ok_or(SourceError::Asset("no track has been selected"))?;
+            source
+                .seek_track(track)
+                .map_err(|_| SourceError::Asset("the seek failed"))?;
+            self.resync = false;
+        }
+
+        let source = self
+            .source
+            .as_mut()
+            .ok_or(SourceError::Asset("no track has been selected"))?;
+        let stamp = {
+            let mut frame = Frame {
+                l: &mut self.left,
+                r: &mut self.right,
+                l16: None,
+            };
+            match source.pull(&mut frame) {
+                Ok(stamp) => stamp,
+                Err(uli_playback::source::SourceError::End) => return Ok(0),
+                Err(error) => return Err(ulp_error(error)),
+            }
+        };
+
+        if stamp.end_of_track {
+            self.eos = true;
+        }
+        // Always a whole period. `start_track` refused any track that does not begin and end on a
+        // stream frame boundary, so `stamp.skipped` is 0 here and every sample in this frame belongs
+        // to the track the session clock is counting: the silence a mid-frame boundary would need is
+        // baked (see the module header), not carried per playback. `examples/uli_player` can use the
+        // `skip` path because it counts samples rather than owning an album timeline.
+        Ok(M)
+    }
+
     /// Build the container view and the seam's source, then land on `track`.
     ///
     /// `UliSource::new` positions at track 0 (that is where its first pull would land); reaching a
@@ -449,70 +519,32 @@ impl PcmSource for Uli2Source {
     }
 
     fn pull_frame(&mut self, out: &mut [i16]) -> Result<usize, SourceError> {
-        if self.eos {
-            return Ok(0);
+        let n = self.decode_next(out.len() / 2)?;
+        // "Widened, not converted": see the module header. The shift is a place value, and
+        // `gba_playback::playback::fifo_byte`'s `>> 8` recovers the exact byte.
+        for index in 0..n {
+            out[2 * index] = i16::from(self.left[index]) << 8;
+            out[2 * index + 1] = i16::from(self.right[index]) << 8;
         }
-        let need = M;
-        let have = out.len() / 2;
-        if have < need {
-            return Err(SourceError::BufferTooSmall { have, need });
-        }
+        Ok(n)
+    }
 
-        if self.resync {
-            // §4.4's cold start: re-seek to the current track's first sample. The seek re-positions
-            // the bit reader, restores the frame's `g` state from the track entry, clears the
-            // **overlap** buffer (`p`) and decodes the preroll. It does not clear the transform and
-            // FFT buffers (`x`, `buf`) — only `Decoder::new`/`HotState::reset` does that — and it does
-            // not need to: the band loop writes every one of the `M` coefficients per frame and per
-            // channel, so no stale word reaches the output. That is what makes a re-seek equal
-            // "drop every bit of *decoded* state" for this codec; `tests/album_uli2_seam_host.rs`
-            // witnesses the equality on the portable decoder, byte for byte. No table is re-parsed,
-            // which is why this is not a rebuild.
-            let track = self.track;
-            let source = self
-                .source
-                .as_mut()
-                .ok_or(SourceError::Asset("no track has been selected"))?;
-            source
-                .seek_track(track)
-                .map_err(|_| SourceError::Asset("the seek failed"))?;
-            self.resync = false;
-        }
+    fn frame_form(&self) -> FrameForm {
+        FRAME_FORM
+    }
 
-        let source = self
-            .source
-            .as_mut()
-            .ok_or(SourceError::Asset("no track has been selected"))?;
-        let stamp = {
-            let mut frame = Frame {
-                l: &mut self.left,
-                r: &mut self.right,
-                l16: None,
-            };
-            match source.pull(&mut frame) {
-                Ok(stamp) => {
-                    // "Widened, not converted": see the module header. The shift is a place value,
-                    // and `gba_playback::playback::fifo_byte`'s `>> 8` recovers the exact byte.
-                    for index in 0..M {
-                        out[2 * index] = i16::from(frame.l[index]) << 8;
-                        out[2 * index + 1] = i16::from(frame.r[index]) << 8;
-                    }
-                    stamp
-                }
-                Err(uli_playback::source::SourceError::End) => return Ok(0),
-                Err(error) => return Err(ulp_error(error)),
-            }
-        };
-
-        if stamp.end_of_track {
-            self.eos = true;
+    /// The playback form (W3.4b): the decoder's int8 **is** the FIFO byte, so this is a cast and
+    /// nothing else — byte-identical to `fifo_byte` over [`Self::pull_frame`]'s widened samples,
+    /// which `tests/album_uli2_seam_host.rs` checks over the whole album.
+    fn pull_planar(&mut self, left: &mut [u8], right: &mut [u8]) -> Result<usize, SourceError> {
+        let n = self.decode_next(left.len().min(right.len()))?;
+        for (dst, &src) in left[..n].iter_mut().zip(&self.left[..n]) {
+            *dst = src as u8;
         }
-        // Always a whole period. `start_track` refused any track that does not begin and end on a
-        // stream frame boundary, so `stamp.skipped` is 0 here and every sample in this frame belongs
-        // to the track the session clock is counting: the silence a mid-frame boundary would need is
-        // baked (see the module header), not carried per playback. `examples/uli_player` can use the
-        // `skip` path because it counts samples rather than owning an album timeline.
-        Ok(M)
+        for (dst, &src) in right[..n].iter_mut().zip(&self.right[..n]) {
+            *dst = src as u8;
+        }
+        Ok(n)
     }
 
     /// The ULI2 row of the cost table: the **U4 gate total**, at the 262,144-cycle period this

@@ -33,7 +33,7 @@ use crate::assets;
 use crate::clock_profiles::{self, ClockProfile};
 use crate::geometry;
 use crate::meta::{self, Album, Track};
-use crate::pcm::SourceError;
+use crate::pcm::{FrameForm, SourceError};
 
 #[cfg(feature = "backend-flac")]
 pub mod flac;
@@ -108,6 +108,21 @@ pub const fn codec_admits(clock: &ClockProfile, frame_samples: u32) -> bool {
 pub const fn codec_admits(_clock: &ClockProfile, _frame_samples: u32) -> bool {
     true
 }
+
+/// The selected codec's native frame form (W3.4b, "the output form") — what [`Source`] hands over
+/// without a round trip, and the branch `Producer::next_frame` takes **at compile time**.
+///
+/// A property of the codec, so each arm declares it and this module only dispatches, as with
+/// [`codec_admits`]. The arm's `PcmSource::frame_form` returns the same constant, so the run-time
+/// answer (what the host suites and `&mut dyn PcmSource` see) and the compile-time one are one
+/// declaration; `tests/album_uli2_seam_host.rs` checks they agree and that the two forms carry
+/// identical bytes. Rollback is this line answering `InterleavedI16`.
+#[cfg(feature = "backend-uli2")]
+pub const FRAME_FORM: FrameForm = uli2::FRAME_FORM;
+
+/// [`FRAME_FORM`] for every arm whose decoder is 16-bit or absent: FLAC, the stub, no backend.
+#[cfg(not(feature = "backend-uli2"))]
+pub const FRAME_FORM: FrameForm = FrameForm::InterleavedI16;
 
 /// The pairing rule's fourth term, and the reason `backend-uli2`, `shape-uli2` and `clock-c32768` can
 /// be three independent flags: a build that links a codec is only coherent if the codec, the chain and

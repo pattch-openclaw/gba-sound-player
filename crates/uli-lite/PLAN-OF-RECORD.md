@@ -543,6 +543,44 @@ then decide whether the lever is the encoder's cap, the instrument, or a code ch
 estimate is given because an unattributed bucket has no size; the UI-margin track owns the
 measurement, and W3.5's hardware run is where it matters.
 
+##### Landed (2026-12-07): steps 1, 3 and 4, with the form a compile-time property of the codec
+
+The frame form is declared per codec arm and dispatched by `backend::FRAME_FORM` (a `const`, beside
+`codec_admits`): `PlanarBytes` for ULI2, `InterleavedI16` for FLAC, the stub and no-backend builds.
+`Producer::next_frame` branches on that constant, so each image carries one arm and there is no
+per-frame branch; the arm's `PcmSource::frame_form()` returns the same constant, and the host suite
+checks the two agree. The trait stays object-safe (no associated type or const), so `&mut dyn
+PcmSource` still drives every arm. `Uli2Source` has one private `decode_next` (end-of-stream, size
+check, cold-start re-seek, end-of-track latch); `pull_frame` widens from it and `pull_planar` casts
+from it, so the control flow exists once. The `deep-audit` proof calls `next_frame_i16` on every arm.
+Rollback: `uli2::FRAME_FORM = InterleavedI16`.
+
+Measured on this tree (album fixture, `make album-uli2-test`, both scripts):
+
+| | round trip (before) | prototype | **landed** |
+|---|---:|---:|---:|
+| producer frame worst, gate script | 376,832 c (144 %) | 244,736 c (93.3 %) | **236,544 c (90.2 %)** |
+| producer frame worst, card script | — | not run | **236,032 c (90.0 %)** |
+| underflows, gate / card script | 783 / — | 0 / — | **0 / 0** (`coalesced=0 late=0` both) |
+| `make album-uli2-rom-test` underflows | 369 | 0 | **0** |
+| `.iwram` / EWRAM | 26,120 / 128,280 | unchanged | **unchanged** |
+
+The card run painted with live audio (`paint_passes=2 mixed_over=0`, `scene: last=title_card`), which is
+the path the prototype did not witness. Host: `album-uli2-seam-test` 13 (adds the whole-album
+planar-byte = `fifo_byte(int16)` leg), `album-seam-test` 69 (adds the FLAC/stub default-form leg),
+`album-geometry-test` green (both bins compile). The mean is not printed by the replay instrument, so
+the prototype's 189,604 c mean is not re-measured here. **Not re-run in this pass:** `make album-test`
+(the FLAC arm compiles the unchanged int16 branch; `album-geometry-test` and `album-seam-test` cover it
+at compile and host level only) and the seam test's `226_152` rebase (step 4's second half, which
+should follow from a recorded figure, not this first one).
+
+**Open, not explained:** on the **gate** script the ULI2 verdict fails its ledger (`FAIL the session
+clock, the ring ledger and the per-frame position reads disagree` and `FAIL the sample ledger is
+short`) while the **card** script, the same length, passes `verdict PASSED` with `ledger=true`. Both
+book `frames=1280/1280 underflows=0 visits=10`. The arm could not reach this check before the fix, so
+there is no baseline; it is W3.4b's traversal/ledger row to attribute, and `album-uli2-test` does not
+gate on the verdict.
+
 ##### Scope and sequencing (evaluated in isolation, 2026-12-05)
 
 The fix set is not one block. Measured against "what turns the gate green", **only step 1 is

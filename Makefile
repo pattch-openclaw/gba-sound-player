@@ -279,6 +279,13 @@ ifneq ($(filter $(BACKEND),flac uli2),$(BACKEND))
 $(error BACKEND=$(BACKEND) is not a backend this tree builds: use flac or uli2)
 endif
 ALBUM_ULI2_ROM_RUN_LOG := album-uli2-rom-run.log
+# W3.4b step 4: the ULI2 image's own producer frame, on the gate script and on the card script.
+ALBUM_ULI2_REPLAY_ROM := album-uli2-replay.gba
+ALBUM_ULI2_REPLAY_LOG := album-uli2-test.log
+ALBUM_ULI2_CARD_ROM := album-uli2-card.gba
+ALBUM_ULI2_CARD_LOG := album-uli2-card-test.log
+# 95 % of the ULI2 period (262,144 c): the producer-frame line the UI decoupling rests on.
+ALBUM_ULI2_FRAME_LIMIT := 249036
 # The unaudited artifact: the same bin built without the `deep-audit` feature. It plays the album but
 # does not verify decoded content, which is what takes the ~75 s of CPU out of a run a human sits in
 # front of. `*.gba` in `clean-outputs` covers this name — checked, not assumed.
@@ -2374,6 +2381,43 @@ album-uli2-rom-test: album-uli2-bake album-rom-build
 	    || { echo "album-uli2-rom-test: the ULI2 arm booked a ring underflow on its first run — see $(ALBUM_ULI2_ROM_RUN_LOG)"; exit 1; }
 	@echo "album-uli2-rom-test passed: BACKEND=uli2 builds a fixed .gba, the memory gate holds, and the"
 	@echo "  image reaches 'verdict PASSED' with zero underflows on the album's own first playthrough."
+
+# **W3.4b step 4: the ULI2 image measures its own producer frame** (`crates/uli-lite/PLAN-OF-RECORD.md`
+# → "W3.4b: the output form"). Until this target, the 95 % rule on this arm was a statement about the
+# U4 bench (226,152 c), which calls `decode_frame` directly and bypasses the app's seam — so the int16
+# round trip that cost ~101,000 c per frame was never on a gated path. This builds the ULI2 triple with
+# `input-replay` (not `deep-audit`: the arm's `pcm`/`fifo` pins are W3.4c's and the `uli2` bake reserves
+# them as zeros) and runs it twice: the default gate script, and `replay-script-card`, so a scene paint
+# runs with live audio at this arm's period. Each run must book `underflows=0`, `coalesced=0 late=0`,
+# and print a `producer frame worst` at or under 95 % of the 262,144-c period. The verdict line is
+# printed, not gated: its pin terms are SKIPPED on this build and its ledger term is W3.4b's
+# traversal row.
+define ALBUM_ULI2_REPLAY_RUN
+	cd $(ALBUM_CRATE_DIR) && $(CARGO) build --release --target $(TARGET_SPEC) --bin album-play \
+	  $(ALBUM_ULI2_BACKEND_FEATURES),$(1)
+	agb-gbafix $(ALBUM_ROM_BIN) -o $(2)
+	@status=0; \
+	  timeout -k 5 600 $(GBA_TEST_RUNNER) $(2) > $(3) 2>&1 || status=$$?; \
+	  echo "album-uli2-test [$(1)]: runner exit $$status (124 is the leash, the pass path)"; \
+	  grep -E '^\[album-rom\] (verdict|audit:|feed:|input: steady pass)' $(3) | sed 's/^/  /'; \
+	  grep -q 'feed: .*underflows=0' $(3) \
+	    || { echo "album-uli2-test [$(1)]: the ring underflowed — see $(3)"; exit 1; }; \
+	  grep -q 'audit: .*coalesced=0 late=0' $(3) \
+	    || { echo "album-uli2-test [$(1)]: the period audit is not clean (coalesced/late) — see $(3)"; exit 1; }; \
+	  worst=$$(sed -n 's/^\[album-rom\] input: steady pass .*producer frame worst=\([0-9][0-9]*\)c.*/\1/p' $(3)); \
+	  [ -n "$$worst" ] \
+	    || { echo "album-uli2-test [$(1)]: no 'producer frame worst' line — the replay instrument did not report"; exit 1; }; \
+	  echo "  producer frame worst = $$worst c of 262,144 ($$((worst * 1000 / 262144)) permille; limit $(ALBUM_ULI2_FRAME_LIMIT) = 95 %)"; \
+	  [ "$$worst" -le $(ALBUM_ULI2_FRAME_LIMIT) ] \
+	    || { echo "album-uli2-test [$(1)]: the producer frame is over 95 % of the ULI2 period — stop and attribute it before changing anything"; exit 1; }
+endef
+
+album-uli2-test: album-uli2-bake toolchain-check
+	$(call ALBUM_ULI2_REPLAY_RUN,input-replay,$(ALBUM_ULI2_REPLAY_ROM),$(ALBUM_ULI2_REPLAY_LOG))
+	$(call ALBUM_ULI2_REPLAY_RUN,replay-script-card,$(ALBUM_ULI2_CARD_ROM),$(ALBUM_ULI2_CARD_LOG))
+	@echo "album-uli2-test passed: the ULI2 image, through the app's own seam in its planar form, books zero"
+	@echo "  underflows and a clean period audit on the gate and card scripts, with its producer frame inside"
+	@echo "  95 % of the 262,144-c period."
 
 # 2b PR-(3)'s card arm: the gate script plus one `Select` edge (frames 90/96 — between the
 # pause's release and the first skip), so the card's paint path runs with live audio: a
