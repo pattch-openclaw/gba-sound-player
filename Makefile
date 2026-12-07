@@ -1931,8 +1931,9 @@ album-uli2-pack-check: toolchain-check album-refusal-test
 #   7. a track ends at its declared length and keeps answering `Ok(0)`; a rewind replays it byte for
 #      byte; `reset_decoder_state` restarts the current track exactly as the FLAC arm's cold start
 #      does (§4.4), and `start_sample` is `Unsupported(Seek)` — Q5's deferral, named;
-#   8. the cost row the producer reports is the U4 gate total *at this chain's derived period* — the
-#      test computes 646 / 765 / 863 permille from the recorded cycle counts and
+#   8. the cost row the producer reports is U4's means plus the image's own worst producer frame
+#      (236,544 c, `album-uli2-test`; W3.4b step 4) *at this chain's derived period* — the
+#      test computes 646 / 765 / 902 permille from the recorded cycle counts and
 #      `geometry::PERIOD_CYCLES`, so a row that drifted from the clock it is priced against fails;
 #   9. the whole-stream decode fold is computed here, by decoding 3,073 frames, and equals the
 #      generated `ULI2_DECODE_PINS` — so the pin is shown to be a property of these bytes and this

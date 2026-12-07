@@ -1094,8 +1094,8 @@ window: **UI-0 → UI-1a → UI-1b → UI-1c → UI-1d-a → UI-1d-b → UI-4 (l
 `UI-4`. `CHROME-OBJ` is the item **chosen next** (caller, 2026-12-07); `CHROME-ART` was named the same
 day and **scoped the same day** (C20; `ALBUM-PLAYER.md` §11 note (5a), "The `CHROME-ART` scope") — it
 adds no per-frame cost at all, so it competes for no window and may land before, after or beside
-`CHROME-OBJ`; the caller's expectation for the whole ladder is the **ULI2** arm as
-the default backend (W3.5), which is a pricing note, not a new rung.
+`CHROME-OBJ`; the whole ladder is priced on the **ULI2** arm, the default backend since W3.5
+landed (2026-12-07), which is a pricing note, not a new rung.
 
 **None of the four UI-1 rungs is the smallest *runtime* step any more — that title belonged to a rung
 that could not be built.** UI-1a is a tile and a term; UI-1b is a drawing and a diff; UI-1c is a move;

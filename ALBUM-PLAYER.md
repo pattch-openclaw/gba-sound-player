@@ -51,9 +51,9 @@ comparison instead of a printed number (`ALBUM-UI.md` §7). **So the remaining w
 `PAUSED-SEEK`, then `BADGE`, `VIZ` and `PRODUCTION`.** Two rulings on that list, both the caller's,
 2026-12-07: **(a) `CHROME-OBJ` goes first** — the parenthetical "(either order, both independent)"
 became an order — and **(b) the target for all of it is the ULI2 arm**: the default backend switch
-(W3.5) is expected, so every remaining item is priced at the ULI2 triple and its 262,144-cycle period
-(`make album-uli2-test`; the row for that figure is §10.2c, the arm's own measured producer frame) and
-the FLAC arm stays the A/B control. Named the same day and **scoped the same day**:
+(W3.5) **landed the same day**, so every remaining item is priced at the ULI2 triple and its
+262,144-cycle period (`make album-test` and `make album-uli2-test`; the row for that figure is §10.2c,
+the arm's own measured producer frame) and the FLAC arm (`BACKEND=flac`) stays the A/B control. Named the same day and **scoped the same day**:
 **`CHROME-ART`**, the caller's request to improve the chrome region's *art* — its backdrop and the three
 item drawings — and to be able to configure it per album. It is deliberately **not** part of
 `CHROME-OBJ`, and reading the two as one item is the confusion this note exists to end: `CHROME-OBJ` is
@@ -3499,14 +3499,27 @@ forbids. Measured on the album fixture with the audio clock around each stage (`
 | bench row (`PLAN-OF-RECORD.md:14-19`) | 226,152 c (86.27 %) | 200,624 c (76.53 %) |
 
 **The rule this establishes: the budget row for an arm is *that image's* measured producer frame,
-not the bench's.** The seam test currently asserts the bench's `226_152`
-(`examples/album_player/tests/album_uli2_seam_host.rs:630-671`) and `FrameCostModel::ULI2` imports
-the same row (`examples/album_player/src/pcm.rs:174-185`); both must move to the figure the ULI2
-gate prints (W3.4b step 4). The fused frame sits at 93.3 % — **4,300 c (1.6 points) under the
-95 % line** and 17,408 c (6.6 points) under the whole period, where the bench row implied 13.73
-points of headroom. mGBA models no cartridge wait states, so hardware is stricter again: the §10.2
-reserve row is re-struck against 244,736, not 226,152, and the UI track's headroom is smaller than
-that row currently reads.
+not the bench's.** When this section was written, the seam test asserted the bench's `226_152` and
+`FrameCostModel::ULI2` imported the same row; both were to move to the figure the ULI2 gate prints
+(W3.4b step 4). The fused prototype above sat at 93.3 %, **4,300 c (1.6 points) under the 95 % line**,
+where the bench row implied 13.73 points of headroom.
+
+**Moved 2026-12-07 (W3.4b step 4, closed with W3.5).** The landed planar form, measured by the app's
+own gate (`make album-uli2-test`, `input: … producer frame worst`), is lower than the prototype:
+
+| run (mGBA, the shipped ULI2 image) | worst producer frame |
+|---|---:|
+| `album-uli2-test`, gate script (**the row of record**) | **236,544 c (90.2 %)** |
+| `album-uli2-test`, card script | 235,008–236,032 c |
+| `album-test`, product album | 235,520 c (89.8 %) |
+| `album-list-test`, product album | 234,496 c (89.5 %) |
+
+`FrameCostModel::ULI2.worst_frame_permille` is now **902** (`src/pcm.rs`), and
+`album_uli2_seam_host` asserts it from 236,544 c. The two means stay U4's bench rows, because the
+replay instrument prints no mean. **The headroom under the 95 % line is 12,492 c = 4.8 points.**
+mGBA models no cartridge wait states, so hardware is stricter again: price against this figure, and
+treat the margin as an upper bound until the margin-to-failure sweep (PLAN-OF-RECORD "W3.5 landed",
+follow-ups) measures it.
 
 ### 10.5 The pre-audio path is a budget line like any other (measured 2026-11-16, PR-3a fix 2)
 
@@ -4532,8 +4545,9 @@ wrong lever here**:
   carries a decode frame or a large paint, never both, and §10.2's 2 % UI row. The arithmetic in the
   units this file uses: sixteen animated cells, one present per period, is 16 × 489 = **7,824 c = 3.0 % of
   the 262,144-cycle period** — over §10.2's 2 % UI row by itself, on an arm whose producer frame sits
-  **1.6 points** under its 95 % line (§10.2c; the app's own gate prints a lower figure today and that row
-  is W3.4b step 4's to move — either way the headroom is measured in points, not percent). The honest
+  **4.8 points** under its 95 % line (§10.2c, the image's own 236,544 c since W3.4b step 4 moved the row on
+  2026-12-07; it read 1.6 points against the prototype's 93.3 % when this was written — either way the
+  headroom is measured in points, not percent). The honest
   options are therefore an event-scoped
   animation (the play/pause pair's shape), a low-rate one (the bar's own cadence, every §6 cell), or the
   OBJ path, whose price for a full 56-entry chrome rewritten every frame is already measured — 12,686 c in
@@ -4653,7 +4667,7 @@ note got wrong, corrected here rather than left:
   `display/object/unmanaged/object.rs:48-63`), and showing an object into a frame is itself ~226 c
   (AP-6's measured coefficient). So the present costs what it *shows*, and a present that shows the ring
   plus a 60-entry backdrop pays for 61 entries: ≈ **13.5 k c per present, ≈ 5 % of the period**, at an arm
-  whose producer frame already sits at 93.3 % of it (§10.2c) — which is the same order as the measured
+  whose producer frame already sits at 90.2 % of it (§10.2c; 93.3 % on the prototype) — which is the same order as the measured
   56-entry chrome arm (12,686 c in the loop + 2,026 c in VBlank, §13 AP-3c arm C). The BG path has no
   such term for these fills: a clean background's map is not copied at all.
 

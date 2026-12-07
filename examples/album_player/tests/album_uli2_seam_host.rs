@@ -687,7 +687,7 @@ fn the_cost_row_is_the_measured_gate_total_at_this_chain_s_period() {
     let model = src.producer_frame();
     assert_eq!(model, FrameCostModel::ULI2);
     assert_eq!(geometry::PERIOD_CYCLES, 262_144, "the ULI2 chain's period");
-    // `ULI2.md:18-19` / U4's row in PLAN-OF-RECORD: mean and worst over the 16,553-frame album
+    // `ULI2.md:18-19` / U4's row in PLAN-OF-RECORD (the means): mean and worst over the 16,553-frame album
     // corpus, at WAITCNT 4/2 in mGBA with no UI in that arm. Rounded to permille the same way the
     // recorded percentages round (74.27 / 64.60 / 86.27 / 76.53), so this test is the arithmetic the
     // constants in `pcm.rs` are made of — with the cycles, not with the percentages.
@@ -695,24 +695,30 @@ fn the_cost_row_is_the_measured_gate_total_at_this_chain_s_period() {
     let permille = |cycles: u64| ((cycles * 1_000 + period / 2) / period) as u16;
     assert_eq!(model.decode_permille, permille(169_354), "mean decode wall");
     assert_eq!(model.work_permille, permille(200_624), "mean gate total");
+    // The worst frame is the shipped image's own since W3.4b step 4 (2026-12-07): the producer
+    // frame `make album-uli2-test` prints through the app's seam, not the bench's 226,152, which
+    // bypasses the seam (`ALBUM-PLAYER.md` §10.2c). The replay instrument prints no mean, so the
+    // two means above stay U4's.
+    const IMAGE_WORST_FRAME: u64 = 236_544;
     assert_eq!(
         model.worst_frame_permille,
-        permille(226_152),
-        "worst-frame gate total"
+        permille(IMAGE_WORST_FRAME),
+        "worst frame: the image's own producer frame"
     );
     assert!(
         model.worst_frame_permille < 1_000,
         "a frame that costs a whole period is not a configuration this seam can play"
     );
     assert!(
-        226_152u64 < period,
+        IMAGE_WORST_FRAME < period,
         "the recorded worst frame fits the period — the margin R1b asks an album UI to fit inside"
     );
 
     // **The budget rule that decouples the UI track from this switchover** (ruled 2026-12-04): the
     // audio chain's worst frame must stay under 95% of the period, and everything above 95% is not
-    // this arm's to spend. U4 measures 86.27% (226,152 of 262,144), so the rule leaves 22,822 cycles
-    // — 8.71 points — for whatever is drawing, and the mean frame leaves 48,350 (18.45). The UI track
+    // this arm's to spend. The image measures 90.24% (236,544 of 262,144), so the rule leaves 12,492
+    // cycles (4.76 points) for whatever is drawing. U4's bench row read 86.27% and 8.71 points; it
+    // bypasses the seam, which is why it no longer sets this figure. The UI track
     // (R1b) owns that remainder and is gated on its own arm; what this leg makes non-negotiable is the
     // half of the contract this arm controls: the chain does not creep into the UI's 5%.
     //
@@ -732,7 +738,7 @@ fn the_cost_row_is_the_measured_gate_total_at_this_chain_s_period() {
     let ui_share_cycles = period * 5 / 100;
     assert_eq!(ui_share_cycles, 13_107, "5% of one ULI2 period");
     assert!(
-        226_152 + ui_share_cycles < period,
+        IMAGE_WORST_FRAME + ui_share_cycles < period,
         "the recorded worst frame plus the UI track's 5% has to fit one period"
     );
 }
