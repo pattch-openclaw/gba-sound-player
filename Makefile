@@ -2422,8 +2422,8 @@ album-uli2-test: album-uli2-bake toolchain-check
 	$(call ALBUM_ULI2_REPLAY_RUN,input-replay,$(ALBUM_ULI2_REPLAY_ROM),$(ALBUM_ULI2_REPLAY_LOG))
 	$(call ALBUM_ULI2_REPLAY_RUN,replay-script-card,$(ALBUM_ULI2_CARD_ROM),$(ALBUM_ULI2_CARD_LOG))
 	@echo "album-uli2-test passed: the ULI2 image, through the app's own seam in its planar form, books zero"
-	@echo "  underflows and a clean period audit on the gate and card scripts, with its producer frame inside"
-	@echo "  95 % of the 262,144-c period."
+	@echo "  underflows, a clean period audit and 'verdict PASSED' on the gate and card scripts, with its"
+	@echo "  producer frame inside 95 % of the 262,144-c period."
 
 # 2b PR-(3)'s card arm: the gate script plus three `R` edges that walk
 # blank -> art -> list -> title_card (`LIST` put the list into the cycle), so the card's paint

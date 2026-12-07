@@ -753,7 +753,12 @@ give identical logs). The full gates re-bake: `album-uli2-rom-test` 344 s, `albu
       both a **GBA 001** and a **GBA SP**, each on an SD-card-backed flash cart. Before the fix, both
       units ended `FAILED LEDGER`. **Audio clean by ear on both units**, track 2 included. The
       carts are recorded only as SD-card-backed for reads; the model is not a variable this record
-      tracks.
+      tracks. There is no make target for this image (production rules wait for "After the
+      switchover" below). To rebuild it: `make album-uli2-bake`, then
+      `cd examples/album_player && rustup run <pinned channel> cargo build --release --target
+      ../../targets/thumbv4t-gba.json --bin album-play --no-default-features --features
+      backend-uli2,shape-uli2,clock-c32768,state-word,product-start`, then
+      `agb-gbafix target/thumbv4t-gba/release/album-play -o ../../album-player-uli2-listen.gba`.
 
 **Step 2 — compute headroom as margin-to-failure (mGBA).** 90 % is one reading. What matters is
 its distance from failure, against silicon's measured +1.1–1.3 points (U5, GBA SP) and an unknown
