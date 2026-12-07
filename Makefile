@@ -193,9 +193,9 @@ MASTER_PLAY_ROM := master-play.gba
 # already is (§2.3). Phase 1 packs; nothing plays audio yet (§11).
 ALBUM_CRATE_DIR := examples/album_player
 ALBUM_MANIFEST := $(abspath examples/album_player/Cargo.toml)
+# One album config for both codecs (W3.5): `album.toml` declares the album once and a clock per codec
+# (`[out] clock = { uli2 = …, flac = … }`); the bake's `--backend` picks the arm it produces.
 ALBUM ?= examples/album_player/album.toml
-# The FLAC A/B arm's album (W3.5): `album.toml`'s track list baked as FLAC. `BACKEND=flac` bakes this.
-ALBUM_FLAC ?= examples/album_player/album_flac.toml
 ALBUM_ASSETS_DIR := $(ALBUM_CRATE_DIR)/assets
 # Path A's tracked sprite sources (ALBUM-UI.md §9's UI-4 note): the `.aseprite`
 # files a crate-side `include_aseprite!` names. Tracked at the repo root, like
@@ -254,11 +254,12 @@ ALBUM_ROM := album-player.gba
 # the shipped arm and the default; `uli2` is the same source with the codec, the chain shape and the
 # stream clock selected, which is the three-flag combination `src/backend/mod.rs` refuses to guess.
 #
-# The bake is the *other* half of the selection: the two configs are different albums (16,384 Hz
-# `GAFP` per track vs 32,768 Hz one `ULA2` stream), so `BACKEND` chooses the config too — the ROM and
-# its asset must never be two different backends, which is why this is one variable and not two.
-# **ULI2 is the product backend since W3.5 (2026-12-07)**: the bare `make album-rom` and every ROM
-# gate build `uli2` from `album.toml`; `BACKEND=flac` builds the A/B arm from `album_flac.toml`.
+# The bake is the *other* half of the selection: one `album.toml` bakes to two different assets
+# (16,384 Hz `GAFP` per track vs 32,768 Hz one `ULA2` stream), so `BACKEND` chooses the bake's
+# `--backend` too — the ROM and its asset must never be two different backends, which is why this is
+# one variable and not two. **ULI2 is the product backend since W3.5 (2026-12-07)**: the bare
+# `make album-rom` and every ROM gate build `uli2`; `BACKEND=flac` builds the A/B arm from the same
+# `album.toml`.
 BACKEND ?= uli2
 # **Recursively expanded on purpose** (`=`, not `:=`): `album-uli2-rom-test` sets `BACKEND := uli2`
 # as a *target-specific* variable, which a parse-time `ifeq` never sees — the first version of this
@@ -1609,14 +1610,15 @@ album-probe: album-probe-rom
 # cannot be baked against different selections.
 album-bake: toolchain-check format uli-enc-build uli-pin-tool
 	@test -f "$(ALBUM)" || { echo "album-bake: $(ALBUM) does not exist — pass ALBUM=<config> or check the tracked fixture is present"; exit 1; }
-	$(ALBUM_ULI2_TOOL_ENV) python3 scripts/album_bake.py "$(ALBUM)"
+	$(ALBUM_ULI2_TOOL_ENV) python3 scripts/album_bake.py "$(ALBUM)" --backend uli2
 	python3 scripts/album_glyphs.py
 
-# The FLAC A/B arm's bake (W3.5): `album_flac.toml`, the product album's track list as `GAFP` blobs.
-# It writes the same generated files `album-bake` does, so every ROM target bakes its own arm first.
+# The FLAC A/B arm's bake (W3.5): the same `album.toml`, baked `--backend flac` to `GAFP` blobs at the
+# config's declared `flac` clock. It writes the same generated files `album-bake` does, so every ROM
+# target bakes its own arm first.
 album-flac-bake: toolchain-check format
-	@test -f "$(ALBUM_FLAC)" || { echo "album-flac-bake: $(ALBUM_FLAC) does not exist — check the tracked FLAC A/B config is present"; exit 1; }
-	python3 scripts/album_bake.py "$(ALBUM_FLAC)"
+	@test -f "$(ALBUM)" || { echo "album-flac-bake: $(ALBUM) does not exist — pass ALBUM=<config> or check the tracked fixture is present"; exit 1; }
+	python3 scripts/album_bake.py "$(ALBUM)" --backend flac
 	python3 scripts/album_glyphs.py
 
 # The Phase-1 pack gate. Five legs, all fail-closed:
@@ -1648,20 +1650,20 @@ album-flac-bake: toolchain-check format
 # layout leg was written that way for one revision and reported a determinism it never
 # measured. Both are compared run-1 against run-2, and each comparison is witnessed negatively.
 album-pack-check: toolchain-check album-refusal-test
-	@test -f "$(ALBUM_FLAC)" || { echo "album-pack-check: $(ALBUM_FLAC) is missing — the tracked FLAC A/B config is this gate's input"; exit 1; }
+	@test -f "$(ALBUM)" || { echo "album-pack-check: $(ALBUM) is missing — the tracked config is this gate's input"; exit 1; }
 	@test $$(find $(ALBUM_CRATE_DIR)/tests -name 'album_pack_host.rs' | wc -l) -eq 1 \
 	  || { echo "album-pack-check: $(ALBUM_CRATE_DIR)/tests/album_pack_host.rs is missing — the ALBM1 host half has to exist before a blob can be believed"; exit 1; }
 	@for tool in flac metaflac ffmpeg python3; do \
 	  command -v $$tool >/dev/null 2>&1 \
 	    || { echo "album-pack-check: '$$tool' is not on PATH — the bake (or its host gate) shells to it"; exit 1; }; \
 	done
-	python3 scripts/album_bake.py "$(ALBUM_FLAC)"
+	python3 scripts/album_bake.py "$(ALBUM)" --backend flac
 	@first=$$(mktemp -d); \
 	  cp -r $(ALBUM_ASSETS_DIR) $$first/assets || exit 1; \
 	  cp $(ALBUM_ASSETS_RS) $$first/assets.rs || exit 1; \
 	  cp $(ALBUM_LAYOUT_RS) $$first/layout.rs || { echo "album-pack-check: $(ALBUM_LAYOUT_RS) is missing — the bake writes the layout module next to the pin module, and a pack gate that cannot see it cannot call it reproducible"; rm -rf $$first; exit 1; }; \
 	  ls $(ALBUM_ASSETS_DIR) > $$first/assets.list || exit 1; \
-	  python3 scripts/album_bake.py "$(ALBUM_FLAC)" >/dev/null || { rm -rf $$first; exit 1; }; \
+	  python3 scripts/album_bake.py "$(ALBUM)" --backend flac >/dev/null || { rm -rf $$first; exit 1; }; \
 	  ls $(ALBUM_ASSETS_DIR) > $$first/assets.after.list || exit 1; \
 	  cmp -s $$first/assets.list $$first/assets.after.list \
 	    || { echo "album-pack-check: the bake is not deterministic — the asset directories differ:"; \
@@ -2035,7 +2037,7 @@ album-uli2-seam-test: album-uli2-bake toolchain-check
 #
 # Since W3.5 the default features are the ULI2 triple, and `album_seam_host` is the **FLAC chain's**
 # seam suite (`#![cfg(not(shape-uli2/clock-c32768))]`; the ULI2 chain's is `album-uli2-seam-test`).
-# So it names the FLAC arm and bakes `album_flac.toml` first, rather than collecting zero tests under
+# So it names the FLAC arm and bakes `album.toml --backend flac` first, rather than collecting zero tests under
 # the default set. `album_ui_host` is codec-agnostic and runs under the default (product) features.
 album-seam-test: toolchain-check album-flac-bake
 	@test $$(find $(ALBUM_CRATE_DIR)/tests -name 'album_seam_host.rs' | wc -l) -eq 1 \
@@ -2118,7 +2120,7 @@ album-seam-test: toolchain-check album-flac-bake
 #      verdict — a deterministic file that omitted them would pass a byte comparison and say nothing.
 # Since W3.5 the bar/title/variant legs it filters out of `album_pack_host` are the FLAC suite's
 # (that suite is FLAC-chain-gated), so this target bakes and builds the FLAC A/B arm for them. The
-# layout itself is codec-independent: `album.toml` and `album_flac.toml` carry the same album.
+# layout itself is codec-independent: both arms bake the same `album.toml`.
 album-layout-test: toolchain-check album-flac-bake
 	@test $$(find $(ALBUM_CRATE_DIR) -maxdepth 1 -name 'layout_spec.toml' | wc -l) -eq 1 \
 	  || { echo "album-layout-test: $(ALBUM_LAYOUT_SPEC) is missing or duplicated — one tracked layout spec, or this gate is measuring nothing"; exit 1; }
@@ -3231,7 +3233,7 @@ help:
 	@echo "      the rule; host-only, and not"
 	@echo "      a prerequisite of album-rom, which gets its atlas through album-bake),"
 	@echo "      Every album ROM target builds the product codec, ULI2 (album.toml), since W3.5; add"
-	@echo "      BACKEND=flac for the FLAC A/B arm (album_flac.toml), e.g. make album-test BACKEND=flac."
+	@echo "      BACKEND=flac for the FLAC A/B arm of the same album.toml, e.g. make album-test BACKEND=flac."
 	@echo "      album-rom -> $(ALBUM_ROM) (bake + the audited ROM: all five verdict terms true; run it"
 	@echo "      with mgba-test-runner and read the [album-rom] ledger — exit 124 IS the pass),"
 	@echo "      album-player-rom -> $(ALBUM_FAST_ROM) (the same ROM built without deep-audit: no cold"

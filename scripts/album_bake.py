@@ -268,8 +268,13 @@ def config_int(path: Path, field: str, value) -> int:
 
 
 class Config:
-    """The `[album]` / `[[track]]` / `[out]` / `[layout]` subset, as the bake reads it."""
-    def __init__(self, path: Path) -> None:
+    """The `[album]` / `[[track]]` / `[out]` / `[layout]` subset, as the bake reads it.
+
+    `backend`, when given, selects the codec this bake produces and overrides `[out] backend`,
+    which names the album's default. One `album.toml` serves every codec: the album is declared
+    once, and only the clock is per codec (`[out] clock = { uli2 = "c32768", flac = "c16384" }`).
+    """
+    def __init__(self, path: Path, backend: str | None = None) -> None:
         self.path = path
         with open(path, "rb") as handle:
             try:
@@ -365,8 +370,9 @@ class Config:
             raise Refusal("config", f"{path}: [album] year {self.year} does not fit ALBM1's u16")
 
         self.rom = str(out.get("rom", ""))
-        self.backend = str(out.get("backend", "flac"))
-        self.clock = str(out.get("clock", ""))
+        declared_backend = str(out.get("backend", "flac"))
+        self.backend = backend or declared_backend
+        clock_decl = out.get("clock", "")
         self.cart_bytes = config_int(path, "[out] cart_bytes", out.get("cart_bytes", 33554432))
 
         if self.backend not in BACKENDS:
@@ -394,31 +400,61 @@ class Config:
                 f"[out] clock = \"c16384\" or \"c32768\". A bare number is what let a clock be "
                 "inferred from a backend in the first place (Q22).",
             )
-        if not self.clock:
+        # The clock is declared in one of two shapes, and both are a declaration:
+        #   clock = "c32768"                              — the clock of `[out] backend` only;
+        #   clock = { uli2 = "c32768", flac = "c16384" }  — one clock per codec the album bakes for.
+        # The table is what lets one `album.toml` serve both arms (W3.5) without a codec
+        # supplying its own rate: each entry is named in the file, and a codec with no entry
+        # is `clock-missing`, exactly as a config with no clock at all.
+        if isinstance(clock_decl, dict):
+            clocks = {str(codec): str(name) for codec, name in clock_decl.items()}
+        elif clock_decl:
+            clocks = {declared_backend: str(clock_decl)}
+        else:
+            clocks = {}
+        for codec in clocks:
+            if codec not in BACKENDS or codec == "stub":
+                raise Refusal(
+                    "backend",
+                    f"{path}: [out] clock names a clock for {codec!r}, which is not a codec a "
+                    f"bake produces ({sorted(set(BACKENDS) - {'stub'})})",
+                )
+        if not clocks:
             raise Refusal(
                 "clock-missing",
                 f"{path}: [out] clock is required. The clock is not derived from the "
                 f"{self.backend!r} backend, and this tool does not default one; the album "
                 "declares it by name.",
             )
-        if self.clock not in CLOCK_PROFILES:
+        if self.backend not in clocks:
             raise Refusal(
-                "clock-unknown",
-                f"{path}: clock {self.clock!r} is not a declared profile "
-                f"({sorted(CLOCK_PROFILES)}). A rate no part of the product was measured at is "
-                "not something a config line can invent (Q22).",
+                "clock-missing",
+                f"{path}: [out] clock declares {sorted(clocks)} and this bake selects "
+                f"{self.backend!r}. The clock is not derived from the backend; declare one per "
+                f"codec, e.g. [out] clock = {{ {self.backend} = \"…\" }} (Q22).",
             )
-        if self.clock not in BACKEND_CLOCK_PROFILES[self.backend]:
-            # The pairing refusal: a clock that exists, named by a chain that has never
-            # been run at it. Nothing here supplies what it *should* have been.
-            raise Refusal(
-                "clock-not-admissible",
-                f"{path}: clock {self.clock!r} ({CLOCK_PROFILES[self.clock]} Hz) is a declared "
-                f"profile, but the {self.backend!r} chain is measured at "
-                f"{list(BACKEND_CLOCK_PROFILES[self.backend])}. Ring, prefill, skip and slice "
-                "figures are priced per period, so a new pairing is a measurement, not a "
-                "configuration (Q22, `src/geometry.rs::ChainShape::admissible_clocks`).",
-            )
+        # Every entry is checked, not only the selected one, so a typo in the arm this bake
+        # does not build still fails on the bake that does.
+        for codec, name in clocks.items():
+            if name not in CLOCK_PROFILES:
+                raise Refusal(
+                    "clock-unknown",
+                    f"{path}: clock {name!r} ({codec}) is not a declared profile "
+                    f"({sorted(CLOCK_PROFILES)}). A rate no part of the product was measured at is "
+                    "not something a config line can invent (Q22).",
+                )
+            if name not in BACKEND_CLOCK_PROFILES[codec]:
+                # The pairing refusal: a clock that exists, named by a chain that has never
+                # been run at it. Nothing here supplies what it *should* have been.
+                raise Refusal(
+                    "clock-not-admissible",
+                    f"{path}: clock {name!r} ({CLOCK_PROFILES[name]} Hz) is a declared "
+                    f"profile, but the {codec!r} chain is measured at "
+                    f"{list(BACKEND_CLOCK_PROFILES[codec])}. Ring, prefill, skip and slice "
+                    "figures are priced per period, so a new pairing is a measurement, not a "
+                    "configuration (Q22, `src/geometry.rs::ChainShape::admissible_clocks`).",
+                )
+        self.clock = clocks[self.backend]
         self.rate_hz = CLOCK_PROFILES[self.clock]
 
         tracks = doc.get("track") or []
@@ -1820,8 +1856,8 @@ def prepare_track(
     return cache[key]
 
 
-def bake(config_path: Path) -> int:
-    config = Config(config_path)
+def bake(config_path: Path, backend: str | None = None) -> int:
+    config = Config(config_path, backend)
     crate_dir = config_path.parent
     assets_dir = crate_dir / "assets"
     assets_rs_path = crate_dir / "src" / "assets.rs"
@@ -6948,6 +6984,33 @@ def self_test() -> int:
             else:
                 raise AssertionError("a chain at an unmeasured clock was accepted")
 
+        def per_codec_clock_table() -> None:
+            # W3.5: one album.toml, both codecs. The table names each codec's clock, `--backend`
+            # selects which one a bake produces, and a codec the table does not name is refused
+            # exactly as a config with no clock is — the table is a declaration, not a default.
+            table = 'clock      = { uli2 = "c32768", flac = "c16384" }\n'
+            album = _write_config(root / "table" / "album.toml", clock=None, out_extra=table)
+            assert Config(album).clock == "c16384", "[out] backend = flac selects the flac entry"
+            assert Config(album, "uli2").clock == "c32768", "--backend uli2 selects the uli2 entry"
+            assert Config(album, "uli2").backend == "uli2", "--backend overrides [out] backend"
+            cases = [
+                # (out lines, --backend, rule)
+                ('clock      = { flac = "c16384" }\n', "uli2", "clock-missing"),
+                ('clock      = "c16384"\n', "uli2", "clock-missing"),
+                ('clock      = { uli2 = "c16384", flac = "c16384" }\n', None, "clock-not-admissible"),
+                ('clock      = { uli2 = "c44100", flac = "c16384" }\n', None, "clock-unknown"),
+                ('clock      = { opus = "c32768", flac = "c16384" }\n', None, "backend"),
+            ]
+            for index, (line, backend, rule) in enumerate(cases):
+                album = _write_config(root / "table" / f"{index}" / "album.toml", clock=None, out_extra=line)
+                try:
+                    Config(album, backend)
+                except Refusal as exc:
+                    assert exc.rule == rule, f"{line.strip()} --backend {backend}: expected {rule!r}, got {exc.rule!r}"
+                    print(f"  refused — {exc.rule}: {exc.detail}")
+                else:
+                    raise AssertionError(f"{line.strip()} --backend {backend} was accepted")
+
         def rate_hz_key_refused() -> None:
             album = _write_config(
                 root / "ratekey" / "album.toml", out_extra="rate_hz    = 16384\n"
@@ -7178,6 +7241,7 @@ def self_test() -> int:
         check("(a) an undeclared clock profile refused", undeclared_clock_profile_refused)
         check("(a) a declared clock the chain is not measured at refused", clock_not_admissible_refused)
         check("(a) [out] rate_hz refused: the clock is a name, not a number", rate_hz_key_refused)
+        check("(a) one album, a clock per codec: --backend selects, an unnamed codec is refused", per_codec_clock_table)
         check("D2 unknown section refused by name", unknown_section_refused)
         check("(b) LPC blob refused by the real gafp_pack.py", lpc_refused_by_the_child)
         check("(c) container total_samples -2,048 refused", sample_disagreement_refused)
@@ -7203,6 +7267,8 @@ def main(argv: list[str] | None = None) -> int:
         description="Bake an album: GAFP blobs + ALBM1 + assets.rs, and generate layout.rs (§5.0)."
     )
     parser.add_argument("album", nargs="?", default=str(DEFAULT_ALBUM), help="album.toml to bake")
+    parser.add_argument("--backend", default="", choices=["", "flac", "uli2"],
+                        help="the codec to bake (default: the album's [out] backend); one album.toml serves both")
     parser.add_argument("--self-test", action="store_true", help="exercise the four refusals and the audit")
     # `album-layout-gen` is a step inside this tool, not a build target of its own
     # (§11's PR-(1) row: "no new build target for it — `make album-bake` already
@@ -7267,7 +7333,7 @@ def main(argv: list[str] | None = None) -> int:
                     write_atomic(Path(args.emit_report), text.encode("utf-8"))
                     print(f"album-layout-gen: wrote {args.emit_report}")
             return 0
-        return bake(Path(args.album).resolve())
+        return bake(Path(args.album).resolve(), args.backend or None)
     except Refusal as exc:
         print(f"album_bake: refused — {exc.rule}: {exc.detail}", file=sys.stderr)
         return 1

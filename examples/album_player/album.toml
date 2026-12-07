@@ -1,10 +1,11 @@
 # The Album Player's product album and gate fixture — the one TRACKED artifact of an album build.
 #
-# Since W3.5 (2026-12-07) the product codec is ULI2: this album bakes to one `ULA2` stream at
-# 32,768 Hz. The same track list baked as FLAC is `album_flac.toml`, the A/B arm
-# (`make album-test BACKEND=flac`); `album_uli2.toml` is the ULI2 codec's own seam fixture.
+# The album is declared once, for every codec. Only the clock is per codec (`[out] clock` below),
+# and the bake's `--backend` picks which arm it produces. Since W3.5 (2026-12-07) the product codec
+# is ULI2, one `ULA2` stream at 32,768 Hz; the FLAC A/B arm bakes this same file to `GAFP` blobs at
+# 16,384 Hz (`make album-test BACKEND=flac`). `album_uli2.toml` is the ULI2 codec's own seam fixture.
 #
-# Everything this file implies (`ALBM1`, the `ULA2` stream, the generated
+# Everything this file implies (`ALBM1`, the `ULA2` stream or `GAFP` blobs, the generated
 # `src/assets.rs`) is build output and gitignored (ALBUM-PLAYER.md §2.3, §9.0,
 # `.gitignore`); committing the config and never the assets is what makes an
 # album reviewable and rebuildable by someone who does not have this machine's
@@ -15,7 +16,8 @@
 # then — `scripts/album_bake.py` will not silently ignore a section it does not
 # yet implement.
 #
-#   make album-bake        -> assets/albm1.bin + assets/album.uli + src/assets.rs
+#   make album-bake        -> --backend uli2: assets/albm1.bin + assets/album.uli + src/assets.rs
+#   make album-flac-bake   -> --backend flac: assets/albm1.bin + assets/trackNN.gfp + src/assets.rs
 #
 # Q15's ruling (ALBUM-PLAYER.md §15): N entries over ONE properly-encoded master,
 # alternating full tracks and short clips so the list carries unequal durations.
@@ -45,21 +47,22 @@ title  = "Bioluminescent"
 artist = "unknown"
 year   = 2026
 
-# One backend per ROM, chosen at build time (§4.2b). `stub` is the silent
-# backend the layout tests use; `uli2` is the product codec (one `ULA2` stream, W3.5);
-# `flac` is the packed `GAFP` A/B arm (`album_flac.toml`). The backend names a **codec**
-# and nothing else.
+# One backend per ROM, chosen at build time (§4.2b). `backend` names the album's default codec:
+# `uli2` is the product codec (one `ULA2` stream, W3.5), and `album_bake.py --backend flac` bakes
+# the packed `GAFP` A/B arm from this same file. `stub` is the silent backend the layout tests use
+# and has nothing to bake. The backend names a **codec** and nothing else.
 [out]
 rom        = "album-player.gba"
 backend    = "uli2"
-# The stream clock, **declared by name** (Q22, `SAMPLE-RATE.md` §5). It is not derived from
-# `backend` and this file has no default for it — omit the key and the bake refuses with
-# `clock-missing`. A name rather than a number because the number follows from the name on both
-# sides of the seam: `clock_profiles::C16384` in `src/clock_profiles.rs`, `CLOCK_PROFILES` in
-# `scripts/album_bake.py`. This is the clock the encoder is asked for and the clock
-# `meta::parse` compares this ROM's own build against. `c32768` is the one clock the ULI2
-# codec admits (`uli_lite::format::admits_stream`).
-clock      = "c32768"
+# The stream clock, **declared by name, per codec** (Q22, `SAMPLE-RATE.md` §5). It is not derived
+# from the backend and the bake has no default for it: a codec this table does not name is refused
+# with `clock-missing`, and every entry is checked against its codec's admissible clocks whichever
+# arm is baked. A name rather than a number because the number follows from the name on both sides
+# of the seam: `clock_profiles` in `src/clock_profiles.rs`, `CLOCK_PROFILES` in
+# `scripts/album_bake.py`. The selected entry is the clock the encoder is asked for and the clock
+# `meta::parse` compares this ROM's own build against. `c32768` is the one clock the ULI2 codec
+# admits (`uli_lite::format::admits_stream`); `c16384` is the FLAC chain's.
+clock      = { uli2 = "c32768", flac = "c16384" }
 cart_bytes = 33554432         # 32 MiB, §10.1
 
 # Play order. Titles are exactly what §15's Q15 ruling names — "Bioluminescent 1",
@@ -77,7 +80,7 @@ cart_bytes = 33554432         # 32 MiB, §10.1
 #
 # `start_sample`/`end_sample` are optional and, when present, are samples AT THE
 # SOURCE'S OWN RATE (probed from its header, not assumed): a clip is extracted
-# with ffmpeg to the declared clock's rate (32,768 Hz here) stereo before it is encoded. They are deliberately
+# with ffmpeg to the selected codec's declared clock rate, stereo, before it is encoded. They are deliberately
 # not rounded — Q15 picks the quietest 50 ms windows of the reference master
 # (t≈1.0 s peak 4,093; t≈57.0 s peak 4,297) so a clip boundary cannot be hidden
 # by a fade. The album half of `album_prep.py` (Phase 3) owns joining tracks into

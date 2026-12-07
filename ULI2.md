@@ -5,7 +5,7 @@ the C + ASM reference since 2026-11-19; encoder byte-exact to the recorded
 oracle since 2026-11-26; the album player's product codec since 2026-12-07 (W3.5).**
 The album app builds ULI2 by default: `album.toml` is a `uli2` album, the crate's default
 features are the ULI2 triple, and `make album-rom` / `album-test` and the UI gates run it.
-FLAC remains the A/B arm (`BACKEND=flac`, `album_flac.toml`). The hardware witness is two
+FLAC remains the A/B arm (`BACKEND=flac`, the same `album.toml` baked `--backend flac`). The hardware witness is two
 units (GBA 001, GBA SP), both codecs, played to the end by ear and ending `PASSED`. Every
 audited ROM now re-decodes the visited tracks on the target and matches the reference
 decoder's per-track pins. What remains is W4 (residuals/S9), the follow-ups W3.5 recorded

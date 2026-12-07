@@ -3,8 +3,8 @@
 //! The pack gate for the **default build**: a `flac`-coded album at the `c16384` clock, read
 //! through the shipping parser.
 //!
-//! The attribute on the first line is this file's build. `album.toml` bakes a `flac` album whose
-//! `[out] clock` is `c16384`, and every literal below restates *that* config; built with
+//! The attribute on the first line is this file's build. `album.toml` baked `--backend flac` is a
+//! `flac` album whose `[out] clock` entry is `c16384`, and every literal below restates *that* arm; built with
 //! `--features clock-c32768` the same reader expects the other profile's rate and refuses this
 //! fixture by name (`meta::Refusal::RateNotThisBuildProfile`) — correct behaviour, not a broken
 //! suite. So this file compiles out there, and `tests/album_uli2_pack_host.rs` is its sibling over

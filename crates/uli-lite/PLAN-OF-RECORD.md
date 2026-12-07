@@ -747,8 +747,11 @@ bytes: the fixture's three tracks MATCH (3,072 frames, 2,501,964,993 c). On ever
 `album-test` run, both 30-second clips MATCH (1,920 frames each, 3,126,405,748 c).
 
 **The switch.**
-- `album.toml` is `backend = "uli2"`, `clock = "c32768"`.
-- `album_flac.toml` is the same album as FLAC (the A/B arm).
+- `album.toml` declares the album once for both codecs:
+  `clock = { uli2 = "c32768", flac = "c16384" }`, with `backend = "uli2"` as its default. The bake's
+  `--backend` selects the arm, so the FLAC A/B arm is the same file baked `--backend flac`. The clock is
+  still declared by name per codec and never derived from the codec (Q22): a selected codec without an
+  entry is `clock-missing`.
 - `album_uli2.toml` stays the codec's seam fixture.
 - The crate's `default` features are `backend-uli2, shape-uli2, clock-c32768, backend-stub, deep-audit, state-word`.
 - `BACKEND ?= uli2`, and `ALBUM_FLAC_BACKEND_FEATURES` names the FLAC arm.
