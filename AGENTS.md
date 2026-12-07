@@ -184,7 +184,7 @@ on a bare checkout.
       `Jumped to invalid address: <a data value>` — which names nothing. The ROM compares SP with
       `__iwram_end` at entry and refuses by name; `make album-uli2-rom-test` checks `.iwram` ≤
       **32,768 B** and EWRAM ≤ **262,144 B** *by placed region* (`size -A` addresses, `.ewram`
-      included). The ULI2 arm is tight here: `.iwram` 26,120 B leaves **6,392 B** of stack; the ROM main's frame is **4,312 B** after the 2026-12-05 fix and the UI-4/5 merge.
+      included). The ULI2 arm is tight here: `.iwram` 26,120 B leaves **6,392 B** of stack; the ROM main's frame is **2,432 B** since 2026-12-07 (the ULI2 source's decode scratch left the frame; see PLAN-OF-RECORD W3.4a). **The guard checks the frame, not the deepest call under it**: the boot's first `start_track` (the open plus a preroll decode) goes **~1.96 KB** below `main`, so the real worst is ~4.4 KB of 6,392. The old 4,312 B frame fitted by ~12 B and broke silently on a +176 B merge — an overrun there jumps back to the entry point, and the guard then fires on the *second* entry.
     - **Placement costs what the data's access class costs, not what the memory costs.** Measured on
       this app (FLAC arm, `make album-test`, same replay script): moving the **cold** buffers —
       `Writes`, `Surface`, the run ledgers, touched on a paint or a track boundary and read once —

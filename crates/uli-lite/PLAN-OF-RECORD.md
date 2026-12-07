@@ -229,6 +229,40 @@ unnecessary. The canary's decode depth was 3,092 B before the seek scratch (1,02
 The FLAC A/B was **1,220,608 c** before the merge (baseline 1,219,584, noise); after main's
 UI-5 the merged arm is **1,229,824 c**, `verdict PASSED`, `underflows=0`; the ULI2 arm's remaining `underflows=370` / ledger is the W3.4b chain.
 
+**The 4,312 B frame fitted by ~12 B, and the merge of #236 (LIST) found it (2026-12-07).** The guard
+measures `main`'s frame at entry, not the deepest call *under* it, and the deepest call is the boot's
+first `start_track` — the open's by-value `Album`/`GbaDecoder`/`UliSource` construction plus
+`UliSource::new`'s track-0 preroll decode: **1,956 B** below the frame, against the 632 B a steady
+decode (prefill) needs. 4,312 + ~2,070 left ~12 B; LIST grew the frame to 4,488 B (+176) and the open
+then ran **52 B** into `.iwram` (6,444 of 6,392), smashed the statics and jumped back to the entry
+point with SP still deep — so the guard's `FAIL … 4,360 B into the placed statics` was the *second*
+entry's, and the replay build's `Jumped to invalid address` the same overrun. Measured with a
+temporary canary (fill below `main`'s frame at entry, scan after `start_track` and after prefill),
+first with `iwram-tables` off so the overrun could not crash the measurement, then on the real
+placement. Two cheaper candidates were measured out: `#[inline(never)]` on `open_at` with the seek
+moved after it (2,028 B, worse — the depth is `UliSource::new`'s own preroll under the construction
+frame, not the track seek).
+
+The fix is the source's **1,024 B decode scratch**, which lived in `main`'s frame inside the 1,384 B
+`Uli2Source`. With the planar form the playback path no longer needs it: `pull_planar` hands the
+caller's byte buffers to the decoder as `i8` (the OLA stage stores with `strb`, so no alignment is
+assumed) and the per-sample cast loop is gone; `pull_frame`, which on the ROM is only the
+`deep-audit` proof, decodes into a `.bss` pair (`I16_SCRATCH_L/_R`, the `seek_track` scratch's access
+class); the host arm keeps local arrays (no `unsafe`, no shared `static mut` across parallel tests).
+
+| | before (merged) | after |
+|---|---:|---:|
+| `main` frame, player / replay | 4,488 / 4,560 B | **2,432 / 2,504 B** |
+| deepest chain (open) / steady decode | 1,956 / 632 B | 1,964 / 616 B |
+| worst total of 6,392 B | 6,444 (overrun 52) | **4,396 / 4,468** (≈1.9 KB free) |
+| producer frame worst, gate / card script | 236,544 / 236,032 c (pre-merge) | **236,032 / 235,008 c** |
+| `.iwram` / EWRAM | 26,120 / 128,280 | unchanged |
+
+The hot path's destination moved from the stack (IWRAM) to the producer's `Vec`s (EWRAM), but it
+was always copied there; removing the copy is a wash-to-small-win on the measured frame, not a cost.
+`.text` 104,160 B on the merged tree (LIST's code included). The FLAC arm's code is unchanged (the
+edit is in `backend/uli2.rs`); its A/B was not re-run here.
+
 #### W3.4b investigation brief (2026-12-05)
 
 **Superseded 2026-12-05 (second pass): the cause is measured — see "W3.4b: the output form"

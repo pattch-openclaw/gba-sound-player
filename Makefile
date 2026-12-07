@@ -2373,10 +2373,10 @@ album-uli2-rom-test: album-uli2-bake album-rom-build
 	    grep 'FAIL the stack does not fit' $(ALBUM_ULI2_ROM_RUN_LOG) | sed 's/^/  /'; \
 	    echo "album-uli2-rom-test: BLOCKED — the image's frame does not fit in the IWRAM the ULI2 arm leaves."; \
 	    echo "  The BIOS puts SP at 0x03007F00, so .iwram's 26,120 B (Huffman tables stay in EWRAM; HotState,"; \
-	    echo "  ClassTables and the codec's ARM kernels are in IWRAM) leaves 6,392 B. The landed fix is 4,408 B"; \
-	    echo "  (cold construction temporaries as .ewram statics, one ULI2-only borrowed source, out-of-line"; \
-	    echo "  open_source, and a .bss seek scratch). If this line reappears, re-measure the frame the guard"; \
-	    echo "  prints before changing placement; see PLAN-OF-RECORD.md W3.4a."; \
+	    echo "  ClassTables and the codec's ARM kernels are in IWRAM) leaves 6,392 B. The frame is 2,432 B (2026-12-07), and the boot's open goes ~1,960 B below it"; \
+	    echo "  (cold residents as .ewram statics, one borrowed source with no decode scratch, .bss seek and"; \
+	    echo "  int16 scratch). An overrun jumps back to entry, so this line may be the SECOND entry's: measure"; \
+	    echo "  the depth under main with a canary before changing placement; see PLAN-OF-RECORD.md W3.4a."; \
 	    exit 1; \
 	  fi; \
 	  grep -q 'feed: .*underflows=0' $(ALBUM_ULI2_ROM_RUN_LOG) \
