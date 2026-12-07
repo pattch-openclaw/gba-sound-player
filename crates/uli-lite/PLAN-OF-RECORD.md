@@ -608,12 +608,13 @@ the prototype's 189,604 c mean is not re-measured here. **Not re-run in this pas
 at compile and host level only) and the seam test's `226_152` rebase (step 4's second half, which
 should follow from a recorded figure, not this first one).
 
-**Open, not explained:** on the **gate** script the ULI2 verdict fails its ledger (`FAIL the session
+**Explained and fixed 2026-12-07** (see "OPEN — the ULI2 image on hardware", Step 1: the paint
+reader served the pre-seam install frame; `album-uli2-test` now gates on the verdict). As first
+recorded: on the **gate** script the ULI2 verdict fails its ledger (`FAIL the session
 clock, the ring ledger and the per-frame position reads disagree` and `FAIL the sample ledger is
 short`) while the **card** script, the same length, passes `verdict PASSED` with `ledger=true`. Both
 book `frames=1280/1280 underflows=0 visits=10`. The arm could not reach this check before the fix, so
-there is no baseline; it is W3.4b's traversal/ledger row to attribute, and `album-uli2-test` does not
-gate on the verdict.
+there was no baseline.
 
 ##### Scope and sequencing (evaluated in isolation, 2026-12-05)
 
@@ -686,8 +687,10 @@ the wrong diagnosis (the brief's ring-depth lead) and send W3.4b at the one leve
 
 #### OPEN — the ULI2 image on hardware: `FAILED LEDGER` and rare artifacts on track 2 (2026-12-07)
 
-**The next PR's subject, ahead of W3.5's default switch. Not investigated yet; nothing below is a
-finding beyond the observation.**
+**The subject ahead of W3.5's default switch. The off-by-one is attributed and fixed (2026-12-07,
+Step 1 below), and the hardware `FAILED LEDGER` is confirmed to have been the same bug: the fixed
+image ends `PASSED` on a GBA 001 and a GBA SP, with clean audio by ear on both. The track-2 artifacts
+did not reproduce, but they are not attributed (see Step 4).**
 
 **Observed.** The listening build (the ULI2 triple + `product-start`, no `deep-audit`, no
 `input-replay`; the `album-player-rom` shape) after #228's output form and stack fix:
@@ -709,24 +712,99 @@ causes print the same screen:
 |---|---|---|
 | (a) underflows: the producer falls behind on silicon | drops in dense passages | mGBA worst producer frame is 90.0 %; the U5 GBA SP runs measured silicon +1.1–1.3 points over mGBA, on a cart that was not recorded. An SD flash cart's ROM access may cost more |
 | (b) late re-arms: something delays the feeder ISR past the 16-sample grace | splices (a replayed slot) | the U5 finding ("drops the ledger cannot see", from a UI redraw). Would read `FAILED AUDIT`, but `LEDGER` masks it |
-| (c) the end-of-run position race seen in mGBA | nothing | likely present on hardware too; cannot explain the track-2 artifacts |
+| (c) the position off-by-one seen in mGBA | nothing | **fixed 2026-12-07 (Step 1): not an end-of-run race but the paint reader serving the pre-seam install frame.** **Confirmed as the hardware `LEDGER` screen's cause**: the fixed image ends `PASSED` on a GBA 001 and a GBA SP. Cannot explain the track-2 artifacts |
 
-**Strategy for the PR (ordered; measure before changing anything, per `AGENTS.md` gotcha 13):**
+**Strategy: mGBA first, hardware to confirm (re-ordered 2026-12-07).** The first draft of this
+strategy started with SRAM counters on real units. But the `LEDGER` failure reproduces in headless
+mGBA, deterministically, so blocking on hardware readings was the wrong order. Everything that can
+be measured on the desk is measured there; hardware runs confirm. Measure before changing anything,
+one lever per A/B, and re-run the memory gate after any placement change (`AGENTS.md` gotcha 13).
 
-1. **Make hardware report.** (i) At the verdict, write the counters to SRAM — underflows,
-   `late`/`late_max`, `coalesced`, the position identity's terms, worst producer frame and pass, and the
-   track/frame of the first underflow and first late entry — which a flash cart persists to the SD card
-   as a `.sav`; a host script decodes it. (ii) The verdict screen lists **every** failed term, not the
-   first.
-2. **Classify** from both units, recording the cart model and firmware for each run.
-3. **Fix for the class found, with an A/B per lever:** (a) ring depth first — 250 ms today, 500 ms is
-   ~16 KB of EWRAM against ~130 KB free, and depth is the transient-spike lever this section already
-   names — then the ~10k-cycle app-vs-bench gap, then the encoder's cap for this album; **not** IWRAM
-   placement (~1.9 KB of stack is free). (b) attribute the blocking pass class (paint, a critical
-   section, the vblank handler) and bound it, as U5 did. (c) reconcile the end-of-run position read
-   with one in-flight frame.
-4. **Acceptance:** both units, both carts, verdict `PASSED`, no audible artifact, and the SRAM figures
-   recorded here and in the W3.5 row.
+**The fast loop.** `make album-rom-build BACKEND=uli2` rebuilds the image in ~3 s warm, with no
+re-bake while the ULI2 bake is current. Then
+`timeout -k 5 300 mgba-test-runner album-player-uli2.gba > log` (one run is deterministic: two runs
+give identical logs). The full gates re-bake: `album-uli2-rom-test` 344 s, `album-uli2-test`
+1,257 s measured.
+
+**Step 1 — the position off-by-one (mGBA). Done 2026-12-07.**
+
+- [x] Reproduced: `album-uli2-rom-test` `frames=1678 of 1677`, gate script `3563 of 3562`; card
+      script `3558 of 3562` passes. In each, the only false term of `position_ok` was
+      `paint.frames <= input.sampled()`. The sample ledger matched (`committed + dropped == ledger`,
+      `underflows=0`).
+- [x] Attributed with temporary latch prints: seam installed at latch 31, input's first sample 32,
+      **paint's first serve 31**, both last served 1708. `FRAME_LATCH` counts from boot and
+      `Paint::new()` started at `served = 0`, so the first `due()` was true at once and the reader
+      served the install frame, which the vblank handler never sampled for the seam. It is a start-of-run
+      bug on both arms. Runs whose paint skipped frames (the card's scene paints, FLAC's timing, the
+      interactive mGBA run) hid the +1 under the `<=`.
+- [x] Fixed in the reader's start, not the bound: the latch is read in the critical section that
+      installs the seam, and `Paint::new(installed)` starts there.
+- [x] `album-uli2-test` and `album-uli2-rom-test` now gate on `verdict PASSED`. The ledger failure
+      line names all ten `ledger_ok` terms instead of "the sample ledger is short", which had pointed
+      this investigation at the sample ledger.
+- [x] After the fix, all exit 0. `album-uli2-rom-test` `1677 of 1677` PASSED. `album-uli2-test`:
+      gate `3562 of 3562` PASSED, worst producer frame 236,544 c (90.2 %); card `3558 of 3562` PASSED,
+      235,008 c (89.6 %). FLAC `album-test` PASSED (`13408 of 21430`). `album-geometry-test` and
+      `make check` also pass.
+- [x] **Hardware, 2026-12-07:** the listening image built on this fix
+      (`album-player-uli2-listen.gba`: the ULI2 triple + `state-word` + `product-start`; sha256
+      `6acdf370…4c3e67`; headless mGBA `frames=2877 of 2877`, `verdict PASSED`) ends **`PASSED`** on
+      both a **GBA 001** and a **GBA SP**, each on an SD-card-backed flash cart. Before the fix, both
+      units ended `FAILED LEDGER`. **Audio clean by ear on both units**, track 2 included. The
+      carts are recorded only as SD-card-backed for reads; the model is not a variable this record
+      tracks. There is no make target for this image (production rules wait for "After the
+      switchover" below). To rebuild it: `make album-uli2-bake`, then
+      `cd examples/album_player && rustup run <pinned channel> cargo build --release --target
+      ../../targets/thumbv4t-gba.json --bin album-play --no-default-features --features
+      backend-uli2,shape-uli2,clock-c32768,state-word,product-start`, then
+      `agb-gbafix target/thumbv4t-gba/release/album-play -o ../../album-player-uli2-listen.gba`.
+
+**Step 2 — compute headroom as margin-to-failure (mGBA).** 90 % is one reading. What matters is
+its distance from failure, against silicon's measured +1.1–1.3 points (U5, GBA SP) and an unknown
+SD-cart penalty.
+
+- [ ] Cycle-tax sweep: a test-only feature burns a calibrated X cycles per producer frame. Raise X
+      until underflows or `late` appear, on the gate and card scripts. Record X at failure.
+- [ ] Wait-state bound: the same images at ROM wait states slower than 4/2, as a pessimistic
+      stand-in for a slow cart.
+- [ ] The worst producer frame per track: is the worst on track 2, where hardware hears artifacts?
+- [ ] Print the mean producer frame (189,604 c is from a reverted prototype only).
+- [ ] Only if the margin is thin, A/B the levers in this order:
+  - ring depth 250 → 500 ms (~16 KB EWRAM of ~130 KB free);
+  - static scratch for the producer's five `Vec`s;
+  - the encoder's `--cap`;
+  - W4's output half (~7.8 points).
+
+  **Not** IWRAM placement: ~2 KB of stack is free.
+
+**Step 3 — rule decode in or out for the track-2 artifacts (mGBA).**
+
+- [ ] A bounded on-target decode fold over the dense track-2 region, compared with the prefix of
+      `assets::ULI2_DECODE_PINS` (W3.5's instrument, pulled forward). If it matches, the artifacts are
+      timing: go to Step 2's numbers and Step 4. If not, it is an ARM-vs-reference divergence that
+      reproduces on the desk: bisect by frame.
+
+**Step 4 — hardware, as confirmation only.**
+
+- [ ] The verdict screen lists **every** failed term, not the first (`LEDGER` masks `AUDIT`).
+- [ ] At the verdict, write the counters to SRAM (underflows, `late`/`late_max`, `coalesced`, the
+      position terms, worst producer frame/pass, and the track/frame of the first underflow and the
+      first late entry). A flash cart persists them as a `.sav`; a host script decodes it.
+- [x] Verdict on both units with Step 1's fix: `PASSED` on the GBA 001 and the GBA SP (2026-12-07).
+- [x] Carts: SD-card-backed for reads on both units. The model is not recorded, by the
+      caller's ruling (2026-12-07).
+- [x] Track 2 re-listened on both units (2026-12-07): **clean**. **The artifacts are not
+      reproduced, and not attributed.** The earlier listening image (built 01:43 on 2026-12-07,
+      after the stack fix `533ab5f`) differs from this one only by Step 1's paint-reader start,
+      which does not touch the audio path. So nothing on record explains why they went away. They
+      may be intermittent. Step 2's margin-to-failure and Step 3's decode fold stay the way to rule
+      out compute and decode on the desk before W3.5. If artifacts return, record where in the
+      track, whether they sound like drops or splices, and the SRAM counters (the two open boxes
+      above).
+
+**Acceptance:** both units, both carts, verdict `PASSED`, no audible artifact, the SRAM figures and
+Step 2's margin-to-failure recorded here and in the W3.5 row; the FLAC arm stays green.
 
 ### After the switchover: one production artifact, one make rule (noted 2026-12-04)
 
