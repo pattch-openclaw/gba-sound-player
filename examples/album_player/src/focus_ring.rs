@@ -27,10 +27,18 @@
 //! `scripts/sprite_audit.py`'s unpacking and not a `const` table in this crate: a
 //! `const` half would be a second copy of the same 16×16 bits.
 //!
-//! **Not drawn yet.** UI-4 wires this into `surface`'s arm half: one `Object`,
-//! `set_pos((cell * 8 - 4, row * 8 - 4))`, and `show(frame)` on **every** present —
-//! an OAM frame is rebuilt by each `commit`, so a sprite shown once disappears on
-//! the next one. Until then this module compiles the asset and nothing else.
+//! **Drawn, since UI-4 landed (2026-12-04).** `surface::Surface::new` builds the one
+//! `Object` when it builds the surface (`Priority::P0`, as the only OBJ the chrome
+//! has), and every `present` that is given a focused item positions it with
+//! `surface::focus_sprite_xy(slot)` — the platform-free `(cell * 8 - 4, row * 8 - 4)`
+//! rule a host leg reads — and shows it into that frame. An OAM frame is rebuilt by
+//! each `commit`, so a sprite shown once disappears on the next one; that is why this
+//! is per-present and not once. `None` — R8's zero state, and a scene's focus, which
+//! never reaches that field — draws nothing. What is *not* this module's: `CHROME-OBJ`
+//! (§5.7) is the presentation change that would put the chrome's ~56 entries on a
+//! VBlank-presented OAM shadow, and the 2026-12-03 ruling keeps this ring off that
+//! path — one sprite on the ordinary object path needs none of the shadow
+//! (`ALBUM-UI.md` §9's UI-4 row; `ALBUM-PLAYER.md` §11's 2b note (5)).
 
 /// §4.2's declared term, from `layout_spec.toml`'s `obj_focus_*` (ALBUM-PLAYER.md §13
 /// AP-6): **one OAM entry, four OBJ tiles, one palette bank** for a 16x16 4bpp sprite.
