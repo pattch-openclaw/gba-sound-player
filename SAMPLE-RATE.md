@@ -390,11 +390,12 @@ no ROM is built from the triple yet (W3.4).
 
 ### 10f. Still open, deliberately
 
-- **§2b's tail, unchanged.** `examples/product_play_main.rs:216`, `examples/uli_player/main.rs:185`,
-  `examples/album_player/src/runtime.rs:61` (`PcmRing<65536>`, sized at 16,384 by a comment),
-  `src/sfx.rs`, `scripts/uli_prep.py:34`, the `agb` mixer table under `make album-rom BACKEND=flac`,
-  and every density/cycle figure in `RECORD.md`/`rd.rs`. §3's "the container already knows" test
-  still fails at those sites.
+- **§2b's tail, outside the album player.** `examples/flac_integration/src/product_play_main.rs` and
+  `examples/uli_player/src/main.rs` (standalone players, not the album app), the `agb` mixer table
+  under `make album-rom BACKEND=flac`, and every density/cycle figure in `RECORD.md`/`rd.rs`. §3's
+  "the container already knows" test still fails at those sites. *Updated 2026-12-07 (§10h):* the
+  album player's own sites are closed. `runtime.rs` no longer exists, and `scripts/uli_prep.py` now
+  takes `--rate` from the bake.
 - **Issue #218** — *derive the playback period from the declared clock*. `FLAC_SHAPE.chunk_samples =
   560` is `agb`'s `Frequency::buffer_size` for **32,768 Hz** on a chain that plays at 16,384. Ruling
   9 said stating the goal plus an issue is what was wanted; the number is kept, documented at its
@@ -445,3 +446,92 @@ find — `MAX_BOUNDARY_FRAMES` pinned per shape, and `open_source` keying on any
 `backend-flac` alone — landed with the gate in #226, which compiles `--bin album-play` on the GBA target
 for the default features **and** the ULI2 triple. "The coherent triple links" above
 is now a claim about the bin as well as the library.
+
+### 10h. W3.5: one config, and every downstream reader takes the clock from it (2026-12-07)
+
+The caller's restatement, 2026-12-07: the per-codec clocks are **defaults**, and a ULI2 album at
+16,384 Hz or a FLAC album at a faster clock are legitimate configurations that have not been
+measured. New rates are not a target now, but **every mechanism must be written with a changing clock
+in mind**: a clock-derived value is read from the config or computed downstream, never restated.
+What that changed, in the PR that made ULI2 the product codec (#245):
+
+- **One `album.toml` for both codecs.** `[out] clock` may be a per-codec table,
+  `{ uli2 = "c32768", flac = "c16384" }`, documented inline as the codecs' defaults. `[out] backend`
+  names the default codec, and `album_bake.py --backend` selects the arm. A selected codec with no
+  entry is `clock-missing`, and every entry is checked whichever arm is baked.
+- **The build reads the clock from the config.** One Cargo feature per profile, `clock-<name>`
+  (`clock-c16384` is new; two at once is a compile error). The Makefile builds it from
+  `album_bake.py --print-clock`, which runs the bake's own parser and checks. So the ROM's clock and
+  its asset's clock come from the same line of `album.toml`, and no recipe names a clock for the
+  product album. The ULI2 fixture gates and the geometry gate's pairing legs still spell
+  `clock-c32768`, because their test files are compiled for exactly that pairing.
+- **Gates read the period from the run.** `album-test` reads the period from the ROM's own
+  `input: steady pass … period <N>c` line. It checks that period against the `album:` line's rate and
+  the `armed:` line's `ticks/sample × samples` (the only constant is the 2²⁴ Hz CPU clock), and
+  `album-uli2-test`'s 95 % limit is a share of that period. Each SKIPPED proof leg is justified by its
+  own printed frames and cap, not by a frame count in the Makefile.
+- **The encoders are told the rate.** The bake passes the declared rate as `uli_prep.py --rate` and
+  `gafp_pack.py --rate`. Each refuses a rate its codec was not measured at, rather than resampling to
+  the one it knows. The ULI2 encode cache key includes the rate.
+- **Generalized asserts.** `geometry`'s "the other profile is refused" asserts walk
+  `clock_profiles::ALL` instead of naming the other rate.
+
+What is left is §10f's deliberate refusals: the one-member admissible sets in the bake, the chain
+shapes and the two codecs. §11 is what it would take to grow each.
+
+## 11. Roadmap: what a different clock would take, per codec (recorded 2026-12-07)
+
+Neither is planned. This section exists so the work is scoped before anyone needs it, and so "the
+clock is configurable" is not mistaken for "any clock will play". Both directions share the same
+**mechanical** steps, because the mechanism is clock-agnostic since §10h:
+
+1. Add the profile, if it is new, to `clock_profiles::ALL`, the bake's `CLOCK_PROFILES` and a
+   `clock-<name>` feature.
+2. Admit the pairing in three places: the chain shape's `admissible_clocks`, the bake's
+   `BACKEND_CLOCK_PROFILES`, and the codec's own set (`uli_lite::format::PROFILES` /
+   flac-lite's `allowed_sample_rates_hz`, plus `uli_prep.py`'s `ENCODER_RATES`).
+3. Change the album's `[out] clock` entry. The build, the bake and the gates follow it.
+4. Measure: `album-test` and `album-uli2-test` on both scripts, the memory gate, then hardware on two
+   units. Record the new producer-frame row; `FrameCostModel` is a per-profile measurement and
+   carries nothing over.
+
+What differs is the codec work behind step 2.
+
+### 11a. ULI2 at 16,384 Hz
+
+The chain cost is the easy part: the same 512-sample frame spans twice as many CPU cycles (a 524,288 c
+period instead of 262,144), so decode cost per period falls to about half. The work is in the codec:
+
+- **The transform and bands.** `hop = 512` at 16,384 Hz is a 31 ms frame, twice the time span. The
+  band partition (`NBANDS × BANDW = M`) and the trained tables were fitted to a 32 kHz spectrum whose
+  top half is now gone. Either keep `M = 512` and re-fit the band edges and tables to 0–8 kHz, or halve
+  `M` to keep the time resolution. Each is a codec-track decision with its own listening tests.
+- **Seek and the container.** `seek_interval_frames = 256` becomes 8 s instead of 4 s. The
+  `ULA2` header already carries the rate, and the reader checks it against a declared profile.
+- **The encoder.** `crates/uli-enc`'s cost model, rate-distortion settings and the product density
+  (`ULI2_BYTES_PER_SECOND`, 12,742 B/s) were all measured at 32 kHz. At half the samples per second
+  the same density is twice the bits per sample, so the density should be re-chosen, not inherited.
+- **Every recorded figure.** `RECORD.md`, the S7/S8 acceptance cells and the frame-diff codings are
+  at 32,768 Hz. A second profile needs its own acceptance corpus and oracle comparison, or an
+  explicit ruling that byte-exactness against the reference is only claimed at the default profile.
+- **Why one would:** lower CPU (more UI headroom) and a smaller cart per minute, at an 8 kHz audio
+  bandwidth.
+
+### 11b. FLAC at a different clock
+
+FLAC the format allows any rate. What restricts it is this project's measured profile and chain:
+
+- **The chain period (issue #218).** `FLAC_SHAPE.chunk_samples = 560` is `agb`'s buffer size for
+  32,768 Hz on a chain that plays at 16,384. At a new clock the period should be derived from the
+  clock (ruling 9) before anything is measured, or every figure inherits the defect.
+- **The decode budget.** FLAC's decode cost is per sample, so doubling the clock to 32,768 Hz roughly
+  doubles the share of CPU it needs. The recorded worst frame is about 36 % of the CPU at 16,384 Hz, so
+  about 72 % at 32,768 Hz before any UI. That is an estimate, not a measurement. It is the reason a
+  faster FLAC clock is gated on making the decoder faster first. `gafp_pack.py` budgets every frame
+  against `PRODUCT_CLOCK_HZ` and refuses a rate it has not measured, which is where that work would
+  start.
+- **The packer's profile.** flac-lite's `EncodeProfile` (`allowed_sample_rates_hz`, block sizes,
+  `MEASURED_DECODE`) and `gafp_pack.py`'s cost table are 16,384 Hz rows. A new clock is new rows,
+  measured on the target.
+- **Why one would:** audio bandwidth of 16 kHz instead of 8 kHz, which is the main audible limitation
+  of the current FLAC arm.

@@ -465,7 +465,18 @@ const _: () = assert!(matches!(
     playback_rate_for_stream(RATE_HZ),
     Some(rate) if rate == RATE_HZ
 ));
-#[cfg(feature = "clock-c32768")]
-const _: () = assert!(matches!(playback_rate_for_stream(16_384), None));
-#[cfg(not(feature = "clock-c32768"))]
-const _: () = assert!(matches!(playback_rate_for_stream(32_768), None));
+// Every other declared profile is refused, whichever one this build selected: walked over
+// `clock_profiles::ALL` rather than naming the other rate, so a third profile is covered unedited.
+const _: () = assert!(every_other_profile_is_refused());
+
+const fn every_other_profile_is_refused() -> bool {
+    let mut i = 0;
+    while i < clock_profiles::ALL.len() {
+        let rate = clock_profiles::ALL[i].rate_hz;
+        if rate != RATE_HZ && playback_rate_for_stream(rate).is_some() {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}

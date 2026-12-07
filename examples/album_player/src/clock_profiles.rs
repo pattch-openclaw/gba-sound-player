@@ -109,8 +109,11 @@ pub const ALL: &[&ClockProfile] = &[&C16384, &C32768];
 /// `clock-not-admissible` in the bake).
 pub const DEFAULT: &ClockProfile = &C16384;
 
-/// The clock **this build** plays at, selected by the `clock-c32768` feature; with no clock
-/// feature the build gets [`DEFAULT`]. This lives in the clock module rather than beside
+/// The clock **this build** plays at, selected by the feature named after its profile
+/// (`clock-c16384`, `clock-c32768`); with no clock feature the build gets [`DEFAULT`]. One feature
+/// per profile, named `clock-<profile name>`, is what lets a build script turn the album's declared
+/// clock into a feature without a lookup table (the Makefile reads `[out] clock` through
+/// `album_bake.py --print-clock`). This lives in the clock module rather than beside
 /// [`crate::geometry`]`::ACTIVE_SHAPE` so that there is exactly one place a build names a clock.
 ///
 /// It is never inferred from a backend: `album.toml`'s `[out] clock` is required, so the album
@@ -118,9 +121,15 @@ pub const DEFAULT: &ClockProfile = &C16384;
 /// ([`crate::geometry`]`::ACTIVE_SHAPE.admits`), for pairings nothing has measured, and at the
 /// manifest for one that disagrees with this binary
 /// ([`crate::meta::Refusal::RateNotThisBuildProfile`]).
+#[cfg(all(feature = "clock-c16384", feature = "clock-c32768"))]
+compile_error!(
+    "two clock features are selected; a build plays at one clock (SAMPLE-RATE.md §1b rule 5)"
+);
 #[cfg(feature = "clock-c32768")]
 pub const ACTIVE: &ClockProfile = &C32768;
-#[cfg(not(feature = "clock-c32768"))]
+#[cfg(all(feature = "clock-c16384", not(feature = "clock-c32768")))]
+pub const ACTIVE: &ClockProfile = &C16384;
+#[cfg(not(any(feature = "clock-c16384", feature = "clock-c32768")))]
 pub const ACTIVE: &ClockProfile = DEFAULT;
 
 /// Look a profile up by name — the name `album.toml` and the generated `assets::CLOCK_PROFILE`

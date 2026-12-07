@@ -15,7 +15,7 @@
 //!           profile check (uli_lite::Album::parse refuses a stream no FormatProfile describes)
 //! track     UliSource::seek_track — decodes the preroll, reports the samples to drop
 //! frame     UliSource::pull → planar int8 ×512 → interleaved int16 (see "Why int8, widened")
-//! cost      FrameCostModel::ULI2 — the U4 gate row, at the 262,144-cycle period
+//! cost      FrameCostModel::ULI2 — the image's worst frame + U4's means, at the 262,144-cycle period
 //! ```
 //!
 //! ## One track occupies a whole number of periods, or it is refused

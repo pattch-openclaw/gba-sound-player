@@ -193,6 +193,8 @@ MASTER_PLAY_ROM := master-play.gba
 # already is (§2.3). Phase 1 packs; nothing plays audio yet (§11).
 ALBUM_CRATE_DIR := examples/album_player
 ALBUM_MANIFEST := $(abspath examples/album_player/Cargo.toml)
+# One album config for both codecs (W3.5): `album.toml` declares the album once and a clock per codec
+# (`[out] clock = { uli2 = …, flac = … }`); the bake's `--backend` picks the arm it produces.
 ALBUM ?= examples/album_player/album.toml
 ALBUM_ASSETS_DIR := $(ALBUM_CRATE_DIR)/assets
 # Path A's tracked sprite sources (ALBUM-UI.md §9's UI-4 note): the `.aseprite`
@@ -252,11 +254,13 @@ ALBUM_ROM := album-player.gba
 # the shipped arm and the default; `uli2` is the same source with the codec, the chain shape and the
 # stream clock selected, which is the three-flag combination `src/backend/mod.rs` refuses to guess.
 #
-# The bake is the *other* half of the selection: the two configs are different albums (16,384 Hz
-# `GAFP` per track vs 32,768 Hz one `ULA2` stream), so `BACKEND` chooses the config too — the ROM and
-# its asset must never be two different backends, which is why this is one variable and not two.
-# `make album-rom BACKEND=uli2` is the W3.4a gate's subject; the bare `make album-rom` is unchanged.
-BACKEND ?= flac
+# The bake is the *other* half of the selection: one `album.toml` bakes to two different assets
+# (16,384 Hz `GAFP` per track vs 32,768 Hz one `ULA2` stream), so `BACKEND` chooses the bake's
+# `--backend` too — the ROM and its asset must never be two different backends, which is why this is
+# one variable and not two. **ULI2 is the product backend since W3.5 (2026-12-07)**: the bare
+# `make album-rom` and every ROM gate build `uli2`; `BACKEND=flac` builds the A/B arm from the same
+# `album.toml`.
+BACKEND ?= uli2
 # **Recursively expanded on purpose** (`=`, not `:=`): `album-uli2-rom-test` sets `BACKEND := uli2`
 # as a *target-specific* variable, which a parse-time `ifeq` never sees — the first version of this
 # block used `ifeq` and silently built the FLAC image under a "backend: uli2" banner. These three are
@@ -265,14 +269,33 @@ BACKEND ?= flac
 # `--no-default-features` for the ULI2 arm on purpose: the default set links `backend-flac`, and a
 # FLAC codec at a 512-sample chain is a compile error (Q22's fourth term) — so the ULI2 image names
 # its own three flags plus the debug chrome, and nothing else.
-ALBUM_BACKEND_BAKE = $(if $(filter uli2,$(BACKEND)),album-uli2-bake,album-bake)
+ALBUM_BACKEND_BAKE = $(if $(filter uli2,$(BACKEND)),album-bake,album-flac-bake)
 # The feature list lives in its own variable because `$(if)` splits its arguments on **commas**: the
 # first version inline-truncated this to `--no-default-features --features backend-uli2`, which links
 # the ULI2 codec at the FLAC chain and is exactly what `src/backend/mod.rs` refuses — the compile
 # error was the guard working, on a Makefile bug rather than a code one.
-ALBUM_ULI2_BACKEND_FEATURES := --no-default-features --features backend-uli2,shape-uli2,clock-c32768,state-word
-ALBUM_BACKEND_FEATURES = $(if $(filter uli2,$(BACKEND)),$(ALBUM_ULI2_BACKEND_FEATURES))
-ALBUM_BACKEND_ROM = $(if $(filter uli2,$(BACKEND)),album-player-uli2.gba,$(ALBUM_ROM))
+#
+# **The clock is read from the album config, never restated here** (Q22, `SAMPLE-RATE.md` §1). A
+# build's clock feature is `clock-<profile>`, and the profile is what `$(1)`'s `[out] clock`
+# declares for codec `$(2)`, read through the bake's own parser with the bake's own checks. So
+# `album.toml`'s per-codec table is the one place a clock is chosen, and changing it changes the ROM
+# and its asset together. A config the bake refuses stops `make` with the reason.
+album_clock = $(or $(shell python3 scripts/album_bake.py "$(1)" --backend $(2) --print-clock 2>/dev/null),$(error album_clock: $(1) declares no admissible clock for $(2); run `python3 scripts/album_bake.py $(1) --backend $(2) --print-clock` for the refusal))
+album_uli2_features = --no-default-features --features backend-uli2,shape-uli2,clock-$(call album_clock,$(1),uli2),state-word
+ALBUM_ULI2_BACKEND_FEATURES = $(call album_uli2_features,$(ALBUM))
+# The FLAC arm, named explicitly since the crate's default set became the ULI2 triple (W3.5): the
+# codec, the stub (the host suites use it), its ARM Rice kernel and the debug chrome — the old default
+# set less `deep-audit` — and the clock `album.toml` declares for `flac`. Targets add their own
+# (`deep-audit`, `input-replay`, a script) with a second `--features`, which cargo accumulates.
+ALBUM_FLAC_BACKEND_FEATURES = --no-default-features --features backend-flac,backend-stub,arm-kernel,state-word,clock-$(call album_clock,$(ALBUM),flac)
+ALBUM_BACKEND_FEATURES = $(if $(filter uli2,$(BACKEND)),$(ALBUM_ULI2_BACKEND_FEATURES),$(ALBUM_FLAC_BACKEND_FEATURES))
+ALBUM_BACKEND_ROM = $(if $(filter uli2,$(BACKEND)),$(ALBUM_ROM),album-player-flac.gba)
+# How many SKIPPED proof lines the master produces in the gate script. This is the codec's
+# **container shape**, not its clock: FLAC packs one blob per distinct source, so tracks 0 and 2 alias
+# one blob and the second visit is "same packed blob"; ULI2 is one stream, so tracks 0 and 2 are
+# separate windows of it (separate encodes, separate pins). The period and each skipped track's frame
+# count are read from the run's own log (`album-test`), not restated here.
+ALBUM_BACKEND_SKIPPED_FOLDS = $(if $(filter uli2,$(BACKEND)),2,1)
 # The command-line value is validated at parse time (that one *is* known then), so a typo is an error
 # rather than a silent fall-through to `flac`.
 ifneq ($(filter $(BACKEND),flac uli2),$(BACKEND))
@@ -284,8 +307,9 @@ ALBUM_ULI2_REPLAY_ROM := album-uli2-replay.gba
 ALBUM_ULI2_REPLAY_LOG := album-uli2-test.log
 ALBUM_ULI2_CARD_ROM := album-uli2-card.gba
 ALBUM_ULI2_CARD_LOG := album-uli2-card-test.log
-# 95 % of the ULI2 period (262,144 c): the producer-frame line the UI decoupling rests on.
-ALBUM_ULI2_FRAME_LIMIT := 249036
+# The producer-frame line the UI decoupling rests on, in percent of the run's own period. The period
+# is read from the ROM's log (`input: steady pass … period <N>c`), so the limit follows the clock.
+ALBUM_FRAME_LIMIT_PCT := 95
 # The unaudited artifact: the same bin built without the `deep-audit` feature. It plays the album but
 # does not verify decoded content, which is what takes the ~75 s of CPU out of a run a human sits in
 # front of. `*.gba` in `clean-outputs` covers this name — checked, not assumed.
@@ -353,6 +377,13 @@ ULI_ENC_BIN ?= crates/uli-enc/target/$(HOST_TRIPLE)/release/uli-enc
 # The ULI2 pin generator: the Rust decoder's own per-frame int8 FNV fold. It
 # replaces the C-decoder-sourced scripts/uli_album_pin.py in the asset path.
 ULI_PIN_BIN ?= crates/uli-lite/target/$(HOST_TRIPLE)/release/examples/gen_album_pin
+# The album player's per-track content pins for a `uli2` bake: each track re-decoded by the
+# reference decoder the way the app plays it, folded with `gba-playback`'s own functions.
+ULI_FOLD_BIN ?= crates/uli-playback/target/$(HOST_TRIPLE)/release/examples/gen_track_folds
+# The environment a `uli2` bake needs: the three host tools by absolute path (the bake refuses rather
+# than guessing cargo's target directory) and the encoder's thread count.
+ALBUM_ULI2_TOOL_ENV = ULI_ENC_BIN=$(abspath $(ULI_ENC_BIN)) ULI_PIN_BIN=$(abspath $(ULI_PIN_BIN)) \
+	ULI_FOLD_BIN=$(abspath $(ULI_FOLD_BIN)) ULI2_THREADS=$(ULI_ALBUM_THREADS)
 # How many `uli-enc` tests must run for the gate to count as having run anything.
 # Raise it when tests are added; the gate refuses to pass below it, so a suite that
 # fails to compile, is renamed out of `tests/`, or is filtered away cannot quietly
@@ -1108,6 +1139,9 @@ uli-pin-tool:
 	cd $(GATE_NEUTRAL_CWD) && \
 	  $(CARGO) build --release --manifest-path $(ULI_CRATE_MANIFEST) --target $(HOST_TRIPLE) \
 	    --example gen_album_pin
+	cd $(GATE_NEUTRAL_CWD) && \
+	  $(CARGO) build --release --manifest-path $(abspath crates/uli-playback/Cargo.toml) \
+	    --target $(HOST_TRIPLE) --example gen_track_folds
 
 uli-album-asset: uli-enc-build uli-pin-tool
 	@test -f $(ULI_ALBUM_WAV) || { echo "uli-album-asset: missing $(ULI_ALBUM_WAV)"; exit 1; }
@@ -1579,9 +1613,17 @@ album-probe: album-probe-rom
 # after the layout on purpose (§5.5a step 5): it resolves the face through the variant the bake just
 # selected, so `make album-bake ALBUM=<config>` gives one variant to both emitters and the pair
 # cannot be baked against different selections.
-album-bake: toolchain-check format
+album-bake: toolchain-check format uli-enc-build uli-pin-tool
 	@test -f "$(ALBUM)" || { echo "album-bake: $(ALBUM) does not exist — pass ALBUM=<config> or check the tracked fixture is present"; exit 1; }
-	python3 scripts/album_bake.py "$(ALBUM)"
+	$(ALBUM_ULI2_TOOL_ENV) python3 scripts/album_bake.py "$(ALBUM)" --backend uli2
+	python3 scripts/album_glyphs.py
+
+# The FLAC A/B arm's bake (W3.5): the same `album.toml`, baked `--backend flac` to `GAFP` blobs at the
+# config's declared `flac` clock. It writes the same generated files `album-bake` does, so every ROM
+# target bakes its own arm first.
+album-flac-bake: toolchain-check format
+	@test -f "$(ALBUM)" || { echo "album-flac-bake: $(ALBUM) does not exist — pass ALBUM=<config> or check the tracked fixture is present"; exit 1; }
+	python3 scripts/album_bake.py "$(ALBUM)" --backend flac
 	python3 scripts/album_glyphs.py
 
 # The Phase-1 pack gate. Five legs, all fail-closed:
@@ -1613,20 +1655,20 @@ album-bake: toolchain-check format
 # layout leg was written that way for one revision and reported a determinism it never
 # measured. Both are compared run-1 against run-2, and each comparison is witnessed negatively.
 album-pack-check: toolchain-check album-refusal-test
-	@test -f "$(ALBUM)" || { echo "album-pack-check: $(ALBUM) is missing — the tracked fixture config is this gate's input"; exit 1; }
+	@test -f "$(ALBUM)" || { echo "album-pack-check: $(ALBUM) is missing — the tracked config is this gate's input"; exit 1; }
 	@test $$(find $(ALBUM_CRATE_DIR)/tests -name 'album_pack_host.rs' | wc -l) -eq 1 \
 	  || { echo "album-pack-check: $(ALBUM_CRATE_DIR)/tests/album_pack_host.rs is missing — the ALBM1 host half has to exist before a blob can be believed"; exit 1; }
 	@for tool in flac metaflac ffmpeg python3; do \
 	  command -v $$tool >/dev/null 2>&1 \
 	    || { echo "album-pack-check: '$$tool' is not on PATH — the bake (or its host gate) shells to it"; exit 1; }; \
 	done
-	python3 scripts/album_bake.py "$(ALBUM)"
+	python3 scripts/album_bake.py "$(ALBUM)" --backend flac
 	@first=$$(mktemp -d); \
 	  cp -r $(ALBUM_ASSETS_DIR) $$first/assets || exit 1; \
 	  cp $(ALBUM_ASSETS_RS) $$first/assets.rs || exit 1; \
 	  cp $(ALBUM_LAYOUT_RS) $$first/layout.rs || { echo "album-pack-check: $(ALBUM_LAYOUT_RS) is missing — the bake writes the layout module next to the pin module, and a pack gate that cannot see it cannot call it reproducible"; rm -rf $$first; exit 1; }; \
 	  ls $(ALBUM_ASSETS_DIR) > $$first/assets.list || exit 1; \
-	  python3 scripts/album_bake.py "$(ALBUM)" >/dev/null || { rm -rf $$first; exit 1; }; \
+	  python3 scripts/album_bake.py "$(ALBUM)" --backend flac >/dev/null || { rm -rf $$first; exit 1; }; \
 	  ls $(ALBUM_ASSETS_DIR) > $$first/assets.after.list || exit 1; \
 	  cmp -s $$first/assets.list $$first/assets.after.list \
 	    || { echo "album-pack-check: the bake is not deterministic — the asset directories differ:"; \
@@ -1657,7 +1699,7 @@ album-pack-check: toolchain-check album-refusal-test
 	python3 scripts/album_bake.py --self-test
 	@mkdir -p $(GATE_NEUTRAL_CWD)
 	@cd $(GATE_NEUTRAL_CWD) && \
-	  $(CARGO) test --release --manifest-path $(ALBUM_MANIFEST) --target $(HOST_TRIPLE) --test album_pack_host > $(abspath $(ALBUM_GATE_LOG)) 2>&1; \
+	  $(CARGO) test --release --manifest-path $(ALBUM_MANIFEST) --target $(HOST_TRIPLE) $(ALBUM_FLAC_BACKEND_FEATURES) --test album_pack_host > $(abspath $(ALBUM_GATE_LOG)) 2>&1; \
 	  status=$$?; \
 	  cat $(abspath $(ALBUM_GATE_LOG)); \
 	  [ $$status -eq 0 ] && grep -q '^test result: ok\.' $(abspath $(ALBUM_GATE_LOG)) \
@@ -1710,7 +1752,7 @@ album-geometry-test: album-bake toolchain-check
 	    echo "album-geometry-test: --features backend-stub,$$half links — a chain at a clock nothing measured it got through, which is the Q22 defect"; exit 1; \
 	  fi; \
 	done
-	@for pair in "--features backend-uli2" "--no-default-features --features backend-flac,shape-uli2,clock-c32768"; do \
+	@for pair in "--no-default-features --features backend-uli2" "--no-default-features --features backend-flac,shape-uli2,clock-c32768"; do \
 	  out=$$(cd $(GATE_NEUTRAL_CWD) && $(CARGO) check --manifest-path $(ALBUM_MANIFEST) \
 	    --target $(HOST_TRIPLE) $$pair --lib 2>&1); \
 	  if echo "$$out" | grep -q '^error'; then \
@@ -1721,6 +1763,11 @@ album-geometry-test: album-bake toolchain-check
 	    echo "album-geometry-test: $$pair links — a backend paired with a chain its own codec does not name got through, which is the Q22 defect"; exit 1; \
 	  fi; \
 	done
+	@out=$$(cd $(GATE_NEUTRAL_CWD) && $(CARGO) check --manifest-path $(ALBUM_MANIFEST) \
+	    --target $(HOST_TRIPLE) --no-default-features --features backend-stub,clock-c16384,clock-c32768 --lib 2>&1); \
+	  echo "$$out" | grep -q 'two clock features are selected' \
+	    || { echo "album-geometry-test: --features clock-c16384,clock-c32768 did not fail with the one-clock rule — a build with two clocks must not link"; exit 1; }; \
+	  echo "  one-clock leg: two clock features at once do not link, and say why (SAMPLE-RATE.md §1b rule 5)"
 	@cd $(GATE_NEUTRAL_CWD) && \
 	  $(CARGO) check --manifest-path $(ALBUM_MANIFEST) --target $(HOST_TRIPLE) \
 	    --no-default-features --features backend-uli2,shape-uli2,clock-c32768 --lib \
@@ -1740,8 +1787,9 @@ album-geometry-test: album-bake toolchain-check
 # ungated method for a week — `make album-rom` was red and nothing said so — and how the bin's
 # backend selection kept keying on `backend-flac` alone after a third arm existed. Two `cargo
 # check`s on the GBA target, no ROM linked, no emulator: the cheapest gate in this tree per bug it
-# would have caught.
-	@for arm in "" "--no-default-features --features backend-uli2,shape-uli2,clock-c32768"; do \
+# would have caught. Three arms since W3.5: the default set (now the ULI2 product triple), the FLAC
+# A/B arm named explicitly, and the bare ULI2 triple.
+	@for arm in "" "$(ALBUM_FLAC_BACKEND_FEATURES)" "--no-default-features --features backend-uli2,shape-uli2,clock-c32768"; do \
 	  label=$${arm:-default}; \
 	  (cd $(ALBUM_CRATE_DIR) && \
 	    $(CARGO) check --release --target $(TARGET_SPEC) $$arm --bin album-play \
@@ -1798,8 +1846,7 @@ album-refusal-test: toolchain-check
 # whose provenance is a guess, and the decode pins are a claim about a specific build.
 album-uli2-bake: toolchain-check format uli-enc-build uli-pin-tool
 	@test -f "$(ALBUM_ULI2)" || { echo "album-uli2-bake: $(ALBUM_ULI2) does not exist — check the tracked ULI2 fixture is present"; exit 1; }
-	ULI_ENC_BIN=$(abspath $(ULI_ENC_BIN)) ULI_PIN_BIN=$(abspath $(ULI_PIN_BIN)) \
-	ULI2_THREADS=$(ULI_ALBUM_THREADS) python3 scripts/album_bake.py "$(ALBUM_ULI2)"
+	$(ALBUM_ULI2_TOOL_ENV) python3 scripts/album_bake.py "$(ALBUM_ULI2)"
 	python3 scripts/album_glyphs.py
 
 # W3.2's ULI2 pack gate, the sibling of `album-pack-check`. Same five legs, with two
@@ -1818,13 +1865,13 @@ album-uli2-pack-check: toolchain-check album-refusal-test
 	  || { echo "album-uli2-pack-check: $(ALBUM_CRATE_DIR)/tests/album_uli2_pack_host.rs is missing — the ULI2 host half has to exist before a ULA2 region can be believed"; exit 1; }
 	@for tool in python3 flac metaflac ffmpeg; do command -v $$tool >/dev/null 2>&1 \
 	  || { echo "album-uli2-pack-check: '$$tool' is not on PATH — the bake (or its host gate) shells to it"; exit 1; }; done
-	@$(MAKE) --no-print-directory album-uli2-bake
+	@ALBUM_ULI2_NO_CACHE=1 $(MAKE) --no-print-directory album-uli2-bake
 	@first=$$(mktemp -d); \
 	  cp $(ALBUM_BLOB) $$first/albm1.bin || { echo "album-uli2-pack-check: $(ALBUM_BLOB) is missing — the bake writes the manifest first"; rm -rf $$first; exit 1; }; \
 	  cp $(ALBUM_ULI2_BLOB) $$first/album.uli || { echo "album-uli2-pack-check: $(ALBUM_ULI2_BLOB) is missing — a uli2 bake writes one ULA2 stream, and this gate cannot call an album packed without it"; rm -rf $$first; exit 1; }; \
 	  cp $(ALBUM_ASSETS_RS) $$first/assets.rs || { echo "album-uli2-pack-check: $(ALBUM_ASSETS_RS) is missing"; rm -rf $$first; exit 1; }; \
 	  cp $(ALBUM_LAYOUT_RS) $$first/layout.rs || { echo "album-uli2-pack-check: $(ALBUM_LAYOUT_RS) is missing"; rm -rf $$first; exit 1; }; \
-	  $(MAKE) --no-print-directory album-uli2-bake; \
+	  ALBUM_ULI2_NO_CACHE=1 $(MAKE) --no-print-directory album-uli2-bake; \
 	  cmp -s $$first/albm1.bin $(ALBUM_BLOB) \
 	    || { echo "album-uli2-pack-check: the bake is not deterministic — albm1.bin differs between two runs"; rm -rf $$first; exit 1; }; \
 	  cmp -s $$first/album.uli $(ALBUM_ULI2_BLOB) \
@@ -1896,8 +1943,9 @@ album-uli2-pack-check: toolchain-check album-refusal-test
 #   7. a track ends at its declared length and keeps answering `Ok(0)`; a rewind replays it byte for
 #      byte; `reset_decoder_state` restarts the current track exactly as the FLAC arm's cold start
 #      does (§4.4), and `start_sample` is `Unsupported(Seek)` — Q5's deferral, named;
-#   8. the cost row the producer reports is the U4 gate total *at this chain's derived period* — the
-#      test computes 646 / 765 / 863 permille from the recorded cycle counts and
+#   8. the cost row the producer reports is U4's means plus the image's own worst producer frame
+#      (236,544 c, `album-uli2-test`; W3.4b step 4) *at this chain's derived period* — the
+#      test computes 646 / 765 / 902 permille from the recorded cycle counts and
 #      `geometry::PERIOD_CYCLES`, so a row that drifted from the clock it is priced against fails;
 #   9. the whole-stream decode fold is computed here, by decoding 3,073 frames, and equals the
 #      generated `ULI2_DECODE_PINS` — so the pin is shown to be a property of these bytes and this
@@ -1996,12 +2044,17 @@ album-uli2-seam-test: album-uli2-bake toolchain-check
 # floor — a green that names nothing is not a green. The second leg is the stub-only build, which is
 # what makes "a stub image links no codec at all" an observed fact rather than a claim about one test
 # binary compiled with the default features.
-album-seam-test: toolchain-check
+#
+# Since W3.5 the default features are the ULI2 triple, and `album_seam_host` is the **FLAC chain's**
+# seam suite (`#![cfg(not(shape-uli2/clock-c32768))]`; the ULI2 chain's is `album-uli2-seam-test`).
+# So it names the FLAC arm and bakes `album.toml --backend flac` first, rather than collecting zero tests under
+# the default set. `album_ui_host` is codec-agnostic and runs under the default (product) features.
+album-seam-test: toolchain-check album-flac-bake
 	@test $$(find $(ALBUM_CRATE_DIR)/tests -name 'album_seam_host.rs' | wc -l) -eq 1 \
 	  || { echo "album-seam-test: $(ALBUM_CRATE_DIR)/tests/album_seam_host.rs is missing — the seam's host half has to exist before a backend arm can be believed"; exit 1; }
 	@mkdir -p $(GATE_NEUTRAL_CWD)
 	@cd $(GATE_NEUTRAL_CWD) && \
-	  $(CARGO) test --release --manifest-path $(ALBUM_MANIFEST) --target $(HOST_TRIPLE) --test album_seam_host > $(abspath $(ALBUM_SEAM_GATE_LOG)) 2>&1; \
+	  $(CARGO) test --release --manifest-path $(ALBUM_MANIFEST) --target $(HOST_TRIPLE) $(ALBUM_FLAC_BACKEND_FEATURES) --test album_seam_host > $(abspath $(ALBUM_SEAM_GATE_LOG)) 2>&1; \
 	  status=$$?; \
 	  cat $(abspath $(ALBUM_SEAM_GATE_LOG)); \
 	  [ $$status -eq 0 ] && grep -q '^test result: ok\.' $(abspath $(ALBUM_SEAM_GATE_LOG)) \
@@ -2075,7 +2128,10 @@ album-seam-test: toolchain-check
 #      is witnessed negatively with one flipped byte, and the report must actually carry the
 #      per-scene `kind`/`resident` fields, the resident-set split, a labelled cycle term and the ROM
 #      verdict — a deterministic file that omitted them would pass a byte comparison and say nothing.
-album-layout-test: toolchain-check album-bake
+# Since W3.5 the bar/title/variant legs it filters out of `album_pack_host` are the FLAC suite's
+# (that suite is FLAC-chain-gated), so this target bakes and builds the FLAC A/B arm for them. The
+# layout itself is codec-independent: both arms bake the same `album.toml`.
+album-layout-test: toolchain-check album-flac-bake
 	@test $$(find $(ALBUM_CRATE_DIR) -maxdepth 1 -name 'layout_spec.toml' | wc -l) -eq 1 \
 	  || { echo "album-layout-test: $(ALBUM_LAYOUT_SPEC) is missing or duplicated — one tracked layout spec, or this gate is measuring nothing"; exit 1; }
 	@command -v python3 >/dev/null 2>&1 \
@@ -2131,21 +2187,21 @@ album-layout-test: toolchain-check album-bake
 	  rm -rf $$first
 	@mkdir -p $(GATE_NEUTRAL_CWD)
 	@cd $(GATE_NEUTRAL_CWD) && \
-	  $(CARGO) test --release --manifest-path $(ALBUM_MANIFEST) --target $(HOST_TRIPLE) --test album_pack_host -- bar >> $(abspath $(ALBUM_LAYOUT_GATE_LOG)) 2>&1; \
+	  $(CARGO) test --release --manifest-path $(ALBUM_MANIFEST) --target $(HOST_TRIPLE) $(ALBUM_FLAC_BACKEND_FEATURES) --test album_pack_host -- bar >> $(abspath $(ALBUM_LAYOUT_GATE_LOG)) 2>&1; \
 	  status=$$?; \
 	  [ $$status -eq 0 ] && grep -q '^test result: ok\.' $(abspath $(ALBUM_LAYOUT_GATE_LOG)) \
 	    || { tail -n 40 $(abspath $(ALBUM_LAYOUT_GATE_LOG)); echo "album-layout-test: the bar-grid host legs did not pass — see $(ALBUM_LAYOUT_GATE_LOG)"; exit 1; }; \
 	  n=$$(sed -n 's/^test result: ok\. \([0-9][0-9]*\) passed.*/\1/p' $(abspath $(ALBUM_LAYOUT_GATE_LOG)) | tail -1); \
 	  [ -n "$$n" ] && [ "$$n" -ge 4 ] || { echo "album-layout-test: collected '$$n' bar-grid tests, needs >= 4 — the boot backstop's legs are not in the suite any more"; exit 1; }
 	@cd $(GATE_NEUTRAL_CWD) && \
-	  $(CARGO) test --release --manifest-path $(ALBUM_MANIFEST) --target $(HOST_TRIPLE) --test album_pack_host -- title >> $(abspath $(ALBUM_LAYOUT_GATE_LOG)) 2>&1; \
+	  $(CARGO) test --release --manifest-path $(ALBUM_MANIFEST) --target $(HOST_TRIPLE) $(ALBUM_FLAC_BACKEND_FEATURES) --test album_pack_host -- title >> $(abspath $(ALBUM_LAYOUT_GATE_LOG)) 2>&1; \
 	  status=$$?; \
 	  [ $$status -eq 0 ] \
 	    || { tail -n 40 $(abspath $(ALBUM_LAYOUT_GATE_LOG)); echo "album-layout-test: the measured-title host legs did not pass — see $(ALBUM_LAYOUT_GATE_LOG)"; exit 1; }; \
 	  m=$$(sed -n 's/^test result: ok\. \([0-9][0-9]*\) passed.*/\1/p' $(abspath $(ALBUM_LAYOUT_GATE_LOG)) | tail -1); \
 	  [ -n "$$m" ] && [ "$$m" -ge 4 ] || { echo "album-layout-test: collected '$$m' title tests, needs >= 4 — a filter that matched nothing is a green that names nothing"; exit 1; }
 	@cd $(GATE_NEUTRAL_CWD) && \
-	  $(CARGO) test --release --manifest-path $(ALBUM_MANIFEST) --target $(HOST_TRIPLE) --test album_pack_host -- variant >> $(abspath $(ALBUM_LAYOUT_GATE_LOG)) 2>&1; \
+	  $(CARGO) test --release --manifest-path $(ALBUM_MANIFEST) --target $(HOST_TRIPLE) $(ALBUM_FLAC_BACKEND_FEATURES) --test album_pack_host -- variant >> $(abspath $(ALBUM_LAYOUT_GATE_LOG)) 2>&1; \
 	  status=$$?; \
 	  [ $$status -eq 0 ] \
 	    || { tail -n 40 $(abspath $(ALBUM_LAYOUT_GATE_LOG)); echo "album-layout-test: the pinned-variant host leg did not pass — see $(ALBUM_LAYOUT_GATE_LOG)"; exit 1; }; \
@@ -2326,7 +2382,7 @@ album-rom: $(ALBUM_BACKEND_BAKE) album-rom-build
 # a function of a variable that is not yet set when it is read.
 album-rom-build: toolchain-check
 	cd $(ALBUM_CRATE_DIR) && $(CARGO) build --release --target $(TARGET_SPEC) \
-	  $(ALBUM_BACKEND_FEATURES) --bin album-play
+	  $(ALBUM_BACKEND_FEATURES) --features deep-audit --bin album-play
 	agb-gbafix $(ALBUM_ROM_BIN) -o $(ALBUM_BACKEND_ROM)
 	@ls -l $(ALBUM_BACKEND_ROM)
 	@size -A $(ALBUM_ROM_BIN) | grep -E '^(File|\.text|\.iwram|\.ewram|\.bss)'
@@ -2358,14 +2414,15 @@ album-rom-build: toolchain-check
 #      its name — the ULI2 arm puts ~100 KiB of Huffman tables in EWRAM and `HotState` in IWRAM, and a
 #      first link that overruns either is not something a cartridge session should discover.
 #
-# The build is the **player** shape (no `deep-audit`): the content proofs compare `GAFP` pins that a
-# `uli2` bake reserves as zero, and teaching them the ULI2 answer is W3.4c's work. A gate artifact that
-# fails on a proof it cannot run yet would teach nothing.
+# Since W3.5 the image is the **product** album's (`album.toml`, the `album-bake` prerequisite) and it
+# carries `deep-audit` like every `album-rom` image: a `uli2` bake now writes real per-track content
+# pins (W3.4c, `gen_track_folds`), so the audited build is the one that ships. The proofs run after the
+# audio, so a headless run that stops at the prompt never reaches them; `album-test` is their owner.
 # Order matters here: a target-specific assignment **closes** the rule it follows, so it comes first
 # and the rule (with its recipe) after it. Written the other way round, make reads the assignment as
 # the end of a rule and reports the next tab line as "recipe commences before first target".
 album-uli2-rom-test: BACKEND := uli2
-album-uli2-rom-test: album-uli2-bake album-rom-build
+album-uli2-rom-test: album-bake album-rom-build
 	@echo "album-uli2-rom-test: memory gate on $(ALBUM_BACKEND_ROM)"
 	@iwram=$$(size -A $(ALBUM_ROM_BIN) | awk '$$3 >= 50331648 && $$3 < 50364416 { n += $$2 } END { print n + 0 }'); \
 	ewram=$$(size -A $(ALBUM_ROM_BIN) | awk '$$3 >= 33554432 && $$3 < 33816576 { n += $$2 } END { print n + 0 }'); \
@@ -2410,16 +2467,20 @@ album-uli2-rom-test: album-uli2-bake album-rom-build
 # `input-replay` (not `deep-audit`: the arm's `pcm`/`fifo` pins are W3.4c's and the `uli2` bake reserves
 # them as zeros) and runs it twice: the default gate script, and `replay-script-card`, so a scene paint
 # runs with live audio at this arm's period. Each run must book `underflows=0`, `coalesced=0 late=0`,
-# and print a `producer frame worst` at or under 95 % of the 262,144-c period, and the verdict must
+# and print a `producer frame worst` at or under 95 % of the period the run prints, and the verdict must
 # read PASSED. Its pin terms are SKIPPED on this build (W3.4c); the ledger term was ungated until the
 # paint reader stopped serving the pre-seam install frame (`Paint::new`, W3.4b, 2026-12-07).
 define ALBUM_ULI2_REPLAY_RUN
 	cd $(ALBUM_CRATE_DIR) && $(CARGO) build --release --target $(TARGET_SPEC) --bin album-play \
-	  $(ALBUM_ULI2_BACKEND_FEATURES),$(1)
+	  $(call album_uli2_features,$(ALBUM_ULI2)),$(1)
 	agb-gbafix $(ALBUM_ROM_BIN) -o $(2)
 	@status=0; \
 	  timeout -k 5 600 $(GBA_TEST_RUNNER) $(2) > $(3) 2>&1 || status=$$?; \
 	  echo "album-uli2-test [$(1)]: runner exit $$status (124 is the leash, the pass path)"; \
+	  period=$$(sed -n 's/^\[album-rom\] input: steady pass .*period \([0-9][0-9]*\)c.*/\1/p' $(3) | head -1); \
+	  [ -n "$$period" ] \
+	    || { echo "album-uli2-test [$(1)]: no period on the 'input: steady pass' line — the limit is a share of the run's own period, so it cannot be checked"; exit 1; }; \
+	  limit=$$((period * $(ALBUM_FRAME_LIMIT_PCT) / 100)); \
 	  grep -E '^\[album-rom\] (verdict|audit:|feed:|input: steady pass)' $(3) | sed 's/^/  /'; \
 	  grep -q 'feed: .*underflows=0' $(3) \
 	    || { echo "album-uli2-test [$(1)]: the ring underflowed — see $(3)"; exit 1; }; \
@@ -2428,9 +2489,9 @@ define ALBUM_ULI2_REPLAY_RUN
 	  worst=$$(sed -n 's/^\[album-rom\] input: steady pass .*producer frame worst=\([0-9][0-9]*\)c.*/\1/p' $(3)); \
 	  [ -n "$$worst" ] \
 	    || { echo "album-uli2-test [$(1)]: no 'producer frame worst' line — the replay instrument did not report"; exit 1; }; \
-	  echo "  producer frame worst = $$worst c of 262,144 ($$((worst * 1000 / 262144)) permille; limit $(ALBUM_ULI2_FRAME_LIMIT) = 95 %)"; \
-	  [ "$$worst" -le $(ALBUM_ULI2_FRAME_LIMIT) ] \
-	    || { echo "album-uli2-test [$(1)]: the producer frame is over 95 % of the ULI2 period — stop and attribute it before changing anything"; exit 1; }; \
+	  echo "  producer frame worst = $$worst c of the run's $$period c period ($$((worst * 1000 / period)) permille; limit $$limit = $(ALBUM_FRAME_LIMIT_PCT) %)"; \
+	  [ "$$worst" -le "$$limit" ] \
+	    || { echo "album-uli2-test [$(1)]: the producer frame is over $(ALBUM_FRAME_LIMIT_PCT) % of the run's period — stop and attribute it before changing anything"; exit 1; }; \
 	  grep -q '^\[album-rom\] verdict PASSED' $(3) \
 	    || { echo "album-uli2-test [$(1)]: no 'verdict PASSED' line — see $(3)"; exit 1; }
 endef
@@ -2440,7 +2501,7 @@ album-uli2-test: album-uli2-bake toolchain-check
 	$(call ALBUM_ULI2_REPLAY_RUN,replay-script-card,$(ALBUM_ULI2_CARD_ROM),$(ALBUM_ULI2_CARD_LOG))
 	@echo "album-uli2-test passed: the ULI2 image, through the app's own seam in its planar form, books zero"
 	@echo "  underflows, a clean period audit and 'verdict PASSED' on the gate and card scripts, with its"
-	@echo "  producer frame inside 95 % of the 262,144-c period."
+	@echo "  producer frame inside $(ALBUM_FRAME_LIMIT_PCT) % of the run's own period (read from its log)."
 
 # 2b PR-(3)'s card arm: the gate script plus three `R` edges that walk
 # blank -> art -> list -> title_card (`LIST` put the list into the cycle), so the card's paint
@@ -2452,9 +2513,9 @@ album-uli2-test: album-uli2-bake toolchain-check
 # proves the paint did not starve the ring. The card's geometry and opaqueness are the host
 # gate's (`tests/album_surface_host.rs`); this target is the runtime witness that the
 # `Select` path is wired, not a second geometry gate.
-album-card-test: toolchain-check album-bake
+album-card-test: toolchain-check $(ALBUM_BACKEND_BAKE)
 	cd $(ALBUM_CRATE_DIR) && $(CARGO) build --release --target $(TARGET_SPEC) --bin album-play \
-	  --features "input-replay deep-audit replay-script-card"
+	  $(ALBUM_BACKEND_FEATURES) --features "input-replay deep-audit replay-script-card"
 	agb-gbafix $(ALBUM_ROM_BIN) -o $(ALBUM_CARD_ROM)
 	@status=0; \
 	  timeout -k 5 180 $(GBA_TEST_RUNNER) $(ALBUM_CARD_ROM) > $(ALBUM_CARD_LOG) 2>&1 || status=$$?; \
@@ -2487,9 +2548,16 @@ album-card-test: toolchain-check album-bake
 # carried across passes under the cell budget instead of painted whole; `underflows=0` is that it did
 # not starve the audio. Its siblings are ACT-1/ACT-2/ACT-4 on the `paint:` line `album-test` and
 # `album-card-test` already read.
-album-paint-test: toolchain-check album-bake
+# **Two arms since W3.5.** On ULI2 (the default) this script's `R` after a skip waits a few frames
+# and the ring is healthy again before ACT-3's 20-frame deadline: a ULI2 producer frame is ~0.84 video
+# frames against FLAC's ~3.7, so the refill outruns the deadline (measured 2026-12-07: `paint_passes=1
+# max_cells=736 wait_max=11 spread=0 forced=0`, `underflows=0`). That is the rule working, and it is what
+# the ULI2 leg asserts. The shallow-ring **spread** path is codec-agnostic code that this script
+# reaches only on the FLAC arm, so a ULI2 run finishes by running the FLAC leg too, and the witness is
+# kept rather than dropped.
+album-paint-test: toolchain-check $(ALBUM_BACKEND_BAKE)
 	cd $(ALBUM_CRATE_DIR) && $(CARGO) build --release --target $(TARGET_SPEC) --bin album-play \
-	  --features "input-replay deep-audit replay-script-act3"
+	  $(ALBUM_BACKEND_FEATURES) --features "input-replay deep-audit replay-script-act3"
 	agb-gbafix $(ALBUM_ROM_BIN) -o $(ALBUM_PAINT_ROM)
 	@status=0; \
 	  timeout -k 5 240 $(GBA_TEST_RUNNER) $(ALBUM_PAINT_ROM) > $(ALBUM_PAINT_LOG) 2>&1 || status=$$?; \
@@ -2501,8 +2569,16 @@ album-paint-test: toolchain-check album-bake
 	  grep -q 'feed: .*underflows=0' $(ALBUM_PAINT_LOG) \
 	    || { echo "album-paint-test: the ring booked an underflow across the shallow-ring paint — ACT-3's audio half failed"; exit 1; }; \
 	  pspread=$$(sed -n 's/^\[album-rom\] paint: .* spread=\([0-9][0-9]*\) .*/\1/p' $(ALBUM_PAINT_LOG)); \
-	  [ -n "$$pspread" ] && [ "$$pspread" -ge 1 ] \
-	    || { echo "album-paint-test: ACT-3 failed — spread='$$pspread', the shallow-ring entry painted whole instead of spreading under the cell budget"; exit 1; }; \
+	  if [ "$(BACKEND)" = uli2 ]; then \
+	    ppasses=$$(sed -n 's/^\[album-rom\] paint: .* paint_passes=\([0-9][0-9]*\) .*/\1/p' $(ALBUM_PAINT_LOG)); \
+	    pforced=$$(sed -n 's/^\[album-rom\] paint: .* forced=\([0-9][0-9]*\) .*/\1/p' $(ALBUM_PAINT_LOG)); \
+	    [ -n "$$ppasses" ] && [ "$$ppasses" -ge 1 ] && [ "$$pspread" = 0 ] && [ "$$pforced" = 0 ] \
+	      || { echo "album-paint-test: the ULI2 arm's ACT-3 outcome changed — expected the entry deferred and painted whole on a healthy ring (paint_passes>=1 spread=0 forced=0), got paint_passes='$$ppasses' spread='$$pspread' forced='$$pforced'"; exit 1; }; \
+	    echo "album-paint-test [uli2]: the entry after the skip was deferred until the ring was healthy again and painted whole inside the deadline (spread=0 forced=0) — ULI2's short producer frames refill the ring before ACT-3's deadline, so the spread path is witnessed on the FLAC arm below"; \
+	  else \
+	    [ -n "$$pspread" ] && [ "$$pspread" -ge 1 ] \
+	      || { echo "album-paint-test: ACT-3 failed — spread='$$pspread', the shallow-ring entry painted whole instead of spreading under the cell budget"; exit 1; }; \
+	  fi; \
 	  pmixed=$$(sed -n 's/^\[album-rom\] paint: .* mixed_over=\([0-9][0-9]*\) .*/\1/p' $(ALBUM_PAINT_LOG)); \
 	  [ -n "$$pmixed" ] && [ "$$pmixed" -eq 0 ] \
 	    || { echo "album-paint-test: ACT-1 failed on this arm — a pass carried a producer frame and more than the cell budget (mixed_over='$$pmixed')"; exit 1; }; \
@@ -2511,7 +2587,8 @@ album-paint-test: toolchain-check album-bake
 	    || { echo "album-paint-test: ACT-2 failed — a pending paint waited '$$pwait' video frames, past the 20-frame deadline"; exit 1; }; \
 	  grep -q '^\[album-rom\] paint: .* \[PASS\]$$' $(ALBUM_PAINT_LOG) \
 	    || { echo "album-paint-test: the paint line is not [PASS] — see $(ALBUM_PAINT_LOG)"; exit 1; }
-	@echo "album-paint-test passed: a Select immediately after a skip spread under the cell budget across passes, ACT-1/ACT-2 hold, and the ring never underflowed"
+	@if [ "$(BACKEND)" = uli2 ]; then $(MAKE) --no-print-directory album-paint-test BACKEND=flac; fi
+	@echo "album-paint-test passed [$(BACKEND)]: ACT-1/ACT-2 hold and the ring never underflowed; ACT-3's spread under the cell budget is witnessed on the FLAC arm"
 
 # LIST's runtime witness: the scene pane and the track list. The script walks the cycle to the list
 # (blank -> art -> list), transfers the focus in with `Up` or `Down` (the cold entry focuses the
@@ -2519,9 +2596,9 @@ album-paint-test: toolchain-check album-bake
 # scene summary (`last=list`), the skip row the activation produced (`→track 3`, content_at=5), a
 # real list window on the paint line (`max_cells` >= one window, `mixed_over=0`), and the audio
 # ledger (`underflows=0`, `end=ALBUM_END`). The host model's F3/F7/F12 legs are `album_ui_host`'s.
-album-list-test: toolchain-check album-bake
+album-list-test: toolchain-check $(ALBUM_BACKEND_BAKE)
 	cd $(ALBUM_CRATE_DIR) && $(CARGO) build --release --target $(TARGET_SPEC) --bin album-play \
-	  --features "input-replay deep-audit replay-script-list"
+	  $(ALBUM_BACKEND_FEATURES) --features "input-replay deep-audit replay-script-list"
 	agb-gbafix $(ALBUM_ROM_BIN) -o $(ALBUM_LIST_ROM)
 	@status=0; \
 	  timeout -k 5 240 $(GBA_TEST_RUNNER) $(ALBUM_LIST_ROM) > $(ALBUM_LIST_LOG) 2>&1 || status=$$?; \
@@ -2616,9 +2693,9 @@ album-sprites-check:
 # The human artifact, and the **only** build that names `product-start`: it opens on the record's
 # first track (track 0). The gate arms keep track 1, whose 4.3-minute master would make a scripted
 # traversal pay for nothing (the `START_TRACK` doc explains the split).
-album-player-rom: album-bake
+album-player-rom: $(ALBUM_BACKEND_BAKE)
 	cd $(ALBUM_CRATE_DIR) && $(CARGO) build --release --target $(TARGET_SPEC) --bin album-play \
-	  --no-default-features --features "backend-flac arm-kernel product-start"
+	  $(ALBUM_BACKEND_FEATURES) --features product-start
 	agb-gbafix $(ALBUM_ROM_BIN) -o $(ALBUM_FAST_ROM)
 	@ls -l $(ALBUM_FAST_ROM)
 	@size -A $(ALBUM_ROM_BIN) | grep -E '^(File|\.text|\.iwram|\.bss)'
@@ -2632,12 +2709,12 @@ album-player-rom: album-bake
 # same (mGBA initialises VRAM to zero); on a Quick-Boot loader that does not, only the fill build is
 # guaranteed to show the intended art instead of whatever VRAM held. Flash both; the one that boots
 # tells you whether the page fill was the hardware difference. Neither image is a gate artifact.
-album-diff-rom: album-bake
+album-diff-rom: $(ALBUM_BACKEND_BAKE)
 	cd $(ALBUM_CRATE_DIR) && $(CARGO) build --release --target $(TARGET_SPEC) --bin album-play \
-	  --no-default-features --features "backend-flac arm-kernel"
+	  $(ALBUM_BACKEND_FEATURES)
 	agb-gbafix $(ALBUM_ROM_BIN) -o $(ALBUM_DIFF_FILL_ROM)
 	cd $(ALBUM_CRATE_DIR) && $(CARGO) build --release --target $(TARGET_SPEC) --bin album-play \
-	  --no-default-features --features "backend-flac arm-kernel no-page-fill"
+	  $(ALBUM_BACKEND_FEATURES) --features no-page-fill
 	agb-gbafix $(ALBUM_ROM_BIN) -o $(ALBUM_DIFF_NOFILL_ROM)
 	@ls -l $(ALBUM_DIFF_FILL_ROM) $(ALBUM_DIFF_NOFILL_ROM)
 	@echo "  flash BOTH: $(ALBUM_DIFF_FILL_ROM) has the explicit page fill (the fix);"
@@ -2710,8 +2787,8 @@ album-diff-rom: album-bake
 # the prompt, decode no audio before it; and the player's own boot work (`total − wait`, the listener's
 # wait subtracted because it is not the cart's) fits AP-1's 1.5 s ceiling. That last comparison is the one
 # the AP-1 row has asked for since 2026-11-20 and never had: the number was printed and nothing read it.
-album-test: toolchain-check album-bake
-	cd $(ALBUM_CRATE_DIR) && $(CARGO) build --release --target $(TARGET_SPEC) --bin album-play --features "input-replay deep-audit"
+album-test: toolchain-check $(ALBUM_BACKEND_BAKE)
+	cd $(ALBUM_CRATE_DIR) && $(CARGO) build --release --target $(TARGET_SPEC) --bin album-play $(ALBUM_BACKEND_FEATURES) --features "input-replay deep-audit"
 	agb-gbafix $(ALBUM_ROM_BIN) -o $(ALBUM_REPLAY_ROM)
 	@status=0; \
 	  timeout -k 5 120 $(GBA_TEST_RUNNER) $(ALBUM_REPLAY_ROM) > $(ALBUM_TEST_LOG) 2>&1 || status=$$?; \
@@ -2798,10 +2875,18 @@ album-test: toolchain-check album-bake
 	  pevent=$$(sed -n 's/.*input: event passes=\([0-9][0-9]*\) .*/\1/p' $(ALBUM_TEST_LOG)); \
 	  pframe=$$(sed -n 's/.*producer frame worst=\([0-9][0-9]*\)c .*/\1/p' $(ALBUM_TEST_LOG)); \
 	  pbound=$$(sed -n 's/.*bound=\([0-9][0-9]*\)c .*/\1/p' $(ALBUM_TEST_LOG)); \
-	  [ -n "$$pworst" ] && [ -n "$$psteady" ] && [ -n "$$pevent" ] && [ -n "$$pframe" ] && [ -n "$$pbound" ] \
-	    || { echo "album-test: the pass-bound lines are missing a number (pass='$$pworst', steady='$$psteady', events='$$pevent', frame='$$pframe', bound='$$pbound') — the emulator-derived ceiling must be replaced by a measured one, not dropped, and the event class must be printed rather than silently excluded"; exit 1; }; \
-	  [ "$$pbound" -eq $$((pframe + 573440 + 280896)) ] \
-	    || { echo "album-test: the steady pass bound $$pbound c is not this run's own producer frame $$pframe c + one period (573440) + the margin (280896) — a bound with an emulator constant in it is exactly what R13 removed"; exit 1; }; \
+	  pperiod=$$(sed -n 's/^\[album-rom\] input: steady pass .*period \([0-9][0-9]*\)c.*/\1/p' $(ALBUM_TEST_LOG) | head -1); \
+	  [ -n "$$pworst" ] && [ -n "$$psteady" ] && [ -n "$$pevent" ] && [ -n "$$pframe" ] && [ -n "$$pbound" ] && [ -n "$$pperiod" ] \
+	    || { echo "album-test: the pass-bound lines are missing a number (pass='$$pworst', steady='$$psteady', events='$$pevent', frame='$$pframe', bound='$$pbound', period='$$pperiod') — the emulator-derived ceiling must be replaced by a measured one, not dropped, and the event class must be printed rather than silently excluded"; exit 1; }; \
+	  arate=$$(sed -n 's/^\[album-rom\] album: .*, rate \([0-9][0-9]*\) Hz,.*/\1/p' $(ALBUM_TEST_LOG) | head -1); \
+	  aticks=$$(sed -n 's/^\[album-rom\] armed: \([0-9][0-9]*\) ticks\/sample x [0-9][0-9]* samples = [0-9][0-9]* cycles\/period.*/\1/p' $(ALBUM_TEST_LOG) | head -1); \
+	  achunk=$$(sed -n 's/^\[album-rom\] armed: [0-9][0-9]* ticks\/sample x \([0-9][0-9]*\) samples = [0-9][0-9]* cycles\/period.*/\1/p' $(ALBUM_TEST_LOG) | head -1); \
+	  [ -n "$$arate" ] && [ -n "$$aticks" ] && [ -n "$$achunk" ] \
+	    || { echo "album-test: the album rate or the armed period is not printed (rate='$$arate', ticks='$$aticks', chunk='$$achunk') — the period cannot be derived from the run"; exit 1; }; \
+	  [ $$((aticks * arate)) -eq 16777216 ] && [ "$$pperiod" -eq $$((aticks * achunk)) ] \
+	    || { echo "album-test: the period $$pperiod c is not the album's own rate ($$arate Hz → $$aticks ticks/sample at the 2^24 Hz CPU clock) × the chain's $$achunk-sample chunk — the bound is priced at a period this album does not play"; exit 1; }; \
+	  [ "$$pperiod" -eq $$((pbound - pframe - 280896)) ] \
+	    || { echo "album-test: the steady pass bound $$pbound c is not this run's own producer frame $$pframe c + its printed period ($$pperiod c) + the margin (280896, one video frame) — a bound with an emulator constant in it is exactly what R13 removed"; exit 1; }; \
 	  [ "$$psteady" -le "$$pbound" ] \
 	    || { echo "album-test: the worst *steady* pass $$psteady c is past its own measured bound $$pbound c"; exit 1; }; \
 	  [ "$$pworst" -ge "$$psteady" ] \
@@ -2819,7 +2904,7 @@ album-test: toolchain-check album-bake
 	    || { echo "album-test: ACT-2 failed — a pending paint waited '$$pwait' video frames, past the 20-frame deadline"; exit 1; }; \
 	  [ -n "$$pbundle" ] && [ "$$pbundle" -eq 570 ] \
 	    || { echo "album-test: the printed paint budget is '$$pbundle', not 570 (surface::PAINT_CELLS_PER_PASS) — the line is not the budget this gate names"; exit 1; }; \
-	  pp=$$(( (pworst + 573439) / 573440 )); [ "$$pp" -ge 1 ] || pp=1; \
+	  pp=$$(( (pworst + pperiod - 1) / pperiod )); [ "$$pp" -ge 1 ] || pp=1; \
 	  sbound=$$(sed -n 's/^\[album-rom\] skip: skips=[0-9][0-9]* .*take→hand-off<=\([0-9][0-9]*\) periods.*/\1/p' $(ALBUM_TEST_LOG)); \
 	  [ -n "$$sbound" ] && [ "$$sbound" -eq $$((pp + 1)) ] \
 	    || { echo "album-test: the skip bound $$sbound periods is not this run's measured pass ($$pp periods) + 1 — a fixed bound is the emulator gate this round removed"; exit 1; }; \
@@ -2857,14 +2942,21 @@ album-test: toolchain-check album-bake
 	  grep -q 'pcm_fnv=.*\[MATCH\]' $(ALBUM_TEST_LOG) && grep -q 'fifo L=.*\[MATCH\]' $(ALBUM_TEST_LOG) \
 	    && grep -q 'audit: assets=[0-9]*c \[MATCH\]' $(ALBUM_TEST_LOG) \
 	    || { echo "album-test: a content proof is not MATCH (pcm, fifo or the asset fold)"; exit 1; }; \
-	  bad=$$(grep '^\[album-rom\] proof' $(ALBUM_TEST_LOG) | grep -v '\[MATCH\]\|same packed blob\|redecode=\|^\[album-rom\] proof: tracks folded=' | grep -vc 'SKIPPED — 2069 frames is past the audited fold' || true); \
+	  bad=$$(grep '^\[album-rom\] proof' $(ALBUM_TEST_LOG) | grep -v '\[MATCH\]\|same packed blob\|redecode=\|^\[album-rom\] proof: tracks folded=' | grep -vc 'SKIPPED — [0-9][0-9]* frames is past the audited fold' || true); \
 	  [ "$$bad" -eq 0 ] \
 	    || { echo "album-test: $$bad proof line(s) are neither MATCH, an aliased blob, nor the named track-2 fold cap"; exit 1; }; \
 	  skipped=$$(grep -c 'SKIPPED' $(ALBUM_TEST_LOG) || true); \
-	  [ "$$skipped" -eq 1 ] \
-	    || { echo "album-test: the log holds $$skipped SKIPPED line(s), expected exactly the track-2 fold cap — a leg was skipped, not passed"; exit 1; }; \
-	  grep -q "^\[album-rom\] proof track 2: SKIPPED — 2069 frames is past the audited fold's cap" $(ALBUM_TEST_LOG) \
-	    || { echo "album-test: the one permitted SKIPPED is not the track-2 fold-cap leg — a new leg is passing unnoticed"; exit 1; }; \
+	  [ "$$skipped" -eq $(ALBUM_BACKEND_SKIPPED_FOLDS) ] \
+	    || { echo "album-test: the log holds $$skipped SKIPPED line(s), expected exactly $(ALBUM_BACKEND_SKIPPED_FOLDS) (the master's fold cap) — a leg was skipped, not passed"; exit 1; }; \
+	  for t in $(if $(filter uli2,$(BACKEND)),2 0,2); do \
+	    line=$$(grep "^\[album-rom\] proof track $$t: SKIPPED — [0-9][0-9]* frames is past the audited fold's cap" $(ALBUM_TEST_LOG) | head -1); \
+	    [ -n "$$line" ] \
+	      || { echo "album-test: a permitted SKIPPED is not the master's fold-cap leg (track $$t) — a new leg is passing unnoticed"; exit 1; }; \
+	    sframes=$$(echo "$$line" | sed -n 's/.*SKIPPED — \([0-9][0-9]*\) frames is past.*/\1/p'); \
+	    scap=$$(echo "$$line" | sed -n 's/.*time budget (\([0-9][0-9]*\) per track.*/\1/p'); \
+	    [ -n "$$sframes" ] && [ -n "$$scap" ] && [ "$$sframes" -gt "$$scap" ] \
+	      || { echo "album-test: track $$t's SKIPPED line does not show its frames ('$$sframes') past its own printed cap ('$$scap') — a skip must be justified by the run's numbers, not by a constant in this gate"; exit 1; }; \
+	  done; \
 	  n=$$(grep -c '^\[album-rom\]' $(ALBUM_TEST_LOG) || true); \
 	  [ "$$n" -ge 60 ] \
 	    || { echo "album-test: the log holds $$n '[album-rom]' lines, needs >= 60 — an empty or truncated log is not a pass"; exit 1; }
@@ -3167,6 +3259,8 @@ help:
 	@echo "      own floored suite, which is where §5.5's one-line elision is checked against the bake's copy of"
 	@echo "      the rule; host-only, and not"
 	@echo "      a prerequisite of album-rom, which gets its atlas through album-bake),"
+	@echo "      Every album ROM target builds the product codec, ULI2 (album.toml), since W3.5; add"
+	@echo "      BACKEND=flac for the FLAC A/B arm of the same album.toml, e.g. make album-test BACKEND=flac."
 	@echo "      album-rom -> $(ALBUM_ROM) (bake + the audited ROM: all five verdict terms true; run it"
 	@echo "      with mgba-test-runner and read the [album-rom] ledger — exit 124 IS the pass),"
 	@echo "      album-player-rom -> $(ALBUM_FAST_ROM) (the same ROM built without deep-audit: no cold"

@@ -687,7 +687,7 @@ fn the_cost_row_is_the_measured_gate_total_at_this_chain_s_period() {
     let model = src.producer_frame();
     assert_eq!(model, FrameCostModel::ULI2);
     assert_eq!(geometry::PERIOD_CYCLES, 262_144, "the ULI2 chain's period");
-    // `ULI2.md:18-19` / U4's row in PLAN-OF-RECORD: mean and worst over the 16,553-frame album
+    // `ULI2.md:18-19` / U4's row in PLAN-OF-RECORD (the means): mean and worst over the 16,553-frame album
     // corpus, at WAITCNT 4/2 in mGBA with no UI in that arm. Rounded to permille the same way the
     // recorded percentages round (74.27 / 64.60 / 86.27 / 76.53), so this test is the arithmetic the
     // constants in `pcm.rs` are made of — with the cycles, not with the percentages.
@@ -695,24 +695,30 @@ fn the_cost_row_is_the_measured_gate_total_at_this_chain_s_period() {
     let permille = |cycles: u64| ((cycles * 1_000 + period / 2) / period) as u16;
     assert_eq!(model.decode_permille, permille(169_354), "mean decode wall");
     assert_eq!(model.work_permille, permille(200_624), "mean gate total");
+    // The worst frame is the shipped image's own since W3.4b step 4 (2026-12-07): the producer
+    // frame `make album-uli2-test` prints through the app's seam, not the bench's 226,152, which
+    // bypasses the seam (`ALBUM-PLAYER.md` §10.2c). The replay instrument prints no mean, so the
+    // two means above stay U4's.
+    const IMAGE_WORST_FRAME: u64 = 236_544;
     assert_eq!(
         model.worst_frame_permille,
-        permille(226_152),
-        "worst-frame gate total"
+        permille(IMAGE_WORST_FRAME),
+        "worst frame: the image's own producer frame"
     );
     assert!(
         model.worst_frame_permille < 1_000,
         "a frame that costs a whole period is not a configuration this seam can play"
     );
     assert!(
-        226_152u64 < period,
+        IMAGE_WORST_FRAME < period,
         "the recorded worst frame fits the period — the margin R1b asks an album UI to fit inside"
     );
 
     // **The budget rule that decouples the UI track from this switchover** (ruled 2026-12-04): the
     // audio chain's worst frame must stay under 95% of the period, and everything above 95% is not
-    // this arm's to spend. U4 measures 86.27% (226,152 of 262,144), so the rule leaves 22,822 cycles
-    // — 8.71 points — for whatever is drawing, and the mean frame leaves 48,350 (18.45). The UI track
+    // this arm's to spend. The image measures 90.24% (236,544 of 262,144), so the rule leaves 12,492
+    // cycles (4.76 points) for whatever is drawing. U4's bench row read 86.27% and 8.71 points; it
+    // bypasses the seam, which is why it no longer sets this figure. The UI track
     // (R1b) owns that remainder and is gated on its own arm; what this leg makes non-negotiable is the
     // half of the contract this arm controls: the chain does not creep into the UI's 5%.
     //
@@ -732,7 +738,7 @@ fn the_cost_row_is_the_measured_gate_total_at_this_chain_s_period() {
     let ui_share_cycles = period * 5 / 100;
     assert_eq!(ui_share_cycles, 13_107, "5% of one ULI2 period");
     assert!(
-        226_152 + ui_share_cycles < period,
+        IMAGE_WORST_FRAME + ui_share_cycles < period,
         "the recorded worst frame plus the UI track's 5% has to fit one period"
     );
 }
@@ -774,5 +780,42 @@ fn the_stream_fold_the_product_instrument_computes_is_the_generated_pin() {
             pin[1], all,
             "pin {index} EXPECTED_INT8 is not what this decoder folds from these bytes"
         );
+    }
+}
+
+#[test]
+fn every_track_folds_to_the_bake_s_content_pins_through_the_app_seam() {
+    // The pins the ROM's `deep-audit` proof compares against: `fnv_pcm` over the int16 the seam
+    // hands over, and the two FIFO byte folds over `convert_frame`'s output, per track. The bake
+    // generates them from `uli-playback`'s source over the reference decoder; this leg recomputes
+    // them through the **app's** adapter (`walk`, the same `start_track` + `pull_frame` the proof
+    // drives), so the bake's numbers are a property of the app's playback path, not only of the
+    // tool that wrote them. The proof on the ROM then adds the one claim the host cannot make: the
+    // ARM decoder produces the same bytes.
+    use gba_playback::checksum::{Fnv1a64, fold_i16le_stereo};
+    use gba_playback::playback::{convert_frame, fold_bytes};
+
+    let mut src = source();
+    for (index, pin) in assets::TRACKS.iter().enumerate() {
+        let samples = walk(&mut src, index);
+        let n = samples.len() / 2;
+        assert_eq!(n as u64, pin.samples, "track {index}: sample count");
+        let left: Vec<i32> = samples.iter().step_by(2).map(|&s| i32::from(s)).collect();
+        let right: Vec<i32> = samples
+            .iter()
+            .skip(1)
+            .step_by(2)
+            .map(|&s| i32::from(s))
+            .collect();
+        let mut pcm = Fnv1a64::new();
+        fold_i16le_stereo(&mut pcm, &left, &right).expect("inside the int16 profile");
+        assert_eq!(pcm.finish(), pin.fnv_pcm, "track {index}: fnv_pcm");
+        let mut bytes_l = vec![0u8; n];
+        let mut bytes_r = vec![0u8; n];
+        convert_frame(&left, &right, &mut bytes_l, &mut bytes_r).expect("inside the int16 profile");
+        let (mut fifo_l, mut fifo_r) = (Fnv1a64::new(), Fnv1a64::new());
+        fold_bytes(&mut fifo_l, &mut fifo_r, &bytes_l, &bytes_r);
+        assert_eq!(fifo_l.finish(), pin.fnv_fifo_l, "track {index}: fnv_fifo_l");
+        assert_eq!(fifo_r.finish(), pin.fnv_fifo_r, "track {index}: fnv_fifo_r");
     }
 }

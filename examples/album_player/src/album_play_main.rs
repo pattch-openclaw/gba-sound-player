@@ -267,12 +267,62 @@ mod rom {
     /// printed as `SKIPPED` with this arithmetic, its boot tripwire and the asset-region fold named
     /// as what did cover it, and is never reported as `MATCH`: the log line says "budget", so a
     /// reader cannot mistake it for a gap in the album's coverage.
-    #[cfg(feature = "deep-audit")]
+    #[cfg(all(feature = "deep-audit", not(feature = "backend-uli2")))]
     const PROOF_FRAME_CAP: u32 = 512;
     /// See [`PROOF_FRAME_CAP`]: the whole pass's frame budget, so a fixture with many short tracks
     /// cannot make the gate's post-audio phase unbounded either.
-    #[cfg(feature = "deep-audit")]
+    #[cfg(all(feature = "deep-audit", not(feature = "backend-uli2")))]
     const PROOF_FRAMES_TOTAL: u32 = 1_024;
+    /// The ULI2 arm's caps, in **its** frames (512 samples). Same rule — a run-time budget, never a
+    /// coverage claim — at this arm's per-frame cost: **~0.81 M c/frame** cold (measured on the ULI2
+    /// fixture, 2026-12-07: 3,072 frames in 2,501,964,993 c, of which ~0.27 M is the re-decode and
+    /// ~0.54 M the two folds). One track up to 4,096 frames (64 s at 32,768 Hz), and 4,096 for the
+    /// pass (~3.3 G c, the FLAC arm's ~3.5 G c budget): that covers the gate script's two 30-second
+    /// clips (1,920 frames each, padded to whole periods) and skips the two 4.3-minute masters
+    /// (16,552 frames) exactly as the FLAC arm does.
+    #[cfg(all(feature = "deep-audit", feature = "backend-uli2"))]
+    const PROOF_FRAME_CAP: u32 = 4_096;
+    /// See the ULI2 [`PROOF_FRAME_CAP`].
+    #[cfg(all(feature = "deep-audit", feature = "backend-uli2"))]
+    const PROOF_FRAMES_TOTAL: u32 = 4_096;
+    /// The measured cold cost per frame the caps above were derived from, as the SKIPPED line
+    /// prints it.
+    #[cfg(all(feature = "deep-audit", not(feature = "backend-uli2")))]
+    const PROOF_COST_PER_FRAME: &str = "3.39 M";
+    /// See the FLAC [`PROOF_COST_PER_FRAME`].
+    #[cfg(all(feature = "deep-audit", feature = "backend-uli2"))]
+    const PROOF_COST_PER_FRAME: &str = "0.81 M";
+
+    /// A track's frame count in the **chain's** frames. The FLAC pin is already per track (one
+    /// `GAFP` blob per track); the ULI2 pin's `frames` is the whole stream's (one `ULA2` stream
+    /// addresses every track), so a track's count is derived from its own samples — the bake pads
+    /// every track to whole periods, so the division is exact.
+    #[cfg(feature = "deep-audit")]
+    fn track_frames(pin: &assets::TrackPin) -> u32 {
+        #[cfg(feature = "backend-uli2")]
+        {
+            (pin.samples as usize).div_ceil(FRAME_SAMPLES) as u32
+        }
+        #[cfg(not(feature = "backend-uli2"))]
+        {
+            pin.frames
+        }
+    }
+
+    /// The bytes a track decodes, as the proof's "already folded" key. FLAC: the packed blob's range
+    /// (two aliased tracks are the same bytes, §15 Q15). ULI2: every track addresses the one stream,
+    /// so the range alone would fold only the first visit; the track's own window is part of the key.
+    #[cfg(feature = "deep-audit")]
+    fn proof_key(pin: &assets::TrackPin) -> (u32, u32, u32) {
+        #[cfg(feature = "backend-uli2")]
+        {
+            (pin.asset_off, pin.asset_len, pin.start_sample)
+        }
+        #[cfg(not(feature = "backend-uli2"))]
+        {
+            (pin.asset_off, pin.asset_len, 0)
+        }
+    }
 
     /// How many track visits the run keeps **for printing** — and for the content proof's work list.
     ///
@@ -4413,7 +4463,7 @@ mod rom {
             let mut fifo_ok = true;
             // One fold per packed blob: two tracks pointing at the same `(offset, len)` are the same
             // bytes, and re-folding them would buy nothing (§15 Q15's aliased pair).
-            let mut done: Vec<(u32, u32)> = Vec::new();
+            let mut done: Vec<(u32, u32, u32)> = Vec::new();
             let mut folded_frames = 0u32;
             self.pcm = Fnv1a64::new();
             self.fifo_l = Fnv1a64::new();
@@ -4421,7 +4471,8 @@ mod rom {
 
             for &track in visits {
                 let pin = &assets::TRACKS[track];
-                let range = (pin.asset_off, pin.asset_len);
+                let range = proof_key(pin);
+                let pin_frames = track_frames(pin);
                 if done.contains(&range) {
                     agb::println!(
                         "[album-rom] proof track {track}: same packed blob as a track already folded (off={} len={} sha256={}) — one fold covers both",
@@ -4432,19 +4483,20 @@ mod rom {
                     continue;
                 }
                 done.push(range);
-                if pin.frames > PROOF_FRAME_CAP || folded_frames + pin.frames > PROOF_FRAMES_TOTAL {
+                if pin_frames > PROOF_FRAME_CAP || folded_frames + pin_frames > PROOF_FRAMES_TOTAL {
                     skipped += 1;
                     agb::println!(
-                        "[album-rom] proof track {track}: SKIPPED — {} frames is past the audited fold's cap, which is this run's time budget ({} per track, {} a pass at the measured 3.39 M c/frame), not a gap in the album's coverage: its fold would not fit the leash, so its content is covered by the boot tripwire (prefix 0x{:08X} suffix 0x{:08X}) and by the asset-region fold",
-                        pin.frames,
+                        "[album-rom] proof track {track}: SKIPPED — {} frames is past the audited fold's cap, which is this run's time budget ({} per track, {} a pass at the measured {} c/frame), not a gap in the album's coverage: its fold would not fit the leash, so its content is covered by the boot tripwire (prefix 0x{:08X} suffix 0x{:08X}) and by the asset-region fold",
+                        pin_frames,
                         PROOF_FRAME_CAP,
                         PROOF_FRAMES_TOTAL,
+                        PROOF_COST_PER_FRAME,
                         pin.prefix_fnv,
                         pin.suffix_fnv
                     );
                     continue;
                 }
-                folded_frames += pin.frames;
+                folded_frames += pin_frames;
 
                 // A cold restart of *this* track (the FLAC arm rebuilds its decoder from the
                 // container, so the pull starts at frame 0 again) and a fresh accumulator: the
@@ -4515,7 +4567,7 @@ mod rom {
                 );
 
                 let pcm = self.pcm.finish();
-                let this_pcm_ok = frames == pin.frames as usize
+                let this_pcm_ok = frames == pin_frames as usize
                     && samples == pin.samples as usize
                     && pcm == pin.fnv_pcm;
                 agb::println!(

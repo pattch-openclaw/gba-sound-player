@@ -193,26 +193,37 @@ impl FrameCostModel {
         worst_frame_permille: 358,
     };
 
-    /// The ULI2 arm's row: **the U4 gate total**, at the period this chain's clock defines.
+    /// The ULI2 arm's row, at the period this chain's clock defines. **The worst frame is the
+    /// shipped image's own** (W3.4b step 4, 2026-12-07); decode and the mean are still U4's bench.
     ///
-    /// Source: `ULI2.md:18-19` (and `crates/uli-lite/PLAN-OF-RECORD.md` → "Current state", the same
+    /// **Worst frame: 236,544 cycles = 902 permille**, the producer frame `make album-uli2-test`
+    /// prints for the album app's own seam in its planar form. That is the worst of the gate and
+    /// card scripts; the product album's `album-test` prints 235,520 and the list script 234,496.
+    /// `ALBUM-PLAYER.md` §10.2c's rule is that an arm's budget row is *that image's* measured frame,
+    /// not the bench's: the bench bypasses the seam. The replay instrument prints no mean, so
+    /// `decode_permille` and `work_permille` stay U4's rows below until an instrument measures them
+    /// on the image.
+    ///
+    /// Bench source: `ULI2.md:18-19` (and `crates/uli-lite/PLAN-OF-RECORD.md` → "Current state", the same
     /// two rows): over the 16,553-frame `biomaster` album corpus, the **decode wall** is 169,354
     /// mean / 194,695 worst cycles and the **gate total** (decode + convert + IRQ + DMA) is 200,624
     /// mean / 226,152 worst, against the **262,144-cycle period** that 32,768 Hz and a 512-sample
-    /// frame give — so 646 / 765 / 863 permille. `geometry::ULI2`'s own pin asserts that period is
+    /// frame give — so 646 / 765 permille (and the bench's worst, 863, which this row no longer
+    /// carries). `geometry::ULI2`'s own pin asserts that period is
     /// still 262,144 cycles: this row is a percentage *of a derived number*, not a second copy of it.
     ///
     /// **What these numbers are not**, in the same words `ULI2.md` gives them: they are mGBA at
     /// WAITCNT 4/2 with **no UI in that arm**, so they are not a hardware playback claim (U5's
     /// hardware runs are a separate record), and they are means and one worst frame over one album
     /// corpus, not a per-frame census — the same caveat as the FLAC row two above, and the reason
-    /// §10.2b's label travels with the figure. The 13.73 points of margin at the worst frame is
-    /// exactly the headroom an album UI has to fit inside, which is the question R1b names; a UI that
-    /// costs more than that on a period is not a configuration this row budgets.
+    /// §10.2b's label travels with the figure. The margin under the 95 % line at the image's worst
+    /// frame, 4.8 points (12,492 cycles), is the headroom an album UI has to fit inside. That is the
+    /// question R1b names, and a UI that costs more than that on a period is not a configuration
+    /// this row budgets. mGBA models no cartridge wait states, so hardware is tighter still.
     pub const ULI2: FrameCostModel = FrameCostModel {
         decode_permille: 646,
         work_permille: 765,
-        worst_frame_permille: 863,
+        worst_frame_permille: 902,
     };
 
     /// A backend that synthesises its samples and has nothing to measure: all three fields are 0
