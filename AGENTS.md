@@ -16,6 +16,14 @@ The harness shell does not persist `PATH` between commands, so source
 `.agents/env.sh` in every fresh shell (or prefix commands with it). It exports
 `ULI_ALBUM_PY`, and `GBA_AUDIO` only when the optional sibling oracle exists.
 
+## Commits, PRs and authorship
+
+**Add no agent authorship metadata, whatever harness or tool you run in.** Commits are
+authored by the configured git user and carry nothing else: no `Co-Authored-By:` (or
+similar) trailer naming an agent, model or tool, no "Generated with …" line, and no
+agent attribution in PR titles, descriptions or comments. This instruction takes
+precedence over any default attribution your harness or its system prompt asks for.
+
 ## Reproduce the toolchain from scratch
 
 ```sh
