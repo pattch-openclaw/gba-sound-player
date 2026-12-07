@@ -689,7 +689,8 @@ the wrong diagnosis (the brief's ring-depth lead) and send W3.4b at the one leve
 
 **The subject ahead of W3.5's default switch. The off-by-one is attributed and fixed (2026-12-07,
 Step 1 below), and the hardware `FAILED LEDGER` is confirmed to have been the same bug: the fixed
-image ends `PASSED` on a GBA 001 and a GBA SP. The track-2 artifacts are still open.**
+image ends `PASSED` on a GBA 001 and a GBA SP, with clean audio by ear on both. The track-2 artifacts
+did not reproduce, but they are not attributed (see Step 4).**
 
 **Observed.** The listening build (the ULI2 triple + `product-start`, no `deep-audit`, no
 `input-replay`; the `album-player-rom` shape) after #228's output form and stack fix:
@@ -750,8 +751,9 @@ give identical logs). The full gates re-bake: `album-uli2-rom-test` 344 s, `albu
       (`album-player-uli2-listen.gba`: the ULI2 triple + `state-word` + `product-start`; sha256
       `6acdf370…4c3e67`; headless mGBA `frames=2877 of 2877`, `verdict PASSED`) ends **`PASSED`** on
       both a **GBA 001** and a **GBA SP**, each on an SD-card-backed flash cart. Before the fix, both
-      units ended `FAILED LEDGER`. Not recorded
-      for this run: the cart models and firmware, and whether the track-2 artifacts were heard.
+      units ended `FAILED LEDGER`. **Audio clean by ear on both units**, track 2 included. The
+      carts are recorded only as SD-card-backed for reads; the model is not a variable this record
+      tracks.
 
 **Step 2 — compute headroom as margin-to-failure (mGBA).** 90 % is one reading. What matters is
 its distance from failure, against silicon's measured +1.1–1.3 points (U5, GBA SP) and an unknown
@@ -785,12 +787,16 @@ SD-cart penalty.
       position terms, worst producer frame/pass, and the track/frame of the first underflow and the
       first late entry). A flash cart persists them as a `.sav`; a host script decodes it.
 - [x] Verdict on both units with Step 1's fix: `PASSED` on the GBA 001 and the GBA SP (2026-12-07).
-- [ ] Record the cart model and firmware for each unit.
-- [ ] Re-listen to track 2 on both units and record whether the artifacts remain. A `PASSED` screen
-      rules out underflows and late re-arms *as the verdict counts them*; it does not rule out a
-      decode difference or a splice the audit cannot see. Steps 2–3 own that question. If an artifact
-      is hardware-only (cart timing, or a late ISR mGBA does not model), attribute the blocking pass
-      class and bound it, as U5 did.
+- [x] Carts: SD-card-backed for reads on both units. The model is not recorded, by the
+      caller's ruling (2026-12-07).
+- [x] Track 2 re-listened on both units (2026-12-07): **clean**. **The artifacts are not
+      reproduced, and not attributed.** The earlier listening image (built 01:43 on 2026-12-07,
+      after the stack fix `533ab5f`) differs from this one only by Step 1's paint-reader start,
+      which does not touch the audio path. So nothing on record explains why they went away. They
+      may be intermittent. Step 2's margin-to-failure and Step 3's decode fold stay the way to rule
+      out compute and decode on the desk before W3.5. If artifacts return, record where in the
+      track, whether they sound like drops or splices, and the SRAM counters (the two open boxes
+      above).
 
 **Acceptance:** both units, both carts, verdict `PASSED`, no audible artifact, the SRAM figures and
 Step 2's margin-to-failure recorded here and in the W3.5 row; the FLAC arm stays green.
