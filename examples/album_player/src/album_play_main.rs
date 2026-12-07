@@ -718,12 +718,13 @@ mod rom {
     fn wait_frame() {
         let before = frame_latch();
         while frame_latch() == before {
-            // SAFETY: SWI 0x03 is HALT — the CPU stops until the next enabled interrupt. The vblank
+            // BIOS Halt (Thumb SWI 0x02): the CPU stops until the next enabled interrupt. The vblank
             // handler was registered before the manifest was read, so an interrupt source is enabled and
-            // this cannot sleep past a frame.
-            unsafe {
-                core::arch::asm!("swi 0x03");
-            }
+            // this cannot sleep past a frame. Not SWI 0x03 — that is **Stop**, which sleeps the system
+            // until a keypad/serial/cartridge interrupt; `mgba-test-runner` happens to treat it as a
+            // halt, but desktop mGBA (and hardware) do not, so the boot prompt shut the game down.
+            // `agb::halt` also declares the SWI's register clobbers, which bare `asm!` did not.
+            agb::halt();
         }
     }
 
