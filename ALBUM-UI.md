@@ -469,9 +469,10 @@ kind of indicator. That is a ruling to make then, not a licence now.
 **And the item box stops being one tile.** `[[variant.item]]` boxes become two tiles on a side, and the BG
 chrome term goes **8 → 20** — measured on this tree: the product variant's pool audit reads **473 of 512, i.e.
 39 slots left**, the ROM carries +384 B of tile data, and nothing moves in `.iwram` or `.ewram`. Two bake
-validators stand in the way today: `scripts/album_bake.py:2926` refuses any multi-tile item box with a
-rationale that died when the caret's row was retired (UI-4), and `scripts/album_bake.py:3805` counts exactly
-one tile per item. Both, the two pitches that fit the existing `keyart` box, the event price of a four-cell
+validators stand in the way today: `scripts/album_bake.py:3067` refuses any multi-tile item box with a
+rationale that died when the caret's row was retired (UI-4), and `scripts/album_bake.py:3946` counts exactly
+one tile per item. Both, the ruled pitch (adjacent — 21/23/25, with one widening step left), the event price
+of a four-cell
 play/pause swap and the legs that re-baseline are in `ALBUM-PLAYER.md` §11's `CHROME-ART-3`.
 
 **The pool arithmetic, which the first draft left out.** Retiring `restart` takes the chrome term

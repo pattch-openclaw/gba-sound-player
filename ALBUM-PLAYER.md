@@ -4696,7 +4696,7 @@ run-time cost at all:
 **The envelope.** At the product variant the audit prints `pool_distinct = 461` of `tile_budget = 512` —
 256 art + 188 glyph + 8 chrome + 9 bar — so **51 BG slots**, and the chrome term is *derived*, not typed:
 `len(bands) + 1 region backing + len(item_slots) + transport_pair + focus_art_tiles` = 3 + 1 + 3 + 1 + 0 =
-8 (`album_bake.py:3805-3817`), which `chrome_art_tiles` must cover or `focus-indicator-over-budget` /
+8 (`album_bake.py:3939-3954`), which `chrome_art_tiles` must cover or `focus-indicator-over-budget` /
 `image-tiles-over-budget` refuse it. The 51 is a ceiling, not a plan: the *upper* bound is already over
 (`pool_upper_over_budget = true`, `pool_text_upper = 1308`), which is the audit saying the only model that
 fits is a **shared** one — L4 measured 856 cell references resolving to 460 distinct tiles at
@@ -4786,7 +4786,7 @@ carries the art it was meant to carry rather than re-doing it.
      `CHROME_PALETTE_*` `[u16; 16]` — and `PALETTE_TEXT` / `PALETTE_CHROME` become reads of that, with
      `NAVY` / `WHITE` / `SLATE` / `AMBER` kept as *names* over generated entries instead of as the four
      literals at `chrome.rs:164-170`. This is not a new mechanism: it is the cover art's path
-     (`scripts/album_art.py` → `art1.bin` → installed verbatim at `surface.rs:1758-1772`), which is the
+     (`scripts/album_art.py` → `art1.bin` → installed verbatim at `surface.rs:1759-1772`), which is the
      in-tree proof that a generated BG bank boots and shows.
    - **The index remap ships with the tiles.** The *partition* of ink across indices is the intent; the slot
      numbers belong to the drawing program — the tracked files put ink at 1/8/15 over a transparent 0 (the
@@ -4815,7 +4815,7 @@ carries the art it was meant to carry rather than re-doing it.
      `palette-contrast-below-floor` bake-time refusal is the leg that judges them — that re-baseline belongs
      to this step, not after it. Whether the authored colours are bright enough under a real screen stays
      AP-7a's leg, and §5.6 stays the reason that leg is a human one.
-   - **The window stays four banks.** A 4bpp map entry names bits 12–13 (`surface.rs:2011`, agb's
+   - **The window stays four banks.** A 4bpp map entry names bits 12–13 (`surface.rs:2014`, agb's
      `TileEffect::new(_, _, bank)` = `bank << 12`), so chrome art reads banks 0–3 and §5.4's allocation is 0
      text, 1–2 chrome/bar, 3 art — 15 colours plus the entry-0 convention per bank is the ceiling, and past
      that it is a bank split, which `[[role]] banks` already declares. The palette itself costs **zero** pool
@@ -4842,11 +4842,11 @@ carries the art it was meant to carry rather than re-doing it.
      committed): the area-scaled derivation reads **20 declared = 20 derived** on both variants, the pool audit
      reads **436 / 512** (variant A) and **473 / 512, 39 slots left** (the product variant), and the bake
      exits 0 with no other refusal.
-   - **Two validators, and only these two.** `scripts/album_bake.py:2926` refuses any multi-tile item box —
+   - **Two validators, and only these two.** `scripts/album_bake.py:3067` refuses any multi-tile item box —
      *"an item's drawn cell is one tile — §4.1 draws one 8x8 tile per item, and the indicator goes in the
      band's other row"* — and that rationale is dead twice over: the band's other row lost its caret with
      UI-4, and §4.1 no longer draws one tile per item. Nothing outside that function names the message, so
-     removing it retires nothing else. `scripts/album_bake.py:3805` counts `len(item_slots)` plus one more for
+     removing it retires nothing else. `scripts/album_bake.py:3946` counts `len(item_slots)` plus one more for
      the transport pair — exactly one tile each — and must count the **declared area** instead, including the
      pair's second frame. Box containment in `keyart`, the slot-ordering checks, the element legs and the
      snapshots accepted the 2 × 2 boxes unchanged.
