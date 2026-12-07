@@ -2410,9 +2410,9 @@ album-uli2-rom-test: album-uli2-bake album-rom-build
 # `input-replay` (not `deep-audit`: the arm's `pcm`/`fifo` pins are W3.4c's and the `uli2` bake reserves
 # them as zeros) and runs it twice: the default gate script, and `replay-script-card`, so a scene paint
 # runs with live audio at this arm's period. Each run must book `underflows=0`, `coalesced=0 late=0`,
-# and print a `producer frame worst` at or under 95 % of the 262,144-c period. The verdict line is
-# printed, not gated: its pin terms are SKIPPED on this build and its ledger term is W3.4b's
-# traversal row.
+# and print a `producer frame worst` at or under 95 % of the 262,144-c period, and the verdict must
+# read PASSED. Its pin terms are SKIPPED on this build (W3.4c); the ledger term was ungated until the
+# paint reader stopped serving the pre-seam install frame (`Paint::new`, W3.4b, 2026-12-07).
 define ALBUM_ULI2_REPLAY_RUN
 	cd $(ALBUM_CRATE_DIR) && $(CARGO) build --release --target $(TARGET_SPEC) --bin album-play \
 	  $(ALBUM_ULI2_BACKEND_FEATURES),$(1)
@@ -2430,15 +2430,17 @@ define ALBUM_ULI2_REPLAY_RUN
 	    || { echo "album-uli2-test [$(1)]: no 'producer frame worst' line — the replay instrument did not report"; exit 1; }; \
 	  echo "  producer frame worst = $$worst c of 262,144 ($$((worst * 1000 / 262144)) permille; limit $(ALBUM_ULI2_FRAME_LIMIT) = 95 %)"; \
 	  [ "$$worst" -le $(ALBUM_ULI2_FRAME_LIMIT) ] \
-	    || { echo "album-uli2-test [$(1)]: the producer frame is over 95 % of the ULI2 period — stop and attribute it before changing anything"; exit 1; }
+	    || { echo "album-uli2-test [$(1)]: the producer frame is over 95 % of the ULI2 period — stop and attribute it before changing anything"; exit 1; }; \
+	  grep -q '^\[album-rom\] verdict PASSED' $(3) \
+	    || { echo "album-uli2-test [$(1)]: no 'verdict PASSED' line — see $(3)"; exit 1; }
 endef
 
 album-uli2-test: album-uli2-bake toolchain-check
 	$(call ALBUM_ULI2_REPLAY_RUN,input-replay,$(ALBUM_ULI2_REPLAY_ROM),$(ALBUM_ULI2_REPLAY_LOG))
 	$(call ALBUM_ULI2_REPLAY_RUN,replay-script-card,$(ALBUM_ULI2_CARD_ROM),$(ALBUM_ULI2_CARD_LOG))
 	@echo "album-uli2-test passed: the ULI2 image, through the app's own seam in its planar form, books zero"
-	@echo "  underflows and a clean period audit on the gate and card scripts, with its producer frame inside"
-	@echo "  95 % of the 262,144-c period."
+	@echo "  underflows, a clean period audit and 'verdict PASSED' on the gate and card scripts, with its"
+	@echo "  producer frame inside 95 % of the 262,144-c period."
 
 # 2b PR-(3)'s card arm: the gate script plus three `R` edges that walk
 # blank -> art -> list -> title_card (`LIST` put the list into the cycle), so the card's paint

@@ -904,6 +904,11 @@ mod rom {
         /// never more than one frame apart. [`open_window`](Self::open_window) starts that window at the
         /// arm, which is what the first-sample rule means for a run with no boot at all.
         window_open: bool,
+        /// The sampler's count when [`open_window`](Self::open_window) ran: the boot screen's
+        /// frames. [`seam_sampled`](Self::seam_sampled) subtracts it, so the verdict's paint term
+        /// compares the paint reader with the frames the *seam* sampled and the prompt's frames are
+        /// not slack in it (`BOOT` × W3.4b's install-frame fix).
+        boot_sampled: u32,
         /// Σ(latch deltas) over the frames served after the first: the cadence line's denominator.
         frames: u32,
         /// The largest latch delta between two consecutive samples, in video frames.
@@ -974,6 +979,7 @@ mod rom {
                 sampler: keys::Sampler::new(),
                 served: 0,
                 window_open: false,
+                boot_sampled: 0,
                 frames: 0,
                 max_gap: 0,
                 worst_handler: 0,
@@ -1086,6 +1092,7 @@ mod rom {
         /// samples are not part of the run's cadence claim. See [`window_open`](Self::window_open).
         fn open_window(&mut self) {
             self.window_open = false;
+            self.boot_sampled = self.sampler.sampled();
         }
 
         /// **One boot-screen frame** (`BOOT`, ALBUM-UI.md §7.2). Returns whether this frame is the one
@@ -1224,6 +1231,14 @@ mod rom {
         /// Video frames sampled.
         fn sampled(&self) -> u32 {
             self.sampler.sampled()
+        }
+
+        /// Video frames the vblank handler sampled for the seam — [`sampled`](Self::sampled) less the
+        /// boot screen's. The paint reader serves only these, so this is the verdict's bound on
+        /// `paint.frames`; with the boot's frames in it the bound had slack and could not see the
+        /// install-frame off-by-one it exists to catch.
+        fn seam_sampled(&self) -> u32 {
+            self.sampler.sampled().saturating_sub(self.boot_sampled)
         }
 
         /// Whether the cadence gate passes: at least one gap was measured, every gap is one frame
@@ -1480,13 +1495,20 @@ mod rom {
     }
 
     impl Paint {
-        const fn new() -> Self {
+        /// A reader that has already "served" `installed`: the latch read inside the critical
+        /// section that installed the input seam. The verdict's `paint.frames <= input.seam_sampled()`
+        /// says this reader serves only frames the seam sampled, and the latch has been counting
+        /// since boot — starting at 0 made the first `due()` true at once, so the reader served the
+        /// install frame itself, which no vblank had sampled for the seam: `frames=N+1 of N` on
+        /// every run whose paint kept up with every frame (W3.4b, 2026-12-07). Starting at the
+        /// install latch makes the first serve the seam's first sampled frame.
+        const fn new(installed: u32) -> Self {
             Self {
                 total: 0,
                 base: 0,
                 last: 0,
                 visit: 0,
-                served: 0,
+                served: installed,
                 frames: 0,
                 regressions: 0,
             }
@@ -5101,9 +5123,12 @@ mod rom {
         // clock rather than from the boot counter. It is the same `Input` the boot screen sampled
         // (F13) — which is also why [`Input::open_window`] runs at this line: the boot's frames are not
         // part of the run's cadence claim.
+        // The latch at install is read in the same critical section, so no vblank can fall between
+        // the two: every frame after it is one the handler sampled for the seam (`Paint::new`).
         input.open_window();
-        critical_section::with(|cs| {
+        let installed = critical_section::with(|cs| {
             *INPUT.borrow_ref_mut(cs) = Some(input);
+            frame_latch()
         });
 
         // ---- §4.5's frame loop. No logging inside: one `agb::println!` is a semihosting trap,
@@ -5136,7 +5161,7 @@ mod rom {
         // that is feeding the DMA.
         let mut scene_changes = 0u32;
         let mut last_scene = surface::SceneId::Blank;
-        let mut paint = Paint::new();
+        let mut paint = Paint::new(installed);
         paint.start(producer.total_samples as u32, 0);
         let mut visits: &'static mut Visits = unsafe { &mut *core::ptr::addr_of_mut!(VISITS) };
         visits.begin(START_TRACK, 0);
@@ -6174,7 +6199,7 @@ mod rom {
         // clock saw every sample the DMA was given and nothing else.
         let position_ok = committed.saturating_add(dropped) == consumed as u32
             && painted == last_total
-            && paint.frames <= input.sampled()
+            && paint.frames <= input.seam_sampled()
             && paint.regressions == 0;
         agb::println!(
             "[album-rom] position: committed={} dropped={} ledger={} lead={} paint={}/{} of track {} frames={} of {} regressions={} [{}]",
@@ -6186,7 +6211,7 @@ mod rom {
             last_total,
             last_track,
             paint.frames,
-            input.sampled(),
+            input.seam_sampled(),
             paint.regressions,
             if position_ok { "MATCH" } else { "MISMATCH" }
         );
@@ -6229,7 +6254,21 @@ mod rom {
         #[cfg(not(feature = "input-replay"))]
         let reaction_ok: Option<bool> = None;
         if !ledger_ok {
-            agb::println!("[album-rom] FAIL the sample ledger is short — the verdict cannot pass");
+            // Name the terms: `ledger_ok` is an AND of ten, and a single "short" sentence sent the
+            // 2026-12-07 investigation after the sample ledger when only the position term had failed.
+            agb::println!(
+                "[album-rom] FAIL the ledger — the verdict cannot pass (pushed={} consumed={} frames={} last_played={} underflows={} tails={} halt={} nonempty={} position={} visits={})",
+                pushed == content as usize + cover as usize,
+                consumed == pushed,
+                producer.frames == producer.total_frames,
+                last_played,
+                underflows == 0,
+                tails as usize <= visits.len,
+                halt.is_none(),
+                pushed != 0,
+                position_ok,
+                visits_ok
+            );
         }
         if !audit_ok {
             agb::println!(
