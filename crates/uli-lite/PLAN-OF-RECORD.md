@@ -35,8 +35,9 @@ mGBA, WAITCNT 4/2, 262,144-cycle period, no UI. Both corpora pinned
   sub-frame partition needs re-measuring on the product reader first — see "The
   entropy path against the C+ASM reference"); the ULI2 provenance/publish decision (root MIT
   exists; `NOTICE.md` marks the three crates unresolved). These are
-  **W4**; **W2** is done (asset path local, 2026-11-27), and the app switch (**W3**) is
-  the next track — all indexed in "Remaining ULI2 work" below.
+  **W4**, and none of them is needed for v1. **W2** is done (asset path local, 2026-11-27), and
+  the app switch (**W3**) closed on 2026-12-07, which finalized ULI2 v1 (see "Remaining ULI2
+  work" below).
 - **The encoder: S8 is done — the acceptance matrix MATCHes on every cell (2026-11-26), and
   the pin ledger was discharged on 2026-11-27.** `make uli-accept` compares our `--rd`
   encoder against the off-tree reference on identical PCM and flags. The S7 DIFF's cause is
@@ -118,7 +119,7 @@ when the gate in the last column is measured and its result is recorded there.
 | **W1 — S8 bookkeeping** | the S8 pin ledger, the S7 MATCH re-take, and the stale status text in `ULI2.md` and `crates/uli-enc/README.md` | this file §S8; `ULI2.md` | **done 2026-11-27** | `make uli-accept` MATCH on every cell; frozen fixtures unchanged; §S7 carries MATCH; no live text still calls S8 open |
 | **W2 — asset path onto the in-repo encoder** | the four asset targets (`uli-album-asset`, `uli-adversarial-asset`, `uli-cross-asset`, `uli-two-track-asset`) now use `crates/uli-enc`; the pin is emitted by `crates/uli-lite/examples/gen_album_pin.rs`; `scripts/uli_prep.py` + `scripts/uli_resample.py` replace the sibling's `prep.py`; the cross tracklist/licences are vendored; the C tools remain only for `make uli-accept` | this file; `Makefile`; `ULI2.md` → "The measurement corpus"; `scripts/uli_prep.py` | **done 2026-11-27 (code); full cross corpus not regenerated** | all four asset targets use the in-tree path and need no `GBA_AUDIO`; `biomaster` and `adv` blobs are byte-identical to their C-produced predecessors (`49eb6a11…`, `1a0c8856…`); their Rust pins reproduce the existing values; the local `uli_prep.py` reproduces `album.f32`/`tracks.tsv` byte-for-byte; the cross recipe was exercised with a local tracklist (the 12-track download/encode is deferred to its next generation) and is a re-preparation rather than a reproduction of the reference WAVs; the Rust `--rd` arm has no DAC-weighted objective at all (no `--dacw` flag; S9 owns `--dacw 1`); no product bake needs either C tool |
 | **W3 — the product app switches to ULI2** | `backend-uli2` + `src/backend/uli2.rs`, the derived 32,768 Hz / 512-sample geometry, the ULA2→`ALBM1` manifest seam, the app-side UI cost, and the album-length hardware run | `ALBUM-PLAYER.md` §4.2b, §11 Phase 5, AP-9/R7/Q3 | **done 2026-12-07.** W3.1 landed 2026-11-27, W3.2 2026-11-28, W3.3 2026-12-02, W3.4a 2026-12-05, and W3.4b, W3.4c and W3.5 together on 2026-12-07: ULI2 is the album player's default backend. See "W3.5 landed" below. Run as the ladder below | `make album-rom BACKEND=uli2` plays an album from a fresh checkout; the three-arm compile and runtime parity pass; the UI fits the measured margin; the hardware run matches the FLAC arm's witness |
-| **W4 — codec/player residuals and S9** | the non-decode gate half (7.80 points at ~2.9x C), the dense-frame entropy tail, U5's 1 Hz redraw defect, S9's `--dacw 1` arm and the SNR licence test, and the ULI2 provenance/publish decision (root MIT exists; `NOTICE.md` marks the three crates unresolved) | this file "Current state"; `ULI2.md` §Gates/§Risks; §S9 | **open; only U5's redraw defect can block W3** | each item is measured against its own gate; U5's redraw defect is closed and the UI margin re-taken; S9's arms are admitted only by the SNR licence test |
+| **W4 — codec/player residuals and S9** | the non-decode gate half (7.80 points at ~2.9x C), the dense-frame entropy tail, U5's 1 Hz redraw defect, S9's `--dacw 1` arm and the SNR licence test, and the ULI2 provenance/publish decision (root MIT exists; `NOTICE.md` marks the three crates unresolved) | this file "Current state"; `ULI2.md` §Gates/§Risks; §S9 | **The v1 half is closed (2026-12-07); the rest is optional and not scheduled.** **U5's redraw defect is retired, not fixed.** It was the standalone `uli_player`'s 1 Hz text redraw (104 late refills of 16,553 periods on a GBA SP, 2026-11-16), and the product no longer has that UI. The album player's UI is gated by the paint budget (ACT-1..4), and its verdict requires `late=0 coalesced=0 underflows=0`. That verdict read `PASSED` on a GBA 001 and a GBA SP. **The UI margin was re-taken by #245:** the image's worst producer frame is 236,544 c = 90.2 %, 4.8 points under the 95 % line. The non-decode half (7.80 points) and the dense-frame tail are *measured* already. What W4 holds for them is optimization, worth doing only if a UI item runs out of that 4.8 points. S9 and the provenance/publish decision were always outside v1. | each item is measured against its own gate; S9's arms are admitted only by the SNR licence test |
 
 ### W3 — the app switch, as a PR ladder (2026-11-27)
 
@@ -800,15 +801,27 @@ FLAC A/B: `album-test`, `-card-`, `-paint-` and `-list-` with `BACKEND=flac` all
 `album-pack-check`, `album-seam-test` (71), `album-uli2-*`, `album-geometry-test` (three bin arms now)
 and `make check`.
 
-**Follow-ups, out of this PR:**
-1. **Artifacts during track-list interaction.** The caller hears rare artifacts on hardware only while
-   interacting with the track list. The hypothesis is that UI work takes cycles from the producer. mGBA
-   shows no underflow and no late service on the list script, but its paint runs to `wait_max=19` of 20.
-   First instrument: Step 4's SRAM counters, read after an interactive hardware session.
-2. Step 2's margin-to-failure sweep.
-3. The "one artifact, one rule" target cleanup ("After the switchover" below). It renames targets
-   another environment uses, so it is its own PR.
-4. W4.
+**Follow-ups, as revised by the caller on 2026-12-07 after #245 merged:**
+1. **Artifacts during track-list interaction: closed as a fluke.** The caller no longer hears them.
+   On hardware, `PASSED` means the ROM's own ledger and audit held: `underflows == 0`
+   (`ledger_ok`) and `late == 0 && coalesced == 0` (`audit_ok`, which is the splice class U5 had).
+   Both units read `PASSED`. The SRAM counters (OPEN item, Step 4) are not planned. They come back
+   only if a hardware run ever reads anything other than `PASSED`.
+2. **Margin-to-failure sweep: not planned.** #245 measured the *reading*, the image's worst producer
+   frame (236,544 c = 90.2 %, 4.8 points under 95 %). It did not run the sweep (raise a calibrated
+   cycle tax until it fails). The caller ruled that sweep not a precondition, and with clean hardware
+   runs on two units nothing calls for it. It stays written up (OPEN item, Step 2) as the instrument
+   to use if a UI item needs more than the 4.8 points.
+3. **The "one artifact, one rule" target cleanup: the next planned item.** The plan is
+   "After the switchover", below.
+4. **W4: nothing on it is needed for v1.** What it holds is optional optimization and the
+   publish questions (see its row).
+
+#### W3.5 landed: what is still open, besides the cleanup
+
+Nothing on the ULI2 audio track blocks anything. The plan of record carries issue #218 (the FLAC
+chain's period; it matters only for a FLAC clock change, `SAMPLE-RATE.md` §11b) and W4's optional
+rows.
 
 #### OPEN — the ULI2 image on hardware: `FAILED LEDGER` and rare artifacts on track 2 (2026-12-07)
 
@@ -898,7 +911,8 @@ that needs a playthrough builds the replay arm instead: add `input-replay` to th
       backend-uli2,shape-uli2,clock-c32768,state-word,product-start`, then
       `agb-gbafix target/thumbv4t-gba/release/album-play -o ../../album-player-uli2-listen.gba`.
 
-**Step 2 — compute headroom as margin-to-failure (mGBA).** 90 % is one reading. What matters is
+*Not planned (2026-12-07): kept as the instrument for a UI item that needs more than the measured
+4.8 points; see "W3.5 landed" → follow-ups.* **Step 2 — compute headroom as margin-to-failure (mGBA).** 90 % is one reading. What matters is
 its distance from failure, against silicon's measured +1.1–1.3 points (U5, GBA SP) and an unknown
 SD-cart penalty.
 
@@ -929,7 +943,8 @@ SD-cart penalty.
       timing: go to Step 2's numbers and Step 4. If not, it is an ARM-vs-reference divergence that
       reproduces on the desk: bisect by frame.
 
-**Step 4 — hardware, as confirmation only.**
+**Step 4 — hardware, as confirmation only.** *The confirmation box is done. The two telemetry boxes
+are not planned (2026-12-07): they return only if a hardware run reads anything other than `PASSED`.*
 
 - [ ] The verdict screen lists **every** failed term, not the first (`LEDGER` masks `AUDIT`).
 - [ ] At the verdict, write the counters to SRAM (underflows, `late`/`late_max`, `coalesced`, the
@@ -950,7 +965,7 @@ SD-cart penalty.
 **Acceptance:** both units, both carts, verdict `PASSED`, no audible artifact, the SRAM figures and
 Step 2's margin-to-failure recorded here and in the W3.5 row; the FLAC arm stays green.
 
-### After the switchover: one production artifact, one make rule (noted 2026-12-04)
+### After the switchover: one production artifact, one make rule (noted 2026-12-04; planned 2026-12-07, next)
 
 The Makefile now carries a *development* surface that has quietly become the interface: parallel
 rules that each build their own ROM for their own concern — `album-rom` for the product image,
@@ -977,6 +992,32 @@ Then:
 
 Deferred deliberately rather than forgotten: doing it before the switchover would move the rules
 under the feet of the very measurements W3.4a–c are taking.
+
+**The plan, drawn 2026-12-07 now that W3.5 has landed.** One PR, Makefile and docs only, with no gate
+changed. The constraint is the caller's: the UI track works in a separate environment, and a renamed
+target must not break its commands. `ALBUM-UI.md` and `ALBUM-PLAYER.md` name `album-test`,
+`album-list-test`, `album-paint-test`, `album-card-test`, `album-rom`, `album-player-rom`,
+`album-diff-rom`, `album-uli2-test` and `album-uli2-rom-test`.
+
+1. **Classify every `album-*` target** as *product* (an artifact that ships), *gate* (named in an
+   exit gate) or *instrument*, using this section's test. The classification goes in the PR
+   description.
+2. **Fold the codec-specific duplicates into the `BACKEND` selector**, the one parameter that
+   already chooses a codec. Candidates:
+   - `album-flac-bake` → `album-bake BACKEND=flac`;
+   - `album-uli2-rom-test`, whose memory gate and boot-prompt run are the product image's, → part of
+     `album-rom` on either arm, so the memory gate holds for FLAC too;
+   - `album-uli2-test` (the fixture's replay run), now that `album-test` is itself ULI2 → keep it as
+     the fixture's instrument, or fold its period-share check into `album-test`. Rule this in the PR.
+   - The ULI2 fixture's own `album-uli2-bake` / `-pack-check` / `-seam-test` are the codec seam's
+     instruments and stay.
+3. **Every old name stays as an alias** that runs the new rule and prints one line naming it. The
+   UI environment's commands keep working, and a later PR removes the aliases once `ALBUM-UI.md`,
+   `ALBUM-PLAYER.md` and `AGENTS.md` use the new names.
+4. **Move instruments off the product surface.** Probes, spikes and `uli-player-*` keep their
+   targets and are listed under their own `help` heading. Nothing is deleted.
+5. **Acceptance:** every gate in AGENTS.md's table exits 0 under both its old and its new name, on
+   both arms where it has two, and `make help` reads as the product surface first.
 
 **Opened by the review of W3.2 (2026-12-01 → Q22 in `ALBUM-PLAYER.md` §15, and
 [`../../SAMPLE-RATE.md`](../../SAMPLE-RATE.md)).** The caller ruled that the clock is configured,
@@ -1023,6 +1064,8 @@ non-decode half and the dense entropy tail are performance work with a measured 
 an improvement track that is only meaningful once exactness is frozen, and licensing is a
 publish question. **ULI2 v1 is "finalized" when W1+W2+W3 are closed and W4's U5 redraw
 defect and UI-margin measurement are closed; S9 and licensing are explicitly outside v1.**
+**Met 2026-12-07:** W3 closed with #245. The UI margin is the image's own 90.2 % (4.8 points
+under 95 %). The U5 redraw defect is retired with the UI it lived in (the W4 row says why).
 
 **W2 in one line (2026-11-27).** `make uli-album-asset` now runs
 `scripts/uli_prep.py` → `crates/uli-enc --rd` → `crates/uli-lite/examples/gen_album_pin.rs`,
