@@ -65,6 +65,24 @@ and present-cost budgets `VIZ` needs), and **yes to per-album** — the tile men
 the album selects a skin and its four colours, and a 4bpp tile stores palette *indices*, so that pair is
 the whole feature at a fixed cost.
 
+**A third ruling the same day, and the art is now tracked: the item drawings are 16 × 16 and the focus
+indicator sits exactly on top of them.** This is the one coupling §11's 2b note (5a) said had to be *ruled,
+not discovered*, and the ruling takes neither of the two options that note offered: the four drawings
+(`previous`, `play`, `pause`, `next`) are authored at 16 × 16, and the 16 × 16 ring is placed **on** the item
+box — no offset, no overhang — its centre transparent so the drawing shows through it. `obj_focus_entries` /
+`obj_focus_tiles` / `obj_focus_banks` and `focus_art_tiles = 0` therefore do not move at all, and the
+2026-12-03 overhang ruling stops being load-bearing. **The escape the plan offered for this — "a 24 × 24
+ring (nine OBJ tiles)" — does not exist on this hardware**, and `ALBUM-UI.md` §10 C21 records that correction
+rather than deleting it. The `.aseprite` sources are in `assets/sprites/` with tags (`ring`, `play`,
+`pause`, `prev`, `next`, and the two 8 × 8 fills `maze`, `rounded-tile`) and `make album-sprites-check`
+passes on them; **the caller asked that incorporating them be taken next**, which is `CHROME-ART`'s
+item-drawing step — its prices, the two bake validators that
+refuse the geometry today, and the legs that re-baseline are recorded there. The icons stay where they are
+today, BG art on the band, which is what §5.7 keeps and what a transparent-centred ring presupposes. **This
+does not by itself re-open ruling (a) above**: `CHROME-OBJ` still goes first, and if the caller wants the icon
+step taken *before* it, that is a change to (a) and the caller's to make — (5a)'s own "land the art first"
+argument is quoted in that note.
+
 **Naming (2026-12-05).** The remaining work is named by what it delivers — `CHROME-OBJ`, `PAUSED-SEEK`, `BADGE`, `VIZ`, `PRODUCTION` (and `LIST`, `BOOT`, landed) — not by a second number. The canonical old→new table and the convention (slug-titled PRs; `AP-N` is a **gate**, not a step; landed `UI-N` and phase-local `PR-(N)` are aliases) is `ALBUM-UI.md` §9.
 
 It is a plan to be argued with, a scope
@@ -4448,7 +4466,16 @@ refusal can see a sprite; that ceiling is AP-6's row, not this PR's. **That prec
 satisfied and is no longer part of this PR's ordering (note, 2026-12-07): both variants declare
 `obj_focus_entries = 1` / `obj_focus_tiles = 4` / `obj_focus_banks = 1`, `album-sprites-check` audits
 the asset against them, and `src/focus_ring.rs` asserts its own counts against the generated constants —
-so a declared sprite is not invisible to the bake any more.** If arm A shows the 1 Hz/event
+so a declared sprite is not invisible to the bake any more.** **Two of this PR's own inputs moved on
+2026-12-07, both from the icon ruling above, and `CHROME-OBJ` owes them before it re-derives anything.**
+First, the placement recorded two sentences up is superseded: `(cell − 4)` and its 4 px overhang become the
+item box's own origin, so **AP-7a (5)'s witnessed placement re-baselines** with the icon set instead of
+standing as a hardware claim about a placement that will not exist. Second, **`obj_chrome_tiles = 206` and the
+~56-entry list were derived from 8 × 8 cells**: if this PR takes the icons along, the icon half of the hot set
+is three or four 16 × 16 entries of **four tiles each** rather than three single-tile entries, so that term
+moves by roughly a dozen and the entry list has to be re-derived against the geometry that will actually be on
+the band. Neither touches this PR's argument — a frequently updated chrome wanting VBlank-driven presentation
+stands on AP-3c's cost either way. If arm A shows the 1 Hz/event
 commit is already a producer risk, the exception is retired and **§11's 2a row is amended in this
 PR**, as §5.7 says. Must not re-baseline: the `Write` plan and cell geometry (the sprite is placed
 at `x*8, y*8`), the host geometry legs, or the list's BG model (30×8 = 240 cells > 128 OAM).
@@ -4491,15 +4518,42 @@ wrong lever here**:
   banks 1–2 today with four colour *values* each (§5.4), and §5.6's rule is the only aesthetic
   constraint (a state must be readable without colour vision, so a distinction must live in luminance or
   shape).
-- **The item drawings have a coupling that must be ruled, not discovered.** `ICON_TILES = 4` is three
-  8×8 drawings plus the `play_pause` pair's second, each authored as eight `u8` rows of **one bit per
-  pixel** — shape only, no shading, which is what `icons_are_distinct()` and AP-4's control-art leg
-  read. The items sit at columns 21/23/25, two cells apart, so a **16 × 16 icon (four tiles each) fits
-  without touching its neighbour** — but 16×16 is exactly the ring's footprint: the indicator is a 16×16
-  OBJ centred on the item's cell at `(cell − 4, row − 4)`, witnessed on hardware at that placement
-  (AP-7a (5)). Enlarging the icons therefore means a 24 × 24 ring (nine OBJ tiles, `obj_focus_*` moves)
-  or a different way to show focus — which is `ALBUM-UI.md` §4.2's option set, so `CHROME-ART` and UI-4's
-  picture are one review, not two.
+- **The item drawings had a coupling that had to be ruled, not discovered — and it is ruled (2026-12-07).**
+  `ICON_TILES = 4` is three 8×8 drawings plus the `play_pause` pair's second, each authored as eight `u8`
+  rows of **one bit per pixel** — shape only, no shading, which is what `icons_are_distinct()` and AP-4's
+  control-art leg read. The items sit at columns 21/23/25, two cells apart, so a **16 × 16 icon (four tiles
+  each) fits without touching its neighbour** — but 16×16 is exactly the ring's footprint: the indicator was a
+  16×16 OBJ centred on the item's cell at `(cell − 4, row − 4)`, witnessed on hardware at that placement
+  (AP-7a (5)). **Ruled by the caller 2026-12-07: the four drawings are 16 × 16, and the ring coincides with
+  the item box exactly — its centre is transparent, the drawing shows through it, and nothing is offset.**
+  `obj_focus_entries = 1` / `obj_focus_tiles = 4` / `obj_focus_banks = 1` and `focus_art_tiles = 0` are
+  therefore untouched, which is the whole reason this is affordable: a ring that grows is a different term in
+  a pool no BG-side refusal can see.
+- **Corrected, not accepted: there is no 24 × 24 OBJ on this hardware.** The bullet above proposed "a
+  24 × 24 ring (nine OBJ tiles)" as the alternative to a different indicator, and it was wrong when written.
+  agb 0.25.0's `Size` is `S8x8` / `S16x16` / `S32x32` / `S64x64` plus the wide and tall rectangles
+  (`agb-0.25.0/src/display/object/sprites/sprite.rs`) — the hardware has no 24. The next enclosing square is
+  **32 × 32, sixteen OBJ tiles**, and it could not be *centred* here even if it existed: the chrome band is
+  screen rows 18–19 (`y = 144…159`), flush with the bottom edge, so a 32 px sprite centred on an item box runs
+  8 px off the screen and can only be placed by covering the title band and a scene row instead. So the choice
+  was never "bigger ring or different indicator"; the answer is a third option that costs nothing — **same
+  size, zero offset**. The 24 × 24 figure is kept visible as wrong (and is entered as §10 C21 in
+  `ALBUM-UI.md`) because the arithmetic that made it *sound* right — 16 px is the band's height, so a ring
+  around a bigger icon must be bigger — is the reasoning a future reader should not have to re-derive.
+- **What the ruling costs, measured (2026-12-07, on this tree; the declarations are *not* on `main` yet).**
+  Four 16 × 16 drawings are four BG tiles each where the four 8 × 8 drawings are one each, so the chrome term
+  goes **8 → 20** and the pool audit moves from `pool_distinct = 461` to **473 of 512 on the product variant
+  — 39 slots left** (variant A: 424 → 436, 76 left). Measured by widening the three `[[variant.item]]` boxes
+  to two tiles on a side and scaling the derivation by the declared area, which lands on *20 declared = 20
+  derived* for both variants with no other refusal and exit 0. The art is +384 B of 4bpp tile data in the ROM
+  and the same 384 B inside the 16 KiB BG map pool; **no `.iwram`, no `.ewram`, no per-frame cost** — the
+  drawings are static and `paint_static` writes them once per band. The one run-time term is the play↔pause
+  swap going from one cell to four: 4 × 489 c (AP-3b L1's changed-cell price) = **1,956 c = 0.75 % of a
+  262,144-cycle ULI2 period, per press** — inside §10.2's 2 % UI row, an event rather than a frame, and
+  nowhere near `MAX_WRITES` (600). **The 39 slots are the number to hold onto:** that is now the whole
+  remaining BG headroom for `CHROME-ART-2`'s skins and any later scene art, so the skin menu wants pricing
+  against those 39 before more pictures are drawn — the two tracked 8 × 8 fills, if both are used, are 2 of
+  them and nothing more.
 - **The pattern's *colour count* costs nothing. Nothing about the picture is a tile-budget question
   except how many different pictures there are.** A BG tile is 4bpp: 32 bytes of **palette indices**, so
   one 8×8 tile is one slot whether it draws one value or fifteen, and tiling it across all 60 cells of a
@@ -4529,7 +4583,14 @@ wrong lever here**:
      `include_aseprite!` + `scripts/sprite_audit.py` emit **OBJ** tile data and VPAL banks (and are audited
      by `make album-sprites-check`), so reusing that asset for a BG tile means a new generator leg and its
      own audit — a small piece of work, but not zero, and a decision to make once for all chrome art rather
-     than per picture.
+     than per picture. **Answered in part on 2026-12-07: the pinned crate does have the BG emitter, and the
+     assets now exist.** agb 0.25.0's `include_background_gfx!` emits `RegularBackgroundTileData` — BG 4bpp
+     tile bytes — directly from a `.aseprite`, so "I drew it in a pixel editor" needs no new *decoder*. What
+     it still needs is the reconciliation: that macro counts tiles its own way (`deduplicate` folds equal
+     tiles and changes the emitted count) while `chrome_art_tiles` is declared and `chrome.rs` asserts against
+     it. Either leave deduplication off so the emitted count equals the declared term, or treat the macro's
+     output as the authored art and `chrome_art_tiles` as its declared shadow — the second is what makes
+     giving `sprite_audit.py` a `bg` role load-bearing rather than cosmetic (`CHROME-ART-3`).
 - **Which layer the picture lives on is the only part of this that can go wrong.** The same 8×8 picture,
   tiled as a **BG** tile, is 1 slot and 0 cycles; tiled as **OBJ** it is 60 entries, 60 tiles and ≈ 13.5 k
   c on every present (§13 AP-6's coefficient). That is not a difference of degree and it is the whole
@@ -4566,7 +4627,13 @@ wrong lever here**:
   expansion to write more than two indices out of a table that can no longer hold the art, i.e. a real
   asset and the audit that goes with it; on the OBJ side the pipeline already exists but it is the
   pool `VIZ` wants. Whichever is chosen, the pool count moves and the assert in `chrome.rs` is what makes
-  it move honestly.
+  it move honestly. **The four item drawings are on the second path as of 2026-12-07:**
+  `assets/sprites/{play,pause,prev,next}-icon.aseprite`, 16 × 16, **one ink colour each** (white, rgb15
+  `0x7fff` — which is `PALETTE_CHROME`'s existing entry 1, so the drawings need no palette work and no new
+  value), and a redrawn `focus-ring.aseprite` whose 10 × 10 centre is now clean of the three stray pixels it
+  used to carry. Their tags exist to satisfy `sprite-tag-missing` in the audit, **not** because anything calls
+  `include_aseprite!` on them: for BG art the emitter would be `include_background_gfx!`, and the audit's OBJ
+  framing is the wrong pool for these files. Details and the legs that follow: `CHROME-ART-3` below.
 
 **The `CHROME-ART` scope** *(drawn 2026-12-07 at the caller's request: "what kind of tiling can we
 afford — 8×8 sprites, or only solid colours? — and I want to configure it per-album"; the intent clarified
@@ -4717,17 +4784,82 @@ carries the art it was meant to carry rather than re-doing it.
    values. Gates: `album-layout-test`, `album-pack-check`, `album-preview-check`.
 2. **`CHROME-ART-2` — the pattern table and the skins.** `[[variant.chrome.skin]]` in the spec, indices
    exported through the generated layout module, the menu capped and `image-tiles-over-budget` refusing a
-   variant that cannot hold it. Gate, and the one that makes this reviewable: **`make album-preview-check`,
+   variant that cannot hold it. **Two sources for that table are already tracked** —
+   `assets/sprites/maze.aseprite` and `assets/sprites/rounded-tile.aseprite`, 8 × 8 fills measured in the
+   note (5a) bullet above — and for these two the order of 1 then 2 is a *dependency*, not a preference:
+   a BG tile has no palette of its own, so step 1 is what makes the authored colours appear. Gate, and the one that makes this reviewable: **`make album-preview-check`,
    whose tracked snapshot set (§9.1: one 1× PNG and one character grid per state, `SNAPSHOT_STATES`,
    `examples/album_player/tests/snapshots/` — one state, `boot`, today) grows one entry per skin** — a skin
    change is then a diff a reviewer reads cell-by-cell, with `make album-preview`'s 1×/4× composites for
    the human half, and the on-hardware half stays AP-7a's because §5.6's legibility rule is a human leg
    (and because a sprite cannot be composited by the instrument at all — §10 C19).
-3. **`CHROME-ART-3` — the item drawings, style only.** 2-tone tables at indices 1/2; `icons_are_distinct()`
-   and AP-4's control-art legs unchanged; `ICON_TILES` unmoved; size unmoved.
+3. **`CHROME-ART-3` — the item drawings.** *(re-cut 2026-12-07. This step read "style only … size unmoved"
+   an hour ago; the caller then ruled the size and the indicator (the three bullets above) and **authored the
+   art**: `assets/sprites/{play,pause,prev,next}-icon.aseprite` and a redrawn `focus-ring.aseprite`, all five
+   tracked and passing `make album-sprites-check` with tags `play`/`pause`/`prev`/`next`/`ring`. The caller
+   asked that incorporating them be taken next. Everything it owes is mechanical, and no decision is open
+   except the authoring path and the pitch — both the caller's, both below.)*
+   - **The spec.** Each `[[variant.item]]` box becomes two tiles on a side (`x1 = x0 + 1`, `y1 = y0 + 1`) and
+     `chrome_art_tiles` becomes **20**. Verified by experiment on this tree (reverted — none of it is
+     committed): the area-scaled derivation reads **20 declared = 20 derived** on both variants, the pool audit
+     reads **436 / 512** (variant A) and **473 / 512, 39 slots left** (the product variant), and the bake
+     exits 0 with no other refusal.
+   - **Two validators, and only these two.** `scripts/album_bake.py:2926` refuses any multi-tile item box —
+     *"an item's drawn cell is one tile — §4.1 draws one 8x8 tile per item, and the indicator goes in the
+     band's other row"* — and that rationale is dead twice over: the band's other row lost its caret with
+     UI-4, and §4.1 no longer draws one tile per item. Nothing outside that function names the message, so
+     removing it retires nothing else. `scripts/album_bake.py:3805` counts `len(item_slots)` plus one more for
+     the transport pair — exactly one tile each — and must count the **declared area** instead, including the
+     pair's second frame. Box containment in `keyart`, the slot-ordering checks, the element legs and the
+     snapshots accepted the 2 × 2 boxes unchanged.
+   - **The pitch is free; both fit, so it is an aesthetic call.** The declared 21/23/25 puts the boxes
+     edge-to-edge across cells 21…26; **21/24/27** leaves one blank column between drawings, ends at cell 28,
+     and stays inside the `keyart` box the spec already declares (21…29 — `keylabels` stops at 20). Both bake
+     to the same term and the same distinct count. A blank column also keeps the ring's 3 px stroke off the
+     neighbouring drawing, which is the difference between two affordances and one blob at 8 px per em.
+   - **`chrome.rs`, `surface.rs`, and the legs that re-baseline.** `ICON_TILES` 4 → 16 and `TILE_COUNT`
+     17 → 29, with the assert against `POOL_CHROME_DECLARED` being what makes that honest; every drawing
+     becomes a 2 × 2 block, so `paint_icons` / `draw_transport_icon` write four cells and `icons[]` tracks
+     four per slot; `focus_sprite_xy` returns the item box's own origin and `focus_sprite_fits` loses its
+     4 px inset. Re-baselined, not extended: `album_surface_host`'s one-drawing-per-item legs and the leg
+     that reads the band's **second row** as band fill (it is now icon), AP-4's control-art leg, and
+     **AP-7a (5)**, whose on-cart placement witness is a claim about a geometry that is going away — that
+     session is also the first time anyone sees a real drawing under a real ring, which is U17's teaching
+     half (`ALBUM-UI.md` §8.2).
+   - **One new leg, because nothing catches this failure mode.** A coincident ring hides what it covers, so:
+     *every ink pixel of an item drawing lies inside the indicator's transparent window.* The tracked sources
+     satisfy it today — the ring's window is the 10 × 10 at rows/columns 3…12, and the four drawings' ink
+     bounding boxes are x3–12/y3–12 (play), x4–11/y3–11 (pause), x3–12/y4–11 (prev) and x3–12/y4–11 (next) —
+     and that agreement is the *only* reason a 3 px stroke works here at all. It is invisible when broken: a
+     later redraw that pushes two pixels into the stroke loses them on screen and passes every existing gate.
+     `scripts/sprite_audit.py` already unpacks the ring and the drawings, so the leg is a comparison inside
+     that script.
+   - **And the audit prices these files in the wrong pool.** With the tags in place, `make album-sprites-check`
+     reports all seven sources as OBJ — "7 source(s), 22 OBJ tile(s) (704 B) of 1024". Only the ring's 4
+     belong there; the four drawings and the two pattern tiles are **BG** art and will spend 18 slots of the
+     512-slot regular pool, priced by `chrome_art_tiles` and `image-tiles-over-budget`, neither of which that
+     script reads. So the gate can be green about art whose real budget is unbounded: give the audit a *role*
+     per source (`obj` / `bg`) and let a `bg` source be checked against the variant's declared chrome term.
+     Until then the icons are audited as sprites and budgeted as if nothing drew them.
+   - **The two 8 × 8 pattern tiles, and what they would cost.** `assets/sprites/maze.aseprite` (indices 1–2)
+     and `assets/sprites/rounded-tile.aseprite` (indices 1, 2, 14, 25), added 2026-12-07: 8 × 8, one frame,
+     tagged `maze` / `rounded-tile`, and **no transparent pixel** — they are fills, which is the right shape
+     for a chrome or backdrop skin entry and the wrong shape for an OBJ. The pool arithmetic is the good kind:
+     **one 8 × 8 slot covers any area**, because a map entry repeats a tile — the map's own VRAM is already
+     fixed at 1,024 entries — so tiling the chrome costs two distinct tiles, not a term per cell.
+     **What they cannot do today is keep their colours.** `PALETTE_TEXT` / `PALETTE_CHROME` install four values
+     in entries 0–3 and the backdrop in 4…15, so `maze` renders as its *pattern* in `WHITE`/`SLATE`, and
+     `rounded-tile` loses three of its four colours — the value 25 cannot exist in a 4bpp tile at all. None of
+     the authored values (`0x1884`, `0x1ca8`, `0x1ce6`, `0x294b`) is one of the app's (`0x0c21`, `0x7bde`,
+     `0x28c5`, `0x22b9`). This is the difference between the two kinds of art: `include_aseprite!` ships the
+     ring's palette with the ring, a BG tile takes its colours from the bank its map entry names. So
+     `CHROME-ART-1`'s generated palette is a **dependency** of using these two as authored, not a nicety — or
+     they are re-authored onto the four declared values, which is the cheap path and changes the look.
 
 **Not this item:** sprite chrome art or a sprite backdrop (that is `CHROME-OBJ`'s pool and its reservation,
-and the arithmetic above is why the band stays BG); icon *size*, which is the ring's ruling; the free
+and the arithmetic above is why the band stays BG); icon *size*, which **was** the ring's ruling until
+2026-12-07 (it is ruled — 16 × 16 drawings, coincident ring, and the plan's 24 × 24 fallback does not exist
+on the hardware: the three bullets above, and `ALBUM-UI.md` §4.2 / §10 C21); the free
 `keylabels` box, which belongs to `BADGE` and the `state-word` ruling; and any animation, whose price is
 the changed-cell bullet above and whose only affordable form is event-scoped.
 
