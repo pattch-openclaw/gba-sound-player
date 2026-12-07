@@ -54,14 +54,36 @@ pub enum Capability {
     /// Seek inside a track ([`PcmSource::start_sample`]). Deferred past v1 (Q5): the UI affordance
     /// is the work, and granularity is whatever the linked backend offers.
     Seek,
+    /// Hand over a frame as planar FIFO bytes ([`PcmSource::pull_planar`]). Only a backend whose
+    /// decoder already produces the FIFO's 8-bit form has it (W3.4b, "the output form").
+    PlanarBytes,
 }
 
 impl core::fmt::Display for Capability {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match *self {
             Capability::Seek => f.write_str("seek within a track (Q5)"),
+            Capability::PlanarBytes => {
+                f.write_str("planar FIFO bytes without the int16 round trip (W3.4b)")
+            }
         }
     }
+}
+
+/// The channel form a backend hands a frame over in **without a round trip** — a property of the
+/// codec, declared once per arm (`backend::FRAME_FORM`) and asked by the producer at compile time.
+///
+/// Interleaved int16 is the seam's default and the form every arm can produce ([`PcmSource::pull_frame`]);
+/// it is the honest form for a decoder whose samples are 16-bit (FLAC). A decoder whose product
+/// output is already the FIFO's 8-bit form (ULI2's planar int8) declares [`FrameForm::PlanarBytes`],
+/// so the producer takes [`PcmSource::pull_planar`] and skips widen → de-interleave → convert, a
+/// lossless identity measured at ~101,000 c per 512-sample frame (W3.4b, `PLAN-OF-RECORD.md`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrameForm {
+    /// [`PcmSource::pull_frame`]'s interleaved int16; the producer converts to FIFO bytes.
+    InterleavedI16,
+    /// [`PcmSource::pull_planar`]'s per-channel FIFO bytes, pushed as they are.
+    PlanarBytes,
 }
 
 /// Everything that can go wrong at or below the seam.
@@ -240,7 +262,45 @@ pub trait PcmSource {
     ///
     /// `Ok(0)` means end of stream. `out` must hold at least two int16s per sample of the next
     /// frame; a shorter slice is [`SourceError::BufferTooSmall`], never a partial frame.
+    ///
+    /// Interleaved int16 is the seam's **default** form, not its only one: every arm implements it
+    /// (the deep-audit proof and the host suites compare through it), and an arm whose
+    /// [`frame_form`](Self::frame_form) is [`FrameForm::PlanarBytes`] plays through
+    /// [`pull_planar`](Self::pull_planar) instead.
     fn pull_frame(&mut self, out: &mut [i16]) -> Result<usize, SourceError>;
+
+    /// The form this arm hands frames over in without a round trip. Defaults to
+    /// [`FrameForm::InterleavedI16`]; an arm that overrides it must also override
+    /// [`pull_planar`](Self::pull_planar), and returns its module's `FRAME_FORM` so the producer's
+    /// compile-time branch and this answer are the same declaration.
+    fn frame_form(&self) -> FrameForm {
+        FrameForm::InterleavedI16
+    }
+
+    /// Decode at most one frame as planar FIFO bytes — the byte `fifo_byte` would make of each
+    /// sample [`pull_frame`](Self::pull_frame) returns, per channel — and return the samples per
+    /// channel written. Same contract as `pull_frame`: `Ok(0)` is end of stream, and a destination
+    /// shorter than the next frame is [`SourceError::BufferTooSmall`], never a partial frame.
+    ///
+    /// **Implemented by some backends, not all.** This default body always returns
+    /// `Err(`[`SourceError::Unsupported`]`(`[`Capability::PlanarBytes`]`))` and is what the FLAC and
+    /// stub backends (and the host suites' fakes) use: their decoders produce 16-bit samples, so they
+    /// declare [`FrameForm::InterleavedI16`] and play through [`pull_frame`](Self::pull_frame)
+    /// instead. The functional implementation today is **ULI2's** (`src/backend/uli2.rs`), whose
+    /// decoder writes the FIFO's 8-bit bytes directly into `left`/`right`; it is the ULI2 image's
+    /// playback path for every frame.
+    ///
+    /// The default exists so the producer's compile-time branch on `backend::FRAME_FORM` type-checks
+    /// on every backend without naming a codec; on a FLAC or stub build that branch is never taken.
+    /// A backend that overrides this **must** also return [`FrameForm::PlanarBytes`] from
+    /// [`frame_form`](Self::frame_form) (and set its module's `FRAME_FORM` to match), and one that
+    /// declares `PlanarBytes` without overriding it fails on its first frame with this error. Nothing
+    /// but the host suites enforces that pairing (`tests/album_seam_host.rs`,
+    /// `tests/album_uli2_seam_host.rs`).
+    fn pull_planar(&mut self, left: &mut [u8], right: &mut [u8]) -> Result<usize, SourceError> {
+        let _ = (left, right);
+        Err(SourceError::Unsupported(Capability::PlanarBytes))
+    }
 
     /// What a frame costs this backend, for the ROM's budget audit (§10).
     fn producer_frame(&self) -> FrameCostModel;

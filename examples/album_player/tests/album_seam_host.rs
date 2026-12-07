@@ -43,7 +43,7 @@ use album_player::backend::stub::{StubSource, StubTrack};
 use album_player::geometry::{self, ChainGeometry};
 use album_player::meta::{self, Album};
 use album_player::nodiv;
-use album_player::pcm::{Capability, FrameCostModel, PcmSource, SourceError};
+use album_player::pcm::{Capability, FrameCostModel, FrameForm, PcmSource, SourceError};
 use album_player::position::{self, LEAD_SAMPLES, paint_position};
 use album_player::surface::SceneId;
 
@@ -498,6 +498,36 @@ fn start_sample_is_unsupported_on_every_arm() {
         assert_eq!(
             flac.start_sample(1_234),
             Err(SourceError::Unsupported(Capability::Seek))
+        );
+    }
+}
+
+#[test]
+fn the_16_bit_arms_keep_the_default_int16_form_and_name_the_planar_absence() {
+    // W3.4b, "the output form": the frame form is a property of the codec. FLAC's decoder is
+    // genuinely 16-bit and the stub has no decoder, so both take the seam's default int16 form,
+    // the producer's compile-time branch for this build is that form, and the planar pull is a
+    // named absence rather than an emulation. The ULI2 arm's `PlanarBytes` half is
+    // `tests/album_uli2_seam_host.rs`'s.
+    assert_eq!(album_player::backend::FRAME_FORM, FrameForm::InterleavedI16);
+    let mut l = vec![0u8; geometry::FRAME_SAMPLES as usize];
+    let mut r = vec![0u8; geometry::FRAME_SAMPLES as usize];
+
+    let mut stub = StubSource::new(&STUB_TRACKS);
+    assert_eq!(stub.frame_form(), FrameForm::InterleavedI16);
+    assert_eq!(
+        stub.pull_planar(&mut l, &mut r),
+        Err(SourceError::Unsupported(Capability::PlanarBytes))
+    );
+
+    #[cfg(feature = "backend-flac")]
+    {
+        let mut flac =
+            album_player::backend::flac::FlacSource::new(parsed()).expect("the album opens");
+        assert_eq!(flac.frame_form(), FrameForm::InterleavedI16);
+        assert_eq!(
+            flac.pull_planar(&mut l, &mut r),
+            Err(SourceError::Unsupported(Capability::PlanarBytes))
         );
     }
 }

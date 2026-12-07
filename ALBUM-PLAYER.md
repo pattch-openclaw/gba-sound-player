@@ -478,6 +478,17 @@ player leaks the codec into the UI:
 3. **`producer_frame()` is part of the API because the budget is part of the
    product** (§10): the ROM's own accounting wants the number it is running on,
    not the number in a document.
+4. **The seam carries a *form*, not only a buffer** *(added 2026-12-05, measured)*.
+   `pull_frame`'s interleaved int16 is the **default** form, not the only one. A
+   codec whose product output is planar int8 — ULI2's is, and `Frame::l16 = None`
+   is how the adapter asks for it — must be able to hand that form straight over,
+   because widening it to int16 and converting it back is the identity and is not
+   free. The capability is asked **once at open** (`FrameForm`), and the producer
+   keeps one loop per form; this is rule 2's capability pattern, not an `if codec`
+   in a screen. Measured on the ULI2 arm: the round trip cost ~101,000 c/frame
+   (376,832 c worst, 144 % of the period) and the fused form 244,736 c (93.3 %),
+   with underflows 783 → 0. `crates/uli-lite/PLAN-OF-RECORD.md` → "W3.4b: the
+   output form" carries the numbers and the plan.
 
 ### 4.2b One ROM, one backend, chosen by cargo — and geometry that follows
 
@@ -3444,6 +3455,34 @@ pre-audio path and prints no cycle table, until 2026-11-20), and a sentence back
 Until then this section's UI rows are an **ordering, not a budget**, and the ≥20% reserve row is
 the thing that leg gets measured against rather than a ceiling already known to be clear.
 
+### 10.2c The ULI2 arm's own producer frame (measured 2026-12-05)
+
+The 86.27 % row above is `uli_bench`'s, and the bench **bypasses the app's `PcmSource` seam**: it
+calls `decode_frame` and casts to `u8` directly (`examples/uli_bench/src/gate.rs:375-383`). The
+album arm does not, and the difference is the interleaved-int16 round trip that §4.2 rule 4 now
+forbids. Measured on the album fixture with the audio clock around each stage (`input-replay` arm,
+3,162 frames; the stage maxima are not the same frame, so they do not add to the total):
+
+| stage (512-sample frame) | worst | mean |
+|---|---:|---:|
+| pull = decode + i8→i16 widen | 243,200 c | 204,321 c |
+| de-interleave i16→i32 | 101,376 c | 50,699 c |
+| `convert_frame` i32→i8 | 61,440 c | 30,506 c |
+| push to ring | 38,400 c | 4,569 c |
+| **producer frame, round trip (HEAD)** | **376,832 c (144 %)** | **290,942 c (111 %)** |
+| **producer frame, fused form (A/B)** | **244,736 c (93.3 %)** | **189,604 c (72.3 %)** |
+| bench row (`PLAN-OF-RECORD.md:14-19`) | 226,152 c (86.27 %) | 200,624 c (76.53 %) |
+
+**The rule this establishes: the budget row for an arm is *that image's* measured producer frame,
+not the bench's.** The seam test currently asserts the bench's `226_152`
+(`examples/album_player/tests/album_uli2_seam_host.rs:630-671`) and `FrameCostModel::ULI2` imports
+the same row (`examples/album_player/src/pcm.rs:174-185`); both must move to the figure the ULI2
+gate prints (W3.4b step 4). The fused frame sits at 93.3 % — **4,300 c (1.6 points) under the
+95 % line** and 17,408 c (6.6 points) under the whole period, where the bench row implied 13.73
+points of headroom. mGBA models no cartridge wait states, so hardware is stricter again: the §10.2
+reserve row is re-struck against 244,736, not 226,152, and the UI track's headroom is smaller than
+that row currently reads.
+
 ### 10.5 The pre-audio path is a budget line like any other (measured 2026-11-16, PR-3a fix 2)
 
 **Rule, stated because the first album ROM broke it and no gate could see it: verification cost may
@@ -3583,9 +3622,35 @@ failure. **Named mechanism (2026-12-04):** the **memory gate** in
 `crates/uli-lite/PLAN-OF-RECORD.md` → "W3 — the app switch" — `.iwram` ≤ 32,768 B and EWRAM
 ≤ 262,144 B, parsed from `size -A` **with `.ewram` added to the filter** (the Makefile prints
 `File`/`.text`/`.iwram`/`.bss` today and would omit the section the ULI2 arm's code tables land in).
+**And the stack, because the two are one budget**: the BIOS leaves SP at 0x03007F00, so every byte
+`.iwram` claims comes straight out of the stack, and a frame that overruns it lands *inside* the
+placed statics — which presents as `Jumped to invalid address: <data>`, not as a stack overflow.
+W3.4a first measured the ULI2 arm at **26,120 B placed, 6,392 B of stack left, and an 11,160 B
+`main` frame**; `album_play_main.rs` compares SP with `__iwram_end` at entry and refuses by name.
+The **landed 2026-12-05 fix** takes the frame to **4,312 B, overrun 0** (4,408 before the UI-4/5 merge; the merge grew the paint-budget state to 4,552 and the cold `Pauses` ledger move recovers it), with `.iwram` unchanged: the
+cold residents (`Writes`, `Surface`, the run ledgers, `focus_log`) are const-initialised `.ewram`
+statics instead of `Box::new(T::new())` construction temporaries; the ULI2 `Producer` borrows its one
+`Uli2Source` instead of copying it three times (the FLAC arm keeps it by value — the borrow measured
++22,528 c on that arm's worst pass); `open_source` is kept out of line; and `GbaDecoder::seek_track`
+uses a shared `.bss` preroll scratch instead of 1,024 B of stack. The placement law still holds:
+`Producer`/`Source` stay on the stack because moving them cost **+33,792 c / +21,504 c** (+12.9 /
++8.2 points of the ULI2 period). The FLAC A/B was **1,220,608 c** before the merge (baseline 1,219,584, noise); the merged UI-5 arm is **1,229,824 c**,
+`verdict PASSED`, `underflows=0`; the ULI2 arm's remaining underflows/ledger are the W3.4b chain.
 It rides on every row of that ladder from W3.4a, because the ULI2 arm's IWRAM footprint is where
+
+
+**The single largest resident in that budget is tracked separately:** `Writes` is sized for a
+full-screen paint (`[Write; 600]`, 3,608 B — `crates/gba-scene/src/lib.rs:30,90`), which is ~28 % of the
+ULI2 arm's 6,392 B stack budget and bigger than every other value in the ROM's frame. It is a §5.2 paint
+contract question, not a codec one, and it is **issue #232**; this table is where its before/after goes
 this table's "left for the app" column gets spent — and it is a first-link question, not a
 hardware one.
+
+**The single largest resident in that budget is tracked separately:** `Writes` is sized for a
+full-screen paint (`[Write; 600]`, 3,608 B — `crates/gba-scene/src/lib.rs:30,90`), which is ~28 % of the
+ULI2 arm's 6,392 B stack budget and bigger than every other value in the ROM's frame. It is a §5.2 paint
+contract question, not a codec one, and it is **issue #232**; this table is where its before/after goes
+when it is taken.
 
 ### 10.4 The 16-bit period counter: internal bookkeeping, and what widening it costs
 

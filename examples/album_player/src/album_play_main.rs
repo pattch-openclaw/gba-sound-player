@@ -185,7 +185,7 @@ mod rom {
     use album_player::keys;
     use album_player::layout;
     use album_player::meta::{Album, Track};
-    use album_player::pcm::{PcmSource, SourceError};
+    use album_player::pcm::{FrameForm, PcmSource, SourceError};
     use album_player::position;
     use album_player::surface;
     use album_player::text;
@@ -554,6 +554,33 @@ mod rom {
     /// session clock. One store per video frame, at AP-0's measured 280,896-cycle period, pays a
     /// couple of EWRAM wait states — 0.001% of the frame it paces.
     static mut FRAME_LATCH: u32 = 0;
+
+    /// The ROM main's single cold paint batch (W3.4a). Const-initialised in `.ewram` rather than
+    /// `Box::new(Writes::new())`: the box form constructs a full 3,608 B `Writes` in the caller's
+    /// frame before moving it to the heap, and that temporary is what made the boot frame large.
+    #[unsafe(link_section = ".ewram")]
+    static mut UI_WRITES: surface::Writes = surface::Writes::new();
+
+    /// The whole-run cold residents, const-initialised in `.ewram` (W3.4a). `Box::new(T::new())`
+    /// leaves a full `T` on the caller's stack before the move; these are the same EWRAM wait
+    /// states without a construction temporary. `Producer` and its source stay on the stack.
+    #[unsafe(link_section = ".ewram")]
+    static mut SCREEN: surface::Surface = surface::Surface::new();
+    #[unsafe(link_section = ".ewram")]
+    static mut VISITS: Visits = Visits::new();
+    #[unsafe(link_section = ".ewram")]
+    static mut SKIPS: Skips = Skips::new();
+    #[unsafe(link_section = ".ewram")]
+    static mut ADVANCES: Advances = Advances::new();
+    #[unsafe(link_section = ".ewram")]
+    static mut FOCUS_EVENTS: [FocusEvent; FOCUS_LOG] = [FocusEvent {
+        frame: 0,
+        pane: ui::Pane::Chrome,
+        item: 0,
+        cells: 0,
+    }; FOCUS_LOG];
+    #[unsafe(link_section = ".ewram")]
+    static mut PAUSES: Pauses = Pauses::new();
 
     /// The input seam's ISR half, installed for exactly the window in which the audio clock runs.
     ///
@@ -2911,6 +2938,15 @@ mod rom {
         end: u32,
     }
 
+    impl Visit {
+        const ZERO: Self = Self {
+            track: 0,
+            pushed: 0,
+            base: 0,
+            end: 0,
+        };
+    }
+
     /// The run's track visits, in play order — the per-track ledger's rows and the content proof's
     /// list of what to fold.
     struct Visits {
@@ -2948,14 +2984,9 @@ mod rom {
     }
 
     impl Visits {
-        fn new() -> Self {
+        const fn new() -> Self {
             Self {
-                list: core::array::from_fn(|_| Visit {
-                    track: 0,
-                    pushed: 0,
-                    base: 0,
-                    end: 0,
-                }),
+                list: [Visit::ZERO; VISIT_LOG],
                 len: 0,
                 overflow: 0,
                 base: 0,
@@ -3049,6 +3080,24 @@ mod rom {
         watch: u8,
         /// The watch has not resolved yet.
         open: bool,
+    }
+
+    impl SkipRecord {
+        const ZERO: Self = Self {
+            from_track: 0,
+            to_track: 0,
+            at: 0,
+            silent_at: 0,
+            new_at: 0,
+            content_at: 0,
+            underflows_at: 0,
+            underflows: 0,
+            dropped: 0,
+            truncated: false,
+            take_at: 0,
+            watch: 0,
+            open: false,
+        };
     }
 
     impl SkipRecord {
@@ -3208,23 +3257,9 @@ mod rom {
     }
 
     impl Skips {
-        fn new() -> Self {
+        const fn new() -> Self {
             Self {
-                records: core::array::from_fn(|_| SkipRecord {
-                    from_track: 0,
-                    to_track: 0,
-                    at: 0,
-                    silent_at: 0,
-                    new_at: 0,
-                    content_at: 0,
-                    underflows_at: 0,
-                    underflows: 0,
-                    dropped: 0,
-                    truncated: false,
-                    take_at: 0,
-                    watch: 0,
-                    open: false,
-                }),
+                records: [SkipRecord::ZERO; SKIP_LOG],
                 recorded: 0,
                 ignored: 0,
                 overflow: 0,
@@ -3451,6 +3486,24 @@ mod rom {
     }
 
     impl AdvanceRecord {
+        const ZERO: Self = Self {
+            from_track: 0,
+            to_track: 0,
+            at: 0,
+            silent_at: 0,
+            new_at: 0,
+            content_at: 0,
+            underflows_at: 0,
+            underflows: 0,
+            starved: 0,
+            tail_padding: 0,
+            dropped: 0,
+            watch: 0,
+            open: false,
+        };
+    }
+
+    impl AdvanceRecord {
         /// Stale-track periods heard after the hand-off, on the skip row's convention: the raw
         /// reading minus the watch's floor. A drained visit left nothing queued, so this can only be
         /// zero — a non-zero reading would be a hand-off that replayed the old track.
@@ -3512,23 +3565,9 @@ mod rom {
     }
 
     impl Advances {
-        fn new() -> Self {
+        const fn new() -> Self {
             Self {
-                records: core::array::from_fn(|_| AdvanceRecord {
-                    from_track: 0,
-                    to_track: 0,
-                    at: 0,
-                    silent_at: 0,
-                    new_at: 0,
-                    content_at: 0,
-                    underflows_at: 0,
-                    underflows: 0,
-                    starved: 0,
-                    tail_padding: 0,
-                    dropped: 0,
-                    watch: 0,
-                    open: false,
-                }),
+                records: [AdvanceRecord::ZERO; ADVANCE_LOG],
                 recorded: 0,
                 overflow: 0,
             }
@@ -3789,8 +3828,23 @@ mod rom {
         recorded: usize,
     }
 
+    impl PauseRecord {
+        const ZERO: Self = Self {
+            action_frame: 0,
+            frozen_frame: 0,
+            frozen_gain: 0,
+            frozen_committed: 0,
+            fade_periods: 0,
+            resumed_frame: 0,
+            resumed_committed: 0,
+            armed_frame: 0,
+            refilled: false,
+            head_at_press: 0,
+        };
+    }
+
     impl Pauses {
-        fn new() -> Self {
+        const fn new() -> Self {
             Self {
                 pairs: 0,
                 toggles: 0,
@@ -3800,18 +3854,7 @@ mod rom {
                 opening_periods: 0,
                 resume_press_frame: 0,
                 resume_press_head: 0,
-                records: core::array::from_fn(|_| PauseRecord {
-                    action_frame: 0,
-                    frozen_frame: 0,
-                    frozen_gain: 0,
-                    frozen_committed: 0,
-                    fade_periods: 0,
-                    resumed_frame: 0,
-                    resumed_committed: 0,
-                    armed_frame: 0,
-                    refilled: false,
-                    head_at_press: 0,
-                }),
+                records: [PauseRecord::ZERO; PAUSE_LOG],
                 recorded: 0,
             }
         }
@@ -4004,8 +4047,20 @@ mod rom {
 
     /// The producer: the seam's source plus the scratch its frames are pulled, folded, converted
     /// and pushed through, and the three folds this image's proof is made of.
-    struct Producer {
-        source: backend::Source,
+    /// The ULI2 arm borrows the one source (its 6,392 B stack cannot afford the by-value
+    /// construction copy); the FLAC arm owns it, as before, because a `&mut` indirection in the
+    /// per-frame loop measured +22,528 c on the shipped arm's worst pass. The type is the only
+    /// thing that differs; the producer's code is the same on both arms.
+    #[cfg(feature = "backend-uli2")]
+    type ProducerSource<'a> = &'a mut backend::Source;
+    #[cfg(not(feature = "backend-uli2"))]
+    type ProducerSource<'a> = backend::Source;
+
+    struct Producer<'a> {
+        source: ProducerSource<'a>,
+        /// Unused on the ULI2 arm (the borrow uses `'a`); keeps one `Producer<'a>` shape.
+        #[cfg(not(feature = "backend-uli2"))]
+        _source_lifetime: core::marker::PhantomData<&'a ()>,
         /// Interleaved i16 — the seam's form (§4.2): `2 × FRAME_SAMPLES` shorts.
         interleaved: Vec<i16>,
         /// The decoder's i32 form, per channel. `convert_frame` and `fold_i16le_stereo` are defined
@@ -4039,21 +4094,42 @@ mod rom {
         fifo_r: Fnv1a64,
     }
 
-    impl Producer {
+    impl<'a> Producer<'a> {
         /// A producer whose first visit is `track`: every counter is that track's pin, so the boot
         /// path below needs no separate seeding.
+        #[cfg(feature = "backend-uli2")]
+        fn new(source: &'a mut backend::Source, track: usize) -> Self {
+            Self::with_source(source, track)
+        }
+
+        #[cfg(not(feature = "backend-uli2"))]
         fn new(source: backend::Source, track: usize) -> Self {
+            Self::with_source(source, track)
+        }
+
+        fn with_source(source: ProducerSource<'a>, track: usize) -> Self {
             let pin = &assets::TRACKS[track];
+            let total_samples = usize::try_from(pin.samples).unwrap_or(usize::MAX);
+            // The ULI2 bake pins `frames` as the **whole stream's** pair (one `ULA2` stream
+            // addresses every track), so it is not this track's frame count. Derive the track's
+            // count from its own samples instead; the stream is padded to whole periods, so the
+            // division is exact. The FLAC arm's pin is already per track.
+            #[cfg(feature = "backend-uli2")]
+            let total_frames = total_samples.div_ceil(FRAME_SAMPLES);
+            #[cfg(not(feature = "backend-uli2"))]
+            let total_frames = pin.frames as usize;
             Self {
                 source,
+                #[cfg(not(feature = "backend-uli2"))]
+                _source_lifetime: core::marker::PhantomData,
                 interleaved: vec![0i16; 2 * FRAME_SAMPLES],
                 left: vec![0i32; FRAME_SAMPLES],
                 right: vec![0i32; FRAME_SAMPLES],
                 bytes_l: vec![0u8; FRAME_SAMPLES],
                 bytes_r: vec![0u8; FRAME_SAMPLES],
                 track,
-                total_samples: usize::try_from(pin.samples).unwrap_or(usize::MAX),
-                total_frames: pin.frames as usize,
+                total_samples,
+                total_frames,
                 frames: 0,
                 pushed: 0,
                 #[cfg(feature = "deep-audit")]
@@ -4065,11 +4141,43 @@ mod rom {
             }
         }
 
-        /// One frame through the seam and into the two forms the rest of this file uses: the
-        /// decoder's i32 per channel (`convert_frame`'s and `fold_i16le_stereo`'s input — the
-        /// seam's interleaved i16 sign-extended back, which is lossless for both) and the FIFO byte
-        /// form the ring carries. `Ok(0)` is end of stream.
+        /// One frame through the seam into the FIFO byte form the ring carries, in the backend's
+        /// native form (W3.4b, "the output form"). `backend::FRAME_FORM` is a `const`, so this is a
+        /// compile-time branch and each image carries one arm. `Ok(0)` is end of stream.
         fn next_frame(&mut self) -> Result<usize, Halt> {
+            match backend::FRAME_FORM {
+                FrameForm::PlanarBytes => self.next_frame_planar(),
+                FrameForm::InterleavedI16 => self.next_frame_i16(),
+            }
+        }
+
+        /// The planar arm: the backend's bytes straight into `bytes_l`/`bytes_r`. No widen, no
+        /// de-interleave, no `convert_frame` — the identity round trip W3.4b measured at ~101,000 c
+        /// per frame. `left`/`right`/`interleaved` are not written here; [`Producer::proof`] takes
+        /// [`Producer::next_frame_i16`] explicitly.
+        fn next_frame_planar(&mut self) -> Result<usize, Halt> {
+            match self
+                .source
+                .pull_planar(&mut self.bytes_l, &mut self.bytes_r)
+            {
+                Ok(n) => Ok(n),
+                Err(error) => {
+                    agb::println!(
+                        "[album-rom] FAIL pull_planar at frame {}: {}",
+                        self.frames,
+                        error
+                    );
+                    Err(Halt::Failed)
+                }
+            }
+        }
+
+        /// The int16 arm: one frame through the seam's default form and into the two forms the rest
+        /// of this file uses: the decoder's i32 per channel (`convert_frame`'s and
+        /// `fold_i16le_stereo`'s input — the seam's interleaved i16 sign-extended back, which is
+        /// lossless for both) and the FIFO byte form the ring carries. Every arm has it; the proof
+        /// uses it on every arm so `fnv_pcm` keeps one definition.
+        fn next_frame_i16(&mut self) -> Result<usize, Halt> {
             let n = match self.source.pull_frame(&mut self.interleaved) {
                 Ok(n) => n,
                 Err(error) => {
@@ -4176,7 +4284,14 @@ mod rom {
             let pin = &assets::TRACKS[index];
             self.track = index;
             self.total_samples = usize::try_from(pin.samples).unwrap_or(usize::MAX);
-            self.total_frames = pin.frames as usize;
+            #[cfg(feature = "backend-uli2")]
+            {
+                self.total_frames = self.total_samples.div_ceil(FRAME_SAMPLES);
+            }
+            #[cfg(not(feature = "backend-uli2"))]
+            {
+                self.total_frames = pin.frames as usize;
+            }
             self.frames = 0;
             self.pushed = 0;
             Ok(())
@@ -4332,7 +4447,9 @@ mod rom {
                 let mut fold = 0u32;
                 loop {
                     let pull_start = clock.read();
-                    let n = match self.next_frame() {
+                    // The int16 form on every arm, whatever the playback form: `fnv_pcm` is
+                    // defined over it, and a cold re-decode is off the audio deadline (W3.4b step 3).
+                    let n = match self.next_frame_i16() {
                         Ok(0) => break,
                         Ok(n) => n,
                         Err(_) => {
@@ -4447,6 +4564,7 @@ mod rom {
     /// not link. It mirrors `backend/mod.rs`'s own selection, which is the one place that decides
     /// which arm `backend::Source` is.
     #[cfg(any(feature = "backend-flac", feature = "backend-uli2"))]
+    #[inline(never)]
     fn open_source(_album: &Album<'static>) -> Result<backend::Source, SourceError> {
         backend::open()
     }
@@ -4517,6 +4635,38 @@ mod rom {
     #[agb::entry]
     fn main(mut gba: agb::Gba) -> ! {
         agb::println!("[album-rom] entry — the album player's playback path (PR-3a step iii)");
+        // **The stack must not collide with `.iwram`** (W3.4a's finding): the BIOS leaves SP at
+        // 0x03007F00, so every byte `.iwram` claims at the bottom of IWRAM comes straight out of the
+        // stack budget, and a frame that overruns it lands *inside* the placed statics — the decoder's
+        // tables, `HotState`, this app's bars — where the first large write smashes a return address
+        // and the ROM jumps to a data value. That reads as "Jumped to invalid address: 1211100A",
+        // which names nothing. The ULI2 arm's `.iwram` is 26,120 B (94 KiB of Huffman tables in
+        // EWRAM, `HotState` + `ClassTables` + the codec's ARM kernels in IWRAM), leaving 6,392 B,
+        // while this function's frame alone is 14,648 B — so on that arm the collision is real and
+        // this check is what says so instead of the emulator's fault message.
+        //
+        // It runs before anything else touches memory, and it is cheap: two reads and a compare.
+        #[cfg(target_arch = "arm")]
+        {
+            unsafe extern "C" {
+                static __iwram_end: u8;
+            }
+            let sp: usize;
+            // SAFETY: reading the stack pointer has no side effects.
+            unsafe {
+                core::arch::asm!("mov {}, sp", out(reg) sp);
+            }
+            let end = unsafe { core::ptr::addr_of!(__iwram_end) } as usize;
+            if sp <= end {
+                agb::println!(
+                    "[album-rom] FAIL the stack does not fit above .iwram: sp=0x{sp:08X} iwram_end=0x{end:08X}, so this frame is {} B into the placed statics — see ALBUM-PLAYER.md §10.2's memory gate",
+                    end - sp
+                );
+                loop {
+                    core::hint::spin_loop();
+                }
+            }
+        }
 
         // The screen first, before any work that can be slow: the surface's own bands say "booting",
         // and a cart left showing them is a boot that never reached a verdict. `gfx` and `timers` are
@@ -4543,19 +4693,32 @@ mod rom {
         let mut ui_bg = surface::Painted::new(&mut gfx, &tilesets);
         // The drawing state (`screen` diffs elements) and the interaction state (`panes` owns the
         // focus) are two different questions about the same band, so they are named apart.
-        let mut screen = surface::Surface::new();
-        let mut ui_writes = surface::Writes::new();
+        // **Event-scoped buffers live in EWRAM; per-frame state stays on the stack** (W3.4a). The
+        // ULI2 arm leaves 6,392 B of stack under the BIOS's 0x03007F00 SP, and this app's *live data*
+        // is ~8.4 KiB before a single temporary — so something has to leave the stack, and the only
+        // question is which. These three classes are touched when the UI paints or a track boundary is
+        // reported, not once per period, so their access class does not matter: `Writes` (3,608 B) is
+        // filled for one paint and read once, `Surface` (828) diffs elements on a paint, and the run
+        // ledgers (~1.9 KiB of record arrays) are written on events and read once at the verdict.
+        // The **producer and its source stay on the stack**: they are touched every frame, and moving
+        // them was measured at +33,792 c on the worst pass and +21,504 c on the worst producer frame
+        // (see the W3.4a row) — that is the cost this split deliberately does not pay.
+        let mut screen: &'static mut surface::Surface =
+            unsafe { &mut *core::ptr::addr_of_mut!(SCREEN) };
+        // The cold buffers are const-initialised `.ewram` statics, not `Box::new(T::new())`.
+        // `Box::new` constructs the value in the caller's frame and then moves it to the heap, so
+        // the live object moved to EWRAM but a full 3,608 B `Writes` *temporary* stayed on the
+        // stack — twice, once here and once inside `Painted::new`. The statics are the same EWRAM
+        // (same access class, and the heap never freed the leaks anyway) with no construction temp.
+        let mut ui_writes: &'static mut surface::Writes =
+            unsafe { &mut *core::ptr::addr_of_mut!(UI_WRITES) };
         // UI-1d-b: the focus model, and the accounting the gate reads. `BOOT`: the model starts
-        // **unstarted** (`ui::Boot::Unstarted`), so every action but `Start` is refused by the model itself
-        // and the refusals are counted there — a runtime that implemented the gate but forgot the witness
-        // would not pass F10 (ALBUM-UI.md §7.2).
+        // **unstarted** (`ui::Boot::Unstarted`), so every action but `Start` is refused by the model
+        // itself and the refusals are counted there — a runtime that implemented the gate but forgot the
+        // witness would not pass F10 (ALBUM-UI.md §7.2).
         let mut panes = ui::Ui::at(ui::Boot::Unstarted);
-        let mut focus_log: [FocusEvent; FOCUS_LOG] = [FocusEvent {
-            frame: 0,
-            pane: ui::Pane::Chrome,
-            item: 0,
-            cells: 0,
-        }; FOCUS_LOG];
+        let focus_log: &'static mut [FocusEvent; FOCUS_LOG] =
+            unsafe { &mut *core::ptr::addr_of_mut!(FOCUS_EVENTS) };
         let mut focus_logged = 0usize;
         let mut focus_moves = 0u32;
         let mut focus_cells_max = 0usize;
@@ -4674,8 +4837,8 @@ mod rom {
             // The same zero state as every other frame: R8, and UI-1d is what supplies a real index.
             focus: None,
         };
-        if screen.update(&boot_view, &mut ui_writes) {
-            ui_bg.apply(&ui_writes, &tilesets);
+        if screen.update(&boot_view, &mut *ui_writes) {
+            ui_bg.apply(&*ui_writes, &tilesets);
             ui_bg.commit(&mut gfx, None);
         }
         let after_ui = clock.read();
@@ -4829,6 +4992,13 @@ mod rom {
             &tilesets,
         );
 
+        // The producer **borrows** the one source. Holding it by value makes the compiler copy a
+        // 1,384 B `Uli2Source` at least twice (the `open_source` result and the `Producer::new`
+        // argument) before it lands in the producer's field. The source is per-frame live data and
+        // stays on the stack exactly once; the producer is its metadata plus five `Vec` headers.
+        #[cfg(feature = "backend-uli2")]
+        let mut producer = Producer::new(&mut source, START_TRACK);
+        #[cfg(not(feature = "backend-uli2"))]
         let mut producer = Producer::new(source, START_TRACK);
 
         // ---- prefill (ring only; the consumer does not exist yet)
@@ -4968,11 +5138,12 @@ mod rom {
         let mut last_scene = surface::SceneId::Blank;
         let mut paint = Paint::new();
         paint.start(producer.total_samples as u32, 0);
-        let mut visits = Visits::new();
+        let mut visits: &'static mut Visits = unsafe { &mut *core::ptr::addr_of_mut!(VISITS) };
         visits.begin(START_TRACK, 0);
-        let mut skips = Skips::new();
-        let mut advances = Advances::new();
-        let mut pauses = Pauses::new();
+        let mut skips: &'static mut Skips = unsafe { &mut *core::ptr::addr_of_mut!(SKIPS) };
+        let mut advances: &'static mut Advances =
+            unsafe { &mut *core::ptr::addr_of_mut!(ADVANCES) };
+        let mut pauses: &'static mut Pauses = unsafe { &mut *core::ptr::addr_of_mut!(PAUSES) };
         // A transition whose fade is in flight: the track its hand-off must go to. Kept apart from
         // the transport because the target is the caller's arithmetic (§5.3's wrap for a press,
         // `i + 1` for a track's end), not the machine's.
@@ -5350,7 +5521,7 @@ mod rom {
                         usize::MAX
                     };
                     let scene_cells =
-                        job.apply(budget, &album, &mut ui_writes, &mut ui_bg, &tilesets);
+                        job.apply(budget, &album, &mut *ui_writes, &mut ui_bg, &tilesets);
                     if scene_cells != 0 {
                         scene_committed = true;
                         paint_passes = paint_passes.saturating_add(1);
@@ -5400,8 +5571,8 @@ mod rom {
                     producer.track,
                     transport_state(),
                     panes.focus_item(),
-                    &mut screen,
-                    &mut ui_writes,
+                    &mut *screen,
+                    &mut *ui_writes,
                     &mut ui_bg,
                     &tilesets,
                 );
@@ -5415,8 +5586,8 @@ mod rom {
                     producer.track,
                     transport_state(),
                     panes.focus_item(),
-                    &mut screen,
-                    &mut ui_writes,
+                    &mut *screen,
+                    &mut *ui_writes,
                     &mut ui_bg,
                     &tilesets,
                 );
@@ -5645,8 +5816,8 @@ mod rom {
                     producer.track,
                     transport_state(),
                     panes.focus_item(),
-                    &mut screen,
-                    &mut ui_writes,
+                    &mut *screen,
+                    &mut *ui_writes,
                     &mut ui_bg,
                     &tilesets,
                 ) != 0
@@ -6079,7 +6250,7 @@ mod rom {
         let (pcm_ok, fifo_ok, proof_tracks) = {
             let mut proof_clock = CycleCounter::start(&mut timers);
             let visits: Vec<usize> = visits.list().iter().map(|visit| visit.track).collect();
-            let proof = producer.proof(&mut proof_clock, &visits);
+            let proof = producer.proof(&mut proof_clock, &*visits);
             proof_clock.stop();
             drop(proof_clock);
             (

@@ -543,6 +543,71 @@ fn every_sample_the_adapter_hands_over_is_a_widened_codec_byte() {
 }
 
 #[test]
+fn the_planar_form_is_the_fifo_byte_of_the_int16_form_for_every_sample() {
+    // W3.4b, "the output form": the ULI2 arm declares `PlanarBytes`, the producer plays through
+    // `pull_planar`, and the claim that makes that safe is §4.2 rule 4's identity — the planar byte
+    // is exactly `fifo_byte` of the int16 sample `pull_frame` hands over. Checked over every track,
+    // whole, on two independently opened sources, plus the short-buffer and end-of-stream contract
+    // the two forms must share.
+    assert_eq!(backend::FRAME_FORM, pcm::FrameForm::PlanarBytes);
+    let mut wide = source();
+    let mut planar = source();
+    assert_eq!(
+        planar.frame_form(),
+        backend::FRAME_FORM,
+        "the arm's run-time answer and the producer's compile-time branch are one declaration"
+    );
+    let mut frame = vec![0i16; 2 * FRAME_SAMPLES];
+    let mut l = vec![0u8; FRAME_SAMPLES];
+    let mut r = vec![0u8; FRAME_SAMPLES];
+    for track in 0..TRACK_SAMPLES.len() {
+        wide.start_track(track).expect("start_track");
+        planar.start_track(track).expect("start_track");
+        let mut samples = 0usize;
+        loop {
+            let a = wide.pull_frame(&mut frame).expect("pull_frame");
+            let b = planar.pull_planar(&mut l, &mut r).expect("pull_planar");
+            assert_eq!(
+                a, b,
+                "track {track}: the two forms disagree on frame length"
+            );
+            if a == 0 {
+                break;
+            }
+            for i in 0..a {
+                assert_eq!(
+                    (l[i], r[i]),
+                    (
+                        gba_playback::playback::fifo_byte(i32::from(frame[2 * i])),
+                        gba_playback::playback::fifo_byte(i32::from(frame[2 * i + 1])),
+                    ),
+                    "track {track} sample {}: the planar byte is not the int16 sample's FIFO byte",
+                    samples + i
+                );
+            }
+            samples += a;
+        }
+        assert_eq!(samples as u32, TRACK_SAMPLES[track], "track {track} length");
+        assert_eq!(
+            planar.pull_planar(&mut l, &mut r),
+            Ok(0),
+            "end of stream stays end of stream"
+        );
+    }
+    // The size contract is the same one `pull_frame` keeps: never a partial frame.
+    let mut fresh = source();
+    fresh.start_track(0).expect("start_track");
+    let mut short = vec![0u8; FRAME_SAMPLES - 1];
+    assert_eq!(
+        fresh.pull_planar(&mut short, &mut r),
+        Err(SourceError::BufferTooSmall {
+            have: FRAME_SAMPLES - 1,
+            need: FRAME_SAMPLES
+        })
+    );
+}
+
+#[test]
 fn a_track_ends_at_its_declared_length_and_a_reseek_replays_it() {
     // Two separate refusals to be sloppy about: running past the end, and coming back. The arm does
     // not let the container auto-advance (the app owns the hand-off), so a finished track keeps
