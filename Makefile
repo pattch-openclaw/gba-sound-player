@@ -2332,20 +2332,27 @@ album-rom-build: toolchain-check
 	@size -A $(ALBUM_ROM_BIN) | grep -E '^(File|\.text|\.iwram|\.ewram|\.bss)'
 	@echo "  backend: $(BACKEND)"
 	@echo "  run: timeout -k 5 600 $(GBA_TEST_RUNNER) $(ALBUM_BACKEND_ROM) > $(ALBUM_ROM_RUN_LOG) 2>&1"
-	@echo "  judge by the log's '[album-rom] verdict' line, never by the exit status: a PASS loops"
-	@echo "  forever, so the timeout's exit 124 IS the passing result."
+	@echo "  judge by the log, never by the exit status. A Start-gated image with no scripted key ends"
+	@echo "  at its boot prompt and prints no verdict: that is the product's behaviour, not a failure. A"
+	@echo "  run that reaches 'verdict PASSED' then loops forever, so the timeout's exit 124 IS the pass."
 
-# **W3.4a's gate: the ULI2 image exists, boots, and fits its memory** (issue #224's successor,
-# ruled 2026-12-04 in `crates/uli-lite/PLAN-OF-RECORD.md` → "W3 — the app switch").
+# **W3.4a's gate: the ULI2 image exists, boots to its prompt, and fits its memory** (issue #224's
+# successor, ruled 2026-12-04 in `crates/uli-lite/PLAN-OF-RECORD.md` → "W3 — the app switch";
+# claim 2 re-targeted 2026-12-07 by `BOOT`, ALBUM-UI.md §9 → `BOOT`).
 #
 # Three claims, none of which any other target makes:
 #
 #   1. `make album-rom BACKEND=uli2` produces a fixed `.gba` — the selector, the ULI2 bake and the
 #      three-flag feature set, together or not at all;
-#   2. the image **boots under mGBA to its verdict line**. Not "plays correctly" (that is W3.4b's
-#      `album-test` on this arm) and not "verifies content" (W3.4c's job): an image that reaches its
-#      verdict has run the whole album through the feeder, the ISR and the ring, which is the claim
-#      this row owns;
+#   2. the image **boots under mGBA to its boot prompt, in the zero state, and refuses to begin the
+#      album without a press**. This build carries no `input-replay` and no human, so the prompt *is*
+#      the headless run's end state: the row must read `transport=IDLE periods=0 focus=none
+#      icon=play`, and no `prefilled`/`feed:`/`verdict` line may appear at all — that is §7.1's
+#      placement C proved on the product artifact rather than the gate arm, i.e. an accepted album that
+#      has decoded nothing. It is also the only target that draws the boot screen at the ULI2 triple.
+#      Before `BOOT` this row ran the album to its verdict line; after `BOOT` an unpressed playthrough
+#      is a run the product does not perform, and the playthrough claims (feed, `underflows=0`, the
+#      period audit, the producer frame at this triple) are `album-uli2-test`'s, on both scripts;
 #   3. the **memory gate** this ladder carries from here on: `.iwram` <= 32,768 B and EWRAM sections
 #      <= 262,144 B, measured from `size -A` by the *address* each section is placed at rather than by
 #      its name — the ULI2 arm puts ~100 KiB of Huffman tables in EWRAM and `HotState` in IWRAM, and a
@@ -2368,7 +2375,7 @@ album-uli2-rom-test: album-uli2-bake album-rom-build
 	[ "$$ewram" -le 262144 ] || { echo "album-uli2-rom-test: EWRAM sections are $$ewram B of 262,144 — the code tables and the ring do not fit; this is the memory gate, not a warning"; exit 1; }
 	@status=0; \
 	  timeout -k 5 300 $(GBA_TEST_RUNNER) $(ALBUM_BACKEND_ROM) > $(ALBUM_ULI2_ROM_RUN_LOG) 2>&1 || status=$$?; \
-	  grep -E '^\[album-rom\] (verdict|audit|feed:)' $(ALBUM_ULI2_ROM_RUN_LOG) | tail -4 | sed 's/^/  /'; \
+	  grep -E '^\[album-rom\] (surface:|input:|boot:|scene:|feed:|verdict)' $(ALBUM_ULI2_ROM_RUN_LOG) | head -8 | sed 's/^/  /'; \
 	  if grep -q 'FAIL the stack does not fit above .iwram' $(ALBUM_ULI2_ROM_RUN_LOG); then \
 	    grep 'FAIL the stack does not fit' $(ALBUM_ULI2_ROM_RUN_LOG) | sed 's/^/  /'; \
 	    echo "album-uli2-rom-test: BLOCKED — the image's frame does not fit in the IWRAM the ULI2 arm leaves."; \
@@ -2379,10 +2386,22 @@ album-uli2-rom-test: album-uli2-bake album-rom-build
 	    echo "  the depth under main with a canary before changing placement; see PLAN-OF-RECORD.md W3.4a."; \
 	    exit 1; \
 	  fi; \
-	  grep -q 'feed: .*underflows=0' $(ALBUM_ULI2_ROM_RUN_LOG) \
-	    || { echo "album-uli2-rom-test: the ULI2 arm booked a ring underflow on its first run — see $(ALBUM_ULI2_ROM_RUN_LOG)"; exit 1; }
+	  grep -q '^\[album-rom\] boot: screen=boot cells=[0-9][0-9]* transport=IDLE periods=0 focus=none icon=play' $(ALBUM_ULI2_ROM_RUN_LOG) \
+	    || { echo "album-uli2-rom-test: the ULI2 image did not reach its boot prompt in the zero state — see $(ALBUM_ULI2_ROM_RUN_LOG)"; exit 1; }; \
+	  grep -q '^\[album-rom\] input: HARDWARE (REG_KEYINPUT)' $(ALBUM_ULI2_ROM_RUN_LOG) \
+	    || { echo "album-uli2-rom-test: this arm is the unpressed one — if it carries a scripted key machine, what ran is not the headless claim"; exit 1; }; \
+	  if grep -qE '^\[album-rom\] (prefilled|feed:|verdict)' $(ALBUM_ULI2_ROM_RUN_LOG); then \
+	    grep -E '^\[album-rom\] (prefilled|feed:|verdict)' $(ALBUM_ULI2_ROM_RUN_LOG) | sed 's/^/  /'; \
+	    echo "album-uli2-rom-test: the unpressed run decoded audio. The prompt sits after the gate and before"; \
+	    echo "  the prefill (ALBUM-UI.md §7.1 placement C), so a headless boot stops at the prompt; the"; \
+	    echo "  playthrough claims at this triple are album-uli2-test's, on both scripts."; \
+	    exit 1; \
+	  fi
 	@echo "album-uli2-rom-test passed: BACKEND=uli2 builds a fixed .gba, the memory gate holds, and the"
-	@echo "  image reaches 'verdict PASSED' with zero underflows on the album's own first playthrough."
+	@echo "  headless image stops at its boot prompt in the zero state — IDLE, no period served, no focus,"
+	@echo "  the play triangle — and decodes nothing before a press, so placement C holds on the product"
+	@echo "  artifact and not only on the gate arm. The playthrough claims (feed, underflows, the period"
+	@echo "  audit, the producer frame) are album-uli2-test's: exit 0 on both scripts, 902 permille."
 
 # **W3.4b step 4: the ULI2 image measures its own producer frame** (`crates/uli-lite/PLAN-OF-RECORD.md`
 # → "W3.4b: the output form"). Until this target, the 95 % rule on this arm was a statement about the
