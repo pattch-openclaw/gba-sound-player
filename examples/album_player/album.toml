@@ -66,8 +66,10 @@ backend    = "uli2"
 # configuration choice: baking ULI2 at `c16384`, or FLAC at a faster clock, are legitimate
 # configurations (`SAMPLE-RATE.md` §1, rule 4). Today the bake refuses any other pairing by name
 # (`clock-not-admissible`), because each is the only pairing that has been measured. A new
-# pairing becomes legal by admitting and measuring it, never by editing this line alone: see
-# `SAMPLE-RATE.md` §10f.
+# pairing becomes legal by admitting and measuring it, never by editing this line alone. Once
+# admitted, this line is the only place the clock is chosen: the build's clock feature, the bake,
+# the encoders and the gates all read it (`SAMPLE-RATE.md` §10h). What each codec would need is
+# `SAMPLE-RATE.md` §11.
 clock      = { uli2 = "c32768", flac = "c16384" }  # defaults: ULI2 32,768 Hz, FLAC 16,384 Hz
 cart_bytes = 33554432         # 32 MiB, §10.1
 

@@ -163,6 +163,12 @@ on a bare checkout.
    A selected codec the table does not name is `clock-missing`, and every entry is checked for
    `clock-unknown`/`clock-not-admissible` whichever arm is baked. A scalar `clock` still means the
    clock of `[out] backend` only. `album_uli2.toml` stays the ULI2 codec's own seam fixture.
+   **The two values are the codecs' *defaults*, and nothing downstream may restate them**
+   (`SAMPLE-RATE.md` §10h). The build's `clock-<name>` feature comes from
+   `album_bake.py --print-clock`, `album-test` reads the period from the ROM's log, and the encoders
+   get `--rate` from the bake. Do not add a `262144`, `573440` or frame count to a recipe: read it
+   from the run or the config. A new clock is the admission work in `SAMPLE-RATE.md` §11, not an
+   edit to `album.toml`.
 10. **A backend, a chain shape and a clock are three flags, and a build must agree on all
    three.** `backend-uli2` is a *codec* (`uli-lite`/`uli-playback`), `shape-uli2` is a *playback
    shape*, `clock-c32768` is a *stream clock*; none of them implies another. Since W3.3 a fourth

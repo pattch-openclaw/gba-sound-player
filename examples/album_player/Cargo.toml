@@ -104,6 +104,9 @@ backend-uli2 = ["dep:uli-lite", "dep:uli-playback", "dep:uli-lite-gba"]
 # The stream clock this build plays at. With no clock feature the build gets
 # `clock_profiles::DEFAULT` (16,384 Hz), which is a default, not a derivation: `album.toml`'s
 # `[out] clock` is required, and a manifest for another clock is refused by profile name.
+# One feature per profile, named `clock-<profile>`, so a build can select the clock the album
+# declares by name; two at once is a compile error.
+clock-c16384 = []
 clock-c32768 = []
 # The ULI2 chain shape (512-sample period and frame, 250/125 ms depths). A **playback shape**, not
 # a clock and not a backend: pairing it with a clock is refused unless `ChainShape::admissible_clocks`

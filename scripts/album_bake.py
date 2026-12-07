@@ -475,8 +475,12 @@ class Config:
 # --- the child: gafp_pack.py ------------------------------------------------
 
 
-def pack_track(wav: Path, gfp: Path, pin: Path, index: int) -> str:
+def pack_track(wav: Path, gfp: Path, pin: Path, index: int, rate_hz: int = PRODUCT_CLOCK_HZ) -> str:
     """Ask the shipped packer for one blob and its pin; forward any refusal.
+
+    `rate_hz` is the album's declared clock, passed as `--rate` so the packer is told the stream's
+    rate rather than falling back on its own default; the packer refuses a rate its profile was not
+    measured at.
 
     Never `--allow-lpc`, `--allow-unmeasured` or `--allow-over-budget`: a
     relaxation here would be the bake quietly widening the product profile, and
@@ -492,6 +496,8 @@ def pack_track(wav: Path, gfp: Path, pin: Path, index: int) -> str:
         "--master",
         "--emit-pin",
         str(pin),
+        "--rate",
+        str(rate_hz),
         str(wav),
         str(gfp),
     ]
@@ -746,12 +752,13 @@ def pad_to_period(src: Path, dst: Path, period: int) -> tuple[int, int]:
 ULI2_CACHE_DIR = REPO / "examples" / "album_player" / "target" / "uli2-encode-cache"
 
 
-def uli2_cache_key(entries: list[dict], enc: Path, budget: int, threads: str) -> str:
+def uli2_cache_key(entries: list[dict], enc: Path, budget: int, threads: str, rate_hz: int) -> str:
     """The encode cache's key: a sha256 over every input that decides the encoded bytes.
 
     That is the padded source files' bytes and their titles/artists in play order (the
     tracklist `uli_prep.py` reads), the two prep scripts' source, the encoder binary's bytes,
-    and the knobs (`--budget`, `--cap`, `--threads`). `uli-enc --rd` is deterministic given
+    the declared stream rate (`uli_prep.py --rate`) and the knobs (`--budget`, `--cap`,
+    `--threads`). `uli-enc --rd` is deterministic given
     these, which is what `album-uli2-pack-check`'s determinism leg measures (with the cache
     off), so a hit returns the bytes an encode would have written.
     """
@@ -763,7 +770,7 @@ def uli2_cache_key(entries: list[dict], enc: Path, budget: int, threads: str) ->
     for path in (ULI_PREP, REPO / "scripts" / "uli_resample.py", enc):
         digest.update(path.name.encode("utf-8") + b"\0")
         digest.update(hashlib.sha256(path.read_bytes()).digest())
-    digest.update(f"budget={budget} cap={ULI2_CAP_PCT} threads={threads}".encode("utf-8"))
+    digest.update(f"rate={rate_hz} budget={budget} cap={ULI2_CAP_PCT} threads={threads}".encode("utf-8"))
     return digest.hexdigest()
 
 
@@ -801,8 +808,8 @@ def encode_uli2_album(config: Config, wavs: list[Path], titles: list[tuple[str, 
                       work: Path) -> tuple[bytes, dict, dict]:
     """One `ULA2` album stream for the whole album (W3.1's asset decision).
 
-    The children are the product's own: `scripts/uli_prep.py` (resample to
-    32,768 Hz stereo and join the tracks gaplessly, writing the boundary table) and
+    The children are the product's own: `scripts/uli_prep.py` (resample to the
+    declared clock's rate, `--rate`, stereo and join the tracks gaplessly, writing the boundary table) and
     `crates/uli-enc` (`--rd --budget … --cap …`, the same knobs every S8 acceptance
     cell runs). The budget is derived from [`ULI2_BYTES_PER_SECOND`] so the album is
     encoded at the product's *density* whatever its length.
@@ -862,7 +869,7 @@ def encode_uli2_album(config: Config, wavs: list[Path], titles: list[tuple[str, 
     )
     blob_path = prep_dir / "album.uli"
     threads = os.environ.get("ULI2_THREADS", "8")
-    cache_key = uli2_cache_key(entries, enc, budget, threads)
+    cache_key = uli2_cache_key(entries, enc, budget, threads, config.rate_hz)
     cached = uli2_cache_path(cache_key)
     if cached is not None and cached.is_file():
         shutil.copyfile(cached, blob_path)
@@ -873,7 +880,8 @@ def encode_uli2_album(config: Config, wavs: list[Path], titles: list[tuple[str, 
         )
     else:
         _forward([sys.executable, str(ULI_PREP), "--tracklist", str(list_path),
-                  "--root", str(REPO), "--out", str(prep_dir)], "uli_prep")
+                  "--root", str(REPO), "--out", str(prep_dir),
+                  "--rate", str(config.rate_hz)], "uli_prep")
         _forward([str(enc), "--album", str(prep_dir / "album.f32"),
                   "--tracks", str(prep_dir / "tracks.tsv"), "--out", str(blob_path),
                   "--rd", "--budget", str(budget), "--cap", str(ULI2_CAP_PCT),
@@ -1978,7 +1986,7 @@ def bake(config_path: Path, backend: str | None = None) -> int:
             else:
                 gfp = work / f"track{track.index:02d}.gfp"
                 pin = work / f"track{track.index:02d}_pin.rs"
-                pack_track(wav, gfp, pin, track.index)
+                pack_track(wav, gfp, pin, track.index, config.rate_hz)
                 container = read_container(gfp)
                 # Refusal (c): the two files' own headers must agree.
                 check_sample_agreement(track.index, prepared_samples, container)
@@ -7288,8 +7296,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--layout-only", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--variant", default="", help="ask for a variant other than [layout]'s (a test instrument)")
     parser.add_argument("--spec", default=str(DEFAULT_LAYOUT_SPEC), help="the layout spec to read (a test instrument)")
+    parser.add_argument("--print-clock", action="store_true",
+                        help="print the clock profile name the album declares for --backend (or [out] backend) "
+                             "after the same checks a bake makes, and write nothing; the Makefile builds "
+                             "`clock-<name>` from it so the ROM's clock is read from the config, not restated")
     args = parser.parse_args(argv)
     try:
+        if args.print_clock:
+            print(Config(Path(args.album).resolve(), args.backend or None).clock)
+            return 0
         if args.self_test:
             return self_test()
         if args.layout_self_test:

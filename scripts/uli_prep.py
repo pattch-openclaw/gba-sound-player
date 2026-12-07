@@ -7,7 +7,7 @@ the local `scripts/uli_resample.py`. The goal is that `make uli-album-asset` /
 `uli-cross-asset` / `uli-two-track-asset` need no `gba-audio` checkout; ffmpeg,
 ffprobe, numpy and scipy remain ordinary external tools.
 
-Reads the tracks, resamples them to 32768 Hz stereo and writes
+Reads the tracks, resamples them to the stream clock (--rate, default 32768 Hz) stereo and writes
   build/album.f32   float32 interleaved stereo at PCM16 scale, the tracks joined gaplessly
   build/tracks.tsv  n, start, len, title, artist (ASCII-folded for the GBA text display)
 
@@ -33,7 +33,13 @@ if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 from uli_resample import resample
 
-FS = 32768
+#: The rates `crates/uli-enc` builds: `uli_lite::format::PROFILES`, restated because this script cannot
+#: read Rust. One member today. `--rate` is how a caller states the stream's clock (the album bake
+#: passes its declared `[out] clock`), and a rate outside this set is refused rather than resampled
+#: to the one this list happens to hold (Q22, `SAMPLE-RATE.md` §1 rule 3). Growing it is the codec
+#: work `SAMPLE-RATE.md` §11a ("ULI2 at 16,384 Hz") describes.
+ENCODER_RATES = (32768,)
+FS = ENCODER_RATES[0]   # the default when no --rate is given, not an assumption the script makes
 MAX_TRACKS = 32
 AUDIO_EXT = {'.flac', '.wav', '.mp3', '.m4a', '.aac', '.ogg', '.oga', '.opus', '.aif', '.aiff', '.wv', '.ape', '.wma', '.mka', '.alac'}
 ROOT = os.path.dirname(SCRIPT_DIR)
@@ -75,9 +81,9 @@ def decode(path):
 
 
 def job(a):
-    i, path, fs, tmp = a   # fs: the sample rate from main()'s ffprobe, so each file is probed only once
+    i, path, fs, rate, tmp = a   # fs: the sample rate from main()'s ffprobe, so each file is probed only once
     x = decode(path)
-    y = resample(x, fs, FS).astype(np.float32)
+    y = resample(x, fs, rate).astype(np.float32)
     np.save(os.path.join(tmp, f'{i:02d}.npy'), y)
     return i, len(y), float(np.abs(y).max()) if len(y) else 0.0
 
@@ -106,7 +112,13 @@ def main():
     ap.add_argument('--root', default=ROOT)
     ap.add_argument('--out', default=None)
     ap.add_argument('--jobs', type=int, default=3)
+    ap.add_argument('--rate', type=int, default=FS,
+                    help=f'the stream clock in Hz (default {FS}); the encoder builds {list(ENCODER_RATES)}')
     args = ap.parse_args()
+    rate = args.rate
+    if rate not in ENCODER_RATES:
+        sys.exit(f'error: --rate {rate} Hz is not a rate the ULI2 encoder builds ({list(ENCODER_RATES)}, '
+                 f'uli_lite::format::PROFILES); refused rather than resampled to another clock')
     out = args.out or os.path.join(args.root, 'build')
     os.makedirs(out, exist_ok=True)
     TMP = os.path.join(out, 'prep_tmp')
@@ -129,13 +141,13 @@ def main():
         artist = artist or tags.get('artist') or tags.get('album_artist') or ''
         meta.append((ascii_fold(title)[:120], ascii_fold(artist)[:150]))
 
-    print(f'decoding and resampling {len(tracks)} tracks to {FS} Hz ...', flush=True)
+    print(f'decoding and resampling {len(tracks)} tracks to {rate} Hz ...', flush=True)
     # ProcessPoolExecutor, not multiprocessing.Pool: if a worker dies (killed,
     # crashed) the pending futures fail with BrokenProcessPool instead of
     # waiting forever. A worker's exception is re-raised here by f.result().
     res = []
     ex = ProcessPoolExecutor(max(1, args.jobs))
-    futs = {ex.submit(job, (i, f, fs, TMP)): f for i, ((f, _, _), fs) in enumerate(zip(tracks, rates))}
+    futs = {ex.submit(job, (i, f, fs, rate, TMP)): f for i, ((f, _, _), fs) in enumerate(zip(tracks, rates))}
     try:
         for fut in as_completed(futs):
             try:
@@ -154,7 +166,7 @@ def main():
     lens = [n for _, n, _ in res]
     for (i, n, peak), (f, _, _) in zip(res, tracks):
         warn = '  (peaks above full scale; it will clip)' if peak > 1.0 else ''
-        print(f'  {i + 1:2d}. {os.path.basename(f)}: {n / FS:7.1f} s{warn}', flush=True)
+        print(f'  {i + 1:2d}. {os.path.basename(f)}: {n / rate:7.1f} s{warn}', flush=True)
 
     starts = np.concatenate([[0], np.cumsum(lens)[:-1]]).astype(np.int64)
     tot = int(sum(lens))
@@ -168,12 +180,12 @@ def main():
     os.rmdir(TMP)
 
     with open(os.path.join(out, 'tracks.tsv'), 'w') as f:
-        f.write('# n\tstart\tlen\ttitle\tartist (32768 Hz samples)\n')
+        f.write(f'# n\tstart\tlen\ttitle\tartist ({rate} Hz samples)\n')
         for i, (s, n, (title, artist)) in enumerate(zip(starts, lens, meta)):
             f.write(f'{i + 1}\t{s}\t{n}\t{title}\t{artist or "?"}\n')
 
-    minutes = tot / FS / 60
-    kbps = (33292288 * 8) / (tot / FS) / 1000
+    minutes = tot / rate / 60
+    kbps = (33292288 * 8) / (tot / rate) / 1000
     print(f'album: {len(tracks)} tracks, {minutes:.1f} min -> about {kbps:.0f} kbit/s in a 32 MiB cart')
     if minutes > 70:
         print('warning: albums much longer than about an hour get noticeably lower quality')

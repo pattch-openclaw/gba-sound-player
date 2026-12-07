@@ -274,23 +274,27 @@ ALBUM_BACKEND_BAKE = $(if $(filter uli2,$(BACKEND)),album-bake,album-flac-bake)
 # first version inline-truncated this to `--no-default-features --features backend-uli2`, which links
 # the ULI2 codec at the FLAC chain and is exactly what `src/backend/mod.rs` refuses — the compile
 # error was the guard working, on a Makefile bug rather than a code one.
-ALBUM_ULI2_BACKEND_FEATURES := --no-default-features --features backend-uli2,shape-uli2,clock-c32768,state-word
+#
+# **The clock is read from the album config, never restated here** (Q22, `SAMPLE-RATE.md` §1). A
+# build's clock feature is `clock-<profile>`, and the profile is what `$(1)`'s `[out] clock`
+# declares for codec `$(2)`, read through the bake's own parser with the bake's own checks. So
+# `album.toml`'s per-codec table is the one place a clock is chosen, and changing it changes the ROM
+# and its asset together. A config the bake refuses stops `make` with the reason.
+album_clock = $(or $(shell python3 scripts/album_bake.py "$(1)" --backend $(2) --print-clock 2>/dev/null),$(error album_clock: $(1) declares no admissible clock for $(2); run `python3 scripts/album_bake.py $(1) --backend $(2) --print-clock` for the refusal))
+album_uli2_features = --no-default-features --features backend-uli2,shape-uli2,clock-$(call album_clock,$(1),uli2),state-word
+ALBUM_ULI2_BACKEND_FEATURES = $(call album_uli2_features,$(ALBUM))
 # The FLAC arm, named explicitly since the crate's default set became the ULI2 triple (W3.5): the
 # codec, the stub (the host suites use it), its ARM Rice kernel and the debug chrome — the old default
-# set less `deep-audit`. Targets add their own (`deep-audit`, `input-replay`,
-# a script) with a second `--features`, which cargo accumulates.
-ALBUM_FLAC_BACKEND_FEATURES := --no-default-features --features backend-flac,backend-stub,arm-kernel,state-word
+# set less `deep-audit` — and the clock `album.toml` declares for `flac`. Targets add their own
+# (`deep-audit`, `input-replay`, a script) with a second `--features`, which cargo accumulates.
+ALBUM_FLAC_BACKEND_FEATURES = --no-default-features --features backend-flac,backend-stub,arm-kernel,state-word,clock-$(call album_clock,$(ALBUM),flac)
 ALBUM_BACKEND_FEATURES = $(if $(filter uli2,$(BACKEND)),$(ALBUM_ULI2_BACKEND_FEATURES),$(ALBUM_FLAC_BACKEND_FEATURES))
 ALBUM_BACKEND_ROM = $(if $(filter uli2,$(BACKEND)),$(ALBUM_ROM),album-player-flac.gba)
-# One feeder period of the selected chain, in CPU cycles — `geometry::PERIOD_CYCLES` restated for the
-# recipes that re-derive a bound from the log: ULI2 512 samples × 512 c, FLAC 560 samples × 1,024 c.
-ALBUM_BACKEND_PERIOD_CYCLES = $(if $(filter uli2,$(BACKEND)),262144,573440)
-# The 4.3-minute master's length in the selected chain's frames: the one track `album-test`'s proof
-# is allowed to name as over its fold cap. FLAC 2,069 `GAFP` frames; ULI2 16,552 (8,474,624 samples).
-ALBUM_BACKEND_MASTER_FRAMES = $(if $(filter uli2,$(BACKEND)),16552,2069)
-# How many SKIPPED proof lines that master produces in the gate script. FLAC: one, because tracks 0
-# and 2 alias one packed blob and the second visit is "same packed blob". ULI2: two, because the album
-# is one stream and tracks 0 and 2 are separate windows of it (separate encodes, separate pins).
+# How many SKIPPED proof lines the master produces in the gate script. This is the codec's
+# **container shape**, not its clock: FLAC packs one blob per distinct source, so tracks 0 and 2 alias
+# one blob and the second visit is "same packed blob"; ULI2 is one stream, so tracks 0 and 2 are
+# separate windows of it (separate encodes, separate pins). The period and each skipped track's frame
+# count are read from the run's own log (`album-test`), not restated here.
 ALBUM_BACKEND_SKIPPED_FOLDS = $(if $(filter uli2,$(BACKEND)),2,1)
 # The command-line value is validated at parse time (that one *is* known then), so a typo is an error
 # rather than a silent fall-through to `flac`.
@@ -303,8 +307,9 @@ ALBUM_ULI2_REPLAY_ROM := album-uli2-replay.gba
 ALBUM_ULI2_REPLAY_LOG := album-uli2-test.log
 ALBUM_ULI2_CARD_ROM := album-uli2-card.gba
 ALBUM_ULI2_CARD_LOG := album-uli2-card-test.log
-# 95 % of the ULI2 period (262,144 c): the producer-frame line the UI decoupling rests on.
-ALBUM_ULI2_FRAME_LIMIT := 249036
+# The producer-frame line the UI decoupling rests on, in percent of the run's own period. The period
+# is read from the ROM's log (`input: steady pass … period <N>c`), so the limit follows the clock.
+ALBUM_FRAME_LIMIT_PCT := 95
 # The unaudited artifact: the same bin built without the `deep-audit` feature. It plays the album but
 # does not verify decoded content, which is what takes the ~75 s of CPU out of a run a human sits in
 # front of. `*.gba` in `clean-outputs` covers this name — checked, not assumed.
@@ -1758,6 +1763,11 @@ album-geometry-test: album-bake toolchain-check
 	    echo "album-geometry-test: $$pair links — a backend paired with a chain its own codec does not name got through, which is the Q22 defect"; exit 1; \
 	  fi; \
 	done
+	@out=$$(cd $(GATE_NEUTRAL_CWD) && $(CARGO) check --manifest-path $(ALBUM_MANIFEST) \
+	    --target $(HOST_TRIPLE) --no-default-features --features backend-stub,clock-c16384,clock-c32768 --lib 2>&1); \
+	  echo "$$out" | grep -q 'two clock features are selected' \
+	    || { echo "album-geometry-test: --features clock-c16384,clock-c32768 did not fail with the one-clock rule — a build with two clocks must not link"; exit 1; }; \
+	  echo "  one-clock leg: two clock features at once do not link, and say why (SAMPLE-RATE.md §1b rule 5)"
 	@cd $(GATE_NEUTRAL_CWD) && \
 	  $(CARGO) check --manifest-path $(ALBUM_MANIFEST) --target $(HOST_TRIPLE) \
 	    --no-default-features --features backend-uli2,shape-uli2,clock-c32768 --lib \
@@ -2457,16 +2467,20 @@ album-uli2-rom-test: album-bake album-rom-build
 # `input-replay` (not `deep-audit`: the arm's `pcm`/`fifo` pins are W3.4c's and the `uli2` bake reserves
 # them as zeros) and runs it twice: the default gate script, and `replay-script-card`, so a scene paint
 # runs with live audio at this arm's period. Each run must book `underflows=0`, `coalesced=0 late=0`,
-# and print a `producer frame worst` at or under 95 % of the 262,144-c period, and the verdict must
+# and print a `producer frame worst` at or under 95 % of the period the run prints, and the verdict must
 # read PASSED. Its pin terms are SKIPPED on this build (W3.4c); the ledger term was ungated until the
 # paint reader stopped serving the pre-seam install frame (`Paint::new`, W3.4b, 2026-12-07).
 define ALBUM_ULI2_REPLAY_RUN
 	cd $(ALBUM_CRATE_DIR) && $(CARGO) build --release --target $(TARGET_SPEC) --bin album-play \
-	  $(ALBUM_ULI2_BACKEND_FEATURES),$(1)
+	  $(call album_uli2_features,$(ALBUM_ULI2)),$(1)
 	agb-gbafix $(ALBUM_ROM_BIN) -o $(2)
 	@status=0; \
 	  timeout -k 5 600 $(GBA_TEST_RUNNER) $(2) > $(3) 2>&1 || status=$$?; \
 	  echo "album-uli2-test [$(1)]: runner exit $$status (124 is the leash, the pass path)"; \
+	  period=$$(sed -n 's/^\[album-rom\] input: steady pass .*period \([0-9][0-9]*\)c.*/\1/p' $(3) | head -1); \
+	  [ -n "$$period" ] \
+	    || { echo "album-uli2-test [$(1)]: no period on the 'input: steady pass' line — the limit is a share of the run's own period, so it cannot be checked"; exit 1; }; \
+	  limit=$$((period * $(ALBUM_FRAME_LIMIT_PCT) / 100)); \
 	  grep -E '^\[album-rom\] (verdict|audit:|feed:|input: steady pass)' $(3) | sed 's/^/  /'; \
 	  grep -q 'feed: .*underflows=0' $(3) \
 	    || { echo "album-uli2-test [$(1)]: the ring underflowed — see $(3)"; exit 1; }; \
@@ -2475,9 +2489,9 @@ define ALBUM_ULI2_REPLAY_RUN
 	  worst=$$(sed -n 's/^\[album-rom\] input: steady pass .*producer frame worst=\([0-9][0-9]*\)c.*/\1/p' $(3)); \
 	  [ -n "$$worst" ] \
 	    || { echo "album-uli2-test [$(1)]: no 'producer frame worst' line — the replay instrument did not report"; exit 1; }; \
-	  echo "  producer frame worst = $$worst c of 262,144 ($$((worst * 1000 / 262144)) permille; limit $(ALBUM_ULI2_FRAME_LIMIT) = 95 %)"; \
-	  [ "$$worst" -le $(ALBUM_ULI2_FRAME_LIMIT) ] \
-	    || { echo "album-uli2-test [$(1)]: the producer frame is over 95 % of the ULI2 period — stop and attribute it before changing anything"; exit 1; }; \
+	  echo "  producer frame worst = $$worst c of the run's $$period c period ($$((worst * 1000 / period)) permille; limit $$limit = $(ALBUM_FRAME_LIMIT_PCT) %)"; \
+	  [ "$$worst" -le "$$limit" ] \
+	    || { echo "album-uli2-test [$(1)]: the producer frame is over $(ALBUM_FRAME_LIMIT_PCT) % of the run's period — stop and attribute it before changing anything"; exit 1; }; \
 	  grep -q '^\[album-rom\] verdict PASSED' $(3) \
 	    || { echo "album-uli2-test [$(1)]: no 'verdict PASSED' line — see $(3)"; exit 1; }
 endef
@@ -2487,7 +2501,7 @@ album-uli2-test: album-uli2-bake toolchain-check
 	$(call ALBUM_ULI2_REPLAY_RUN,replay-script-card,$(ALBUM_ULI2_CARD_ROM),$(ALBUM_ULI2_CARD_LOG))
 	@echo "album-uli2-test passed: the ULI2 image, through the app's own seam in its planar form, books zero"
 	@echo "  underflows, a clean period audit and 'verdict PASSED' on the gate and card scripts, with its"
-	@echo "  producer frame inside 95 % of the 262,144-c period."
+	@echo "  producer frame inside $(ALBUM_FRAME_LIMIT_PCT) % of the run's own period (read from its log)."
 
 # 2b PR-(3)'s card arm: the gate script plus three `R` edges that walk
 # blank -> art -> list -> title_card (`LIST` put the list into the cycle), so the card's paint
@@ -2861,10 +2875,18 @@ album-test: toolchain-check $(ALBUM_BACKEND_BAKE)
 	  pevent=$$(sed -n 's/.*input: event passes=\([0-9][0-9]*\) .*/\1/p' $(ALBUM_TEST_LOG)); \
 	  pframe=$$(sed -n 's/.*producer frame worst=\([0-9][0-9]*\)c .*/\1/p' $(ALBUM_TEST_LOG)); \
 	  pbound=$$(sed -n 's/.*bound=\([0-9][0-9]*\)c .*/\1/p' $(ALBUM_TEST_LOG)); \
-	  [ -n "$$pworst" ] && [ -n "$$psteady" ] && [ -n "$$pevent" ] && [ -n "$$pframe" ] && [ -n "$$pbound" ] \
-	    || { echo "album-test: the pass-bound lines are missing a number (pass='$$pworst', steady='$$psteady', events='$$pevent', frame='$$pframe', bound='$$pbound') — the emulator-derived ceiling must be replaced by a measured one, not dropped, and the event class must be printed rather than silently excluded"; exit 1; }; \
-	  [ "$$pbound" -eq $$((pframe + $(ALBUM_BACKEND_PERIOD_CYCLES) + 280896)) ] \
-	    || { echo "album-test: the steady pass bound $$pbound c is not this run's own producer frame $$pframe c + one period ($(ALBUM_BACKEND_PERIOD_CYCLES)) + the margin (280896) — a bound with an emulator constant in it is exactly what R13 removed"; exit 1; }; \
+	  pperiod=$$(sed -n 's/^\[album-rom\] input: steady pass .*period \([0-9][0-9]*\)c.*/\1/p' $(ALBUM_TEST_LOG) | head -1); \
+	  [ -n "$$pworst" ] && [ -n "$$psteady" ] && [ -n "$$pevent" ] && [ -n "$$pframe" ] && [ -n "$$pbound" ] && [ -n "$$pperiod" ] \
+	    || { echo "album-test: the pass-bound lines are missing a number (pass='$$pworst', steady='$$psteady', events='$$pevent', frame='$$pframe', bound='$$pbound', period='$$pperiod') — the emulator-derived ceiling must be replaced by a measured one, not dropped, and the event class must be printed rather than silently excluded"; exit 1; }; \
+	  arate=$$(sed -n 's/^\[album-rom\] album: .*, rate \([0-9][0-9]*\) Hz,.*/\1/p' $(ALBUM_TEST_LOG) | head -1); \
+	  aticks=$$(sed -n 's/^\[album-rom\] armed: \([0-9][0-9]*\) ticks\/sample x [0-9][0-9]* samples = [0-9][0-9]* cycles\/period.*/\1/p' $(ALBUM_TEST_LOG) | head -1); \
+	  achunk=$$(sed -n 's/^\[album-rom\] armed: [0-9][0-9]* ticks\/sample x \([0-9][0-9]*\) samples = [0-9][0-9]* cycles\/period.*/\1/p' $(ALBUM_TEST_LOG) | head -1); \
+	  [ -n "$$arate" ] && [ -n "$$aticks" ] && [ -n "$$achunk" ] \
+	    || { echo "album-test: the album rate or the armed period is not printed (rate='$$arate', ticks='$$aticks', chunk='$$achunk') — the period cannot be derived from the run"; exit 1; }; \
+	  [ $$((aticks * arate)) -eq 16777216 ] && [ "$$pperiod" -eq $$((aticks * achunk)) ] \
+	    || { echo "album-test: the period $$pperiod c is not the album's own rate ($$arate Hz → $$aticks ticks/sample at the 2^24 Hz CPU clock) × the chain's $$achunk-sample chunk — the bound is priced at a period this album does not play"; exit 1; }; \
+	  [ "$$pperiod" -eq $$((pbound - pframe - 280896)) ] \
+	    || { echo "album-test: the steady pass bound $$pbound c is not this run's own producer frame $$pframe c + its printed period ($$pperiod c) + the margin (280896, one video frame) — a bound with an emulator constant in it is exactly what R13 removed"; exit 1; }; \
 	  [ "$$psteady" -le "$$pbound" ] \
 	    || { echo "album-test: the worst *steady* pass $$psteady c is past its own measured bound $$pbound c"; exit 1; }; \
 	  [ "$$pworst" -ge "$$psteady" ] \
@@ -2882,7 +2904,7 @@ album-test: toolchain-check $(ALBUM_BACKEND_BAKE)
 	    || { echo "album-test: ACT-2 failed — a pending paint waited '$$pwait' video frames, past the 20-frame deadline"; exit 1; }; \
 	  [ -n "$$pbundle" ] && [ "$$pbundle" -eq 570 ] \
 	    || { echo "album-test: the printed paint budget is '$$pbundle', not 570 (surface::PAINT_CELLS_PER_PASS) — the line is not the budget this gate names"; exit 1; }; \
-	  pp=$$(( (pworst + $(ALBUM_BACKEND_PERIOD_CYCLES) - 1) / $(ALBUM_BACKEND_PERIOD_CYCLES) )); [ "$$pp" -ge 1 ] || pp=1; \
+	  pp=$$(( (pworst + pperiod - 1) / pperiod )); [ "$$pp" -ge 1 ] || pp=1; \
 	  sbound=$$(sed -n 's/^\[album-rom\] skip: skips=[0-9][0-9]* .*take→hand-off<=\([0-9][0-9]*\) periods.*/\1/p' $(ALBUM_TEST_LOG)); \
 	  [ -n "$$sbound" ] && [ "$$sbound" -eq $$((pp + 1)) ] \
 	    || { echo "album-test: the skip bound $$sbound periods is not this run's measured pass ($$pp periods) + 1 — a fixed bound is the emulator gate this round removed"; exit 1; }; \
@@ -2920,15 +2942,20 @@ album-test: toolchain-check $(ALBUM_BACKEND_BAKE)
 	  grep -q 'pcm_fnv=.*\[MATCH\]' $(ALBUM_TEST_LOG) && grep -q 'fifo L=.*\[MATCH\]' $(ALBUM_TEST_LOG) \
 	    && grep -q 'audit: assets=[0-9]*c \[MATCH\]' $(ALBUM_TEST_LOG) \
 	    || { echo "album-test: a content proof is not MATCH (pcm, fifo or the asset fold)"; exit 1; }; \
-	  bad=$$(grep '^\[album-rom\] proof' $(ALBUM_TEST_LOG) | grep -v '\[MATCH\]\|same packed blob\|redecode=\|^\[album-rom\] proof: tracks folded=' | grep -vc 'SKIPPED — $(ALBUM_BACKEND_MASTER_FRAMES) frames is past the audited fold' || true); \
+	  bad=$$(grep '^\[album-rom\] proof' $(ALBUM_TEST_LOG) | grep -v '\[MATCH\]\|same packed blob\|redecode=\|^\[album-rom\] proof: tracks folded=' | grep -vc 'SKIPPED — [0-9][0-9]* frames is past the audited fold' || true); \
 	  [ "$$bad" -eq 0 ] \
 	    || { echo "album-test: $$bad proof line(s) are neither MATCH, an aliased blob, nor the named track-2 fold cap"; exit 1; }; \
 	  skipped=$$(grep -c 'SKIPPED' $(ALBUM_TEST_LOG) || true); \
 	  [ "$$skipped" -eq $(ALBUM_BACKEND_SKIPPED_FOLDS) ] \
 	    || { echo "album-test: the log holds $$skipped SKIPPED line(s), expected exactly $(ALBUM_BACKEND_SKIPPED_FOLDS) (the master's fold cap) — a leg was skipped, not passed"; exit 1; }; \
 	  for t in $(if $(filter uli2,$(BACKEND)),2 0,2); do \
-	    grep -q "^\[album-rom\] proof track $$t: SKIPPED — $(ALBUM_BACKEND_MASTER_FRAMES) frames is past the audited fold's cap" $(ALBUM_TEST_LOG) \
-	      || { echo "album-test: a permitted SKIPPED is not the master's fold-cap leg (track $$t, $(ALBUM_BACKEND_MASTER_FRAMES) frames) — a new leg is passing unnoticed"; exit 1; }; \
+	    line=$$(grep "^\[album-rom\] proof track $$t: SKIPPED — [0-9][0-9]* frames is past the audited fold's cap" $(ALBUM_TEST_LOG) | head -1); \
+	    [ -n "$$line" ] \
+	      || { echo "album-test: a permitted SKIPPED is not the master's fold-cap leg (track $$t) — a new leg is passing unnoticed"; exit 1; }; \
+	    sframes=$$(echo "$$line" | sed -n 's/.*SKIPPED — \([0-9][0-9]*\) frames is past.*/\1/p'); \
+	    scap=$$(echo "$$line" | sed -n 's/.*time budget (\([0-9][0-9]*\) per track.*/\1/p'); \
+	    [ -n "$$sframes" ] && [ -n "$$scap" ] && [ "$$sframes" -gt "$$scap" ] \
+	      || { echo "album-test: track $$t's SKIPPED line does not show its frames ('$$sframes') past its own printed cap ('$$scap') — a skip must be justified by the run's numbers, not by a constant in this gate"; exit 1; }; \
 	  done; \
 	  n=$$(grep -c '^\[album-rom\]' $(ALBUM_TEST_LOG) || true); \
 	  [ "$$n" -ge 60 ] \
