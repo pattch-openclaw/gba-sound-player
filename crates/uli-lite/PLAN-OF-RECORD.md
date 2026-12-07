@@ -153,7 +153,7 @@ overruns IWRAM is not something to discover on a cartridge.
 | **W3.4a — the image exists** | `W3.4 step 0` closed 2026-12-04 (#224: the `input-replay` split gated on `main` by `043b95a`; `MAX_BOUNDARY_FRAMES` pinned per shape and `open_source` keyed on any codec, with `album-geometry-test` now compiling `--bin album-play` for both shapes — #226). Then: the `BACKEND=flac\|uli2` selector, the `ALBUM1` region emitted halfword-aligned (`src/aligned.rs`), and `make album-uli2-rom-test`, which builds the image, checks the memory gate by *placed region* and runs it headless. **Landed 2026-12-05**: the ROM main's frame is **4,312 B** (4,408 before main's UI-4/5; that merge grew the paint-budget state to 4,552, and moving the cold `Pauses` ledger to `.ewram` recovers it; from 11,160) and the memory gate holds; the image boots to its verdict line. See "W3.4a: the frame, not the placement" below for the numbers and the fix. The W3.4b chain's underflows/ledger remain; see the W3.4b investigation brief below. | W3.3 | `make album-rom BACKEND=uli2` produces a fixed `.gba`; the image boots under mGBA to its verdict line; `size -A` (incl. `.ewram`) is reported, with the stack term counted |
 | **W3.4b — the chain plays the album** | The feeder/ring cadence at the ULI2 arm's 16/8-chunk depths, the app-side track hand-off at whole-period boundaries, prefill; pause/skip/advance on this arm. The **output form** is this row's defect: the seam's interleaved-int16 round trip costs ~101k c/frame and measures 376,832 c worst (144 % of the period); the fused form is designed and measured at 244,736 c worst (93.3 %) — see "W3.4b: the output form" below. The position arithmetic is **confirmed, not built** (`geometry` already derives it). | W3.4a | `album-test` on the ULI2 arm: **zero underflows**, the **producer frame measured and recorded against the period (≤ 249,036 c = 95 %)**, period audit `coalesced=0 late=0`, the pin checks green, the traversal reaching `ALBUM_END`; the `flac` arm stays green. **Audio only — no UI-margin term** (ruled 2026-12-04, see below). See the W3.4b investigation brief below for the measured suspects (EWRAM ring depth, per-pass line, leash, frame-count basis). |
 | **W3.4c — the arm's integrity close-out** | The codec-agnostic verdict for `deep-audit`: the arm folds the `ALBM1` asset region (which covers these bytes and needs no decoder) and reports `pcm`/`fifo` as *named not-applicable* instead of comparing them against the zeros the `uli2` bake reserves, with `album-test`'s verdict grep growing the `n/a` arm. Plus the **memory gate**'s numbers taken on this image and recorded here. | W3.4b | Verdict line carries `assets=true` and `pcm`/`fifo` as `n/a`; the memory gate passes with its figures written into this row; the FLAC arm's verdict is unchanged. |
-| **W3.5 — hardware and default switch** | Album-length ULI2 run on hardware; flip the default backend; keep FLAC as the A/B control and archive its product path as alternate. **The on-target decode fold comes back as a bounded instrument, not a boot cost**: 3,073 frames are ~817 M cycles (the host leg's figure) and no boot path may spend that, so the target folds the **first N frames** through the same fold and compares against the prefix of what `assets::ULI2_DECODE_PINS` records — enough to catch an ARM-vs-reference divergence on *these bytes*, which is the one claim the host leg cannot make. | W3.4c | Hardware run: zero underruns, clean period audit, audible; `BACKEND=uli2` builds from a fresh clone as the default; `BACKEND=flac` still passes. |
+| **W3.5 — hardware and default switch** | Album-length ULI2 run on hardware; flip the default backend; keep FLAC as the A/B control and archive its product path as alternate. **The on-target decode fold comes back as a bounded instrument, not a boot cost**: 3,073 frames are ~817 M cycles (the host leg's figure) and no boot path may spend that, so the target folds the **first N frames** through the same fold and compares against the prefix of what `assets::ULI2_DECODE_PINS` records — enough to catch an ARM-vs-reference divergence on *these bytes*, which is the one claim the host leg cannot make. | W3.4c; **the OPEN hardware item below** ("the ULI2 image on hardware", 2026-12-07) | Hardware run: zero underruns, clean period audit, audible; `BACKEND=uli2` builds from a fresh clone as the default; `BACKEND=flac` still passes. |
 
 #### W3.4a: the frame, not the placement (2026-12-04)
 
@@ -683,6 +683,50 @@ the wrong diagnosis (the brief's ring-depth lead) and send W3.4b at the one leve
   `--no-default-features --features backend-uli2,shape-uli2,clock-c32768,state-word,input-replay`,
   run under `mgba-test-runner` for 200 s; and `make album-uli2-rom-test` for the gate.
 - The measurements are recorded above; the temporary patch was reverted and the tree left clean.
+
+#### OPEN — the ULI2 image on hardware: `FAILED LEDGER` and rare artifacts on track 2 (2026-12-07)
+
+**The next PR's subject, ahead of W3.5's default switch. Not investigated yet; nothing below is a
+finding beyond the observation.**
+
+**Observed.** The listening build (the ULI2 triple + `product-start`, no `deep-audit`, no
+`input-replay`; the `album-player-rom` shape) after #228's output form and stack fix:
+
+- **mGBA:** plays the whole album cleanly by ear, including pause/resume, skip and scene changes with
+  live audio. The screen ended `PASSED` on an interactive run, but `FAILED LEDGER` on a headless run of
+  the same image: every sample delivered (`committed=ledger`, `dropped=0`, `underflows=0`), only
+  `position: … frames=2878 of 2877 [MISMATCH]`. The gate script shows the same off-by-one
+  (`3563 of 3562`); the card script passes.
+- **Hardware:** two GBA units, each with an SD-card-backed flash cart. Both end `FAILED LEDGER`, and
+  there are **rare audible artifacts on the second track** (the denser material).
+
+**Why the screen cannot answer it.** The verdict screen names only the *first* failed term, and
+`LEDGER` precedes `AUDIT`. `ledger_ok` (`album_play_main.rs`, the verdict block) is an AND of
+`underflows == 0`, the position identity, the per-visit counts and others. So three different
+causes print the same screen:
+
+| cause | audible as | note |
+|---|---|---|
+| (a) underflows: the producer falls behind on silicon | drops in dense passages | mGBA worst producer frame is 90.0 %; the U5 GBA SP runs measured silicon +1.1–1.3 points over mGBA, on a cart that was not recorded. An SD flash cart's ROM access may cost more |
+| (b) late re-arms: something delays the feeder ISR past the 16-sample grace | splices (a replayed slot) | the U5 finding ("drops the ledger cannot see", from a UI redraw). Would read `FAILED AUDIT`, but `LEDGER` masks it |
+| (c) the end-of-run position race seen in mGBA | nothing | likely present on hardware too; cannot explain the track-2 artifacts |
+
+**Strategy for the PR (ordered; measure before changing anything, per `AGENTS.md` gotcha 13):**
+
+1. **Make hardware report.** (i) At the verdict, write the counters to SRAM — underflows,
+   `late`/`late_max`, `coalesced`, the position identity's terms, worst producer frame and pass, and the
+   track/frame of the first underflow and first late entry — which a flash cart persists to the SD card
+   as a `.sav`; a host script decodes it. (ii) The verdict screen lists **every** failed term, not the
+   first.
+2. **Classify** from both units, recording the cart model and firmware for each run.
+3. **Fix for the class found, with an A/B per lever:** (a) ring depth first — 250 ms today, 500 ms is
+   ~16 KB of EWRAM against ~130 KB free, and depth is the transient-spike lever this section already
+   names — then the ~10k-cycle app-vs-bench gap, then the encoder's cap for this album; **not** IWRAM
+   placement (~1.9 KB of stack is free). (b) attribute the blocking pass class (paint, a critical
+   section, the vblank handler) and bound it, as U5 did. (c) reconcile the end-of-run position read
+   with one in-flight frame.
+4. **Acceptance:** both units, both carts, verdict `PASSED`, no audible artifact, and the SRAM figures
+   recorded here and in the W3.5 row.
 
 ### After the switchover: one production artifact, one make rule (noted 2026-12-04)
 
