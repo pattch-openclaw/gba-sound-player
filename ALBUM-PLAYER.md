@@ -78,7 +78,11 @@ rather than deleting it. The `.aseprite` sources are in `assets/sprites/` with t
 passes on them; **the caller asked that incorporating them be taken next**, which is `CHROME-ART`'s
 item-drawing step — its prices, the two bake validators that
 refuse the geometry today, and the legs that re-baseline are recorded there. The icons stay where they are
-today, BG art on the band, which is what §5.7 keeps and what a transparent-centred ring presupposes. **This
+today, BG art on the band, which is what §5.7 keeps and what a transparent-centred ring presupposes.
+**Confirmed later the same day: these files are the art the UI is meant to use**, and the colour question is
+answered by carrying their own palettes into the ROM rather than by re-authoring them onto the four literals
+— quantising to the format is accepted, and a bake-time warning is the most it does. That process is
+`CHROME-ART-1`'s contract, stated there. **This
 does not by itself re-open ruling (a) above**: `CHROME-OBJ` still goes first, and if the caller wants the icon
 step taken *before* it, that is a change to (a) and the caller's to make — (5a)'s own "land the art first"
 argument is quoted in that note.
@@ -4591,6 +4595,13 @@ wrong lever here**:
      it. Either leave deduplication off so the emitted count equals the declared term, or treat the macro's
      output as the authored art and `chrome_art_tiles` as its declared shadow — the second is what makes
      giving `sprite_audit.py` a `bg` role load-bearing rather than cosmetic (`CHROME-ART-3`).
+     **Ruled the same day: the bake-side generator, not the macro.** The tracked `.aseprite` files are read by
+     a bake step that emits the 4bpp tile bytes, the palette bank and the index-remap table — the `art1.bin`
+     shape, already proven on hardware. `include_background_gfx!` cannot do this job: it resolves inside `rustc`
+     at build time, so it cannot pick a per-variant skin, cannot write the remap anywhere a leg can read, and
+     its `deduplicate` would make the emitted tile count the authority over `chrome_art_tiles` rather than the
+     other way round. What the macro *is* right for is the OBJ half — the ring stays there, and its palette
+     arrives with it, which is why the ring's authored colours are already on screen.
 - **Which layer the picture lives on is the only part of this that can go wrong.** The same 8×8 picture,
   tiled as a **BG** tile, is 1 slot and 0 cycles; tiled as **OBJ** it is 60 entries, 60 tiles and ≈ 13.5 k
   c on every present (§13 AP-6's coefficient). That is not a difference of degree and it is the whole
@@ -4632,7 +4643,8 @@ wrong lever here**:
   `0x7fff` — which is `PALETTE_CHROME`'s existing entry 1, so the drawings need no palette work and no new
   value), and a redrawn `focus-ring.aseprite` whose 10 × 10 centre is now clean of the three stray pixels it
   used to carry. Their tags exist to satisfy `sprite-tag-missing` in the audit, **not** because anything calls
-  `include_aseprite!` on them: for BG art the emitter would be `include_background_gfx!`, and the audit's OBJ
+  `include_aseprite!` on them: for BG art the emitter is a bake step over those files, not
+  `include_background_gfx!` (ruled above), and the audit's OBJ
   framing is the wrong pool for these files. Details and the legs that follow: `CHROME-ART-3` below.
 
 **The `CHROME-ART` scope** *(drawn 2026-12-07 at the caller's request: "what kind of tiling can we
@@ -4698,7 +4710,7 @@ run-time cost at all:
 **The envelope.** At the product variant the audit prints `pool_distinct = 461` of `tile_budget = 512` —
 256 art + 188 glyph + 8 chrome + 9 bar — so **51 BG slots**, and the chrome term is *derived*, not typed:
 `len(bands) + 1 region backing + len(item_slots) + transport_pair + focus_art_tiles` = 3 + 1 + 3 + 1 + 0 =
-8 (`album_bake.py:3805-3817`), which `chrome_art_tiles` must cover or `focus-indicator-over-budget` /
+8 (`album_bake.py:3939-3954`), which `chrome_art_tiles` must cover or `focus-indicator-over-budget` /
 `image-tiles-over-budget` refuse it. The 51 is a ceiling, not a plan: the *upper* bound is already over
 (`pool_upper_over_budget = true`, `pool_text_upper = 1308`), which is the audit saying the only model that
 fits is a **shared** one — L4 measured 856 cell references resolving to 460 distinct tiles at
@@ -4782,6 +4794,46 @@ carries the art it was meant to carry rather than re-doing it.
 1. **`CHROME-ART-1` — the palette.** Generated `CHROME_PALETTE_*` in the per-album module; the two Rust
    constants become reads of it; the luminance rule moves to the bake and the host leg reads generated
    values. Gates: `album-layout-test`, `album-pack-check`, `album-preview-check`.
+   - **The authoring contract (ruled 2026-12-07).** The `.aseprite` file's palette *is* the chrome palette:
+     the colours are chosen in the drawing program and the bake carries them to the ROM. One read of the
+     tracked sources emits two artifacts — the 4bpp index data for the chrome atlas, and a generated
+     `CHROME_PALETTE_*` `[u16; 16]` — and `PALETTE_TEXT` / `PALETTE_CHROME` become reads of that, with
+     `NAVY` / `WHITE` / `SLATE` / `AMBER` kept as *names* over generated entries instead of as the four
+     literals at `chrome.rs:164-170`. This is not a new mechanism: it is the cover art's path
+     (`scripts/album_art.py` → `art1.bin` → installed verbatim at `surface.rs:1759-1772`), which is the
+     in-tree proof that a generated BG bank boots and shows.
+   - **The index remap ships with the tiles.** The *partition* of ink across indices is the intent; the slot
+     numbers belong to the drawing program — the tracked files put ink at 1/8/15 over a transparent 0 (the
+     ring), at 21 (all four icons), at 1–2 (`maze`) and at 1/2/14/25 (`rounded-tile`), each in a 32-entry
+     palette — and 14, 21 and 25 cannot coexist in one 4bpp bank, let alone 21 and 25. So the bake
+     renumbers into the bank the element's
+     map entries name **and writes that table down beside the tiles**, so a leg can assert the *drawing*
+     survived the remap (same count of distinct ink indices, same ink bounding box, per file) instead of only
+     that the colours arrived. The remap is the half that loses a colour quietly.
+   - **Quantising is accepted; a warning is the most it does.** Measured, because the question was whether the
+     grid is a constraint: `to_rgb15` is `>>3` (`agb_image_converter-0.25.0/src/colour.rs:28-31`) and the
+     converter applies it to *palette entries*, not only to pixels (`sprite/regular.rs:153`,
+     `rust_generator.rs:18`); `chrome::rgb15` is the same expression. The representable set is 32 levels per
+     channel, and **an off-grid value is never an error** — it is truncated toward zero, at most −7 per
+     channel: `rounded-tile`'s rgb(50, 60, 57) lands on (48, 56, 56) and the ring's rgb(34, 32, 52) on
+     (32, 32, 48). The ruling is that reproducing the drawing as faithfully as the format allows *is* the
+     correct target, so the grid stays a warning and never a refusal. Two things follow from writing it down:
+     **the bake rounds** (`(v + 4) >> 3`, clamped to 31) rather than inheriting truncation, which gives the
+     nearest representable colour rather than the nearest one at or below it; and since the emitted table is
+     already `u16` rgb15, that is the *only* quantisation in the path — nothing downstream is asked to do it
+     twice. The register grows a warning beside `chrome-skin-unknown`: `chrome-palette-quantised`, naming
+     source value → stored value for each entry where they differ. It does not stop the bake.
+   - **It is not a quiet step, and here is what moves.** The icons' white is 255 → entry 31 (`0x7fff`), where
+     today's `WHITE` is 240 → 30 (`0x7bde`); the ring's navy is not `NAVY`. So the §5.6 contrast and
+     luminance legs in `album_surface_host` end up reading *new* values, and the planned
+     `palette-contrast-below-floor` bake-time refusal is the leg that judges them — that re-baseline belongs
+     to this step, not after it. Whether the authored colours are bright enough under a real screen stays
+     AP-7a's leg, and §5.6 stays the reason that leg is a human one.
+   - **The window stays four banks.** A 4bpp map entry names bits 12–13 (`surface.rs:2014`, agb's
+     `TileEffect::new(_, _, bank)` = `bank << 12`), so chrome art reads banks 0–3 and §5.4's allocation is 0
+     text, 1–2 chrome/bar, 3 art — 15 colours plus the entry-0 convention per bank is the ceiling, and past
+     that it is a bank split, which `[[role]] banks` already declares. The palette itself costs **zero** pool
+     slots: the VRAM this step pays is the tile data `CHROME-ART-3` already priced.
 2. **`CHROME-ART-2` — the pattern table and the skins.** `[[variant.chrome.skin]]` in the spec, indices
    exported through the generated layout module, the menu capped and `image-tiles-over-budget` refusing a
    variant that cannot hold it. **Two sources for that table are already tracked** —
@@ -4797,26 +4849,47 @@ carries the art it was meant to carry rather than re-doing it.
    an hour ago; the caller then ruled the size and the indicator (the three bullets above) and **authored the
    art**: `assets/sprites/{play,pause,prev,next}-icon.aseprite` and a redrawn `focus-ring.aseprite`, all five
    tracked and passing `make album-sprites-check` with tags `play`/`pause`/`prev`/`next`/`ring`. The caller
-   asked that incorporating them be taken next. Everything it owes is mechanical, and no decision is open
-   except the authoring path and the pitch — both the caller's, both below.)*
+   asked that incorporating them be taken next. Everything it owes is mechanical, and nothing is left as a
+   decision: the authoring path is ruled in `CHROME-ART-1` and the pitch is ruled below, as adjacent.)*
    - **The spec.** Each `[[variant.item]]` box becomes two tiles on a side (`x1 = x0 + 1`, `y1 = y0 + 1`) and
      `chrome_art_tiles` becomes **20**. Verified by experiment on this tree (reverted — none of it is
      committed): the area-scaled derivation reads **20 declared = 20 derived** on both variants, the pool audit
      reads **436 / 512** (variant A) and **473 / 512, 39 slots left** (the product variant), and the bake
      exits 0 with no other refusal.
-   - **Two validators, and only these two.** `scripts/album_bake.py:2926` refuses any multi-tile item box —
+   - **Two validators, and only these two.** `scripts/album_bake.py:3067` refuses any multi-tile item box —
      *"an item's drawn cell is one tile — §4.1 draws one 8x8 tile per item, and the indicator goes in the
      band's other row"* — and that rationale is dead twice over: the band's other row lost its caret with
      UI-4, and §4.1 no longer draws one tile per item. Nothing outside that function names the message, so
-     removing it retires nothing else. `scripts/album_bake.py:3805` counts `len(item_slots)` plus one more for
+     removing it retires nothing else. `scripts/album_bake.py:3946` counts `len(item_slots)` plus one more for
      the transport pair — exactly one tile each — and must count the **declared area** instead, including the
      pair's second frame. Box containment in `keyart`, the slot-ordering checks, the element legs and the
      snapshots accepted the 2 × 2 boxes unchanged.
-   - **The pitch is free; both fit, so it is an aesthetic call.** The declared 21/23/25 puts the boxes
-     edge-to-edge across cells 21…26; **21/24/27** leaves one blank column between drawings, ends at cell 28,
-     and stays inside the `keyart` box the spec already declares (21…29 — `keylabels` stops at 20). Both bake
-     to the same term and the same distinct count. A blank column also keeps the ring's 3 px stroke off the
-     neighbouring drawing, which is the difference between two affordances and one blob at 8 px per em.
+   - **The pitch is ruled: adjacent (2026-12-07).** `x0 = 21 / 23 / 25`, the three 2 × 2 boxes sharing edges
+     across cells 21…26, inside the `keyart` box the spec already declares (21…29 — `keylabels` stops at 20).
+     The call is explicitly a first attempt, and widening it later is cheap, so nothing about this choice is
+     load-bearing beyond the spec text.
+   - **It is not the blob the earlier note predicted — and that note was wrong about these files, so it is
+     corrected rather than left standing.** The reasoning was that a blank column is what keeps the ring's 3 px
+     stroke off the neighbouring drawing. Measured on the tracked sources, ink never comes near a box edge: the
+     cels are sub-canvas and inset by hand (`play` 10 × 10 @ (3, 3), `pause` 8 × 9 @ (4, 3), `prev` and `next`
+     10 × 8 @ (3, 4)), and the ring's 152 ink pixels lie **entirely** in its 3 px border band, with zero in the
+     10 × 10 centre. So at adjacent pitch the visible gap from a ring's outer stroke to the next drawing's ink
+     is 3 px, and drawing-to-drawing it is 6 px. Adjacent is legible as authored. What is *really* true is the
+     weaker claim: a future drawing whose ink reaches its own box edge would sit under the ring's stroke, and no
+     pitch would save it — which is the leg below, not a wider pitch.
+   - **Widening later: one spec edit, and one step is all there is.** 21/24/27 leaves a blank column and still
+     fits `keyart` (ends at cell 28); 21/25/29 would need a box at 29…30, and the band is full-width — 30
+     columns, so `keyart` already ends at the right edge, and moving the group left runs into `keylabels`
+     (12…20). So the ladder is 2 → 3, and past that the element box moves, not the pitch. Changing it costs:
+     three `x0`/`x1` pairs re-declared, a re-bake, and the layout/preview snapshots plus the band-row leg
+     re-baselined. **Tile count, `chrome_art_tiles`, the OBJ reservation and cycles do not move at any pitch**
+     — both bake to the same term and the same distinct count, which is exactly why this is cheap to try.
+   - **A leg the ruling depends on, and it passes today: composite at the cel's own offset, then check the
+     overlay.** Those cel offsets *are* the alignment between a drawing's ink and the ring's clear window; a
+     generator that assumed a cel filled its canvas, or centred it, would shift the ink by 1–3 px and break the
+     coincidence with nothing else noticing. So the bake composites at `cel.x`/`cel.y`, and the audit asks of
+     every item drawing: zero ink pixels inside the ring's stroke band, and every ink pixel inside its clear
+     window. Measured on the current pair: 0 in the band, 194 of 194 ink pixels inside — all four drawings.
    - **`chrome.rs`, `surface.rs`, and the legs that re-baseline.** `ICON_TILES` 4 → 16 and `TILE_COUNT`
      17 → 29, with the assert against `POOL_CHROME_DECLARED` being what makes that honest; every drawing
      becomes a 2 × 2 block, so `paint_icons` / `draw_transport_icon` write four cells and `icons[]` tracks
@@ -4853,8 +4926,9 @@ carries the art it was meant to carry rather than re-doing it.
      the authored values (`0x1884`, `0x1ca8`, `0x1ce6`, `0x294b`) is one of the app's (`0x0c21`, `0x7bde`,
      `0x28c5`, `0x22b9`). This is the difference between the two kinds of art: `include_aseprite!` ships the
      ring's palette with the ring, a BG tile takes its colours from the bank its map entry names. So
-     `CHROME-ART-1`'s generated palette is a **dependency** of using these two as authored, not a nicety — or
-     they are re-authored onto the four declared values, which is the cheap path and changes the look.
+     `CHROME-ART-1`'s generated palette is a **dependency** of using these two as authored, not a nicety — and
+     that is the ruled path: the palette comes from the files (`CHROME-ART-1`, and the generator question
+     above).
 
 **Not this item:** sprite chrome art or a sprite backdrop (that is `CHROME-OBJ`'s pool and its reservation,
 and the arithmetic above is why the band stays BG); icon *size*, which **was** the ring's ruling until
