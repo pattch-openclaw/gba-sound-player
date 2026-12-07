@@ -228,7 +228,9 @@ __pycache__/
 /album-uli2-pack-check.log
 # `make album-uli2-seam-test`'s log (W3.3): the same per-run rule.
 /album-uli2-seam-test.log
-# `make album-uli2-rom-test`'s headless run (W3.4a): the same per-run rule.
+# `make album-rom-test`'s headless run, one log per arm (was `album-uli2-rom-test`, W3.4a): the
+# same per-run rule. The old name is kept so a stale log from before the rename stays ignored.
+/album-rom-test-*.log
 /album-uli2-rom-run.log
 # `make album-uli2-test`'s two headless runs (W3.4b step 4): the same per-run rule.
 /album-uli2-test.log
