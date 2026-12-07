@@ -313,16 +313,25 @@ fn a_uli2_track_entry_defines_no_gafp_sub_block() {
 }
 
 #[test]
-fn the_gafp_witness_fields_are_declared_zero_rather_than_reused() {
-    // The generated module keeps the same `TrackPin` shape for both arms, and for this
-    // arm the `GAFP`-only folds are zero *by declaration*. Zero is not a coincidence
-    // here and not a value a `GAFP` packer would produce: an 8-bit FIFO fold of real
-    // audio is not zero, so a non-zero in these fields would mean the two arms'
-    // witnesses had been conflated.
+fn the_content_pins_are_per_track_and_the_fixed_order_is_reserved() {
+    // The generated module keeps the same `TrackPin` shape for both arms. For this arm the
+    // three content folds are the reference decoder's fold of each track as the app plays it
+    // (`crates/uli-playback/examples/gen_track_folds.rs`), so they are per track: a fold of
+    // real audio is not zero, and two tracks at two stream positions do not share one, even
+    // when they come from the same source window (tracks 0 and 2 of the fixture). That the
+    // values are the app's own decode is `album_uli2_seam_host`'s leg; this one checks the
+    // shape the bake emitted. `max_fixed_order` stays zero: `ULA2` has no FIXED sub-block.
     for (index, pin) in assets::TRACKS.iter().enumerate() {
-        assert_eq!(pin.fnv_pcm, 0, "track {index} fnv_pcm");
-        assert_eq!(pin.fnv_fifo_l, 0, "track {index} fnv_fifo_l");
-        assert_eq!(pin.fnv_fifo_r, 0, "track {index} fnv_fifo_r");
+        assert_ne!(pin.fnv_pcm, 0, "track {index} fnv_pcm");
+        assert_ne!(pin.fnv_fifo_l, 0, "track {index} fnv_fifo_l");
+        assert_ne!(pin.fnv_fifo_r, 0, "track {index} fnv_fifo_r");
+        assert_eq!(pin.max_fixed_order, 0, "track {index} max_fixed_order");
+        for (other, earlier) in assets::TRACKS[..index].iter().enumerate() {
+            assert_ne!(
+                pin.fnv_pcm, earlier.fnv_pcm,
+                "tracks {other} and {index} carry one fnv_pcm — a stream-wide value, not a per-track fold"
+            );
+        }
         // The content tripwire is the same rule on the same bytes for both arms, so it
         // is *not* zero, and it is the same value for every entry — one blob.
         assert_ne!(pin.prefix_fnv, 0, "track {index} prefix_fnv");

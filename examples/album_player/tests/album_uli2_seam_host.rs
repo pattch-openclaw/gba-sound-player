@@ -776,3 +776,40 @@ fn the_stream_fold_the_product_instrument_computes_is_the_generated_pin() {
         );
     }
 }
+
+#[test]
+fn every_track_folds_to_the_bake_s_content_pins_through_the_app_seam() {
+    // The pins the ROM's `deep-audit` proof compares against: `fnv_pcm` over the int16 the seam
+    // hands over, and the two FIFO byte folds over `convert_frame`'s output, per track. The bake
+    // generates them from `uli-playback`'s source over the reference decoder; this leg recomputes
+    // them through the **app's** adapter (`walk`, the same `start_track` + `pull_frame` the proof
+    // drives), so the bake's numbers are a property of the app's playback path, not only of the
+    // tool that wrote them. The proof on the ROM then adds the one claim the host cannot make: the
+    // ARM decoder produces the same bytes.
+    use gba_playback::checksum::{Fnv1a64, fold_i16le_stereo};
+    use gba_playback::playback::{convert_frame, fold_bytes};
+
+    let mut src = source();
+    for (index, pin) in assets::TRACKS.iter().enumerate() {
+        let samples = walk(&mut src, index);
+        let n = samples.len() / 2;
+        assert_eq!(n as u64, pin.samples, "track {index}: sample count");
+        let left: Vec<i32> = samples.iter().step_by(2).map(|&s| i32::from(s)).collect();
+        let right: Vec<i32> = samples
+            .iter()
+            .skip(1)
+            .step_by(2)
+            .map(|&s| i32::from(s))
+            .collect();
+        let mut pcm = Fnv1a64::new();
+        fold_i16le_stereo(&mut pcm, &left, &right).expect("inside the int16 profile");
+        assert_eq!(pcm.finish(), pin.fnv_pcm, "track {index}: fnv_pcm");
+        let mut bytes_l = vec![0u8; n];
+        let mut bytes_r = vec![0u8; n];
+        convert_frame(&left, &right, &mut bytes_l, &mut bytes_r).expect("inside the int16 profile");
+        let (mut fifo_l, mut fifo_r) = (Fnv1a64::new(), Fnv1a64::new());
+        fold_bytes(&mut fifo_l, &mut fifo_r, &bytes_l, &bytes_r);
+        assert_eq!(fifo_l.finish(), pin.fnv_fifo_l, "track {index}: fnv_fifo_l");
+        assert_eq!(fifo_r.finish(), pin.fnv_fifo_r, "track {index}: fnv_fifo_r");
+    }
+}

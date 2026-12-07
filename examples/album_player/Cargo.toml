@@ -84,16 +84,19 @@ name = "album-play"
 path = "src/album_play_main.rs"
 
 [features]
-default = ["backend-flac", "backend-stub", "arm-kernel", "deep-audit", "state-word"]
-# The shipped backend: packed `GAFP` blobs through flac-lite.
+# The product triple since W3.5 (2026-12-07): the ULI2 codec, its chain shape and its clock — three
+# flags that must agree (`src/backend/mod.rs`). The FLAC arm is the A/B control and names itself:
+# `--no-default-features --features backend-flac,arm-kernel,...` (the Makefile's `BACKEND=flac`).
+default = ["backend-uli2", "shape-uli2", "clock-c32768", "backend-stub", "deep-audit", "state-word"]
+# The FLAC A/B backend (the shipped one until W3.5): packed `GAFP` blobs through flac-lite.
 backend-flac = ["dep:flac-lite"]
 # The synthetic backend: deterministic int16 stereo, no codec, no platform.
 backend-stub = []
 # W3.3: the ULI2 backend — `ULA2` through `uli-lite`/`uli-lite-gba` behind `uli-playback`'s seam.
 # A **codec** flag and nothing else, the third of the three independent flags Q22 asked for: it
 # selects no clock (`clock-c32768`) and no chain shape (`shape-uli2`), and pairing it with a
-# chain its codec does not name is refused at compile time in `src/backend/mod.rs`. Off by
-# default: ULI2 is not the product default until W3.5, and a default-on backend is a default ROM.
+# chain its codec does not name is refused at compile time in `src/backend/mod.rs`. **On by default
+# since W3.5**: ULI2 is the product codec, and `backend-flac` is the A/B arm.
 backend-uli2 = ["dep:uli-lite", "dep:uli-playback", "dep:uli-lite-gba"]
 # Q22 (`SAMPLE-RATE.md`) split the old `geometry-uli2` flag in two, because one flag named after a
 # codec was selecting both a chain shape and a stream clock — the same coupling the PR #216 review

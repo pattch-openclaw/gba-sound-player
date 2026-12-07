@@ -513,24 +513,25 @@ def check_sample_agreement(index: int, prepared_samples: int, container: dict) -
 ULI_PREP = REPO / "scripts" / "uli_prep.py"
 
 
-def uli2_tools() -> tuple[Path, Path]:
-    """The encoder and the pin generator, refused by name if they are not built.
+def uli2_tools() -> tuple[Path, Path, Path]:
+    """The encoder, the pin generator and the per-track fold tool, refused by name if not built.
 
     Same posture as `pack_track`: a missing or failing child is this tool's refusal
     with the child's own words, not a silent fallback to another encoder.
     """
     enc = os.environ.get("ULI_ENC_BIN", "").strip()
     pin = os.environ.get("ULI_PIN_BIN", "").strip()
-    if not enc or not pin:
+    fold = os.environ.get("ULI_FOLD_BIN", "").strip()
+    if not enc or not pin or not fold:
         raise Refusal(
             "uli2-tool",
-            "ULI2 bake needs ULI_ENC_BIN and ULI_PIN_BIN in the environment — "
-            "`make uli-enc-build uli-pin-tool` builds both and `make album-uli2-bake` "
+            "ULI2 bake needs ULI_ENC_BIN, ULI_PIN_BIN and ULI_FOLD_BIN in the environment — "
+            "`make uli-enc-build uli-pin-tool` builds all three and `make album-uli2-bake` "
             "passes them (the paths are cargo outputs under a host-triple target dir, "
             "which this tool deliberately does not guess)",
         )
     resolved = {}
-    for name, value in (("ULI_ENC_BIN", enc), ("ULI_PIN_BIN", pin)):
+    for name, value in (("ULI_ENC_BIN", enc), ("ULI_PIN_BIN", pin), ("ULI_FOLD_BIN", fold)):
         # The Makefile's values are repo-relative (that is where it runs); a bake run
         # from elsewhere should still find them, and a missing one is still a named
         # refusal rather than a path guess.
@@ -543,7 +544,7 @@ def uli2_tools() -> tuple[Path, Path]:
                 f"{name} = {value} is not a file — run `make uli-enc-build uli-pin-tool` first",
             )
         resolved[name] = path
-    return resolved["ULI_ENC_BIN"], resolved["ULI_PIN_BIN"]
+    return resolved["ULI_ENC_BIN"], resolved["ULI_PIN_BIN"], resolved["ULI_FOLD_BIN"]
 
 
 def _forward(cmd: list[str], what: str) -> str:
@@ -704,6 +705,62 @@ def pad_to_period(src: Path, dst: Path, period: int) -> tuple[int, int]:
     return raw, raw + pad
 
 
+#: Where encoded `ULA2` streams are kept between bakes, keyed by everything that decides their
+#: bytes. Under the album crate's `target/`, which `make clean` keeps and `make clean-deep` drops.
+ULI2_CACHE_DIR = REPO / "examples" / "album_player" / "target" / "uli2-encode-cache"
+
+
+def uli2_cache_key(entries: list[dict], enc: Path, budget: int, threads: str) -> str:
+    """The encode cache's key: a sha256 over every input that decides the encoded bytes.
+
+    That is the padded source files' bytes and their titles/artists in play order (the
+    tracklist `uli_prep.py` reads), the two prep scripts' source, the encoder binary's bytes,
+    and the knobs (`--budget`, `--cap`, `--threads`). `uli-enc --rd` is deterministic given
+    these, which is what `album-uli2-pack-check`'s determinism leg measures (with the cache
+    off), so a hit returns the bytes an encode would have written.
+    """
+    digest = hashlib.sha256()
+    digest.update(b"album_bake uli2 encode cache v1\0")
+    for entry in entries:
+        digest.update(json.dumps([entry["title"], entry["artist"]]).encode("utf-8") + b"\0")
+        digest.update(hashlib.sha256(Path(entry["file"]).read_bytes()).digest())
+    for path in (ULI_PREP, REPO / "scripts" / "uli_resample.py", enc):
+        digest.update(path.name.encode("utf-8") + b"\0")
+        digest.update(hashlib.sha256(path.read_bytes()).digest())
+    digest.update(f"budget={budget} cap={ULI2_CAP_PCT} threads={threads}".encode("utf-8"))
+    return digest.hexdigest()
+
+
+def uli2_cache_path(key: str) -> Path | None:
+    """The cache file for `key`, or `None` when `ALBUM_ULI2_NO_CACHE` is set (a determinism
+    measurement must encode twice, not read its first answer back)."""
+    if os.environ.get("ALBUM_ULI2_NO_CACHE", "").strip() not in ("", "0"):
+        return None
+    return ULI2_CACHE_DIR / f"{key}.uli"
+
+
+def read_track_folds(report: str) -> list[dict]:
+    """Parse `gen_track_folds`'s `track <i> frames <n> samples <n> fnv_pcm <hex> fifo_l <hex>
+    fifo_r <hex>` lines, in track order, refusing anything else by name."""
+    folds: list[dict] = []
+    for line in report.splitlines():
+        words = line.split()
+        if not words or words[0] != "track":
+            continue
+        if len(words) != 12 or words[2::2] != ["frames", "samples", "fnv_pcm", "fifo_l", "fifo_r"]:
+            raise Refusal("uli2-encode", f"gen_track_folds: unexpected line {line!r}")
+        if int(words[1]) != len(folds):
+            raise Refusal("uli2-encode", f"gen_track_folds: track {words[1]} out of order")
+        folds.append({
+            "frames": int(words[3]),
+            "samples": int(words[5]),
+            "FNV_PCM": int(words[7], 16),
+            "FNV_FIFO_L": int(words[9], 16),
+            "FNV_FIFO_R": int(words[11], 16),
+        })
+    return folds
+
+
 def encode_uli2_album(config: Config, wavs: list[Path], titles: list[tuple[str, str]],
                       work: Path) -> tuple[bytes, dict, dict]:
     """One `ULA2` album stream for the whole album (W3.1's asset decision).
@@ -731,7 +788,7 @@ def encode_uli2_album(config: Config, wavs: list[Path], titles: list[tuple[str, 
     module's facts (`N_FRAMES` / `EXPECTED_INT8`), the latter cross-checked against
     the container's own frame count before anything is written.
     """
-    enc, pin_tool = uli2_tools()
+    enc, pin_tool, fold_tool = uli2_tools()
     prep_dir = work / "uli2"
     prep_dir.mkdir(parents=True, exist_ok=True)
     total_samples = 0
@@ -767,13 +824,29 @@ def encode_uli2_album(config: Config, wavs: list[Path], titles: list[tuple[str, 
         f"so no boundary is mid-period — the app's chain plays whole periods and refuses one that "
         f"is not (src/backend/uli2.rs); a crossfade cannot be baked through this path"
     )
-    _forward([sys.executable, str(ULI_PREP), "--tracklist", str(list_path),
-              "--root", str(REPO), "--out", str(prep_dir)], "uli_prep")
     blob_path = prep_dir / "album.uli"
-    _forward([str(enc), "--album", str(prep_dir / "album.f32"),
-              "--tracks", str(prep_dir / "tracks.tsv"), "--out", str(blob_path),
-              "--rd", "--budget", str(budget), "--cap", str(ULI2_CAP_PCT),
-              "--threads", os.environ.get("ULI2_THREADS", "8")], "uli-enc")
+    threads = os.environ.get("ULI2_THREADS", "8")
+    cache_key = uli2_cache_key(entries, enc, budget, threads)
+    cached = uli2_cache_path(cache_key)
+    if cached is not None and cached.is_file():
+        shutil.copyfile(cached, blob_path)
+        print(
+            f"album_bake: uli2: encode cache hit {cache_key[:16]} ({cached}) — the same padded "
+            f"sources, prep scripts, encoder binary and knobs as a previous encode; set "
+            f"ALBUM_ULI2_NO_CACHE=1 to re-encode"
+        )
+    else:
+        _forward([sys.executable, str(ULI_PREP), "--tracklist", str(list_path),
+                  "--root", str(REPO), "--out", str(prep_dir)], "uli_prep")
+        _forward([str(enc), "--album", str(prep_dir / "album.f32"),
+                  "--tracks", str(prep_dir / "tracks.tsv"), "--out", str(blob_path),
+                  "--rd", "--budget", str(budget), "--cap", str(ULI2_CAP_PCT),
+                  "--threads", threads], "uli-enc")
+        if cached is not None:
+            cached.parent.mkdir(parents=True, exist_ok=True)
+            partial = cached.with_suffix(".partial")
+            shutil.copyfile(blob_path, partial)
+            partial.replace(cached)
 
     ula2 = read_ula2_album(blob_path)
     check_ula2_agreement(config, prepared, ula2)
@@ -791,6 +864,24 @@ def encode_uli2_album(config: Config, wavs: list[Path], titles: list[tuple[str, 
             f"the decoder's pin module says {pin['N_FRAMES']} frames, the container says "
             f"{ula2['n_frames']}",
         )
+    # The per-track content pins the ROM's `deep-audit` proof compares against: each track
+    # re-decoded the way the app plays it (seek, preroll, whole frames to `end_of_track`),
+    # widened `<< 8` and folded with `gba-playback`'s own functions. Generated by the portable
+    # reference decoder, so a ROM that matches them decoded these bytes as the reference does.
+    folds = read_track_folds(_forward([str(fold_tool), str(blob_path)], "gen_track_folds"))
+    if len(folds) != len(prepared):
+        raise Refusal(
+            "manifest-samples",
+            f"the fold tool reports {len(folds)} tracks, the album declares {len(prepared)}",
+        )
+    for index, (fold, n_samples) in enumerate(zip(folds, prepared)):
+        if fold["samples"] != n_samples:
+            raise Refusal(
+                "manifest-samples",
+                f"track {index}: the fold tool decoded {fold['samples']} samples, the padded "
+                f"source has {n_samples}",
+            )
+    pin["TRACK_FOLDS"] = folds
     print(
         f"album_bake: uli2: {dec(ula2['n_frames'])} frames, {blob_path.name} "
         f"{dec(ula2['bytes'])} B; est. cycles mean {dec(ula2['est_mean_cycles'])} "
@@ -1313,7 +1404,7 @@ def assets_rs(config: Config, tracks: list[dict], album_samples: int,
     # two different things depending on a byte in a header, which is how the manifest
     # stops being self-describing.
     gafp_witness = config.backend != "uli2"
-    for track in tracks:
+    for position, track in enumerate(tracks):
         if gafp_witness:
             witness = [
                 f'        blob_sha256: "{track["blob_sha256"]}",',
@@ -1325,15 +1416,19 @@ def assets_rs(config: Config, tracks: list[dict], album_samples: int,
                 f"        max_fixed_order: {track['pin']['MAX_FIXED_ORDER']},",
             ]
         else:
+            # Indexed by play position, not by the (possibly aliased) cache entry: two tracks
+            # with the same source window are two encodes at two stream positions, and their
+            # decoded bytes need not agree.
+            fold = track["pin"]["TRACK_FOLDS"][position]
             witness = [
                 f'        blob_sha256: "{track["blob_sha256"]}",',
-                "        // Reserved for this backend: `uli2` has no `GAFP` sub-block, so there is no",
-                "        // reference-PCM or 8-bit-FIFO fold and no FIXED order. The witnesses this",
-                "        // container does offer are the decoder pair in [`ULI2_DECODE_PINS`]; the",
-                "        // content tripwire below is the same prefix/suffix rule on the same bytes.",
-                "        fnv_pcm: 0,",
-                "        fnv_fifo_l: 0,",
-                "        fnv_fifo_r: 0,",
+                "        // `uli2`: the reference decoder's fold of this track as the app plays it",
+                "        // (`gen_track_folds`: seek, preroll, whole frames, int8 `<< 8`). There is no",
+                "        // `GAFP` sub-block, so there is no FIXED order; the stream-wide decoder pair",
+                "        // is [`ULI2_DECODE_PINS`].",
+                f"        fnv_pcm: {hex64(fold['FNV_PCM'])},",
+                f"        fnv_fifo_l: {hex64(fold['FNV_FIFO_L'])},",
+                f"        fnv_fifo_r: {hex64(fold['FNV_FIFO_R'])},",
                 f"        prefix_fnv: {hex32(track['prefix_fnv'])},",
                 f"        suffix_fnv: {hex32(track['suffix_fnv'])},",
                 "        max_fixed_order: 0,",
@@ -1533,12 +1628,13 @@ pub const TITLE_LONGEST_PX: u32 = {round(longest_title[0])};
 /// What a track's packed blob must say, as the bake read it back.
 ///
 /// The shape is the same for both backends because `ALBM1`'s track entry is the same
-/// for both (§4.3). What differs is which of these fields a backend can produce: for a
-/// `uli2` album the three `GAFP` folds and `max_fixed_order` are reserved (zero) —
-/// `ULA2` has no reference-PCM fold, no 8-bit FIFO, no FIXED sub-block — and the
-/// witnesses that do exist are the decoder pair in [`ULI2_DECODE_PINS`]. A field that
-/// means nothing for the baked backend says so in the emitted text rather than being
-/// filled with something that happens to be the same width.
+/// for both (§4.3). What differs is where a backend's values come from. For a `uli2`
+/// album the three content folds are the portable reference decoder's fold of each
+/// track as the app plays it (`gen_track_folds`), `frames` is the whole stream's count
+/// (one `ULA2` stream addresses every track; the app derives a track's frame count from
+/// its samples), and `max_fixed_order` is reserved (zero: `ULA2` has no FIXED
+/// sub-block). A field that means nothing for the baked backend says so in the emitted
+/// text rather than being filled with something that happens to be the same width.
 #[derive(Debug, Clone, Copy)]
 pub struct TrackPin {{
     /// Frames in the packed blob (the container's own count).
