@@ -750,7 +750,7 @@ give identical logs). The full gates re-bake: `album-uli2-rom-test` 344 s, `albu
       (`album-player-uli2-listen.gba`: the ULI2 triple + `state-word` + `product-start`; sha256
       `6acdf370…4c3e67`; headless mGBA `frames=2877 of 2877`, `verdict PASSED`) ends **`PASSED`** on
       both a **GBA 001** and a **GBA SP**, each on an SD-card-backed flash cart. Before the fix, both
-      units ended `FAILED LEDGER`. This is the first record of this image on the GBA 001. Not recorded
+      units ended `FAILED LEDGER`. Not recorded
       for this run: the cart models and firmware, and whether the track-2 artifacts were heard.
 
 **Step 2 — compute headroom as margin-to-failure (mGBA).** 90 % is one reading. What matters is
