@@ -687,8 +687,9 @@ the wrong diagnosis (the brief's ring-depth lead) and send W3.4b at the one leve
 
 #### OPEN — the ULI2 image on hardware: `FAILED LEDGER` and rare artifacts on track 2 (2026-12-07)
 
-**The subject ahead of W3.5's default switch. The mGBA off-by-one is attributed and fixed
-(2026-12-07, Step 1 below); the hardware half is not investigated yet.**
+**The subject ahead of W3.5's default switch. The off-by-one is attributed and fixed (2026-12-07,
+Step 1 below), and the hardware `FAILED LEDGER` is confirmed to have been the same bug: the fixed
+image ends `PASSED` on a GBA 001 and a GBA SP. The track-2 artifacts are still open.**
 
 **Observed.** The listening build (the ULI2 triple + `product-start`, no `deep-audit`, no
 `input-replay`; the `album-player-rom` shape) after #228's output form and stack fix:
@@ -710,7 +711,7 @@ causes print the same screen:
 |---|---|---|
 | (a) underflows: the producer falls behind on silicon | drops in dense passages | mGBA worst producer frame is 90.0 %; the U5 GBA SP runs measured silicon +1.1–1.3 points over mGBA, on a cart that was not recorded. An SD flash cart's ROM access may cost more |
 | (b) late re-arms: something delays the feeder ISR past the 16-sample grace | splices (a replayed slot) | the U5 finding ("drops the ledger cannot see", from a UI redraw). Would read `FAILED AUDIT`, but `LEDGER` masks it |
-| (c) the position off-by-one seen in mGBA | nothing | **fixed 2026-12-07 (Step 1): not an end-of-run race but the paint reader serving the pre-seam install frame.** Same code path on hardware, so it is the likeliest reason for the hardware `LEDGER` screen — unconfirmed until a hardware run. Cannot explain the track-2 artifacts |
+| (c) the position off-by-one seen in mGBA | nothing | **fixed 2026-12-07 (Step 1): not an end-of-run race but the paint reader serving the pre-seam install frame.** **Confirmed as the hardware `LEDGER` screen's cause**: the fixed image ends `PASSED` on a GBA 001 and a GBA SP. Cannot explain the track-2 artifacts |
 
 **Strategy: mGBA first, hardware to confirm (re-ordered 2026-12-07).** The first draft of this
 strategy started with SRAM counters on real units. But the `LEDGER` failure reproduces in headless
@@ -745,6 +746,12 @@ give identical logs). The full gates re-bake: `album-uli2-rom-test` 344 s, `albu
       gate `3562 of 3562` PASSED, worst producer frame 236,544 c (90.2 %); card `3558 of 3562` PASSED,
       235,008 c (89.6 %). FLAC `album-test` PASSED (`13408 of 21430`). `album-geometry-test` and
       `make check` also pass.
+- [x] **Hardware, 2026-12-07:** the listening image built on this fix
+      (`album-player-uli2-listen.gba`: the ULI2 triple + `state-word` + `product-start`; sha256
+      `6acdf370…4c3e67`; headless mGBA `frames=2877 of 2877`, `verdict PASSED`) ends **`PASSED`** on
+      both a **GBA 001** and a **GBA SP**, each on an SD-card-backed flash cart. Before the fix, both
+      units ended `FAILED LEDGER`. This is the first record of this image on the GBA 001. Not recorded
+      for this run: the cart models and firmware, and whether the track-2 artifacts were heard.
 
 **Step 2 — compute headroom as margin-to-failure (mGBA).** 90 % is one reading. What matters is
 its distance from failure, against silicon's measured +1.1–1.3 points (U5, GBA SP) and an unknown
@@ -777,9 +784,13 @@ SD-cart penalty.
 - [ ] At the verdict, write the counters to SRAM (underflows, `late`/`late_max`, `coalesced`, the
       position terms, worst producer frame/pass, and the track/frame of the first underflow and the
       first late entry). A flash cart persists them as a `.sav`; a host script decodes it.
-- [ ] One run per unit, recording the cart model and firmware. Expect `PASSED` once Step 1's fix is on
-      the image. Anything left is hardware-only (cart timing, or a late ISR mGBA does not model):
-      attribute the blocking pass class and bound it, as U5 did.
+- [x] Verdict on both units with Step 1's fix: `PASSED` on the GBA 001 and the GBA SP (2026-12-07).
+- [ ] Record the cart model and firmware for each unit.
+- [ ] Re-listen to track 2 on both units and record whether the artifacts remain. A `PASSED` screen
+      rules out underflows and late re-arms *as the verdict counts them*; it does not rule out a
+      decode difference or a splice the audit cannot see. Steps 2–3 own that question. If an artifact
+      is hardware-only (cart timing, or a late ISR mGBA does not model), attribute the blocking pass
+      class and bound it, as U5 did.
 
 **Acceptance:** both units, both carts, verdict `PASSED`, no audible artifact, the SRAM figures and
 Step 2's margin-to-failure recorded here and in the W3.5 row; the FLAC arm stays green.
