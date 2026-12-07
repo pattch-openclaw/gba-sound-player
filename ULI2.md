@@ -10,9 +10,9 @@ ULI2's 32,768 Hz is the codec's **default** clock, not a property of it. The one
 is the only one measured; what a 16,384 Hz ULI2 would take is `SAMPLE-RATE.md` §11a. The hardware witness is two
 units (GBA 001, GBA SP), both codecs, played to the end by ear and ending `PASSED`. Every
 audited ROM now re-decodes the visited tracks on the target and matches the reference
-decoder's per-track pins. What remains is W4 (residuals/S9), the follow-ups W3.5 recorded
-(margin-to-failure, SRAM telemetry, artifacts heard during track-list interaction), and the
-"one artifact, one rule" target cleanup, indexed in
+decoder's per-track pins. **ULI2 v1 is finalized.** The next planned item is the "one artifact, one
+rule" target cleanup. W4 (optional optimization, S9, licensing) is not needed for v1. All of it is
+indexed in
 [`crates/uli-lite/PLAN-OF-RECORD.md`](crates/uli-lite/PLAN-OF-RECORD.md) →
 "Remaining ULI2 work — the four threads".
 

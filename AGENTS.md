@@ -249,7 +249,7 @@ on a bare checkout.
 - Product codec decision, gates, risks: `ULI2.md`
 - Sample-rate configuration (an open ruling, not implemented): `SAMPLE-RATE.md` — why a codec must
   not own a clock, the inventory of sites that do today, and the four questions to ask first
-- The live plan, S8 sub-steps, divergence inventory: `crates/uli-lite/PLAN-OF-RECORD.md` — **W3 closed on 2026-12-07** ("W3.5 landed": ULI2 is the product codec); its follow-ups (track-list interaction artifacts, margin sweep, target cleanup) and W4 are what remain.
+- The live plan, S8 sub-steps, divergence inventory: `crates/uli-lite/PLAN-OF-RECORD.md` — **W3 closed on 2026-12-07** ("W3.5 landed": ULI2 is the product codec); ULI2 v1 is finalized. The next planned item is the "one artifact, one rule" target cleanup ("After the switchover"); W4 is optional.
 - Measurement ledger: `crates/uli-lite/RECORD.md`
 - FLAC path: `FLAC.md`, `flac-docs/`
 - Album player: `ALBUM-PLAYER.md`
