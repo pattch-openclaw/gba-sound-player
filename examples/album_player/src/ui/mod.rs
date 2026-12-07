@@ -418,6 +418,24 @@ pub enum Handled {
     Command(Command),
 }
 
+/// `BOOT`: whether the album has been started (ALBUM-UI.md §7). **One bit, not a mode.**
+///
+/// The runtime's unstarted state: the title card with a prompt, and the transport not yet armed. It is
+/// deliberately *not* a pause, not a mode stack and not a scene — it changes nothing about the pane
+/// model, the item model or the scene registry — because the whole safety of the state is that entering
+/// and leaving it cannot leave a second reading of those behind.
+///
+/// The one thing the bit decides is which actions reach the panes at all ([`Ui::boot_allows`]), and the
+/// one thing that clears it is `Start`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Boot {
+    /// The boot screen is up. Every action but `Start` is discarded (F10), and the transport does not
+    /// exist yet — no period is served, no clock moves, no indicator prints.
+    Unstarted,
+    /// `Start` has been taken. The normal model, and the normal transport, from here.
+    Started,
+}
+
 /// The focus model (§1.1–§1.5): **one focus, two panes, and the global keys.**
 ///
 /// `Ui` is a **router**. It owns the one focus (an `Option`, so R8's zero state is representable and
@@ -430,6 +448,11 @@ pub enum Handled {
 /// and `Back`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Ui {
+    boot: Boot,
+    /// Actions discarded while [`Boot::Unstarted`] (F10's `refused=`). Counted here rather than in the
+    /// shell because the discard is the model's rule, and a shell that forgot to count would leave the
+    /// leg asserting nothing.
+    boot_refused: u32,
     focus: Option<Focus>,
     chrome: Chrome,
     scene: Scene,
@@ -460,11 +483,48 @@ impl Ui {
     /// R8's zero state: no pane focused, both panes at their first item.
     #[must_use]
     pub const fn new() -> Self {
+        Self::at(Boot::Started)
+    }
+
+    /// The same model with the album's start state chosen — which is all `BOOT` adds to it
+    /// ([`Boot`]). The ROM builds this with [`Boot::Unstarted`]; a host leg that is testing the panes and
+    /// not the start gate uses [`new`](Self::new), which is the started case.
+    #[must_use]
+    pub const fn at(boot: Boot) -> Self {
         Self {
+            boot,
+            boot_refused: 0,
             focus: None,
             chrome: Chrome::new(),
             scene: Scene::new(),
         }
+    }
+
+    /// The start state. The shell reads this to decide what to do with [`Command::Transport`]: the
+    /// first `Start` arms audio, every later one is the pause (§7.2's "one flag, one way").
+    #[must_use]
+    pub const fn boot(&self) -> Boot {
+        self.boot
+    }
+
+    /// Whether an action is allowed to reach the panes at all (`BOOT`, F10).
+    ///
+    /// Only `Start` — which the map names [`Action::TransportToggle`], because `Start` is one button
+    /// with one action and the map does not change for the boot screen (§2.4's rule, and the reason
+    /// there is no `Action::Start`). The test is on the **action**, not on a button: a chrome item's
+    /// `Activate` that would perform the same verb is not the boot screen's answer.
+    #[must_use]
+    pub const fn boot_allows(action: Action) -> bool {
+        matches!(action, Action::TransportToggle)
+    }
+
+    /// Take the album's start: the transition `Start` performs, and it is idempotent.
+    ///
+    /// The key state is **not** reset here — that is [`Keys::reset_repeat`](crate::keys::Keys::reset_repeat)'s,
+    /// called by the shell that owns the seam, because holding off a repeat is a fact about the input
+    /// machine and not about the panes (F13).
+    pub fn start(&mut self) {
+        self.boot = Boot::Started;
     }
 
     /// The focus, if any. This is the *only* thing the surface's indicator reads (`View.focus`).
@@ -555,13 +615,28 @@ impl Ui {
         });
     }
 
+    /// Actions discarded because the album was not started yet, including discarded **repeats**.
+    #[must_use]
+    pub const fn boot_refused(&self) -> u32 {
+        self.boot_refused
+    }
+
     /// Dispatch one action.
     ///
     /// **Total, and with one owner per action** (R1): each arm either is the shell's or hands the
     /// action to exactly one pane, and no arm consults the other pane afterwards. `Start` and `L`/`R`
     /// are global (§2.1); `Nav`/`Activate`/`Back` are pane-local, and `Back` is the shell's pane
     /// handoff (§1.4) — the scene is *notified* (`Scene::leave`), it is not asked to veto.
+    ///
+    /// **…and while the album is unstarted, only `Start` reaches any of them** (`BOOT`, F10). The rule
+    /// is here rather than in the shell so that a ROM cannot implement the boot screen and forget the
+    /// discard: there is no path into a pane that does not pass this line. Nothing about the panes is
+    /// changed by it — no focus is cleared, no scene is re-entered — the actions simply do not arrive.
     pub fn dispatch(&mut self, action: Action, ctx: &Context) -> Command {
+        if self.boot == Boot::Unstarted && !Self::boot_allows(action) {
+            self.boot_refused = self.boot_refused.saturating_add(1);
+            return Command::None;
+        }
         match action {
             // Global, never contextual: `Start` is the transport's whatever has the focus — and in R8's
             // zero state too, which is what makes it the one key that can start audio later (R9).

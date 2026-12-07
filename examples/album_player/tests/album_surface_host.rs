@@ -149,7 +149,7 @@ fn view<'a>(
         elapsed_samples: elapsed,
         total_samples: total,
         bar_cell: surface::BarCell::new(bar_cell),
-        paused: word == "PAUSED",
+        shows_play: word == "PAUSED" || word == "IDLE",
         state_word: word,
         focus: None,
     }
@@ -624,9 +624,9 @@ fn a_pause_swaps_the_start_slot_and_writes_one_cell() {
     paint_static(&mut ui, &mut canvas);
 
     let mut running = view("Bioluminescent", 0, TOTAL, 0, "PLAYING");
-    running.paused = false;
+    running.shows_play = false;
     let mut paused = view("Bioluminescent", 0, TOTAL, 0, "PLAYING");
-    paused.paused = true;
+    paused.shows_play = true;
 
     assert!(ui.update(&running, &mut writes));
     let start = layout::ITEM_SLOTS
@@ -669,6 +669,89 @@ fn a_pause_swaps_the_start_slot_and_writes_one_cell() {
     assert!(
         !ui.update(&paused, &mut writes),
         "a still paused frame repainted"
+    );
+}
+
+/// **`BOOT` F11's chrome half (ALBUM-UI.md §7.2): the prompt shows the play triangle, and no pause bar.**
+/// §7.2 says the chrome at the prompt is "up and inert", with "the play/pause icon
+/// show[ing] the **play triangle** (`Paused`-equivalent: a press starts audio)". `Idle` is not `Paused` —
+/// it has no ring head and no frozen chain — so the icon's rule is not the state's name but the action a
+/// press performs, which is why the field is `shows_play` and not `paused`.
+///
+/// The ROM half of the rule is `chrome_shows_play` in `album_play_main.rs` (`Paused | Idle`), and
+/// `make album-test` reads the printed `icon=play` off the prompt line. What is pinned here is the drawing
+/// half, both directions: that the bit the shell passes leaves the triangle in the declared slot with no
+/// pause bar anywhere on the frame, that the other bit moves exactly that one cell, and that holding the
+/// prompt afterwards costs nothing.
+#[test]
+fn the_boot_prompt_shows_the_play_triangle_and_only_the_bit_moves_it() {
+    let mut ui = surface::Surface::new();
+    let mut canvas = Canvas::new();
+    let mut writes = surface::Writes::new();
+    paint_static(&mut ui, &mut canvas);
+    let start = layout::ITEM_SLOTS
+        .iter()
+        .position(|slot| slot.id == "play_pause")
+        .expect("variant B declares a play_pause item");
+    let slot = &layout::ITEM_SLOTS[start];
+
+    // The prompt frame, built as `album_play_main.rs` builds it: the clock at 0:00, the bar at its first
+    // cell, the word `IDLE`, and the triangle because the next press starts audio. It is the first frame
+    // with content in it, so this leg starts from the authored band — the thing the firmware actually diffs
+    // against. The authored `play_pause` drawing is the triangle too, which is why the claim here is about
+    // what ends up on the map and about the negative case, not about a cell count for the first frame.
+    let mut prompt = view("Bioluminescent", 0, TOTAL, 0, "IDLE");
+    prompt.shows_play = true;
+    assert!(
+        ui.update(&prompt, &mut writes),
+        "the prompt frame wrote nothing at all, so it is not the frame the listener sees"
+    );
+    assert!(
+        !writes
+            .as_slice()
+            .iter()
+            .any(|w| w.tile == chrome::ICON_PAUSE),
+        "the prompt drew pause bars: a frame whose next press starts audio must not promise a pause"
+    );
+    assert_eq!(
+        ui.icons()[start],
+        chrome::ICON_PLAY,
+        "the start slot does not hold the play triangle at the prompt (§7.2's inert chrome)"
+    );
+    assert!(
+        !ui.update(&prompt, &mut writes),
+        "a still-unstarted prompt repainted — the prompt is held for as long as the listener takes"
+    );
+
+    // The negative half, which is the part that makes the one above mean anything: the triangle is there
+    // because the shell asked for it. The same frame with the bit the firmware does **not** pass moves
+    // exactly one cell — the start slot, to the pause bar.
+    let mut started = view("Bioluminescent", 0, TOTAL, 0, "IDLE");
+    started.shows_play = false;
+    assert!(
+        ui.update(&started, &mut writes),
+        "the started frame wrote nothing, so the bit is not what chooses the drawing"
+    );
+    assert_eq!(
+        writes.len(),
+        1,
+        "the started frame wrote {} cells; the word, clock, bar and title are identical, so only the start icon may move",
+        writes.len()
+    );
+    let written = &writes.as_slice()[0];
+    assert_eq!(
+        (
+            written.tile,
+            written.x as u32 * chrome::TILE_PX,
+            written.y as u32 * chrome::TILE_PX,
+        ),
+        (chrome::ICON_PAUSE, slot.px_x, slot.px_y),
+        "the started frame's drawing is not the pause bar in the declared start slot"
+    );
+    assert_eq!(
+        ui.icons()[start],
+        chrome::ICON_PAUSE,
+        "the surface's icon state does not agree with what it wrote"
     );
 }
 
@@ -1193,6 +1276,109 @@ fn the_card_paints_inside_the_region_and_touches_no_band() {
             .iter()
             .any(|w| (u32::from(w.x), u32::from(w.y)) == origin),
         "the card's picture box has no write at its origin"
+    );
+}
+
+#[test]
+fn the_boot_screen_is_the_card_composition_plus_a_prompt_that_fits_and_it_is_out_of_the_ring() {
+    // `BOOT` (ALBUM-UI.md §6.1, §7.2; U15, U26). Three claims in one leg, because they are the same
+    // claim seen from three sides: the screen the album begins on is the card's composition drawn from
+    // spans the spec declares **under its own scene**, it carries one line of fixed text, and the scene
+    // registry keeps it out of the `L`/`R` ring.
+    //
+    // (a) the declaration, read from the generated table rather than repeated here (D9).
+    let decl = &layout::SCENES[layout::SCENE_BOOT];
+    assert_eq!(
+        decl.id, "boot",
+        "`SCENE_BOOT` is the first entry of the registry"
+    );
+    assert_eq!(decl.kind, "composite");
+    assert!(!decl.resident);
+    assert_eq!(
+        decl.shares_image, "art",
+        "the boot screen's own tile term is zero: it shares the art scene's image (§6.1)"
+    );
+    assert_eq!(decl.focus, "none", "it answers no action but `Start`");
+    assert!(!decl.cycle, "and the ring skips it");
+    assert!(
+        !surface::SceneId::Boot.cycles(),
+        "the runtime reads that flag rather than carrying its own copy"
+    );
+
+    // (b) the spans: declared under the boot scene, not borrowed from the card, so the card painter never
+    // has to know a boot screen exists.
+    let spans = [
+        surface::BOOT_TITLE,
+        surface::BOOT_ARTIST,
+        surface::BOOT_YEAR,
+        surface::BOOT_COUNTS,
+        surface::BOOT_ART,
+        surface::BOOT_PROMPT,
+    ];
+    for (i, span) in spans.iter().enumerate() {
+        let idx =
+            span.unwrap_or_else(|| panic!("this variant declares the boot screen's span {i}"));
+        assert_eq!(
+            layout::ELEMENTS[idx].scene,
+            "boot",
+            "the boot span {} is declared under another scene",
+            layout::ELEMENTS[idx].id
+        );
+    }
+
+    // The prompt is fixed text, so a box that cannot hold it is a bug and not a layout choice: the
+    // conservative span at the face's maximum advance is what has to hold it, not the mean-advance count.
+    let prompt = &layout::ELEMENTS[surface::BOOT_PROMPT.expect("this variant declares the prompt")];
+    assert!(
+        prompt.max_chars as usize >= surface::BOOT_PROMPT_TEXT.len(),
+        "the prompt box holds {} of its {} characters at the face's maximum advance",
+        prompt.max_chars,
+        surface::BOOT_PROMPT_TEXT.len()
+    );
+    assert_eq!(prompt.text_rows, 1, "the prompt is one line");
+
+    // (c) the paint.
+    let mut boot = surface::Writes::new();
+    surface::Surface::paint_boot(&mut boot, &fixture_card(), None);
+    assert!(!boot.is_empty());
+    assert_eq!(boot.dropped(), 0, "the boot batch must fit MAX_WRITES");
+    let region_top = surface::REGION_ROW;
+    let region_bottom = region_top + layout::REGION.rows;
+    for w in boot.as_slice() {
+        assert!(
+            u32::from(w.y) >= region_top && u32::from(w.y) < region_bottom,
+            "the boot screen wrote row {} outside the scene region",
+            w.y
+        );
+        assert!(
+            u32::from(w.x) < layout::SCREEN_COLS,
+            "off-screen write at column {}",
+            w.x
+        );
+    }
+    let in_prompt = |w: &surface::Write| {
+        u32::from(w.x) >= prompt.xt
+            && u32::from(w.x) < prompt.xt + prompt.wt
+            && u32::from(w.y) >= prompt.yt
+            && u32::from(w.y) < prompt.yt + prompt.ht
+    };
+    assert!(
+        boot.as_slice().iter().any(in_prompt),
+        "the boot screen painted no cell inside the prompt box"
+    );
+
+    // And the two screens are not the same picture: the card paints no prompt, and the boot screen's
+    // extra cells are exactly that — so a runtime that painted `title_card` at the prompt would be
+    // visibly wrong, which is what makes the scene worth declaring.
+    let mut card = surface::Writes::new();
+    surface::Surface::paint_card(&mut card, &fixture_card(), None);
+    assert!(
+        !card.as_slice().iter().any(in_prompt),
+        "the title card painted the boot prompt"
+    );
+    assert!(
+        boot.len() > card.len(),
+        "the boot screen added no cells over the card: it painted no prompt"
     );
 }
 

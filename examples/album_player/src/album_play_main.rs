@@ -679,6 +679,27 @@ mod rom {
         unsafe { FRAME_LATCH }
     }
 
+    /// Wait for the next video frame (`BOOT`'s wait — nothing else uses it, because the run's loop is
+    /// never waiting for a frame; it is waiting for the ring).
+    ///
+    /// The counter is [`FRAME_LATCH`], which the vblank handler bumps before it consults the seam, so it
+    /// is a video-frame clock from the first frame of boot — which is exactly what a prompt's wait has to
+    /// be counted in, and it is the same counter the run's own cadence rows use. HALT rather than a spin:
+    /// the listener may take a minute to press Start, and a minute of busy CPU buys nothing. The frame
+    /// boundary is still detected by the counter, not by the wake-up, because a stopped CPU resumes on any
+    /// enabled interrupt and only vblank is the one we are waiting for.
+    fn wait_frame() {
+        let before = frame_latch();
+        while frame_latch() == before {
+            // SAFETY: SWI 0x03 is HALT — the CPU stops until the next enabled interrupt. The vblank
+            // handler was registered before the manifest was read, so an interrupt source is enabled and
+            // this cannot sleep past a frame.
+            unsafe {
+                core::arch::asm!("swi 0x03");
+            }
+        }
+    }
+
     /// AP-0's measured video period, in cycles: one commit per frame is a vblank halt at 280,896 c,
     /// 59.73 Hz (`examples/album_probe/README.md`). The unit the cadence gate counts in, and the
     /// unit the action floor is stated in.
@@ -845,6 +866,17 @@ mod rom {
         sampler: keys::Sampler,
         /// The latch the previous sample served.
         served: u32,
+        /// Whether the cadence window is open: `true` from the first sample of the audio window.
+        ///
+        /// `BOOT` is why this is a flag rather than "is this the first sample ever". The boot screen
+        /// samples the same machine ([`boot_frame`](Self::boot_frame)) because F13 requires it — a key
+        /// held at the prompt is held in the run's first pass — so the sampler's frame stamp and the
+        /// script's clock continue across the prompt. The *cadence* accounting may not: the samples on
+        /// either side of the prompt are separated by everything between it and the arm (the prefill is
+        /// tens of video frames), and the gate's claim is that two samples inside the audio window are
+        /// never more than one frame apart. [`open_window`](Self::open_window) starts that window at the
+        /// arm, which is what the first-sample rule means for a run with no boot at all.
+        window_open: bool,
         /// Σ(latch deltas) over the frames served after the first: the cadence line's denominator.
         frames: u32,
         /// The largest latch delta between two consecutive samples, in video frames.
@@ -914,6 +946,7 @@ mod rom {
                 source,
                 sampler: keys::Sampler::new(),
                 served: 0,
+                window_open: false,
                 frames: 0,
                 max_gap: 0,
                 worst_handler: 0,
@@ -952,10 +985,10 @@ mod rom {
         /// is one video frame — so a post's frame stamp, the `cadence` line and a scripted entry's
         /// frame are one clock, and the measurements below are subtractions rather than inferences.
         fn sample(&mut self, latch: u32) {
-            // The cadence accounting: the first sample only opens the window (the frames before it
-            // were boot, and no sample could have served them); every sample after it must serve
-            // exactly one frame ([`MAX_SAMPLE_GAP`]).
-            if self.sampler.sampled() != 0 {
+            // The cadence accounting: the first sample of the audio window only opens the window (the
+            // frames before it were boot, and no sample could have served them); every sample after it
+            // must serve exactly one frame ([`MAX_SAMPLE_GAP`]).
+            if self.window_open {
                 let gap = latch.wrapping_sub(self.served);
                 self.frames = self.frames.saturating_add(gap);
                 if gap > self.max_gap {
@@ -963,6 +996,7 @@ mod rom {
                 }
             }
             self.served = latch;
+            self.window_open = true;
             let raw = self.source.sample();
             let events = self.sampler.sample(raw);
 
@@ -1019,6 +1053,48 @@ mod rom {
                 };
                 self.logged += 1;
             }
+        }
+
+        /// Open the cadence window (`BOOT`): called when the chain is armed, so the boot screen's
+        /// samples are not part of the run's cadence claim. See [`window_open`](Self::window_open).
+        fn open_window(&mut self) {
+            self.window_open = false;
+        }
+
+        /// **One boot-screen frame** (`BOOT`, ALBUM-UI.md §7.2). Returns whether this frame is the one
+        /// that starts the album.
+        ///
+        /// Deliberately not [`sample`](Self::sample): that one is the vblank handler's, and its cost
+        /// accounting and period-boundary wait read the audio clock, which does not exist at the prompt.
+        /// What it does share is the machine — the same `source` and the same `sampler` the run will use.
+        /// That is the point (F13): a key held through the prompt is still held on the run's first pass,
+        /// which is why the acceptance calls [`reset_repeat`](Self::reset_repeat) rather than pretending
+        /// the keypad was empty.
+        ///
+        /// The decision stays the model's. `Ui::dispatch` under `Boot::Unstarted` refuses every action
+        /// but `Start` and counts the refusal in the model (`Ui::boot_refused`), so the witness cannot be
+        /// dropped by a shell that got the gate right; and the gate is on the **action**, so a chrome
+        /// `Activate` that would perform the same verb is not the boot screen's answer (F10).
+        fn boot_frame(&mut self, panes: &mut ui::Ui, ctx: &ui::Context) -> bool {
+            let raw = self.source.sample();
+            // Sampled, and taken here rather than left in the slot: the run's first `take_action()` must
+            // not find the boot's press waiting for it, which would be a pause the listener never asked
+            // for on the first pass of the album.
+            self.sampler.sample(raw);
+            let Some(event) = self.sampler.take() else {
+                return false;
+            };
+            let dispatched = panes.dispatch_event(event.pressed, event.repeated, ctx);
+            dispatched
+                .commands
+                .iter()
+                .any(|command| matches!(command, ui::Command::Transport(_)))
+        }
+
+        /// Hold off the current autorepeat burst (`BOOT`, F13). Delegates to
+        /// [`keys::Sampler::reset_repeat`], which holds it off without inventing a release edge.
+        fn reset_repeat(&mut self) {
+            self.sampler.reset_repeat();
         }
 
         /// The handler's bracket, from the vblank handler: keep the worst case and nothing else, so
@@ -1490,7 +1566,7 @@ mod rom {
             elapsed_samples: paint.visit,
             total_samples: paint.total,
             bar_cell: surface::BarCell::from_samples(paint.last, album.track(track as u32).recip),
-            paused: matches!(state, State::Paused),
+            shows_play: chrome_shows_play(state),
             state_word: transport_word(state),
             // R8's zero state (ALBUM-UI.md §1.3) is `None` — no pane holds the focus until the first
             // D-pad press, so no indicator is drawn. UI-1d-b is the rung that gives the shell a focus
@@ -1513,6 +1589,45 @@ mod rom {
     /// writers only apply their cells, and the pass calls this once, after all of them.
     fn present(ui_bg: &mut surface::Painted, gfx: &mut Graphics<'_>, focus: Option<usize>) {
         ui_bg.commit(gfx, focus);
+    }
+
+    /// **Paint one whole scene in the boot path** (`BOOT`): both batches, unclamped, one commit.
+    ///
+    /// This is deliberately not the loop's [`ScenePaint`] scheduling. That one exists to be preempted —
+    /// UI-5's cell budget bounds a pass that is also feeding the DMA — and at the prompt there is no
+    /// DMA, no ring, and nothing to preempt. What the two share is the batch builder
+    /// ([`ScenePaint::build`]), so the boot screen cannot become a different picture depending on which
+    /// path asked for it, and the scene's blank-fill-first rule (§5.2's backing) is not re-derived here.
+    ///
+    /// Returns the cells written, which is the term the boot ledger prints: the prompt's cost belongs in
+    /// the same row as the surface's and the open's (§7.1's stage table is the only honest boot timing).
+    fn paint_scene_whole(
+        scene: surface::SceneId,
+        album: &Album<'static>,
+        ui_bg: &mut surface::Painted,
+        gfx: &mut Graphics<'_>,
+        writes: &mut surface::Writes,
+        tiles: &surface::Tilesets,
+    ) -> usize {
+        // No list state to capture: the boot screen has no rows, and the started scene this is used for
+        // is `blank`, which has no content batch.
+        let mut job = ScenePaint::new(
+            scene,
+            ListPaint {
+                scroll: 0,
+                cursor: 0,
+                now_playing: 0,
+                focused: false,
+            },
+        );
+        let mut cells = 0usize;
+        while !job.done() {
+            cells = cells.saturating_add(job.apply(usize::MAX, album, writes, ui_bg, tiles));
+        }
+        // One commit, and no focus indicator: the boot screen declares `focus = "none"` and the model has
+        // nothing focused yet (R8's zero state), so there is nothing for the ring to draw.
+        present(ui_bg, gfx, None);
+        cells
     }
 
     /// **UI-5's resumable scene paint** (ALBUM-UI.md §9.2, ALBUM-PLAYER.md §10.6).
@@ -1651,6 +1766,17 @@ mod rom {
                     .as_ref()
                     .map(|image| (image, tiles.art_bank)),
             ),
+            // `BOOT`: the album's identity screen, the card's composition from the spans the spec
+            // declares under `scene = "boot"`, plus the prompt. It goes through this builder as well as
+            // through the boot path so the picture cannot depend on which of the two asked for it.
+            surface::SceneId::Boot => surface::Surface::paint_boot(
+                writes,
+                &card_for(album),
+                tiles
+                    .art_image
+                    .as_ref()
+                    .map(|image| (image, tiles.art_bank)),
+            ),
             surface::SceneId::Blank => writes.clear(),
         }
     }
@@ -1721,6 +1847,7 @@ mod rom {
     /// host gate measures that rather than trusting an eye.
     fn transport_word(state: State) -> &'static str {
         match state {
+            State::Idle => "IDLE",
             State::Playing => "PLAYING",
             State::Pausing => "PAUSING",
             State::Paused => "PAUSED",
@@ -1731,24 +1858,45 @@ mod rom {
         }
     }
 
+    /// Whether the `start` slot shows the **play triangle** (`chrome::transport_icon`'s argument, §5.3).
+    ///
+    /// The convention is that a control shows the action a press performs, so the triangle is for the two
+    /// states where `Start` *starts* audio: `Paused` (§5.3), and `Idle` — `BOOT`'s prompt
+    /// (`ALBUM-UI.md` §7.2: "the play/pause icon shows the play triangle"). The transient states keep the
+    /// pause bars, exactly as §5.3 ruled: a press during them either pauses or is refused, and the state
+    /// word names them when the debug feature is on. This is one function rather than two `matches!`s so
+    /// the boot frame and the run's frames cannot disagree about a screen the listener sees in both.
+    fn chrome_shows_play(state: State) -> bool {
+        matches!(state, State::Paused | State::Idle)
+    }
+
     // -------------------------------------------------------------- the replay script
 
     /// The compiled-in key script for the REPLAY arm (feature `input-replay`, off by default).
     ///
     /// A whole history rather than a delta list: "from script frame `F` the mask is `M`", with a
     /// frame and no entry repeating the previous mask. One entry is applied per sample, and since
-    /// PR-3b-ii-B1 samples once per vblank, `F` **is** a video-frame number again: the seam is
-    /// installed when the chain is armed, so frame 0 is the first vblank of the audio window and
-    /// frame `n` is the `n`th one after it, exactly as the host twin counts it. The ROM prints the
+    /// PR-3b-ii-B1 samples once per vblank, `F` **is** a video-frame number again. Since `BOOT` it is a
+    /// video-frame number of the *whole* run rather than of the audio window: the boot screen samples the
+    /// same key machine, so frame 0 is the first vblank of boot and every row keeps the number the boot
+    /// loop counts. The seam is still installed only when the chain is armed, and the frames between the
+    /// accepted `Start` and the first sampled frame of the run are the prefill — which is why the first
+    /// press's rows are all applied in one sample, exactly as they were before. The ROM prints the
     /// measured detection latency against these frames (`detect_latency max=…`), so the claim is
     /// checked rather than assumed. The *sequence* of transitions is fixed regardless, and it is what
-    /// the ROM's end line can be read against: **23 edges and 7 autorepeats**, by the host twin's own
-    /// arithmetic (`tests/album_seam_host.rs` drives this same shape).
+    /// the ROM's end line can be read against: **23 edges and 7 autorepeats inside the run**, by the host
+    /// twin's own arithmetic (`tests/album_seam_host.rs` drives this same shape). The boot screen takes
+    /// **two** more edges before any of that: a `Select` the model refuses and counts (F10) and the
+    /// `Start` that starts the run (F11) — a press the run does not log as an action, because it is what
+    /// makes there be a run. So the machine reports 25 delivered edges and the run's own `action:` rows
+    /// stay 23.
     ///
     /// What it covers, and every row is a §5.3 control the gate has to see:
     ///
     /// | frames | input | what it witnesses |
     /// |---|---|---|
+    /// | 2–4 | Select, **held** 2 frames | `BOOT` F10: an action at the prompt that is **not** `Start`. The key machine delivers it like any other press; the model refuses it, counts the refusal, and the panes do not move (`refused=1` beside `changes=0`) |
+    /// | 5–7 | Start, **held** 2 frames | `BOOT` F11: the press that starts the album — F10's one accepted action, and the transition to the arm. Refused input *before* it is the point of the row above |
     /// | 8–88 | Right, **held** 80 frames | R8's entry (`previous`) and then the burst: 7 autorepeats walk the ring `previous → play_pause → next → …` and land on `play_pause`. This is G13's delivery half — the repeats reach the pane (UI-1d-b) |
     /// | 110 | A | `play_pause` activated: one pause (no `A` ≡ `Start` alias any more) |
     /// | 160 | Start | the global toggle: one resume, from wherever the focus is |
@@ -1787,7 +1935,17 @@ mod rom {
     /// `compile_error!` guards below refuse it beside any other script), so under it this would be a
     /// constant nothing reads — a warning rather than a fact.
     #[cfg(all(feature = "input-replay", not(feature = "replay-script-list")))]
-    const GATE_REPLAY_SCRIPT: [(u32, u16); 46] = [
+    const GATE_REPLAY_SCRIPT: [(u32, u16); 50] = [
+        // `BOOT` F10: an action at the prompt that is *not* the answer. `Select` is the scene cycle, so
+        // if the boot screen let anything through this is the press that would visibly move the screen —
+        // and the gate reads `refused=1` beside `scene: … changes=0` to show it did not. Held two frames
+        // and released: one mask change per sampled frame is one transition, and `keys::Keys` would be
+        // shown a press occupying no frame at all.
+        (2, keys::BTN_R),
+        (4, 0),
+        // `BOOT` F11: the press that gets the arm past the boot screen.
+        (5, keys::BTN_START),
+        (7, 0),
         // R8's entry, then one held direction: the burst walks the ring and the repeats reach the
         // pane (G13). It ends on `play_pause`, which is why the next press is the pause.
         (8, keys::BTN_RIGHT),
@@ -1846,21 +2004,29 @@ mod rom {
     /// (166) and the first focus press (200) — the quietest stretch in the script, where a scene change
     /// cannot change the skip arithmetic the gate reads.
     #[cfg(feature = "replay-script-card")]
-    const CARD_REPLAY_SCRIPT: [(u32, u16); 52] = card_replay_script();
+    const CARD_REPLAY_INSET: [(u32, u16); 6] = [
+        // Three `R` edges: the cycle is blank → art → list → title_card, so the card is the third
+        // step (`LIST` inserted the list between art and the card). `BOOT` is in the registry and out of
+        // that ring (U15), so the walk never touches it.
+        (150u32, keys::BTN_R),
+        (156, 0),
+        (168, keys::BTN_R),
+        (174, 0),
+        (186, keys::BTN_R),
+        (192, 0),
+    ];
+
+    /// The length is derived from the two parts, never written out: the gate script grows at the prompt
+    /// for `BOOT`, and a hand-maintained total is exactly the number that drifts.
+    #[cfg(feature = "replay-script-card")]
+    const CARD_REPLAY_SCRIPT: [(u32, u16); GATE_REPLAY_SCRIPT.len() + CARD_REPLAY_INSET.len()] =
+        card_replay_script();
 
     #[cfg(feature = "replay-script-card")]
-    const fn card_replay_script() -> [(u32, u16); 52] {
-        let mut out = [(0u32, 0u16); 52];
-        // Three `R` edges: the cycle is blank → art → list → title_card, so the card is the third
-        // step (`LIST` inserted the list between art and the card).
-        let inset = [
-            (150u32, keys::BTN_R),
-            (156, 0),
-            (168, keys::BTN_R),
-            (174, 0),
-            (186, keys::BTN_R),
-            (192, 0),
-        ];
+    const fn card_replay_script() -> [(u32, u16); GATE_REPLAY_SCRIPT.len() + CARD_REPLAY_INSET.len()]
+    {
+        let mut out = [(0u32, 0u16); GATE_REPLAY_SCRIPT.len() + CARD_REPLAY_INSET.len()];
+        let inset = CARD_REPLAY_INSET;
         let mut i = 0;
         let mut inserted = 0;
         while i < GATE_REPLAY_SCRIPT.len() {
@@ -1883,7 +2049,11 @@ mod rom {
     /// first skip's release (236) and the next gate press (260) — a few frames after the hand-off,
     /// inside the refill window, and far enough from the next press for the debounce.
     #[cfg(feature = "replay-script-act3")]
-    const ACT3_REPLAY_SCRIPT: [(u32, u16); 48] = act3_replay_script();
+    const ACT3_REPLAY_INSET: [(u32, u16); 2] = [(248u32, keys::BTN_R), (254, 0)];
+
+    #[cfg(feature = "replay-script-act3")]
+    const ACT3_REPLAY_SCRIPT: [(u32, u16); GATE_REPLAY_SCRIPT.len() + ACT3_REPLAY_INSET.len()] =
+        act3_replay_script();
 
     /// **`LIST`'s replay arm**: walk the scene cycle to the list, transfer the focus in with `Up`,
     /// move to the fourth row, and activate it. The cold entry is the **first** row (`enter =
@@ -1896,7 +2066,10 @@ mod rom {
     /// skip row (`→track=3`, `content_at=5`), the paint line (a real list window painted), and the
     /// audio ledger (`underflows=0`). It is not a second traversal witness (`album-test` owns that).
     #[cfg(feature = "replay-script-list")]
-    const LIST_REPLAY_SCRIPT: [(u32, u16); 16] = [
+    const LIST_REPLAY_SCRIPT: [(u32, u16); 18] = [
+        // `BOOT` first, as in every arm: the album starts on a press, not on a fixture.
+        (2, keys::BTN_START),
+        (4, 0),
         (8, keys::BTN_RIGHT),
         (14, 0),
         (20, keys::BTN_R),
@@ -1916,9 +2089,10 @@ mod rom {
     ];
 
     #[cfg(feature = "replay-script-act3")]
-    const fn act3_replay_script() -> [(u32, u16); 48] {
-        let mut out = [(0u32, 0u16); 48];
-        let inset = [(248u32, keys::BTN_R), (254, 0)];
+    const fn act3_replay_script() -> [(u32, u16); GATE_REPLAY_SCRIPT.len() + ACT3_REPLAY_INSET.len()]
+    {
+        let mut out = [(0u32, 0u16); GATE_REPLAY_SCRIPT.len() + ACT3_REPLAY_INSET.len()];
+        let inset = ACT3_REPLAY_INSET;
         let mut i = 0;
         let mut inserted = 0;
         while i < GATE_REPLAY_SCRIPT.len() {
@@ -1954,14 +2128,21 @@ mod rom {
     /// **A — no presses at all.** The human's first leg: an unpressed playthrough of tracks 1→2→3
     /// ending `PASSED`. The fixture starts on track 1 (`START_TRACK`), plays it out, and the album
     /// auto-advances to its end.
+    ///
+    /// Since `BOOT` the row list is not empty: this leg presses Start and nothing else. That is the
+    /// leg's claim now rather than no input at all — an album left alone after the prompt still plays to
+    /// its end — and it is also the one arm that witnesses the boot screen being *only* a gate: one
+    /// accepted press, no other action, no other scene.
     #[cfg(all(feature = "input-replay", feature = "replay-script-a"))]
-    const REPLAY_SCRIPT_A: &[(u32, u16)] = &[];
+    const REPLAY_SCRIPT_A: &[(u32, u16)] = &[(2, keys::BTN_START), (4, 0)];
 
     /// **B — Right, Right, then play the third track out.** The human's second leg. Two presses a
     /// few hundred ms apart (0.6 s here), each strictly after the previous transition settled, then
     /// nothing: track 3 plays to the album's end.
     #[cfg(all(feature = "input-replay", feature = "replay-script-b"))]
     const REPLAY_SCRIPT_B: &[(u32, u16)] = &[
+        (2, keys::BTN_START),
+        (4, 0),
         (150, keys::BTN_RIGHT),
         (156, 0),
         (288, keys::BTN_RIGHT),
@@ -1984,6 +2165,9 @@ mod rom {
     /// cap. This one does both, at the rate a human reaches them.
     #[cfg(all(feature = "input-replay", feature = "replay-script-c"))]
     const REPLAY_SCRIPT_C: &[(u32, u16)] = &[
+        // `BOOT`, as in every arm.
+        (2, keys::BTN_START),
+        (4, 0),
         (300, keys::BTN_START),
         (305, 0),
         (400, keys::BTN_START),
@@ -4361,8 +4545,11 @@ mod rom {
         // focus) are two different questions about the same band, so they are named apart.
         let mut screen = surface::Surface::new();
         let mut ui_writes = surface::Writes::new();
-        // UI-1d-b: the focus model, and the accounting the gate reads.
-        let mut panes = ui::Ui::new();
+        // UI-1d-b: the focus model, and the accounting the gate reads. `BOOT`: the model starts
+        // **unstarted** (`ui::Boot::Unstarted`), so every action but `Start` is refused by the model itself
+        // and the refusals are counted there — a runtime that implemented the gate but forgot the witness
+        // would not pass F10 (ALBUM-UI.md §7.2).
+        let mut panes = ui::Ui::at(ui::Boot::Unstarted);
         let mut focus_log: [FocusEvent; FOCUS_LOG] = [FocusEvent {
             frame: 0,
             pane: ui::Pane::Chrome,
@@ -4442,14 +4629,19 @@ mod rom {
         // but 2a's report also has to name what was drawn with it — the band stack, the one scene, the
         // authored chrome — or "the title band looked wrong" is a statement about nothing in particular.
         agb::println!(
-            "[album-rom] surface: bands={} elements={} region={}x{} scenes={} of {} declared boot={} card={} art={} icons={} chrome_tiles={} atlas_tiles={} (generated: ALBUM-PLAYER.md §5.0, §5.1, §5.2, §5.3)",
+            "[album-rom] surface: bands={} elements={} region={}x{} scenes={} of {} declared boot={} boot_spans={} card={} art={} icons={} chrome_tiles={} atlas_tiles={} (generated: ALBUM-PLAYER.md §5.0, §5.1, §5.2, §5.3)",
             layout::BANDS.len(),
             layout::ELEMENTS.len(),
             layout::REGION.cols,
             layout::REGION.rows,
             surface::SceneId::IMPLEMENTED.len(),
             layout::SCENES.len(),
-            surface::SceneId::Blank.id(),
+            surface::SceneId::Boot.id(),
+            if surface::BOOT_TITLE.is_some() {
+                "declared"
+            } else {
+                "none"
+            },
             if surface::CARD_ART.is_some() {
                 "declared"
             } else {
@@ -4474,7 +4666,10 @@ mod rom {
             elapsed_samples: 0,
             total_samples: assets::TRACKS[START_TRACK].n_samples,
             bar_cell: surface::BarCell::new(0),
-            paused: matches!(transport_state(), State::Paused),
+            // `BOOT`: the chrome is up and **inert** at the prompt (§7.2) — clock at 0:00, bar at its first
+            // cell, and the play triangle, because the press that follows starts audio. `Idle` is not
+            // `Paused`, but the icon's rule is the action a press performs, not the state's name.
+            shows_play: chrome_shows_play(transport_state()),
             state_word: transport_word(transport_state()),
             // The same zero state as every other frame: R8, and UI-1d is what supplies a real index.
             focus: None,
@@ -4554,6 +4749,86 @@ mod rom {
             FRAME_SAMPLES
         );
 
+        // ---- BOOT: the screen between validation and audio (ALBUM-UI.md §7.1's placement C, §7.2;
+        // U15, U26, F10, F11, F13).
+        //
+        // Everything above this line is validation: the manifest parsed, the generated pins checked, the
+        // backend opened, the gate track's container gate passed. Everything below it is audio: the
+        // prefill, the prime, the arm. The boot screen is the difference between the two halves, and the
+        // ruling is about which side each piece of work falls on — an album that will be refused has to be
+        // refused **before** the prompt (a `PRESS START` that then refuses is the worst case §7.1 names),
+        // and an album that is accepted has to have decoded **nothing** before it.
+        //
+        // The scene is the declared one: `layout::SCENE_BOOT`, the first entry of the registry, with
+        // `cycle = false`, `focus = "none"` and `shares_image = "art"`, so its own tile term is the art
+        // scene's. It is never in the `L`/`R` ring — `surface::SceneId::cycles` reads that flag, which is
+        // why the ring is unchanged by its existing. The transport stays [`State::Idle`]: no period served,
+        // no clock moving, no gain ramp, no position to paint. The model stays at `Boot::Unstarted`: every
+        // action but `Start` is refused *by the model*, and counted there.
+        //
+        // The prompt is painted whole, here, rather than through the loop's paint scheduler: that one
+        // exists to be preempted by a producer frame, and there is no producer frame yet.
+        let boot_cells = paint_scene_whole(
+            surface::SceneId::Boot,
+            &album,
+            &mut ui_bg,
+            &mut gfx,
+            &mut ui_writes,
+            &tilesets,
+        );
+        agb::println!(
+            "[album-rom] boot: screen=boot cells={} transport=IDLE periods=0 focus=none icon={} — waiting for Start",
+            boot_cells,
+            if chrome_shows_play(transport_state()) {
+                "play"
+            } else {
+                "pause"
+            }
+        );
+        // The seam, built before the prompt because building it is boot work (`keys::Replay` seeds a
+        // `ButtonController`, which allocates), and sampled from here by [`Input::boot_frame`] — from the
+        // main thread, not from the vblank handler, whose cost accounting reads the audio clock that does
+        // not exist yet. It is nevertheless **this** machine the run goes on to use: that is F13's
+        // requirement, that a key held at the prompt is a key held on the run's first pass.
+        let mut input = Input::new(input_source);
+        let boot_ctx = ui::Context::for_scene(surface::SceneId::Boot, START_TRACK);
+        let prompt_at = clock.read();
+        let mut boot_frames = 0u32;
+        loop {
+            wait_frame();
+            boot_frames = boot_frames.saturating_add(1);
+            if input.boot_frame(&mut panes, &boot_ctx) {
+                break;
+            }
+        }
+        // The press the boot accepted is the album's first press, and it is not also its first pause: the
+        // transition it names is the arm, and the arm is the shell's work (prefill, prime, then
+        // [`Transport::arm`]), not the transport machine's — there is no `Step` for starting an album that
+        // has never run. Then F13's other half: the autorepeat burst is **held off**, not released. A
+        // direction held through the prompt must not move a row the listener never asked for, and clearing
+        // `held` would invent a release edge the keypad did not produce.
+        panes.start();
+        input.reset_repeat();
+        let boot_wait = clock.read().wrapping_sub(prompt_at);
+        agb::println!(
+            "[album-rom] boot: started frames={} refused={} — the album begins at track {}",
+            boot_frames,
+            panes.boot_refused(),
+            START_TRACK
+        );
+        // And the started screen, painted for the mirror-image reason: the loop repaints the region only
+        // when a scene *changes*, so if this line were missing the boot screen would stay on the map for
+        // the whole run. `blank` is the scene this firmware begins a run on (§5.2's option (c)); `boot`
+        // is out of the ring and is never painted again.
+        let _ = paint_scene_whole(
+            surface::SceneId::Blank,
+            &album,
+            &mut ui_bg,
+            &mut gfx,
+            &mut ui_writes,
+            &tilesets,
+        );
+
         let mut producer = Producer::new(source, START_TRACK);
 
         // ---- prefill (ring only; the consumer does not exist yet)
@@ -4616,17 +4891,19 @@ mod rom {
             64
         );
         agb::println!(
-            "[album-rom] boot: surface={}c parse={}c ui={}c open={}c gate={}c prefill={}c total={}c",
+            "[album-rom] boot: surface={}c parse={}c ui={}c open={}c gate={}c prompt={}c wait={}c prefill={}c total={}c",
             after_surface.wrapping_sub(boot_start),
             after_parse.wrapping_sub(after_surface),
             after_ui.wrapping_sub(after_parse),
             after_open.wrapping_sub(after_ui),
             after_gate.wrapping_sub(after_open),
+            prompt_at.wrapping_sub(after_gate),
+            boot_wait,
             after_prefill.wrapping_sub(after_gate),
             boot_total
         );
         agb::println!(
-            "[album-rom] boot takes {} ms of CPU at 16.78 MHz — audio begins after prefill",
+            "[album-rom] boot takes {} ms of CPU at 16.78 MHz — `wait` is the listener's, not the cart's, and audio begins at the arm after `Start`",
             u64::from(boot_total) * 1_000 / 16_777_216
         );
 
@@ -4635,6 +4912,12 @@ mod rom {
         // constructs one — which is what makes the raw DMA path legal here
         // (`product_play_main.rs:1836-1839`).
         arm_audio_chain(&mut timers, &CHAIN);
+        // The transport's one transition that is not a [`Step`]: the album validated, the ring prefilled,
+        // the hand-off primed, and the chain is now running — so the state the boot screen ran in
+        // ([`State::Idle`]) is over, and `Playing` begins at the arming rather than one period late, which
+        // is the same reason the prime exists. Not [`Transport::toggle`]: a toggle is a pause pressed onto a
+        // chain that is running or frozen on a sample, and this chain has never run.
+        critical_section::with(|cs| TRANSPORT.borrow_ref_mut(cs).arm());
         agb::println!(
             "[album-rom] armed: {} ticks/sample x {} samples = {} cycles/period, {} DMA words",
             CHAIN.ticks_per_sample,
@@ -4645,9 +4928,12 @@ mod rom {
         // ---- the seam goes live with the chain: the handler samples the keypad once per vblank and
         // measures itself from `REG_TM1_DATA` only from here, so the scripted frames of the REPLAY
         // arm are video frames of the audio window and the cost is read from a free-running audio
-        // clock rather than from the boot counter.
+        // clock rather than from the boot counter. It is the same `Input` the boot screen sampled
+        // (F13) — which is also why [`Input::open_window`] runs at this line: the boot's frames are not
+        // part of the run's cadence claim.
+        input.open_window();
         critical_section::with(|cs| {
-            *INPUT.borrow_ref_mut(cs) = Some(Input::new(input_source));
+            *INPUT.borrow_ref_mut(cs) = Some(input);
         });
 
         // ---- §4.5's frame loop. No logging inside: one `agb::println!` is a semihosting trap,

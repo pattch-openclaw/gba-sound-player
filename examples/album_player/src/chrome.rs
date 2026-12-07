@@ -135,13 +135,14 @@ pub const BAR_FIRST: u16 = 8;
 /// The `play_pause` item's drawing for the transport's state (§5.3, ruled 2026-11-27).
 ///
 /// The convention is the media-player one: the control shows the **action** a press performs, so a
-/// paused transport shows a play triangle and a running one shows pause bars. `paused` is true only
-/// for the transport's `Paused` state; the transient states (`PAUSING`, `RESUME`, `SKIP`, `PRIME`,
-/// `BUFFER`) draw the pause bars, because a press during them either pauses or is refused — and the
-/// state word, when the debug feature is on, is what names them.
+/// transport that a press would start shows a play triangle and one a press would pause shows pause
+/// bars. `shows_play` is therefore true for `Paused` and, since `BOOT`, for `Idle` — the two states
+/// where the press starts audio (ALBUM-UI.md §7.2). The transient states (`PAUSING`, `RESUME`, `SKIP`,
+/// `PRIME`, `BUFFER`) draw the pause bars, because a press during them either pauses or is refused —
+/// and the state word, when the debug feature is on, is what names them.
 #[must_use]
-pub const fn transport_icon(paused: bool) -> u16 {
-    if paused { ICON_PLAY } else { ICON_PAUSE }
+pub const fn transport_icon(shows_play: bool) -> u16 {
+    if shows_play { ICON_PLAY } else { ICON_PAUSE }
 }
 
 /// The palette bank §5.4 gives text, and the one the scene's backing draws in.

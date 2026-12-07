@@ -2248,6 +2248,9 @@ LAYOUT_REGISTER = (
     ("scene-enter-not-a-policy", "a scene's `enter` is outside the four declared policies"),
     ("scene-cycle-not-a-bool", "`cycle` is not a boolean"),
     ("scene-ring-empty", "no scene is in the `L`/`R` ring, so every scene but the starting one is unreachable"),
+    ("scene-boot-and-cycled", "the start screen — the first scene in the registry, the one the ROM opens on — "
+     "declares `cycle = true` and so is reachable with `L`/`R`; or it is the only scene declared, so the "
+     "registry's ring is empty and nothing else is reachable (ALBUM-UI.md §7.2, U15)"),
     ("title-fit", "a title the one-line elision still cannot render: the box the variant declares for the element that draws titles is narrower than the protected prefix plus the ellipsis marker at the declared face and raster (§5.5, D9). An over-long title on a box that is merely small is elided and printed as a note, so the input this row refuses is a box, not a string — which is why its leg narrows a box"),
 )
 
@@ -2273,17 +2276,6 @@ ART_ROW_NOT_FIREABLE_YET = (
     "[art] box is not one the selected variant derives",
     "2a owns the derived list and the validator; the value this refusal reads lives in "
     "album.toml's [art], which D2 keeps a `config-section` refusal through 2a",
-)
-
-#: ALBUM-UI.md §6's eleventh id, which has no input until `BOOT` lands the `boot` scene:
-#: "a boot scene may not be in the `L`/`R` ring". Counted the way `art-box-not-derived`
-#: is — named and not fired, with the reason — rather than claimed as an eleventh green:
-#: a tool that fired this today would be firing on a scene the spec cannot declare yet.
-SCENE_BOOT_ROW_NOT_FIREABLE_YET = (
-    "scene-boot-and-cycled",
-    "the boot scene declares `cycle = true`, or a `cycle = false` scene is the only implemented one",
-    "the ring's *emptiness* is refused today (`scene-ring-empty`); the boot half needs a "
-    "scene marked as the boot screen, which is `BOOT`'s (ALBUM-UI.md §7, U15)",
 )
 
 #: Element kinds the spec may declare. Anything else is a spec error: §5.0's
@@ -3047,6 +3039,39 @@ class VariantSpec:
                 "and every scene but the starting one is unreachable — `cycle = false` is a scene's "
                 "decision (the boot screen's, ALBUM-UI.md U15); making it the whole registry is a "
                 "registry whose content no thumb can reach",
+            )
+        # ALBUM-UI.md §7.2 / U15: the **start screen is a declared scene**, and it is the first
+        # entry in the registry — §5.0's "start with this one", which is the only thing that says
+        # what the ROM paints before anyone presses anything. It is out of the `L`/`R` ring by
+        # declaration (`cycle = false`), because reaching it with a shoulder mid-album would put a
+        # `PRESS START` prompt over a playing album, and the alternative the plan rejected (a prompt
+        # span conditioned on boot state inside `title_card`) is exactly the two-state composite this
+        # avoids. A variant that declares no boot scene at all cannot answer what its ROM shows for
+        # the ~2 ms before the first frame of anything else, so it is refused here rather than
+        # defaulted by the tool.
+        self.boot_scene = self.scenes[0] if self.scenes else None
+        if self.boot_scene is not None and self.boot_scene.cycle:
+            raise Refusal(
+                "scene-boot-and-cycled",
+                f"{where} [[scene]] {self.boot_scene.name}: the first scene in the registry is the one the "
+                "ROM opens on, and it declares cycle = true — the start screen would be reachable with "
+                "L/R, which is the prompt-over-a-playing-album case U15 exists to prevent. Declare "
+                "cycle = false on it (ALBUM-UI.md §7.2)",
+            )
+        if self.boot_scene is not None and not any(scene.cycle for scene in self.scenes):
+            raise Refusal(
+                "scene-boot-and-cycled",
+                f"{where} [[scene]] {self.boot_scene.name}: the start screen is the only scene declared, so "
+                "the L/R ring is empty and no other scene is reachable — a boot screen is a screen in "
+                "front of a registry, not the whole of one (ALBUM-UI.md §7.2, U15)",
+            )
+        if self.boot_scene is not None and self.boot_scene.focus == "items":
+            raise Refusal(
+                "scene-boot-and-cycled",
+                f"{where} [[scene]] {self.boot_scene.name}: the start screen declares focus = \"items\". It "
+                "is the one screen that answers no action but `Start` (ALBUM-UI.md §7.2: every other edge "
+                "is discarded, and no focus indicator may be drawn while `Unstarted`), so it has no focus "
+                "to hold — declare focus = \"none\"",
             )
         self.elements = [ElementSpec(item, f"{where} [[element]] #{i}") for i, item in enumerate(doc.get("element") or [])]
         self.item_list = [ItemSpec(item, f"{where} [[item]] #{i}") for i, item in enumerate(doc.get("item") or [])]
@@ -4601,6 +4626,13 @@ def layout_rs_text(facts: VariantFacts) -> str:
         add("    },")
     add("];")
     add("")
+    add("/// The boot screen's index into [`SCENES`] (`BOOT`, ALBUM-UI.md §7.2, U15): the **first")
+    add("/// declared scene**, which is what the ROM paints before any press and what `L`/`R` never")
+    add("/// reaches. The bake refuses a variant whose first scene is in the ring, whose start screen is")
+    add("/// the only scene, or whose start screen claims a focus, so the runtime reads this index and")
+    add("/// asserts the `cycle = false` half rather than deciding which scene opens.")
+    add(f"pub const SCENE_BOOT: usize = 0;")
+    add("")
     add("/// The progress bar's geometry (§6). `BAR_CELLS_FLOOR` is the plan's floor, quoted beside the")
     add("/// variant's derived grid so the two cannot be conflated; D9's point is exactly that conflation.")
     add("/// The declared grid comes from the box of `BAR_ELEMENT` divided into cells of whole pixels, and")
@@ -5129,7 +5161,7 @@ obj_focus_entries = 1
 obj_focus_banks = 1
 band = [{id="chrome", rows=2, always=true}, {id="title", rows=2, always=true}, {id="scene", rows=16, always=false}]
 palette = [{role="text", banks=[0]}, {role="chrome", banks=[1]}, {role="art", banks=[3]}, {role="viz", banks=[4]}, {role="game", banks=[5]}]
-scene = [{name="art", phase="2b", band="scene", kind="art", resident=true, min_boxes=1, focus="none"}, {name="list", phase="2b", band="scene", kind="text", resident=true, min_visible_rows=4, focus="items", enter="now_playing", edge="exit_to_chrome"}, {name="title_card", phase="2b", band="scene", kind="composite", resident=false, shares_image="art", focus="none"}]
+scene = [{name="boot", phase="2b", band="scene", kind="composite", resident=false, focus="none", cycle=false}, {name="art", phase="2b", band="scene", kind="art", resident=true, min_boxes=1, focus="none"}, {name="list", phase="2b", band="scene", kind="text", resident=true, min_visible_rows=4, focus="items", enter="now_playing", edge="exit_to_chrome"}, {name="title_card", phase="2b", band="scene", kind="composite", resident=false, shares_image="art", focus="none"}]
 element = [
   {id="clock", kind="text", band="chrome", x0=0, y0=0, x1=11, y1=1, face="fixture", row_px=16, banks=[0]},
   {id="keyart", kind="art", band="chrome", x0=20, y0=0, x1=29, y1=1, banks=[1]},
@@ -5202,6 +5234,20 @@ FIXTURE_LEGS = (
     ("scene-cycle-not-a-bool", "a non-boolean cycle flag",
      ('resident=true, min_visible_rows=4, focus="items", enter="now_playing", edge="exit_to_chrome"',
       'resident=true, min_visible_rows=4, focus="items", enter="now_playing", edge="exit_to_chrome", cycle="yes"')),
+    # --- BOOT: the start screen is a declared scene, out of the ring (ALBUM-UI.md §7.2) -----
+    ("scene-boot-and-cycled", "the first scene in the registry — the one the ROM opens on — is in the L/R ring",
+     ('kind="composite", resident=false, focus="none", cycle=false',
+      'kind="composite", resident=false, focus="none"')),
+    ("scene-boot-and-cycled", "the start screen is the only scene declared, so the ring is empty",
+     [(', {name="art", phase="2b", band="scene", kind="art", resident=true, min_boxes=1, focus="none"}', ''),
+      (', {name="list", phase="2b", band="scene", kind="text", resident=true, min_visible_rows=4, focus="items", enter="now_playing", edge="exit_to_chrome"}', ''),
+      (', {name="title_card", phase="2b", band="scene", kind="composite", resident=false, shares_image="art", focus="none"}', ''),
+      ('  {id="art", kind="art", band="scene", scene="art", x0=0, y0=0, x1=29, y1=15, banks=[3]},\n', ''),
+      ('  {id="list", kind="text", band="scene", scene="list", x0=0, y0=0, x1=29, y1=15, face="fixture", row_px=16, banks=[0]},\n', ''),
+      ('  {id="card_art", kind="art", band="scene", scene="title_card", x0=0, y0=0, x1=9, y1=9, banks=[3]},\n', '')]),
+    ("scene-boot-and-cycled", "the start screen claims a focus, while it answers no action but `Start`",
+     ('name="boot", phase="2b", band="scene", kind="composite", resident=false, focus="none", cycle=false',
+      'name="boot", phase="2b", band="scene", kind="text", resident=false, min_visible_rows=1, focus="items", cycle=false')),
 )
 
 #: The §9.0 row this tool cannot reach from the fixture's own geometry, so its leg
@@ -5396,9 +5442,11 @@ def _probe_spec_text(face: FaceSpec, raster: int, row_px: int) -> str:
         still declared: a variant with no bar is a shape the plan does not describe, and
         the field would then be the only kind nothing in this run exercises.
 
-    The scene set mirrors the real spec's (`art` and `list`, both 2b, plus the 2a `blank`)
-    including `min_visible_rows`, because §5.2's scene minimums are part of what a variant
-    has to survive before it ever reaches the budget gate.
+    The scene set mirrors the real spec's (`boot` first, then `art` and `list`, both 2b, plus the 2a
+    `blank`) including `min_visible_rows`, because §5.2's scene minimums are part of what a variant
+    has to survive before it ever reaches the budget gate — and because the start-screen rule
+    (`scene-boot-and-cycled`, ALBUM-UI.md §7.2) is a rule about *every* variant, a measurement probe
+    included: a variant that cannot say what its ROM shows before a press cannot boot.
 
     `product_face = false` on the probe face, deliberately. The generator refuses a product
     face at a raster that is not a whole multiple of the file's design size — which is a
@@ -5459,6 +5507,15 @@ always = true
 id = "scene"
 rows = {region_rows}
 always = false
+
+[[variant.scene]]
+name = "boot"
+phase = "2b"
+band = "scene"
+kind = "composite"
+resident = false
+focus = "none"
+cycle = false
 
 [[variant.scene]]
 name = "art"
@@ -5695,8 +5752,6 @@ def layout_self_test() -> int:
     print(f"  named and skipped (not counted, §9.0's note under its register):")
     print(f"    {ART_ROW_NOT_FIREABLE_YET[0]}: {ART_ROW_NOT_FIREABLE_YET[1]}")
     print(f"      why not fired here: {ART_ROW_NOT_FIREABLE_YET[2]}")
-    print(f"    {SCENE_BOOT_ROW_NOT_FIREABLE_YET[0]}: {SCENE_BOOT_ROW_NOT_FIREABLE_YET[1]}")
-    print(f"      why not fired here: {SCENE_BOOT_ROW_NOT_FIREABLE_YET[2]}")
 
     # -- the two budget rows 2b PR-(1) re-homed from Phase 3 ---------------------
     #

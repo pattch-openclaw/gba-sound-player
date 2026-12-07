@@ -86,7 +86,8 @@ fn main() {
         elapsed_samples: 0,
         total_samples,
         bar_cell: surface::BarCell::new(0),
-        paused: false,
+        // The boot composite is the unplayed frame: a press would start audio, so the icon is the triangle.
+        shows_play: false,
         state_word: "PLAYING",
         // Always `None`: the indicator is an OBJ and this composite draws BG cells only
         // (UI-4, §10 C19).
@@ -105,7 +106,7 @@ fn main() {
         elapsed_samples: elapsed,
         total_samples,
         bar_cell: surface::BarCell::from_samples(elapsed, track.recip),
-        paused: true,
+        shows_play: true,
         state_word: "PAUSED",
         focus,
     };

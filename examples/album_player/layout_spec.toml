@@ -224,6 +224,21 @@ always = false               # the region: 240x136 px
 # builds the scene, and the minima are §5.2's scene table's, per scene, not a
 # global number (`scene-minimum`).
 [[variant.scene]]
+name = "boot"
+phase = "2b"
+band = "scene"
+kind = "composite"
+# BOOT (ALBUM-UI.md §7.2, U15): the start screen is a declared scene, and being **first in the
+# registry** is what makes it the scene the ROM opens on (§5.0's "start with this one"). It is out of
+# the `L`/`R` ring (`cycle = false` — the bake refuses a variant whose first scene is in the ring), it
+# holds no focus (it answers no action but `Start`), and it is not resident. Like A's `title_card`, A
+# declares no geometry for it: the 8 px instrument's ROM draws the chrome and `blank`, so there is
+# nothing here to derive, and a `composite` with no elements contributes 0 and is reported.
+resident = false
+focus = "none"
+cycle = false
+
+[[variant.scene]]
 name = "art"
 phase = "2b"
 band = "scene"
@@ -492,6 +507,22 @@ rows = 16
 always = false
 
 [[variant.scene]]
+name = "boot"
+phase = "2b"
+band = "scene"
+kind = "composite"
+# The product variant's start screen: the same declaration as A's, and unlike A it **does** declare
+# its spans — the card's four text boxes and its picture declared again under `scene = "boot"`, plus
+# the prompt the card has never carried (it was removed in 2b PR-(3) because audio auto-started). The
+# picture is the art scene's (`shares_image`), so the boot screen's own tile term is 0: ALBUM-UI.md
+# §6.1's "it costs no tiles, no new kind, no extra snapshot". `shares_image` on a `composite` scene
+# is not a contradiction — that is exactly how `title_card` declares the same cover.
+resident = false
+shares_image = "art"
+focus = "none"
+cycle = false
+
+[[variant.scene]]
 name = "art"
 phase = "2b"
 band = "scene"
@@ -688,6 +719,91 @@ y0 = 0
 x1 = 9
 y1 = 9
 banks = [3, 4, 5, 6]
+
+# --- BOOT: the start screen's six spans (ALBUM-UI.md §6.1, §7.2) ------------------------------
+#
+# The card's boxes declared again under `scene = "boot"`, at the same coordinates, plus the prompt.
+# They are *separate elements* rather than the card's read under a different scene because a span's
+# box is a declaration about a scene, and because the one thing the split buys is that `title_card`
+# never has to know whether a prompt is on screen: `paint_card` stays a pure function with no notion
+# of transport or boot state, and the prompt is the optional extra span (`Option<(index, &str)>`) the
+# §6.1 ruling describes. The prompt sits in the region's unused rows 9-10, below the counts and clear
+# of the picture; "PRESS START" is 11 cells at this face.
+[[variant.element]]
+id = "boot_title"
+kind = "text"
+band = "scene"
+scene = "boot"
+x0 = 11
+y0 = 0
+x1 = 29
+y1 = 1
+face = "ark10"
+row_px = 16
+banks = [0]
+
+[[variant.element]]
+id = "boot_artist"
+kind = "text"
+band = "scene"
+scene = "boot"
+x0 = 11
+y0 = 2
+x1 = 29
+y1 = 3
+face = "ark10"
+row_px = 16
+banks = [0]
+
+[[variant.element]]
+id = "boot_year"
+kind = "text"
+band = "scene"
+scene = "boot"
+x0 = 11
+y0 = 4
+x1 = 29
+y1 = 5
+face = "ark10"
+row_px = 16
+banks = [0]
+
+[[variant.element]]
+id = "boot_counts"
+kind = "text"
+band = "scene"
+scene = "boot"
+x0 = 11
+y0 = 6
+x1 = 29
+y1 = 7
+face = "ark10"
+row_px = 16
+banks = [0]
+
+[[variant.element]]
+id = "boot_art"
+kind = "art"
+band = "scene"
+scene = "boot"
+x0 = 0
+y0 = 0
+x1 = 9
+y1 = 9
+banks = [3, 4, 5, 6]
+
+[[variant.element]]
+id = "boot_prompt"
+kind = "text"
+band = "scene"
+scene = "boot"
+x0 = 11
+y0 = 9
+x1 = 29
+y1 = 10
+face = "ark10"
+row_px = 16
+banks = [0]
 
 [[variant.item]]
 id = "previous"              # §1.2: an item is an *action*, never a button
