@@ -282,8 +282,21 @@ pub trait PcmSource {
     /// channel written. Same contract as `pull_frame`: `Ok(0)` is end of stream, and a destination
     /// shorter than the next frame is [`SourceError::BufferTooSmall`], never a partial frame.
     ///
-    /// Only an arm whose [`frame_form`](Self::frame_form) is [`FrameForm::PlanarBytes`] has it; the
-    /// default is the named absence [`Capability::PlanarBytes`].
+    /// **Implemented by some backends, not all.** This default body always returns
+    /// `Err(`[`SourceError::Unsupported`]`(`[`Capability::PlanarBytes`]`))` and is what the FLAC and
+    /// stub backends (and the host suites' fakes) use: their decoders produce 16-bit samples, so they
+    /// declare [`FrameForm::InterleavedI16`] and play through [`pull_frame`](Self::pull_frame)
+    /// instead. The functional implementation today is **ULI2's** (`src/backend/uli2.rs`), whose
+    /// decoder writes the FIFO's 8-bit bytes directly into `left`/`right`; it is the ULI2 image's
+    /// playback path for every frame.
+    ///
+    /// The default exists so the producer's compile-time branch on `backend::FRAME_FORM` type-checks
+    /// on every backend without naming a codec; on a FLAC or stub build that branch is never taken.
+    /// A backend that overrides this **must** also return [`FrameForm::PlanarBytes`] from
+    /// [`frame_form`](Self::frame_form) (and set its module's `FRAME_FORM` to match), and one that
+    /// declares `PlanarBytes` without overriding it fails on its first frame with this error. Nothing
+    /// but the host suites enforces that pairing (`tests/album_seam_host.rs`,
+    /// `tests/album_uli2_seam_host.rs`).
     fn pull_planar(&mut self, left: &mut [u8], right: &mut [u8]) -> Result<usize, SourceError> {
         let _ = (left, right);
         Err(SourceError::Unsupported(Capability::PlanarBytes))
