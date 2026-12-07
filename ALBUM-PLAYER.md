@@ -4835,8 +4835,8 @@ carries the art it was meant to carry rather than re-doing it.
    an hour ago; the caller then ruled the size and the indicator (the three bullets above) and **authored the
    art**: `assets/sprites/{play,pause,prev,next}-icon.aseprite` and a redrawn `focus-ring.aseprite`, all five
    tracked and passing `make album-sprites-check` with tags `play`/`pause`/`prev`/`next`/`ring`. The caller
-   asked that incorporating them be taken next. Everything it owes is mechanical, and the only decision still
-   open is the pitch — the authoring path is ruled, in `CHROME-ART-1`.)*
+   asked that incorporating them be taken next. Everything it owes is mechanical, and nothing is left as a
+   decision: the authoring path is ruled in `CHROME-ART-1` and the pitch is ruled below, as adjacent.)*
    - **The spec.** Each `[[variant.item]]` box becomes two tiles on a side (`x1 = x0 + 1`, `y1 = y0 + 1`) and
      `chrome_art_tiles` becomes **20**. Verified by experiment on this tree (reverted — none of it is
      committed): the area-scaled derivation reads **20 declared = 20 derived** on both variants, the pool audit
@@ -4850,11 +4850,32 @@ carries the art it was meant to carry rather than re-doing it.
      the transport pair — exactly one tile each — and must count the **declared area** instead, including the
      pair's second frame. Box containment in `keyart`, the slot-ordering checks, the element legs and the
      snapshots accepted the 2 × 2 boxes unchanged.
-   - **The pitch is free; both fit, so it is an aesthetic call.** The declared 21/23/25 puts the boxes
-     edge-to-edge across cells 21…26; **21/24/27** leaves one blank column between drawings, ends at cell 28,
-     and stays inside the `keyart` box the spec already declares (21…29 — `keylabels` stops at 20). Both bake
-     to the same term and the same distinct count. A blank column also keeps the ring's 3 px stroke off the
-     neighbouring drawing, which is the difference between two affordances and one blob at 8 px per em.
+   - **The pitch is ruled: adjacent (2026-12-07).** `x0 = 21 / 23 / 25`, the three 2 × 2 boxes sharing edges
+     across cells 21…26, inside the `keyart` box the spec already declares (21…29 — `keylabels` stops at 20).
+     The call is explicitly a first attempt, and widening it later is cheap, so nothing about this choice is
+     load-bearing beyond the spec text.
+   - **It is not the blob the earlier note predicted — and that note was wrong about these files, so it is
+     corrected rather than left standing.** The reasoning was that a blank column is what keeps the ring's 3 px
+     stroke off the neighbouring drawing. Measured on the tracked sources, ink never comes near a box edge: the
+     cels are sub-canvas and inset by hand (`play` 10 × 10 @ (3, 3), `pause` 8 × 9 @ (4, 3), `prev` and `next`
+     10 × 8 @ (3, 4)), and the ring's 152 ink pixels lie **entirely** in its 3 px border band, with zero in the
+     10 × 10 centre. So at adjacent pitch the visible gap from a ring's outer stroke to the next drawing's ink
+     is 3 px, and drawing-to-drawing it is 6 px. Adjacent is legible as authored. What is *really* true is the
+     weaker claim: a future drawing whose ink reaches its own box edge would sit under the ring's stroke, and no
+     pitch would save it — which is the leg below, not a wider pitch.
+   - **Widening later: one spec edit, and one step is all there is.** 21/24/27 leaves a blank column and still
+     fits `keyart` (ends at cell 28); 21/25/29 would need a box at 29…30, and the band is full-width — 30
+     columns, so `keyart` already ends at the right edge, and moving the group left runs into `keylabels`
+     (12…20). So the ladder is 2 → 3, and past that the element box moves, not the pitch. Changing it costs:
+     three `x0`/`x1` pairs re-declared, a re-bake, and the layout/preview snapshots plus the band-row leg
+     re-baselined. **Tile count, `chrome_art_tiles`, the OBJ reservation and cycles do not move at any pitch**
+     — both bake to the same term and the same distinct count, which is exactly why this is cheap to try.
+   - **A leg the ruling depends on, and it passes today: composite at the cel's own offset, then check the
+     overlay.** Those cel offsets *are* the alignment between a drawing's ink and the ring's clear window; a
+     generator that assumed a cel filled its canvas, or centred it, would shift the ink by 1–3 px and break the
+     coincidence with nothing else noticing. So the bake composites at `cel.x`/`cel.y`, and the audit asks of
+     every item drawing: zero ink pixels inside the ring's stroke band, and every ink pixel inside its clear
+     window. Measured on the current pair: 0 in the band, 194 of 194 ink pixels inside — all four drawings.
    - **`chrome.rs`, `surface.rs`, and the legs that re-baseline.** `ICON_TILES` 4 → 16 and `TILE_COUNT`
      17 → 29, with the assert against `POOL_CHROME_DECLARED` being what makes that honest; every drawing
      becomes a 2 × 2 block, so `paint_icons` / `draw_transport_icon` write four cells and `icons[]` tracks
