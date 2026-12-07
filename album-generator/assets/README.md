@@ -1,0 +1,18 @@
+# album-generator/assets/ — put your album here
+
+This folder is where an album you bring goes. **Nothing in it is tracked except this README**
+(`.gitignore` keeps it that way), so your audio and cover never enter the repository by accident.
+
+What goes here (see [`../ALBUM-BAKE.md`](../ALBUM-BAKE.md) for the limits and what is refused):
+
+| file | required | what it is |
+|---|---|---|
+| `cover.png` / `cover.jpg` / `cover.jpeg` | yes | the cover image; anything ffmpeg decodes |
+| `*.wav` (or anything ffmpeg decodes) | yes, 1..32 | the tracks' audio |
+| `tracks.tsv` | no | `file ⇥ title`, optionally `⇥ start_sample ⇥ end_sample` for a clip, in the source's own rate |
+
+With no `tracks.tsv`, play order is filename order and each title is the filename's stem. The
+generator prints that decision rather than inventing metadata silently.
+
+**Status (2026-12-07):** placeholder. `../generate.sh` does not read this folder yet (RB-1.2,
+`ALBUM-PLAYER.md` §9.2).

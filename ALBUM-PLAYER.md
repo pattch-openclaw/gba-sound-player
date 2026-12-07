@@ -3320,7 +3320,7 @@ as a pre-step and never gating on tests):
 | `make album-art-check` / `album-bake-check` / `album-viz-test` | AP-4 / AP-5 / AP-6 | 2 / 3 / 4 |
 | `make album-geometry-test` / `album-refusal-test` / `album-uli2-bake` / `album-uli2-pack-check` / `album-uli2-seam-test` | **W3, Phase 5's app-side switch** (§"W3.1 decision", §"W3.2 decision", §"W3.3 decision"), **with the clock half re-ruled by Q22 on 2026-12-01** (`SAMPLE-RATE.md` §1b, §10). *geometry-test*: the clock profiles and the chain shapes are pinned host-side as **two separate declarations** — `ChainShape` states no rate, `ChainGeometry` is a shape at a clock — the selected pair's figures, the unmeasured pairings' arithmetic, and the manifest clock following the selected profile; plus a **pairing leg that builds each half-flag alone and requires the link to fail** naming the pairing rule (`--features clock-c32768` alone and `--features shape-uli2` alone both refuse), and from W3.3 the **backend/chain pairing leg** — Q22's fourth term, the codec's own admitted set — which requires `--features backend-uli2` alone (the ULI2 codec at the FLAC chain) and `--features backend-flac,shape-uli2,clock-c32768` (the FLAC codec at the ULI2 chain) to fail to link naming the three declarations, and requires the coherent triple to link — compiled for the host **and** for `thumbv4t-gba`, so the ARM half of the backend (`GbaDecoder`, its `.ewram`/`.iwram` statics) is code a gate compiles — because W3.4 builds a ROM from exactly it (the library only: the bin is #224). *refusal-test*: the arm-independent register — every `Refusal` variant names its rule, no backend selector and no chain supplies a clock, the profile table is one table and every chain names only clocks it is measured at, an undeclared profile name refuses rather than defaulting, and the clock refusal names the profile and two different repairs; a **prerequisite of both pack gates**, because the pack suites are `cfg`-gated apart by design. *uli2-bake*: the tracked `album_uli2.toml` through `uli_prep.py` + `crates/uli-enc --rd` (tools passed as `ULI_ENC_BIN`/`ULI_PIN_BIN`, never guessed) → one `assets/album.uli` + `ALBM1` + generated module. *uli2-pack-check*: the same legs as `album-pack-check` for that pairing — host legs under `--no-default-features --features backend-uli2,shape-uli2,clock-c32768` (from W3.3; `shape-uli2,clock-c32768` alone no longer links, because that command line keeps the default `backend-flac` and a FLAC codec at a ULI2 chain is now a link error — a build with *no* codec still links, since there is no decoder to refuse), two bakes byte-identical (manifest, **the encode**, and the generated module), a leg requiring `assets::CLOCK_PROFILE` to be the profile the suite declares, an arm leg refusing a per-track `.gfp` that survived a `uli2` bake, and the flipped-byte negative control. *uli2-seam-test* (W3.3): the app's own `PcmSource` through `src/backend/uli2.rs` over that fixture — 12 host tests, no corpus and no oracle: the manifest clock reported rather than the codec's, `ALBM1`'s metadata and timeline with the `ULA2` table cross-checked beside it, whole-period boundaries held on every entry **and** the mid-period case built by doctoring the container's track table and refused by name (the bake pads each track to a period — `pad_to_period` — so a real album cannot reach the case where a track's last frame carries the next track's opening audio; the gapless cost of that is recorded in §"W3.3 decision"), the buffer contract, all three windows in play order compared **sample for sample** against `uli-playback` over the reference decoder (seek into a middle track, rewind to a window already played), the zero-low-byte widening the FIFO byte makes exact, end-of-track/re-seek/cold-start (`reset_decoder_state` restarting the track as the FLAC arm's cold start does), `Unsupported(Seek)` for intra-track seek, the cost row recomputed from U4's cycle counts and `geometry::PERIOD_CYCLES`, and the whole-stream decode fold reproducing `assets::ULI2_DECODE_PINS` host-side | **5** — W3.1 landed 2026-11-27, W3.2 landed 2026-11-28, **Q22's clock split landed 2026-12-01**, **W3.3 landed 2026-12-02**; `album-rom BACKEND=uli2` (W3.4) and the on-target pin fold (W3.5) are not part of this row. **`make album-rom` is red on `main` and on this branch** (`Input::note_pass_cycles` reads `input-replay`-only fields ungated, from `18c0dab0`), and no host gate builds the bin — W3.4's first step, named in §"W3.3 decision" and in `PLAN-OF-RECORD.md` |
 | `make album-web` | AP-8's local config server (never a build dependency) | 6 |
-| **`make album-generate` / `make album-generate-check`** | **§17's first sentence: an album you bring.** `album-generator/generate.sh` reads a cover image, a track list and a set of audio files out of `album-generator/assets/`, *derives* the `album.toml` the bake already understands, and shells to the existing `album-bake` / `album-player-rom` / `album-rom` targets. `album-generate-check` proves the derived config bakes byte-for-byte like the hand-written one, and fires the generator's own refusals by name (§9.2) | **planned (RB-1, §9.2) — not landed.** A name this file proposes rather than one §9.1 planned; it is A13's CLI half, and its witness is an extension of AP-5, not a new gate |
+| **`make album-generate` / `make album-generate-check`** | **§17's first sentence: an album you bring.** `album-generator/generate.sh` reads a cover image, a track list and a set of audio files out of `album-generator/assets/`, *derives* the `album.toml` the bake already understands, and shells to the existing `album-bake` / `album-player-rom` / `album-rom` targets. `album-generate-check` proves the derived config bakes byte-for-byte like the hand-written one, and fires the generator's own refusals by name (§9.2) | **planned (RB-1, §9.2) — not landed; RB-1 is in progress since 2026-12-07** (the `album-generator/` skeleton exists; these targets arrive with RB-1.4). A name this file proposes rather than one §9.1 planned; it is A13's CLI half, and its witness is an extension of AP-5, not a new gate |
 | **`make album-check`** | the app's aggregate, the way `flac-check` is the FLAC track's | grows with the phases |
 
 `make clean` removes every generated album path (blobs, `ALBM1`, **the one `ULA2` album stream
@@ -3335,12 +3335,21 @@ never in the tree either; the thing tracked is a gate fixture, not an album.
 > same as everywhere else in this file: the page and the script are tracked, `assets/` is ignored, and
 > the README inside it is its only tracked member — the shape `.gitignore:167-215` already enforces
 > for the crate's album directory. What this paragraph does not settle is what a personal album must
-> *track* for a bake to accept it (a cover must, today: `scripts/album_bake.py:1632-1635`). That is
+> *track* for a bake to accept it (a cover must, today: `prepare_art`, `scripts/album_bake.py:1784-1789`). That is
 > **Q23**, and it is now asked there rather than met at a refusal message mid-build.
 
 ---
 
-### 9.2 Robust building: the album you bring, and a generator that owns the glue *(named 2026-12-06; planned as one PR — **RB-1**. This section records the plan; it describes no build that exists. "RB" is a name this file proposes, in the existing habit of naming a plan item where it is recorded — it is A13's CLI half, and its gate home is AP-5.)*
+### 9.2 Robust building: the album you bring, and a generator that owns the glue *(named 2026-12-06; planned as one PR — **RB-1**; **refreshed 2026-12-07** against the tree after W3.5 and the "one artifact, one rule" cleanup; **in progress** — the skeleton `album-generator/` landed with the refresh, and its script refuses every run until the steps below land. "RB" is a name this file proposes, in the existing habit of naming a plan item where it is recorded — it is A13's CLI half, and its gate home is AP-5.)*
+
+> **What changed in the refresh (2026-12-07).** Two facts moved under the plan since 2026-12-06.
+> (a) **ULI2 is the product codec (W3.5).** The original plan refused `--backend uli2` at the ROM step
+> because the ULI2 ROM did not exist yet (W3.4, then PR #228). That refusal is now backwards: ULI2 is
+> the default arm, and FLAC is the A/B arm of the same config. (b) **One config serves both codecs, and
+> one rule bakes either one** (`album.toml`'s per-codec `clock` table, and `make album-bake
+> BACKEND=uli2|flac` since the cleanup). The generator therefore derives one config for both arms and
+> passes `BACKEND` through. Every source citation below was re-read on 2026-12-07; line numbers name
+> that tree and will drift, so each one also names its symbol.
 
 Start from this file's own definition of done. §17's first clause is **"a ROM that a person can
 build from a folder of WAVs and a cover image with one command"**. That clause is not true today,
@@ -3350,31 +3359,41 @@ exists only as prose in four places (README → "Build Process", §9, §9.0, §9
 in the one tracked fixture. Found by reading the build, in the order a person meets it:
 
 1. **An album's location is decided by where a crate is built.** The bake writes its generated
-   modules beside the config — `crate_dir = config_path.parent`, then `src/assets.rs`,
-   `src/layout.rs`, `assets/`, `layout_report.txt` (`scripts/album_bake.py:1717-1725`) — those two
-   modules are `mod`-declared by *that* crate's `src/lib.rs`, and `.gitignore:183-215` ignores them
-   **by path**. `Makefile:194-196` hardcodes `ALBUM_CRATE_DIR`, `ALBUM_MANIFEST` and `ALBUM ?=`.
-   So `ALBUM=<my-album>/album.toml` outside `examples/album_player/` produces a set of generated
-   files nothing compiles, and nothing says so.
+   modules beside the config — `crate_dir = config_path.parent` in `main` (`scripts/album_bake.py:1869`),
+   then `src/assets.rs`, `src/layout.rs`, `assets/`, `layout_report.txt` — those modules are
+   `mod`-declared by *that* crate's `src/lib.rs`, and `.gitignore:183-215` ignores them **by path**
+   (`src/glyphs.rs`, written by `album_glyphs.py`, included). `Makefile:194-198` hardcodes
+   `ALBUM_CRATE_DIR`, `ALBUM_MANIFEST` and `ALBUM ?=`. So `ALBUM=<my-album>/album.toml` outside
+   `examples/album_player/` produces a set of generated files nothing compiles, and nothing says so.
 2. **The layout spec's path is not an album field, and is not a parameter either.**
-   `DEFAULT_LAYOUT_SPEC` / `DEFAULT_LAYOUT_RS` are constants (`scripts/album_bake.py:2206-2207`).
+   `DEFAULT_LAYOUT_SPEC` / `DEFAULT_LAYOUT_RS` are constants (`scripts/album_bake.py:2358-2359`).
    Fine for one crate; it means "a second album directory" is not a config change (§5.0's two-master
    rule is right — this is not a request to make geometry an album knob).
-3. **`[out] rom` is read and then dropped** (`scripts/album_bake.py:367` is the only use; the
-   artifact names are `Makefile:250,254`). A config may name an output the build will not write —
+3. **`[out] rom` is read and then dropped.** `Config.rom` (`scripts/album_bake.py:372`) has no reader,
+   and the artifact names are the Makefile's (`ALBUM_ROM`, `ALBUM_BACKEND_ROM`, `ALBUM_FAST_ROM` at
+   `Makefile:252,292,315`). Since W3.5 the key is also wrong for one arm: the fixture says
+   `rom = "album-player.gba"`, which the ULI2 arm writes, while `BACKEND=flac` writes
+   `album-player-flac.gba` from the same config. A config may name an output the build will not write —
    the exact failure D2's `config-section` refusal exists to prevent (§9.0) is allowed to stand here.
 4. **An art source must be tracked, and §9.1 says a user's album folder is never in the tree.**
-   `prepare_art` refuses an untracked cover (`scripts/album_bake.py:1632-1635`, `git_tracked` at
-   `:2385`) because AP-4's reproduction claim is about an input a clone can re-run — and the fixture
+   `prepare_art` refuses an untracked cover (`scripts/album_bake.py:1784-1789`, `git_tracked` at
+   `:2529`) because AP-4's reproduction claim is about an input a clone can re-run — and the fixture
    obeys it, with its cover tracked at `assets/images/bioluminescent.jpeg`. Individually both rules
    are right; jointly they mean the ordinary album ("here is my JPEG") stops at an `art-source`
    refusal *after* layout generation and before any audio work, with no page to send the person to.
 5. **The limits are real, named, and only findable in the tool.** 1..32 tracks
-   (`scripts/album_bake.py:99,425-432`, `src/meta.rs:414`); an art box that must be a square
-   multiple of 8 *and* in the selected variant's derived list (`:1637-1650`); 4 bpp and ≤15 colours
-   and bayer2/bayer4 (`:317-334`); the stream clock declared by name and valid only for the chain
-   chosen (Q22, §9.0 row (a)). Each refuses with a message — there is simply no single page a person
+   (`MAX_TRACKS`, `scripts/album_bake.py:99,461-470`; `src/meta.rs`); an art box that must be a square
+   multiple of 8 *and* in the selected variant's derived list (`art-box-not-derived`, `:1794-1806`);
+   4 bpp and ≤15 colours and bayer2/bayer4 (`:317-353`); and a stream clock **per codec**, declared by
+   name, which must be one that codec admits (`clock-missing`, `clock-unknown`, `clock-not-admissible`;
+   Q22, `SAMPLE-RATE.md` §10–§11). Each refuses with a message — there is simply no single page a person
    reads first, which is what makes the whole path feel brittle rather than merely undocumented.
+6. **The expensive step comes late, so a refusal there costs the most.** *(Added in the 2026-12-07
+   refresh.)* The product arm is ULI2, and an uncached `uli-enc` encode of ~10 min of audio takes 7–9
+   min on this host. A run that encodes and then stops at a refusal the generator could have named
+   first wastes all of that. The encode cache (`examples/album_player/target/uli2-encode-cache/`, keyed
+   by the padded sources, the prep scripts, the encoder and the knobs) makes the *second* run cheap,
+   but not the first. This is why the generator's refusals all run before `album-bake`.
 
 **RB-1 (one PR).** A top-level directory, its contents untracked, and a helper that owns the glue:
 
@@ -3392,20 +3411,31 @@ exactly where they are.
 
 - **Inputs** (all three forms accepted by the script and by `assets/README.md`): one cover image
   (`cover.png|jpg|jpeg`, anything ffmpeg decodes — the art tool is already `scripts/album_art.py`);
-  audio as `*.wav` or anything ffmpeg decodes, prepared by `album_prep.normalise()` to the declared
-  clock exactly as it is today; and a track list `tracks.tsv` — `file ⇥ title`, optionally
+  audio as `*.wav` or anything ffmpeg decodes, prepared to the selected codec's declared clock exactly
+  as it is today (`album_prep.normalise()` on the FLAC arm, `uli_prep.py` on the ULI2 arm); and a
+  track list `tracks.tsv` — `file ⇥ title`, optionally
   `⇥ start_sample ⇥ end_sample` for a clip, in the source's own rate as §9 says. With no
   `tracks.tsv`, order is filename sort and the title is the filename stem, **and the script prints
   that decision** rather than quietly inventing metadata (the fixture's own D5 lesson: do not put a
   made-up title where a reviewer will read it as fact).
-- **It refuses before it encodes**: zero tracks, more than 32, a missing file, an untracked cover
-  (with the exact `git add` to run), an art box the variant does not derive, a palette or bit depth
-  outside §7, a backend/clock pair that is not coherent (Q22), and `--backend uli2` **at the ROM
-  step** — the bake would happily encode it and the ROM arm is W3.4 (open PR #228), so an encoding
-  that no ROM can play is minutes of work for a boot refusal; RB-1 names that early. Title fit and
-  the ASCII fold stay **printed, not refused** — §5.5's ruling, unchanged.
-- **Then it runs the targets that already exist**: `make album-bake ALBUM=<derived>`, then
-  `make album-player-rom` by default or `make album-rom` under `--audited`, and it prints which
+- **The codec is a flag, and the clock is copied, never written.** `--backend uli2|flac` (default
+  `uli2`, the product) becomes `BACKEND=` on every make call, so the bake and the ROM are always the
+  same codec. The derived config carries a `clock` table for **both** codecs, copied from the tracked
+  `album.toml`, so one derived config bakes either arm and the generator contains no rate, period or
+  frame count (`SAMPLE-RATE.md` §10h: those are read or computed downstream, never restated). A new
+  clock is `SAMPLE-RATE.md` §11's admission work, not a generator flag.
+- **It refuses before it encodes** (item 6 is why): zero tracks, more than 32, a missing or
+  undecodable file, an untracked cover (with the exact `git add` to run), an art box the variant does
+  not derive, a palette or bit depth outside §7, and a backend this tree does not build. *Removed in
+  the refresh:* the original plan's refusal of `--backend uli2` at the ROM step, which guarded a ROM
+  arm that did not exist yet and is now the default. Where a refusal is already the bake's own (the
+  clock ids, `over-track-count`, `art-box-not-derived`), the generator **asks the bake** rather than
+  re-implementing the rule — a dry run of `album_bake.py` against the derived config (see "the open
+  questions" below) — so there is one copy of each limit. Title fit and the ASCII fold stay
+  **printed, not refused** — §5.5's ruling, unchanged.
+- **Then it runs the targets that already exist**: `make album-bake ALBUM=<derived> BACKEND=<arm>`,
+  then `make album-player-rom` by default or `make album-rom` under `--audited` (the audited image,
+  which also carries the memory gate on both arms), and it prints which
   artifact it made and **what that artifact does not verify** (the audited/player split, §9.1 —
   R12's and AP-1's distinction is precisely what someone holding a folder of WAVs is likeliest to
   confuse). It derives a config and calls the entry points; it packs nothing and emits no geometry.
@@ -3430,7 +3460,10 @@ exactly where they are.
     R15 closed once. No change to `git_tracked`'s rule.
   - **RB-γ `[out] rom`.** Recommend: make it a refusal for a config to name an output the build
     will not write (a `config`-class id in §9.0's register), or delete the key. A config that lies
-    about its artifact is the same class of thing D2 refuses a *section* for.
+    about its artifact is the same class of thing D2 refuses a *section* for. *Refresh note:* since
+    W3.5 one config writes two artifacts (`album-player.gba` / `album-player-flac.gba`), so a single
+    `rom` string can no longer be true for both arms; **deleting the key** is now the simpler of the
+    two options, and the artifact name stays the Makefile's.
 - **The witness, so this is not prose: RB-1 extends AP-5 rather than inventing a gate.** Add an
   `album-generate-check` leg that seeds a scratch `assets/` from inputs this tree already tracks
   (the reference master, the tracked cover, a track list that reproduces the fixture's titles and
@@ -3442,9 +3475,38 @@ exactly where they are.
   target exists so `make help` lists it (§9.1's naming discipline).
 - **What RB-1 deliberately does not fix**, stated here so RB-2 starts from a list rather than a
   discovery: one crate and one layout-spec path (item 1, 2); no new layout variant and no variant
-  choice beyond a flag naming a declared one; no ULI2 ROM (W3.4); no `[viz]`/`[game]`; titles stay
+  choice beyond a flag naming a declared one; no clock other than the codecs' admitted defaults
+  (`SAMPLE-RATE.md` §11); no `[viz]`/`[game]`; titles stay
   ASCII-folded and the font atlas stays the tracked face (Q9, Q19); the *gates* stay fixture-scoped
   — a personal album buys a ROM, not a green `album-check`.
+
+**The steps, in landing order (2026-12-07).** RB-1 was planned as one PR. It is landing as a
+skeleton first, so the shape can be reviewed before any glue exists:
+
+| step | what | status |
+|---|---|---|
+| **RB-1.0** | This refresh, plus the skeleton: `album-generator/ALBUM-BAKE.md` (the page, with the limits and refusals it already knows, citing the tool for each), `album-generator/generate.sh` (argument parsing and `--help`; every run exits 2 naming the step that is missing), `album-generator/assets/README.md` (the placeholder), and the `.gitignore` rule that keeps `assets/` empty in git apart from its README | **landed with this refresh** |
+| **RB-1.1** | Rulings on RB-α, RB-β, RB-γ (Q23) and on the open questions below | open — the caller's |
+| **RB-1.2** | `generate.sh` derives the config: input discovery, `tracks.tsv` or filename order (printed), the clock table copied from `album.toml`, the pre-encode refusals | open |
+| **RB-1.3** | `generate.sh` runs the bake and the ROM target for `--backend`, and prints the artifact and what it does not verify | open |
+| **RB-1.4** | `make album-generate` / `album-generate-check` and the generator's `--self-test`: the byte-identical leg against the tracked `album.toml` plus the two named negatives, on both arms | open |
+
+**The open questions, beyond Q23.** Each has a recommendation, so a reviewer argues with a ruling:
+
+- **OQ-1 — how the generator asks the bake for its refusals.** It needs the bake's limits before the
+  encode (item 6), and the rule is one copy of each limit. Recommend: an `album_bake.py --check-only`
+  mode that parses and validates the config, runs the layout and art refusals, and exits before any
+  audio work. The alternative — the generator re-implementing the checks in shell — duplicates the
+  register.
+- **OQ-2 — which codecs `album-generate-check` covers.** The byte-identical leg on ULI2 costs a 7–9 min
+  encode unless the cache hits, and it hits only when the inputs match the tracked album exactly,
+  which they do by construction. Recommend: both arms, with the ULI2 leg relying on the cache.
+- **OQ-3 — `[art]` knobs.** The fixture sets the art box, dither and palette. Recommend: the generator
+  copies them from the tracked `album.toml` (as it copies the clock table) and exposes only a variant
+  flag, so a personal album gets the fixture's look unless a later step rules otherwise.
+- **OQ-4 — where the derived config sits.** RB-α's recommendation puts it at
+  `examples/album_player/album-generated.toml`. Recommend confirming that name and its `.gitignore`
+  line in RB-1.2, since every generated file from that bake lands beside it.
 
 ---
 
@@ -5568,7 +5630,7 @@ authorities on decode, and an app change never re-decides them.
 | R13 | **Interactive input ends a run in `FAILED` where a scripted run passes — and a cartridge `FAILED` names nothing the player can read.** Reported 2026-11-17 from hardware: an unpressed playthrough passes, and two skips then playing out passes, but repeated Left/Right, more than three Right skips, or repeated Start/pause ends the final track in `FAILED` (**root cause now known and removed: three verdict-side mechanisms, itemised in the last cell — the observation itself was never reproducible headless**) | Three suspects, and they are *not* equivalent, which is why this row exists rather than a loosened bound: (a) a real transport defect under rapid transitions; (b) a **counter that saturates** — `EDGE_LOG = 16` (`album_play_main.rs:688,833`) and the summary caps `skip: … limit=16` / `pause: … limit=4` are fixed sizes chosen around one scripted scenario, so a longer human session can overflow a *measurement* and fail a verdict with no audio sample wrong; (c) **bounds that encode the script rather than the product** — `dropped` is gated `1..=19040` on a pressed skip, but a second rapid skip lands while the ring is still shallow from the first and can legitimately drop nothing (both the implementer and the review named that line). §10.5/D7's discipline is that a green must not be softer than its witness; the mirror image is this row: **a red must not be louder than its witness either** | Reproduce headless with interactive-*shaped* scripts (rapid skips both directions, skips beyond the scripted count, repeated pause), then classify every tripped term as (a)/(b)/(c) **before** touching any bound — a number only one script satisfies is a scenario, not a property, and belongs in the test that owns that scenario. Separately: **print the failing term's name on the screen**, not just `FAILED` — a cart run cannot be diagnosed by the only person who can run it, which is §5.6's lesson (a signal the verifier cannot perceive is not a signal) reapplied to diagnosability rather than colour. **Status 2026-11-17 (fixes 1–2 of this row):** three false-FAIL mechanisms found and removed — ledgers summed over capped print arrays (a session longer than the print log failed with `underflows = 0`); `dropped >= 1` gated on a pressed skip when a press landing after a visit has drained legitimately drops nothing; and **bounds calibrated on mGBA**, where `MAX_PASS_FRAMES = 6` was *exactly saturated at 1×* — so every cartridge, whose ROM fetches cost cycles the emulator does not model (R3), was arranged to fail `reaction` with nothing wrong. Bounds are now in **cycles against the run's own measured producer frame**, capacity is a census line rather than a verdict, and the screen prints **which** term failed (`FAILED REACTION`) plus `PAUSED` when the run is frozen at the verdict. A property fuzz (2,048 randomised press sequences, 42,057 presses, both wire-wait and press-anytime regimes) found **no transport or ledger violation** — which rules out class (a) for everything the emulator can express, and proves nothing about a cart. **Status 2026-11-19: closed on the instrument that found it.** The caller's unit, on a ROM built from this PR (`album-player-fast.gba` sha256 `76bfbba6…31755`, i.e. the same target that reproduced the bug): the heavy pattern — cycle hard between tracks, play/pause repeatedly, then run the last track to the end — **passes**, where the 2026-11-17 session had it end `FAILED` consistently (AP-7a (3) → (4); the before-image is preserved with its sha at `/home/sam/tmp/r13-hardware-roms-2026-11-17/`). The emulator still does not reproduce it, so the closure rests on the caller's report and not on a gate — **which is precisely why the row stays rather than being deleted**: it is the record of a class of defect that only a person holding a D-pad could find, and the ledger's MIXED state was the honest way to hold it open until that person could close it. What makes the fix durable is not the report but the shape: every bound now comes from the run's own measurement (`note_pass_cycles`, `pass_bound_cycles`, `producer_max_cycles`, `take_to_handoff_bound`, `pause_to_freeze_bound`) instead of an instrument's frame count or a constant someone chose, so a cart cannot be failed for being a cart. R13's rule, kept: **a red must not be louder than its witness either** — a counter that saturates, a bound that quotes the instrument it was measured on, or a term that demands an event the product does not always produce will fail a correct cartridge forever |
 | **R14** | **The tile pool runs out at run time, on the ROM, as a panic** — and the plan's own scene set is what pushes it there | Two numbers matter and both were mis-stated in this file until 2026-11-20: agb 0.25.0 serves a regular BG from **512 4bpp tile slots in total** (with 510 more reachable only through `alloc_for_regular`'s fallback into the affine pool, and a *panic* — `"Ran out of video RAM for tiles"` — when both are empty), and it allocates **one whole 2,048 B map per background with eight of them existing at all** (`display/tiled/vram_manager/tile_allocator.rs:25-46`, `display/tiled.rs:292-300`). A region canvas (480–510 tiles) is most of that pool by itself; full-bleed art (600) cannot be served from it at all; and the residency ruling (§5.1) asks for **every scene the variant allows to be resident at once**, glyph cache included | It is silent in a screenshot and loud on hardware, which is the worst arrangement. Mitigation, in order: **a per-variant `tile_budget` declared in `layout_spec.toml`, summed and refused at bake time** (the same shape as the art-box and title-fit refusals, §5.0/§5.5), so a variant that cannot hold its own scene set never compiles — and note the sum's terms are not the face's glyph inventory: agb's text path allocates tile data **per rendered glyph** (§5.1's refcount note), so a standing term is a **range, not a number**: upper bound = the glyph cells a frame can display at once (the declared boxes ÷ the declared face's advance widths, times the tile rows its line box spans), lower bound = the distinct glyph images actually on screen (bounded by the face's inventory × tile rows per line, because agb refcounts by *(tileset, index)* identity and repeated glyphs share one tile — **reachable only through one shared `TileSet`, i.e. the static glyph atlas of §5.5; on per-cell `DynamicTile16`s the lower bound collapses onto the upper, which is exactly why the atlas is a 2a deliverable and not an optimisation**). §5.1's measured table gives both for every face in this tree at every grid-aligned raster, and AP-3b's pool leg (L4) is the leg that says where in that range the real number is — plus whatever a hidden scene's map still references, which is the residency question (R14's own §5.1 options). Which is why "the face is a declared field" is a budget fact and not a taste note: **the bake has to read the face's metrics** (fontTools/`pyftsubset` are the tools the face convention already uses, `assets/fonts/README.md`) to compute that term at all; **AP-3's pool audit** records actual allocation state per variant (and, for Phase 4, the separate OBJ pool §5.1 now documents); and §5.1's four residency options are ranked there rather than improvised in `scene.rs`. Kept rule, from §5.1: **the plan's VRAM ceiling is on tile *data* and its time ceiling is on map *cells* — they are different currencies and this file used to spend one as if it were the other.** Its own failure mode is the opposite one: a variant refused at bake time because the arithmetic was guessed — a `~64`-tile prose figure, a `~287`-slot one, or a glyph term read off a font file's glyph *inventory* instead of computed from the declared face's advance widths and line box against the declared boxes and pitch (§5.1's measured table, §5.5) |
 | **R15** | **There is no real cover in this tree, and the plan's art leg has no input.** (named 2026-11-20) Found by inspection: a `find` for `.png/.jpg/.jpeg/.bmp` outside `target/` returns nothing; `assets/` holds only the OFL licences and two TTFs; `examples/album_player/album.toml` has no cover field; and `examples/album_probe/README.md:253` says its own piece outright — *“there is no album cover in this tree”*, and `examples/album_probe/ART1.md:88-91` admits the other half — *“no image file in the repository and no Python imaging library in the toolchain”*. | Why it matters: every claim §7 makes about dither quality, palette count, legibility at 1× and the full-bleed ruling is a claim about art nobody has seen, and §5.6's own rule is that art is judged on a real screen, at 1×. The single witness that exists is a synthetic 120×120 gradient card. | What the plan does about it: 2b's art leg starts by supplying a cover (or ruling which album's art this product is allowed to carry) — §11's 2b row now says so; the tooling is otherwise already built in probe form (§9's `album_art.py` row lists what to generalise), and **AP-4's real-cover witness (§13) is the leg that closes this row**. **Updated 2026-11-25: the input now exists** — a 3000×3000 cover for the fixture album is at `assets/images/bioluminescent.jpeg` (17,473,190 B, most of it a Photoshop APP1 preview chain), supplied untracked. What remains is not sourcing but the art PR's decisions: whether the source image is tracked as `assets/sound/`'s master is or only its `ART1` output, how the preview chain is stripped before it is committed, and AP-4's witness on the rendered cover. The row is not closed until that leg exists |
-| **R16** | **The album build is a shell the user writes by hand, and §17's first sentence ("from a folder of WAVs and a cover image with one command") is not true yet** (named 2026-12-06) | Every part works, which is why this one hides: the pipeline is `album.toml` → bake → cargo → `agb-gbafix`, and it has been run many times — always against the tracked fixture. For an album someone *brought*, the parts that are missing are not code but facts: the config has to live inside the crate the build compiles (`scripts/album_bake.py:1717-1725`, `Makefile:194-196`), the layout-spec path is a constant (`:2206-2207`), `[out] rom` is parsed and dropped (`:367` vs `Makefile:250,254`), a cover must be tracked or the bake refuses (`:1632-1635`) while §9.1 says a user's album folder never enters the tree, and the limits (32 tracks, derived art boxes, 4 bpp/15 colours, a clock that only some chain is measured at) are each refused by name but documented in no single place. A green `make check`/`album-pack-check` is fully compatible with all of it, because no gate ever bakes an album that is not the fixture. | §9.2 (the plan, with the three rulings RB-α/β/γ it must settle) and RB-1 as one PR: `album-generator/` + `generate.sh` + `ALBUM-BAKE.md`, its witness an extension of **AP-5** — a generator-seeded bake byte-identical to the fixture's, plus two refusals fired by name. Until that lands, say "the fixture album", not "an album" |
+| **R16** | **The album build is a shell the user writes by hand, and §17's first sentence ("from a folder of WAVs and a cover image with one command") is not true yet** (named 2026-12-06) | Every part works, which is why this one hides: the pipeline is `album.toml` → bake → cargo → `agb-gbafix`, and it has been run many times — always against the tracked fixture. For an album someone *brought*, the parts that are missing are not code but facts: the config has to live inside the crate the build compiles (`scripts/album_bake.py:1869`, `Makefile:194-198`), the layout-spec path is a constant (`:2358-2359`), `[out] rom` is parsed and dropped (`:372` vs `Makefile:252,292,315`), a cover must be tracked or the bake refuses (`:1784-1789`) while §9.1 says a user's album folder never enters the tree, and the limits (32 tracks, derived art boxes, 4 bpp/15 colours, a clock that only some chain is measured at) are each refused by name but documented in no single place. A green `make check`/`album-pack-check` is fully compatible with all of it, because no gate ever bakes an album that is not the fixture. | §9.2 (the plan, with the three rulings RB-α/β/γ it must settle) and RB-1 as one PR: `album-generator/` + `generate.sh` + `ALBUM-BAKE.md`, its witness an extension of **AP-5** — a generator-seeded bake byte-identical to the fixture's, plus two refusals fired by name. Until that lands, say "the fixture album", not "an album" |
 
 ---
 
