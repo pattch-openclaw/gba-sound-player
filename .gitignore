@@ -261,5 +261,8 @@ __pycache__/
 # `make album-paint-test`'s headless run log (UI-5, ACT-3): the gate script plus one `R`
 # immediately after a skip, read back by the target that wrote it — the same per-run rule.
 /album-paint-test.log
+# `make album-list-test`'s headless run log (`LIST`): the list walk + activation, read back by
+# the target that wrote it — the same per-run rule.
+/album-list-test.log
 # 2b PR-(4)'s art gate log: the tool self-test, two runs, and the ART1 host legs.
 /album-art-test.log

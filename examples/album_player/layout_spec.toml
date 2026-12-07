@@ -153,7 +153,7 @@ focus_art_tiles = 0
 # scanline. These are this variant's *budget* against that pool: a term above the pool
 # is refused at bake (`obj-pool-over-run`) and so is the resident + projected sum above
 # the budget (`obj-over-budget`). The chrome's §5.7 reservation is a projection until
-# PR-(5) lands; the focus ring is resident from UI-4.
+# `CHROME-OBJ` lands; the focus ring is resident from UI-4.
 obj_tiles = 1024
 obj_entries = 128
 obj_vpal_banks = 16
@@ -240,7 +240,7 @@ kind = "text"
 resident = false
 min_visible_rows = 4         # §5.2: "a variant whose region holds under ~4 rows at its declared pitch, where a list has stopped being a list"
 focus = "items"
-enter = "now_playing"
+enter = "first"
 edge = "exit_to_chrome"
 
 [[variant.scene]]
@@ -443,7 +443,7 @@ focus_art_tiles = 0
 # scanline. These are this variant's *budget* against that pool: a term above the pool
 # is refused at bake (`obj-pool-over-run`) and so is the resident + projected sum above
 # the budget (`obj-over-budget`). The chrome's §5.7 reservation is a projection until
-# PR-(5) lands; the focus ring is resident from UI-4.
+# `CHROME-OBJ` lands; the focus ring is resident from UI-4.
 obj_tiles = 1024
 obj_entries = 128
 obj_vpal_banks = 16
@@ -508,7 +508,7 @@ kind = "text"
 resident = false
 min_visible_rows = 4
 focus = "items"
-enter = "now_playing"
+enter = "first"
 edge = "exit_to_chrome"
 
 [[variant.scene]]

@@ -347,7 +347,7 @@ its declared ~1 Hz cadence the commit costs 12,222 c (2.1% of a period), takes a
 path rather than the VBlank halt — exactly what §5.7 says a commit every few seconds does —
 and the producer never misses (`late_max=0`, no underflows across 87 periods). So AP-3c does
 **not** force the OBJ chrome inside 2a; §5.7's "otherwise it waits for 2b" applies, and 2b
-PR-(5) is the implementation PR, not an emergency. Arm B shows there is nothing to win at
+`CHROME-OBJ` is the implementation PR, not an emergency. Arm B shows there is nothing to win at
 this cadence either: its pass mean is +1.1% of A's, inside the run's noise, because a 1 Hz
 commit that does not halt is already cheap.
 

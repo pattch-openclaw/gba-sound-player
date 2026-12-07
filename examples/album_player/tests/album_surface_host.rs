@@ -11,6 +11,7 @@
 //! implementations match, not that either is right. The legs below assert *geometry* (which cells,
 //! which tiles, how many), and AP-4/AP-7a own art and hardware.
 
+use album_player::ui::scene::list;
 use album_player::{chrome, geometry, glyphs, layout, surface};
 
 /// A 30×20 picture built by applying batches of writes in layer order, the way the three
@@ -1350,5 +1351,371 @@ fn the_art_scene_backs_the_region_so_the_card_cannot_show_through_it() {
                 "art cell ({x}, {y}) is not the region backing — the card's text is showing through"
             );
         }
+    }
+}
+
+/// **The list scene paints its whole window, inside the region, and marks it by kind.**
+///
+/// The painter is the scene's own (`ui::scene::list::paint`, the 2026-12-05 review's fourth point), and
+/// this leg is the witness that the drawer it asks for is enough: every one of
+/// `LIST_WINDOW x cols x 2` cells is written (480 at this variant), no cell leaves the region, and each
+/// kind of mark appears **where the list says its column is** — the column from the list's layout rule,
+/// the glyph from the drawer's mark table. Neither is a character or a number this file repeats: the
+/// leg this replaces asserted `b'>'` at column 0, which is exactly the coupling the review asked to
+/// remove.
+#[test]
+fn the_list_scene_paints_its_window_and_marks_it_by_kind() {
+    let mut titles = [""; surface::LIST_WINDOW];
+    for (i, title) in ["zero", "one", "two"].iter().enumerate() {
+        titles[i] = title;
+    }
+    // Window-local marks: the cursor on row 1, the playing track on row 2.
+    let window = list::Window {
+        titles,
+        marks: list::Marks {
+            focus: Some(1),
+            current: Some(2),
+        },
+    };
+    let mut writes = surface::Writes::new();
+    list::paint(&mut writes, &window);
+    let e = &layout::ELEMENTS[surface::LIST];
+    let cols = (e.w / chrome::TILE_PX) as usize;
+    assert_eq!(
+        writes.len(),
+        surface::LIST_WINDOW * cols * glyphs::TILE_ROWS_PER_LINE,
+        "the list did not paint its whole window"
+    );
+    assert_eq!(writes.dropped(), 0, "the list's batch overflowed");
+    let region_top = surface::REGION_ROW as usize;
+    for w in writes.as_slice() {
+        assert!(
+            usize::from(w.y) >= region_top
+                && usize::from(w.y) < region_top + layout::REGION.rows as usize,
+            "list wrote row {} outside the scene region",
+            w.y
+        );
+        assert!(
+            usize::from(w.x) < layout::SCREEN_COLS as usize,
+            "list wrote column {} off screen",
+            w.x
+        );
+    }
+    let cell = |column: usize, row: usize| -> surface::Write {
+        writes
+            .as_slice()
+            .iter()
+            .find(|w| {
+                usize::from(w.x) == column
+                    && usize::from(w.y) == region_top + row * glyphs::TILE_ROWS_PER_LINE
+            })
+            .copied()
+            .expect("every list cell is written")
+    };
+    // Two kinds of mark take **different** columns, or one would overwrite the other. That is the
+    // list's layout, and the list is where it is read from.
+    let focus_col = list::mark_column(surface::Mark::Focus);
+    let current_col = list::mark_column(surface::Mark::Current);
+    assert_ne!(
+        focus_col, current_col,
+        "the cursor and the playing mark share a column"
+    );
+    // Each kind is on its own row and nowhere else in that column. The titles are test bytes that
+    // collide with no mark, so a marker appearing on another row would be the drawing, not a title
+    // character.
+    for byte in surface::Mark::ALL.iter().map(|m| m.byte()) {
+        for t in titles {
+            assert!(
+                !t.as_bytes().contains(&byte),
+                "the test titles collide with a mark byte"
+            );
+        }
+    }
+    for (kind, row) in [
+        (surface::Mark::Focus, 1usize),
+        (surface::Mark::Current, 2usize),
+    ] {
+        let column = list::mark_column(kind);
+        assert_eq!(
+            cell(column, row).source,
+            surface::Source::Glyph,
+            "the {kind:?} marker is not a glyph (U10: a marker, not a hue inversion)"
+        );
+        for other in 0..surface::LIST_WINDOW {
+            if other == row {
+                continue;
+            }
+            assert_eq!(
+                cell(column, other).source,
+                surface::Source::Chrome,
+                "the {kind:?} marker is drawn on row {other} as well"
+            );
+        }
+    }
+    // The title is drawn as well as the marks: its first cell, after the marker area, is a glyph.
+    assert_eq!(
+        cell(current_col + 1, 2).source,
+        surface::Source::Glyph,
+        "the title cell is not a glyph"
+    );
+}
+
+/// **A marked row owns the whole marker area, and the title keeps the rest of the row.**
+///
+/// The list reserves [`list::MARK_COLUMNS`] cells for markers, so a row is not re-flowed when it gains
+/// one — and the marker area is not one column wide: the cursor and the playing mark have to be able
+/// to sit on the same row. The leg names the relationship (`the title begins where the marker area
+/// ends`) rather than the numbers.
+#[test]
+fn a_marked_row_owns_the_whole_marker_area_and_its_title_keeps_the_rest() {
+    let e = &layout::ELEMENTS[surface::LIST];
+    let cols = (e.w / chrome::TILE_PX) as usize;
+    let region_top = surface::REGION_ROW as usize;
+    // The test title avoids every mark byte, so a match at a title column can only be the drawing.
+    let title = "01234567890123456789012345";
+    for byte in surface::Mark::ALL.iter().map(|m| m.byte()) {
+        assert!(
+            !title.as_bytes().contains(&byte),
+            "the test title contains a mark byte"
+        );
+    }
+    let last_mark_col = surface::Mark::ALL
+        .iter()
+        .map(|m| list::mark_column(*m))
+        .max()
+        .expect("the drawer declares marks");
+    assert_eq!(
+        last_mark_col + 1,
+        list::MARK_COLUMNS,
+        "the title does not begin where the marker area ends"
+    );
+
+    let paint_row = |marks: list::Marks| {
+        let mut titles = [""; surface::LIST_WINDOW];
+        titles[0] = title;
+        let mut writes = surface::Writes::new();
+        list::paint(&mut writes, &list::Window { titles, marks });
+        writes
+    };
+    let at = |writes: &surface::Writes, column: usize| -> surface::Write {
+        writes
+            .as_slice()
+            .iter()
+            .find(|w| usize::from(w.x) == column && usize::from(w.y) == region_top)
+            .copied()
+            .expect("the whole row is written")
+    };
+
+    // (a) With no marks the row draws nothing in the marker area, and the title begins at
+    // `MARK_COLUMNS`: every cell before it is the fill, and the next two are glyphs.
+    let plain = paint_row(list::Marks::none());
+    for column in 0..list::MARK_COLUMNS {
+        assert_eq!(
+            at(&plain, column).source,
+            surface::Source::Chrome,
+            "an unmarked row drew something in the marker area"
+        );
+    }
+    for column in list::MARK_COLUMNS..list::MARK_COLUMNS + 2 {
+        assert!(
+            column < cols,
+            "the marker area would leave the declared window"
+        );
+        assert_eq!(
+            at(&plain, column).source,
+            surface::Source::Glyph,
+            "the title does not begin where the marker area ends"
+        );
+    }
+
+    // (b) A cursor mark on the same title occupies its own column and does **not** shift the title:
+    // every mark column is inside the reserved area, so the title's cells are identical with and
+    // without the mark.
+    let marked = paint_row(list::Marks {
+        focus: Some(0),
+        current: None,
+    });
+    let focus_col = list::mark_column(surface::Mark::Focus);
+    assert_eq!(
+        at(&marked, focus_col).source,
+        surface::Source::Glyph,
+        "the cursor mark was not drawn"
+    );
+    for column in list::MARK_COLUMNS..cols {
+        assert_eq!(
+            at(&marked, column).tile,
+            at(&plain, column).tile,
+            "the mark at column {focus_col} shifted the title at column {column}"
+        );
+    }
+}
+
+/// **A mark exists only inside the window, and the window's mapping is one function per side.**
+///
+/// [`list::Marks::at`] takes the model's **absolute** rows (its cursor, the playing track) plus the
+/// model's scroll, and yields window-local rows; [`list::track_at`] is the same mapping read from the
+/// other side, which is how the shell names titles. A mark scrolled out of the window is **absent**,
+/// not clamped to its edge: a `*` pinned to the bottom row would say the wrong track is playing, which
+/// is the class of bug the shell's old inline `- scroll` arithmetic could hide.
+#[test]
+fn a_mark_scrolled_out_of_the_window_is_absent_not_pinned_to_its_edge() {
+    let rows = surface::LIST_WINDOW;
+    // Inside the window, at both of its edges: window-local, exactly.
+    let m = list::Marks::at(4, Some(4 + rows - 1), Some(4));
+    assert_eq!(
+        m.focus,
+        Some(rows - 1),
+        "the first row past the scroll is the last"
+    );
+    assert_eq!(m.current, Some(0), "the scroll's own row is window row 0");
+    // One row above the window: absent.
+    assert_eq!(list::Marks::at(4, Some(3), Some(4)).focus, None);
+    // One row below it: absent.
+    assert_eq!(list::Marks::at(4, Some(4 + rows), Some(4)).focus, None);
+    // The mapping the titles use is the same one, in the other direction.
+    assert_eq!(list::track_at(4, 0), 4);
+    assert_eq!(list::track_at(4, rows - 1), 4 + rows - 1);
+
+    // And the paint agrees: a window whose rows are all out of range carries no marker anywhere.
+    let mut writes = surface::Writes::new();
+    list::paint(
+        &mut writes,
+        &list::Window {
+            titles: [""; surface::LIST_WINDOW],
+            marks: list::Marks::at(9, Some(2), Some(20)),
+        },
+    );
+    let region_top = surface::REGION_ROW as usize;
+    for kind in surface::Mark::ALL {
+        let column = list::mark_column(kind);
+        for row in 0..rows {
+            let w = writes
+                .as_slice()
+                .iter()
+                .find(|w| {
+                    usize::from(w.x) == column
+                        && usize::from(w.y) == region_top + row * glyphs::TILE_ROWS_PER_LINE
+                })
+                .copied()
+                .expect("the whole window is written");
+            assert_eq!(
+                w.source,
+                surface::Source::Chrome,
+                "a {kind:?} mark was drawn outside its window"
+            );
+        }
+    }
+}
+
+/// **A text row puts a mark where the view asks, and only the drawer names what it looks like.**
+///
+/// The drawer half of the review's third and fourth points: `surface::TextRow` takes a row of a
+/// declared element, an indent, a string and marks **by meaning**, so a view never supplies a marker
+/// character and never counts cells. This leg asserts the two things that makes safe: a mark wins its
+/// column against a character, and a mark's glyph is the drawer's own character for that meaning — so
+/// the mapping exists in one place, and a marker that becomes a sprite or a BG-paint later changes the
+/// drawer and not the list.
+#[test]
+fn a_text_row_places_a_mark_where_the_view_asks_and_only_the_drawer_names_its_glyph() {
+    let e = &layout::ELEMENTS[surface::LIST];
+    let cols = (e.w / chrome::TILE_PX) as usize;
+    let region_top = surface::REGION_ROW as usize;
+    let row = surface::TextRow::line(surface::LIST, 0);
+
+    // A mark at a column of the view's choosing, over a row of text.
+    let mut marked = surface::Writes::new();
+    row.draw(
+        &mut marked,
+        1,
+        "abcdefgh",
+        [Some(surface::MarkAt {
+            col: 0,
+            mark: surface::Mark::Current,
+        })],
+    );
+    assert_eq!(marked.dropped(), 0, "one declared row does not fit a batch");
+    assert_eq!(
+        marked.len(),
+        cols * glyphs::TILE_ROWS_PER_LINE,
+        "a row of a text window is not its whole width"
+    );
+    let at = |writes: &surface::Writes, column: usize| -> surface::Write {
+        writes
+            .as_slice()
+            .iter()
+            .find(|w| usize::from(w.x) == column && usize::from(w.y) == region_top)
+            .copied()
+            .expect("every cell of the row is written")
+    };
+    assert_eq!(
+        at(&marked, 0).source,
+        surface::Source::Glyph,
+        "the mark at column 0 was not drawn"
+    );
+    assert_eq!(
+        at(&marked, 1).source,
+        surface::Source::Glyph,
+        "the text at the indent was not drawn"
+    );
+    assert_eq!(
+        at(&marked, cols - 1).source,
+        surface::Source::Chrome,
+        "a row of a text window drew past its declared width"
+    );
+
+    // The same character drawn **as text** produces the same cells: `Mark::byte` is the one mapping
+    // from a meaning to a glyph, and a view that asks for `Mark::Current` gets that glyph and no
+    // other. Compare every tile row of the cell, not just the first.
+    let byte = [surface::Mark::Current.byte()];
+    let as_text = core::str::from_utf8(&byte).expect("a mark byte is ASCII");
+    let mut plain = surface::Writes::new();
+    row.draw(&mut plain, 0, as_text, []);
+    for tile_row in 0..glyphs::TILE_ROWS_PER_LINE {
+        let find = |writes: &surface::Writes| {
+            writes
+                .as_slice()
+                .iter()
+                .find(|w| usize::from(w.x) == 0 && usize::from(w.y) == region_top + tile_row)
+                .copied()
+                .expect("both tile rows are written")
+        };
+        let (mark, text) = (find(&marked), find(&plain));
+        assert_eq!(
+            (mark.tile, mark.bank, mark.source),
+            (text.tile, text.bank, text.source),
+            "the mark in tile row {tile_row} is not what the drawer draws for its byte"
+        );
+    }
+}
+
+/// **The list window is the declared `text_rows`, and every declared text window fits one `Writes`
+/// batch.** Both are compile-time facts (`surface::LIST_WINDOW` is read off the element;
+/// `surface::text_windows_fit_one_batch` is a `const assert`), and this leg reads them where a reviewer
+/// can see them. The batch claim used to be about the list alone; it is now about **any** declared
+/// `text` element, because a scene paints its whole rectangle and a window that outgrew the batch would
+/// silently drop cells — `Writes::push` reports an overflow, and a list missing its bottom rows is not
+/// something a person should discover on hardware.
+#[test]
+fn the_list_window_is_the_declared_text_rows_and_fits_one_batch() {
+    let e = &layout::ELEMENTS[surface::LIST];
+    assert_eq!(
+        surface::LIST_WINDOW as u32,
+        e.text_rows,
+        "LIST_WINDOW is not the element's declared text_rows"
+    );
+    let mut i = 0;
+    while i < layout::ELEMENTS.len() {
+        let e = &layout::ELEMENTS[i];
+        if e.kind != "text" {
+            i += 1;
+            continue;
+        }
+        let cells = e.text_rows as usize * e.wt as usize * glyphs::TILE_ROWS_PER_LINE;
+        assert!(
+            cells <= surface::MAX_WRITES,
+            "{}'s whole repaint is {cells} cells and does not fit one batch",
+            e.id
+        );
+        i += 1;
     }
 }

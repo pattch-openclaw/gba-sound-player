@@ -3,9 +3,9 @@
 //! **What this file is, and what it is not.** It drives the *model* — panes, the ring, the zero state,
 //! the transfer axis, the remembered positions — against contexts the ROM cannot produce yet, because
 //! every scene this ROM implements has `items() == 0` (`SceneId::IMPLEMENTED` is `art`, `title_card`,
-//! `blank` until PR-(6)). So the scene-pane legs here use two and three items the list will have, and
+//! `blank` until `LIST`). So the scene-pane legs here use two and three items the list will have, and
 //! they are honest as *model* legs: the rules are `ALBUM-UI.md` §1.3–§1.5's, and the rung's ROM legs
-//! are the chrome's alone (§9's leg map: F3/F7 belong to UI-2).
+//! are the chrome's alone (§9's leg map: F3/F7 belong to `LIST`).
 //!
 //! What this file deliberately does **not** do: press a button, or assert anything about how a press is
 //! *delivered*. The delivery half (an ISR-posted mask reaching a pane, with `dropped = 0`) is F13's and
@@ -16,21 +16,31 @@ use album_player::keys::{
     BTN_A, BTN_B, BTN_DOWN, BTN_L, BTN_LEFT, BTN_R, BTN_RIGHT, BTN_SELECT, BTN_START, BTN_UP,
 };
 use album_player::layout;
-use album_player::surface::SceneId;
+use album_player::surface::{LIST_WINDOW, SceneId};
 use album_player::ui::chrome::{next_item, prev_item, verb_for, verb_of_item};
 use album_player::ui::scene::SceneState;
 use album_player::ui::scene::list::List;
-use album_player::ui::{Action, Command, Context, Edge, Focus, Nav, Pane, Ui, Verb, action_for};
+use album_player::ui::{
+    Action, Command, Context, Edge, Enter, Focus, Handled, Nav, PREVIOUS_DWELL_SAMPLES, Pane, Ui,
+    Verb, action_for, previous_target,
+};
 
 /// A context for the scene on screen and its declared edge policy. The **row count is the kind's**
-/// (§3's `items()`), so it is installed on the pane, not passed here.
+/// (§3's `items()`), so it is installed on the pane, not passed here. `enter` is the default because
+/// most legs never enter cold; a leg that asks what the shipped spec declares reads it with
+/// [`Context::for_scene`], and a leg that exercises a policy this spec does not declare sets it here.
 fn ctx(scene: SceneId, edge: Edge) -> Context {
-    Context { scene, edge }
+    Context {
+        scene,
+        edge,
+        enter: Enter::First,
+        now_playing: 0,
+    }
 }
 
 /// A `Ui` whose scene pane holds a list of `rows` rows — the kind every scene leg below drives. The
-/// ROM cannot produce this yet (`layout_spec.toml` declares `list` with `focus = "items"`, and PR-(6)
-/// implements it), which is why §9's leg map gives the pane handoff to UI-2 and these legs to the host.
+/// ROM cannot produce this yet (`layout_spec.toml` declares `list` with `focus = "items"`, and `LIST`
+/// implements it), which is why §9's leg map gives the pane handoff to `LIST` and these legs to the host.
 fn ui_with_list(rows: usize) -> Ui {
     let mut ui = Ui::new();
     ui.show_scene(SceneState::List(List::with_rows(rows)));
@@ -163,7 +173,7 @@ fn f1_the_chrome_ring_wraps_in_both_directions() {
     assert_eq!(ui.focus_item(), Some(0));
 }
 
-/// **The pane takes its item count from the scene's kind** (§3). This is the shape UI-2 fills: a `Ui`
+/// **The pane takes its item count from the scene's kind** (§3). This is the shape `LIST` fills: a `Ui`
 /// whose pane holds the list has rows, and the *same* `Ui` told that an item-less scene is up has none —
 /// which is the difference between `Up` entering and `Up` staying in the chrome (§1.4).
 #[test]
@@ -203,8 +213,9 @@ fn f2_each_action_has_exactly_one_owner() {
     let mut ui = ui_with_list(3);
     ui.dispatch(Action::Nav(Nav::Down), &items3); // R8 entry: chrome, item 0
 
-    // In the chrome: Down is a no-op, Left/Right ring, and none of them is a transport command.
-    for nav in [Nav::Down, Nav::Right, Nav::Left] {
+    // In the chrome: Left/Right ring, and neither is a transport command. (`Down` enters the scene
+    // below, since either vertical direction is the transfer axis — ruled 2026-12-05.)
+    for nav in [Nav::Right, Nav::Left] {
         assert_eq!(
             ui.dispatch(Action::Nav(nav), &items3),
             Command::None,
@@ -228,29 +239,47 @@ fn f2_each_action_has_exactly_one_owner() {
     assert_eq!(ui.dispatch(Action::Back, &items3), Command::None);
     assert_eq!(ui.focus(), before);
 
-    // Up is the one Nav that changes pane, and only because the scene has items.
+    // Up **or** Down changes pane (ruled 2026-12-05), and only because the scene has items.
+    assert_eq!(ui.dispatch(Action::Nav(Nav::Down), &items3), Command::None);
+    assert_eq!(
+        ui.focus(),
+        Some(Focus {
+            pane: Pane::Scene,
+            item: 0
+        }),
+        "Down did not enter the list"
+    );
+    ui.dispatch(Action::Back, &items3);
     assert_eq!(ui.dispatch(Action::Nav(Nav::Up), &items3), Command::None);
     assert_eq!(
         ui.focus(),
         Some(Focus {
             pane: Pane::Scene,
             item: 0
-        })
+        }),
+        "Up did not enter the list"
     );
 
-    // In the scene: Nav never transports, Activate is the scene's business (UI-2), Back returns to the
-    // chrome's remembered item, and a horizontal step is `Ignored` rather than falling through.
-    for action in [
-        Action::Nav(Nav::Down),
-        Action::Nav(Nav::Right),
-        Action::Activate,
-    ] {
+    // In the scene: Nav never transports, Activate asks the shell to retarget to the focused row
+    // (`LIST`'s only scene activation that reaches the transport), Back returns to the chrome's
+    // remembered item, and a horizontal step is `Ignored` rather than falling through.
+    for action in [Action::Nav(Nav::Down), Action::Nav(Nav::Right)] {
         assert_eq!(
             ui.dispatch(action, &items3),
             Command::None,
             "{action:?} left the scene"
         );
+        assert_eq!(
+            ui.focus().map(|f| f.pane),
+            Some(Pane::Scene),
+            "{action:?} left the scene"
+        );
     }
+    assert_eq!(
+        ui.dispatch(Action::Activate, &items3),
+        Command::Track(ui.scene_item()),
+        "A on a list row did not ask for the row's track"
+    );
     ui.dispatch(Action::Back, &items3);
     assert_eq!(
         ui.focus(),
@@ -321,7 +350,7 @@ fn f4_both_panes_remember_their_positions() {
     let other = ctx(SceneId::Art, Edge::ExitToChrome);
     assert!(matches!(
         ui.dispatch(Action::SceneNext, &other),
-        Command::Scene(SceneId::TitleCard)
+        Command::Scene(SceneId::List)
     ));
     assert_eq!(
         ui.focus(),
@@ -332,9 +361,9 @@ fn f4_both_panes_remember_their_positions() {
     );
 }
 
-/// **R3/R4 — the transfer axis is spatial, and the scene declares its own edge.** `Up` is the only way
-/// in and only when the scene has items; `Down` in the chrome is a no-op; a scene's last row leaves or
-/// wraps as it declares.
+/// **R3/R4 — the transfer axis is spatial, and the scene declares its own edge.** `Up` **or** `Down`
+/// enters the scene (ruled 2026-12-05), and only when it has items; a scene's last row leaves or wraps
+/// as it declares.
 #[test]
 fn the_transfer_axis_and_the_scene_edge_are_declared() {
     let empty = Context::empty(SceneId::Art);
@@ -356,8 +385,21 @@ fn the_transfer_axis_and_the_scene_edge_are_declared() {
         "Down in the chrome moved the focus"
     );
 
-    // With items: Up enters, Down at the last row exits to the chrome's remembered item.
+    // With items: Down enters too, at the same declared row.
     let items = ctx(SceneId::Art, Edge::ExitToChrome);
+    let mut ui = ui_with_list(2);
+    ui.dispatch(Action::Nav(Nav::Right), &items); // entry: chrome item 0
+    ui.dispatch(Action::Nav(Nav::Down), &items); // Down enters at row 0
+    assert_eq!(
+        ui.focus(),
+        Some(Focus {
+            pane: Pane::Scene,
+            item: 0
+        }),
+        "Down did not enter the scene at the declared row"
+    );
+
+    // Up enters the same way, and a step past the last row exits to the chrome's remembered item.
     let mut ui = ui_with_list(2);
     ui.dispatch(Action::Nav(Nav::Right), &items); // entry: chrome item 0
     ui.dispatch(Action::Nav(Nav::Right), &items); // chrome: 1
@@ -472,7 +514,7 @@ fn r8_the_zero_state_ignores_everything_but_start_and_the_cycle() {
     assert_eq!(ui.focus(), None, "Start moved the focus");
     assert!(matches!(
         ui.dispatch(Action::SceneNext, &c),
-        Command::Scene(SceneId::TitleCard)
+        Command::Scene(SceneId::List)
     ));
     assert_eq!(ui.focus(), None, "the scene cycle moved the focus");
 }
@@ -653,4 +695,283 @@ fn a_scene_change_takes_the_frame() {
     assert!(matches!(alone.commands[0], Command::Scene(SceneId::Art)));
     assert_eq!(alone.commands[1], Command::None);
     assert_eq!(alone.moves, 0);
+}
+
+/// **F3 — the pane handoff reaches the list and returns.** `Up` **or** `Down` enters the list
+/// (ruled 2026-12-05), and a *cold* entry focuses the **first** row (`enter = "first"`) whatever the
+/// transport is playing — the now-playing row is a `*` mark, not the cursor. `Down` past the last row
+/// leaves for the chrome's remembered item, and a re-entry restores the scene's remembered cursor.
+#[test]
+fn f3_the_pane_handoff_reaches_the_list_and_returns() {
+    // Track 5 is playing; the cold entry must still start at row 0 (the ruling), not row 5.
+    let cold = Context::for_scene(SceneId::List, 5);
+    let mut ui = Ui::new();
+    ui.show_scene(SceneState::List(List::with_rows(12)));
+    // R8/U13: the first D-pad press enters the chrome; then `Down` is the transfer (R3, amended).
+    ui.dispatch(Action::Nav(Nav::Right), &cold);
+    assert_eq!(ui.dispatch(Action::Nav(Nav::Down), &cold), Command::None);
+    assert_eq!(
+        ui.focus(),
+        Some(Focus {
+            pane: Pane::Scene,
+            item: 0
+        }),
+        "the cold entry did not focus the first row (enter = first)"
+    );
+    // Eleven rows reach the last one; one more is the declared `exit_to_chrome`.
+    for _ in 0..11 {
+        ui.dispatch(Action::Nav(Nav::Down), &cold);
+    }
+    assert_eq!(
+        ui.focus(),
+        Some(Focus {
+            pane: Pane::Scene,
+            item: 11
+        })
+    );
+    ui.dispatch(Action::Nav(Nav::Down), &cold);
+    assert_eq!(
+        ui.focus(),
+        Some(Focus {
+            pane: Pane::Chrome,
+            item: 0
+        }),
+        "the list's last row did not exit to the chrome"
+    );
+    // Back in: the remembered row, not the cold policy.
+    ui.dispatch(Action::Nav(Nav::Up), &cold);
+    assert_eq!(ui.scene_item(), 11, "a re-entry did not restore the cursor");
+    assert_eq!(ui.dispatch(Action::Back, &cold), Command::None);
+    assert_eq!(
+        ui.focus(),
+        Some(Focus {
+            pane: Pane::Chrome,
+            item: 0
+        })
+    );
+    ui.dispatch(Action::Nav(Nav::Up), &cold);
+    assert_eq!(
+        ui.scene_item(),
+        11,
+        "the scene forgot its cursor across Back"
+    );
+}
+
+/// **F7 — the focus is the list's cursor, and the window follows it** (R5/§1.7). A row move moves
+/// the focus *and* the scroll under the declared window, and an activation names the cursor's
+/// absolute track rather than a window-local row.
+#[test]
+fn f7_the_focus_is_the_lists_cursor_and_the_window_follows_it() {
+    let c = Context::for_scene(SceneId::List, 0);
+    let mut ui = Ui::new();
+    ui.show_scene(SceneState::List(List::with_rows(12)));
+    ui.dispatch(Action::Nav(Nav::Right), &c); // R8's chrome entry
+    ui.dispatch(Action::Nav(Nav::Up), &c); // the transfer into the list, row 0
+    assert_eq!(ui.scene_item(), 0);
+    assert_eq!(ui.scene_scroll(), 0);
+    let max_scroll = 12 - LIST_WINDOW;
+    for row in 1..=11 {
+        ui.dispatch(Action::Nav(Nav::Down), &c);
+        assert_eq!(ui.scene_item(), row, "the focus is not the list's cursor");
+        assert_eq!(
+            ui.scene_scroll(),
+            row.saturating_sub(LIST_WINDOW - 1).min(max_scroll),
+            "the window did not follow the cursor at row {row}"
+        );
+    }
+    // A row activation names the absolute track the cursor is on.
+    assert_eq!(ui.dispatch(Action::Activate, &c), Command::Track(11));
+    assert_eq!(
+        LIST_WINDOW, 8,
+        "the list window is not the element's declared text_rows"
+    );
+}
+
+/// **F12 — `previous` restarts inside the dwell and goes back after it** (§4.5, U14). The rule is
+/// one function of the *painted* visit: under two seconds it is the previous track (wrapping), and
+/// from two seconds it is the current track at 0. F14's paused target choice is the same function
+/// on the displayed visit (0 after a press), which is why the sequence below is also its witness.
+#[test]
+fn f12_previous_restarts_inside_the_dwell_and_goes_back_after_it() {
+    // Under the dwell: back one track, wrapping at 0.
+    assert_eq!(previous_target(2, 0, 3), 1);
+    assert_eq!(previous_target(0, 0, 3), 2);
+    // At and past the dwell: the current track, at 0 (the shell re-opens it).
+    assert_eq!(
+        previous_target(2, PREVIOUS_DWELL_SAMPLES, 3),
+        2,
+        "the dwell boundary did not restart the current track"
+    );
+    assert_eq!(previous_target(2, PREVIOUS_DWELL_SAMPLES + 1, 3), 2);
+    // One sample short is still the previous track.
+    assert_eq!(previous_target(2, PREVIOUS_DWELL_SAMPLES - 1, 3), 1);
+    // The paused sequence (F14's choice half): each press reads the displayed visit, which is 0
+    // after the first, so two presses go back two tracks rather than restarting.
+    let mut target = 2;
+    target = previous_target(target, 0, 3);
+    assert_eq!(target, 1);
+    target = previous_target(target, 0, 3);
+    assert_eq!(target, 0);
+    // An empty album has no target; the shell never calls it, but the function is total.
+    assert_eq!(previous_target(0, 0, 0), 0);
+}
+
+/// **The interaction fields the shell reads are the declared ones** (D9: one rule, one copy). The
+/// list's `focus`/`enter`/`edge` live in `layout_spec.toml` and are emitted into `layout::SCENES`;
+/// the model's edge comes from there, not from a second table in `ui.rs`.
+#[test]
+fn the_scene_interaction_fields_are_the_declared_ones() {
+    for scene in SceneId::IMPLEMENTED {
+        let decl = layout::SCENES
+            .iter()
+            .find(|decl| decl.id == scene.id())
+            .unwrap_or_else(|| panic!("{} is implemented but not declared", scene.id()));
+        let expected = if decl.edge == "wrap" {
+            Edge::Wrap
+        } else {
+            Edge::ExitToChrome
+        };
+        assert_eq!(
+            Context::for_scene(scene, 0).edge,
+            expected,
+            "{}'s declared edge is not what the model reads",
+            scene.id()
+        );
+        let expected = match decl.enter {
+            "now_playing" => Enter::NowPlaying,
+            "last" => Enter::Last,
+            "remembered" => Enter::Remembered,
+            _ => Enter::First,
+        };
+        assert_eq!(
+            Context::for_scene(scene, 0).enter,
+            expected,
+            "{}'s declared entry policy is not what the model reads",
+            scene.id()
+        );
+    }
+    let list = layout::SCENES
+        .iter()
+        .find(|decl| decl.id == "list")
+        .expect("the spec declares the list");
+    assert_eq!(list.focus, "items");
+    assert_eq!(list.enter, "first");
+}
+
+/// **A pane's kind is the declaration's `focus`, read in one place.** `SceneState::declared` is the
+/// only thing in the tree that turns `focus = "items"` into a pane with rows: the shell hands it the
+/// album's row count and the spec says whether any of it is navigable. Asserted across every scene this
+/// ROM implements, so a scene that *gains* items gains a list pane rather than needing a new `if` in
+/// the shell — and this spec's exactly-one item scene is the reason `ui/scene/` has exactly one file.
+#[test]
+fn a_panes_kind_is_the_declarations_focus() {
+    let mut item_scenes = 0;
+    for scene in SceneId::IMPLEMENTED {
+        let decl = layout::SCENES
+            .iter()
+            .find(|decl| decl.id == scene.id())
+            .unwrap_or_else(|| panic!("{} is implemented but not declared", scene.id()));
+        let state = SceneState::declared(scene, 7);
+        match (decl.focus, &state) {
+            ("items", SceneState::List(list)) => {
+                item_scenes += 1;
+                assert_eq!(
+                    list.items(),
+                    7,
+                    "{}'s pane does not hold the rows the shell passed",
+                    decl.id
+                );
+            }
+            ("none", SceneState::Unfocusable) => {}
+            (focus, state) => panic!(
+                "{} declares focus = {focus} and the model gives {state:?}",
+                decl.id
+            ),
+        }
+    }
+    assert_eq!(
+        item_scenes, 1,
+        "the spec's item scenes and `ui/scene/`'s files are not the same list"
+    );
+}
+
+/// **A cold entry is the declared `enter` policy — all four values.** `LIST` declares `first` and F3
+/// rules that one case, but the model reads `Context::enter`, which is the generated field, and the
+/// bake's vocabulary has four values. Honouring only the shipped one would make a future declaration a
+/// scene entering somewhere nobody wrote, so all four are exercised here; and under every policy a
+/// *re-entry* is the remembered cursor (R5).
+#[test]
+fn a_cold_entry_follows_the_declared_enter_policy() {
+    const ROWS: usize = 12;
+    for (enter, want) in [
+        (Enter::First, 0),
+        (Enter::Last, ROWS - 1),
+        // The one policy that reads the transport at all.
+        (Enter::NowPlaying, 5),
+        // "Whatever the scene still had" — a list that has never been entered has row 0.
+        (Enter::Remembered, 0),
+    ] {
+        let c = Context {
+            scene: SceneId::List,
+            edge: Edge::Wrap,
+            enter,
+            now_playing: 5,
+        };
+        let mut list = List::with_rows(ROWS);
+        assert_eq!(list.enter(&c), want, "a cold entry under {enter:?}");
+        assert_eq!(
+            list.cursor(),
+            want,
+            "the cursor left after a cold entry under {enter:?}"
+        );
+        // The entry never leaves the cursor it chose off screen.
+        assert!(
+            list.scroll() <= want && want < list.scroll() + LIST_WINDOW,
+            "the window does not show the cursor a cold entry under {enter:?} chose"
+        );
+        // R5: the second entry is the remembered row, whatever the policy says.
+        let moved = match list.handle(Action::Nav(Nav::Up), &c) {
+            Handled::Handled(row) => row,
+            other => panic!("a row move under a wrapped edge returned {other:?}"),
+        };
+        assert_ne!(moved, want, "the row move did not move");
+        assert_eq!(
+            list.enter(&c),
+            moved,
+            "a re-entry under {enter:?} did not keep the remembered cursor"
+        );
+    }
+}
+
+/// **A scene focus cannot outlive the scene's items.** `L`/`R` are global, so cycling from the list
+/// to a `focus = "none"` scene returns the focus to the chrome's remembered item rather than leaving
+/// it held by a pane with nothing to navigate; the list's remembered cursor survives.
+#[test]
+fn a_scene_change_away_from_an_item_less_scene_returns_the_focus_to_the_chrome() {
+    let list = Context::for_scene(SceneId::List, 0);
+    let mut ui = Ui::new();
+    ui.show_scene(SceneState::List(List::with_rows(4)));
+    ui.dispatch(Action::Nav(Nav::Right), &list); // R8's chrome entry
+    ui.dispatch(Action::Nav(Nav::Up), &list); // into the list
+    assert!(matches!(
+        ui.focus(),
+        Some(Focus {
+            pane: Pane::Scene,
+            ..
+        })
+    ));
+    // The shell shows the next scene; it declares `focus = "none"`.
+    ui.show_scene(SceneState::Unfocusable);
+    assert_eq!(
+        ui.focus(),
+        Some(Focus {
+            pane: Pane::Chrome,
+            item: 0
+        }),
+        "the focus stayed in a scene with no items"
+    );
+    // The list keeps its cursor for the next entry (R5).
+    ui.show_scene(SceneState::List(List::with_rows(4)));
+    ui.dispatch(Action::Nav(Nav::Up), &list);
+    assert_eq!(ui.scene_item(), 0);
 }

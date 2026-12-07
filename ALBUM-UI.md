@@ -27,7 +27,7 @@ transport path**, not a one-line conditional — and U16 makes it a general one 
 U9b's "the card's prompt restored" — the prompt has **never** been drawn and the card's four spans are
 title/artist/year/counts (§7.2, G15, U15). **Stated honestly:** §4.4 names *this exact rule* as the one
 it replaced with a dedicated restart button; the reconciliation is about *which* ledger the rule needs,
-not about press timing, and C15 now says so (§10). New gaps **G13–G17** are the residue (**G13's delivery half is closed by UI-1d-b, 2026-12-03**; G14 waits for UI-3's boot edge).
+not about press timing, and C15 now says so (§10). New gaps **G13–G17** are the residue (**G13's delivery half is closed by UI-1d-b, 2026-12-03**; G14 waits for `BOOT`'s boot edge).
 
 **Ruled by the caller, 2026-11-28 — the open questions this review raised are closed:**
 **U14 = defer** the paused target to the resume. **U15 = the boot screen is its own scene**, `boot`,
@@ -43,7 +43,7 @@ confirmed** `previous → play_pause → next`, drawn left to right with a gap (
 **Ruled by the caller, 2026-12-03 — the indicator may cross the chrome band's boundary.** Only the
 *highlighting of the item* has to be right; a ring that overhangs the band into the title band is
 acceptable. That removes §4.2's geometric argument ("the item icons must become sprites too"), and
-with it UI-4's dependency on PR-(5): the ring is its own PR, centred on the **BG** icon's cell, and the
+with it UI-4's (then) dependency on `CHROME-OBJ`: the ring is its own PR, centred on the **BG** icon's cell, and the
 icons stay background tiles (§4.2, U19, §9, §10 C18).
 
 **Ruled by the caller, 2026-12-04 — UI-4's witness is the sprite audit, not a host preview.** The
@@ -121,7 +121,7 @@ the schema gaps in §6 (G3).
 |---|---|
 | **R1 — one owner per action** | An action is delivered to the focused pane only. There is no broadcast, no "both try it", and no fallback ("if the scene ignores it, the chrome takes it"). |
 | **R2 — the chrome is a ring** | Within the chrome, `Left`/`Right` move to the previous/next item **and wrap**: `next` → `previous` at the end, `previous` → `next` at the start. One item per press, one press per item. |
-| **R3 — the chrome has no vertical axis** | The chrome is one 8 px row. `Up`/`Down` are **not** a wrap axis in the chrome; they are the **pane-transfer axis** (§1.5). This is the resolution of the caller's "the same should go for up/down" against a journey whose list exits at its edges — the ambiguity is U2. |
+| **R3 — the chrome has no vertical axis** | The chrome is one 8 px row. `Up`/`Down` are **not** a wrap axis in the chrome; they are the **pane-transfer axis** (§1.5): **either enters the scene**, at the row the scene's declared `enter` policy names (ruled 2026-12-05; the earlier reading had `Up` only). The direction never chooses the row. This is the resolution of the caller's "the same should go for up/down" against a journey whose list exits at its edges — the ambiguity is U2. |
 | **R4 — a scene owns its ring** | A scene's navigation is its own: 1-D rows, 2-D grid, or nothing. Whether its edges wrap or leave is **declared per scene** (`edge = "wrap" \| "exit_to_chrome"`), because the list's journey wants "one past the end → back to the chrome" while a grid would want "wrap". The default is `exit_to_chrome`; `wrap` is legal and must be declared. |
 | **R5 — the pane remembers** | The chrome remembers its last item; the scene remembers its last cursor and scroll. Leaving a pane does **not** reset either, and **a remembered cursor wins on re-entry** — `enter` is what a cold entry (or a declared `first`) uses (§1.6, U3). |
 | **R6 — exactly one indicator** | At most one focus indicator is visible: the focused pane draws it, the other draws none. Two indicators on screen at once is a bug, not a style. |
@@ -152,9 +152,11 @@ reads `previous` → `play_pause`, which is the same two presses the caller desc
 
 Two consequences stated so they are not discovered later:
 
-- **`Up` from the chrome is the only way in**; `Down` from the chrome does nothing. That is spatial
-  (the chrome is the bottom band) and it is what makes the caller's "focus transfers to the scene"
-  one key rather than an ambiguous pair.
+- **`Up` or `Down` from the chrome both enter the scene** (ruled 2026-12-05), at the scene's
+  declared `enter` row — never a row chosen by the direction. The earlier reading had `Up` only,
+  because the chrome is the bottom band; the caller's ruling is that either vertical key is the
+  transfer, which keeps "focus transfers to the scene" free of a convention the listener has to
+  remember.
 - **Leaving by the scene's edge and leaving by `B` are the same destination** (the chrome's
   remembered item) and may differ in whether the scene's cursor is kept — `edge = "exit_to_chrome"`
   keeps it, and `B` keeps it too (R5). A scene that wants "B resets" declares it.
@@ -174,10 +176,11 @@ and is suppressed at the key layer exactly as today (`keys.rs:129`, `SOFT_RESET_
 ### 1.6 Enter/leave semantics are the scene's
 
 - **Enter policy.** Each scene declares which item gains focus when the pane is handed to it. The
-  rule is: **a remembered cursor wins on re-entry; the policy is what a cold entry (or a policy of
-  `first`) uses.** The list's v1 policy is **`now_playing`** — the now-playing row, which is the
-  first row when the album is at track 1, matching the caller's journey. `first`/`last`/`remembered`
-  are the other legal policies and are declared, not coded per scene.
+  rule is: **a remembered cursor wins on re-entry; the policy is what a cold entry uses.** The list's
+  policy is **`first`** (ruled 2026-12-05): the first time the pane takes the list's focus it starts
+  at the top row, whatever the transport is playing — the now-playing row is a `*` mark, not a
+  second cursor. `last`/`now_playing`/`remembered` remain legal policies, declared rather than coded
+  per scene.
 - **Leave.** A scene may observe that it lost the focus (to release a transient highlight, stop a
   blink timer, or commit a scroll). It is a notification, not a veto.
 - **Activation.** `A` on a scene item calls that item's action. For the list that is "start this
@@ -391,7 +394,7 @@ default proposal:
 |---|---|---|---|
 | **A. underline caret — the UI-1 stepping stone** | one authored 8×8 tile in the band's *lower* row, under the focused item's cell | 1–2 cell writes (489 c each; two when the items are spaced, as ruled) + one commit path | lands now; cheap; shape-bearing; no OBJ |
 | **B. bracket/frame** | 2–3 authored tiles around the item | 2–3 writes | same class |
-| **C. sprite — RULED 2026-11-28** | **one 16×16 hollow ring** (1 OAM entry, 4 OBJ tiles) over the item, as one entry on agb's ordinary object path — OAM's commit already runs on every `frame.commit()` (`surface.rs` measures it as a small fixed cost even with no objects), so one sprite adds an 8 B shadow write, not a present path; PR-(5)'s shadow is a chrome-scale optimisation, not a prerequisite | ~226 c/entry in-loop / 236 c on the sparse VBlank path + a 2,026 c batched present; no map copy, no BG commit | the §5.7-aligned option, and the caller's choice; needs **AP-6's OBJ ceiling** declared (`obj_focus_entries = 1`, `obj_focus_tiles = 4`) because no BG-side `tile_budget` can see a sprite |
+| **C. sprite — RULED 2026-11-28** | **one 16×16 hollow ring** (1 OAM entry, 4 OBJ tiles) over the item, as one entry on agb's ordinary object path — OAM's commit already runs on every `frame.commit()` (`surface.rs` measures it as a small fixed cost even with no objects), so one sprite adds an 8 B shadow write, not a present path; `CHROME-OBJ`'s shadow is a chrome-scale optimisation, not a prerequisite | ~226 c/entry in-loop / 236 c on the sparse VBlank path + a 2,026 c batched present; no map copy, no BG commit | the §5.7-aligned option, and the caller's choice; needs **AP-6's OBJ ceiling** declared (`obj_focus_entries = 1`, `obj_focus_tiles = 4`) because no BG-side `tile_budget` can see a sprite |
 | **D. palette inversion only** | recolour the item's cell(s) | 1 write | **refused by R7** (hue alone) |
 
 Whichever is chosen, **the per-move cost is a commit, not the cells**: agb has no partial-map commit,
@@ -427,7 +430,7 @@ overhang is acceptable**, because what has to be right is the *highlighting of t
 staying inside a band. The ring's hollow centre holds the icon with 3 px clearance on every side, so
 the indicator is the sprite placed 4 px up and 4 px left of the icon's cell. Consequences, stated so
 they are not re-derived: the icons **stay BG tiles** (no re-layout, no re-authoring); the ring needs
-**no** chrome-as-OBJ migration, so PR-(5)'s presentation path is no longer a prerequisite; the 16 px
+**no** chrome-as-OBJ migration, so `CHROME-OBJ`'s presentation path is no longer a prerequisite; the 16 px
 size stands (it is the band's height, not four times it); and AP-6's ceiling still has to exist,
 because a sprite is invisible to every BG-side refusal. **A ring and a caret are two indicators, so
 the caret (UI-1) retires in the same PR** (R6 is about what is on screen, not about who owns the
@@ -580,7 +583,7 @@ album_play_main.rs          owns the frame loop, the transport, the feeder      
 │   ├── chrome.rs           the chrome pane: the ring, the remembered item, the item verbs
 │   └── scene/              the scene pane, and one file per **kind that has interaction**
 │       ├── mod.rs          `Scene` + `SceneState` (`Unfocusable` | `List`), and §3's handoff
-│       └── list.rs         the track list: rows, cursor, the declared edge (PR-(6) paints it)
+│       └── list.rs         the track list: rows, cursor, the declared edge (`LIST` paints it)
 ├── chrome.rs               authored tiles; transport_icon (already state-dependent)
 ├── surface.rs              draws writes; no notion of focus
 └── scene/           (new)  one struct per scene: items/enter/leave/handle/paint + state
@@ -611,8 +614,8 @@ album_play_main.rs          owns the frame loop, the transport, the feeder      
 |---|---|---|
 | `keys.rs` | button bits, edges, repeat timing | panes, items, scenes, transport |
 | `ui/` | the button→action table (**UI-1c**), the panes and their remembered items (**UI-1d-a**), and the scene registry | tile indices, cells, palettes |
-| scene modules | their own items, cursor, scroll, and what `A` means to them | the chrome, other scenes, the transport's internals |
-| `surface.rs` | rectangles, cells, tiles, glyphs | why an item is focused |
+| scene modules | their own items, cursor, scroll, what `A` means to them, and the drawing of what that state shows — which rows exist, which columns their marks take, which strings to show | the chrome, other scenes, the transport's internals, what a glyph or a palette bank is |
+| `surface.rs` | rectangles, cells, tiles, glyphs, and what a *mark* looks like (`Mark` → a cell); a declared element's row geometry | why an item is focused, which rows a scene has, or where a scene puts its marks |
 
 ### 5.3 The per-frame budget this adds
 
@@ -670,7 +673,7 @@ name    = "list"
 kind    = "text"
 resident = true
 focus    = "items"           # "items" | "none"  — can this scene ever take the focus?
-enter    = "now_playing"     # "now_playing" | "first" | "last" | "remembered"
+enter    = "first"           # "now_playing" | "first" | "last" | "remembered"
 edge     = "exit_to_chrome"  # "exit_to_chrome" | "wrap"
 cycle    = true              # is this scene in the `L`/`R` cycle? (false: boot only)
 ```
@@ -714,7 +717,7 @@ being an unaudited tile.
 **Refusals that must exist before the model is real** (proposed §9.0 ids; the plan's register is the
 place they belong). **UI-0 implemented ten of the eleven as register rows** (`album-layout-test` fires
 them by id, 19 of 19 with 2a's nine); the eleventh, `scene-boot-and-cycled`, is printed as
-named-and-not-fired because it needs a scene marked as the boot screen, which is UI-3's. Note that this
+named-and-not-fired because it needs a scene marked as the boot screen, which is `BOOT`'s. Note that this
 table is ten *rows* and eleven *ids* — `item-outside-band` and `item-overlaps-item` share one row and
 are two register entries.
 
@@ -744,7 +747,7 @@ The list below is the answer to "where are the gaps in the layout effort" as a c
 PR can tick a line instead of rediscovering it. **G1–G6 and G8 closed with UI-0 (2026-11-28)**: the
 item table, the declared order and its refusal, the scene interaction fields, the indicator term and
 the re-layout are in `layout_spec.toml`, and the register fires them by id. What is still open is
-G7/G9/G10 and G11–G17 across UI-1a–UI-1d, UI-2 and UI-3, which are delivery or re-baselining work and land with the step
+G7/G9/G10 and G11–G17 across UI-1a–UI-1d, `LIST` and `BOOT`, which are delivery or re-baselining work and land with the step
 that owns them (§9).
 
 | # | gap | where it bites | closed by |
@@ -753,13 +756,13 @@ that owns them (§9).
 | **G2** | **The `select` slot has no item** (`Select` is unbound) and there are **no `L`/`R`/`A`/`B` affordance slots at all** — the five declared slots are the old button map | §4.3, the chrome row | **Ruled 2026-11-28 (U17): retire `select` and `down` and declare no affordance in their place.** `L`/`R` cycle and `B` leaves, neither is focusable, so neither is drawn; the chrome is three item icons with a gap between them (21/23/25) and nothing else. The columns 24–29 and the `keylabels` strip stay free |
 | **G3** | **`[[variant.control]] key` names a button, not an action**, so the schema cannot express "this is the `next` item" apart from "this is where the Right button's icon sits"; `A`/`B`/`L`/`R` are not expressible | §1.2, §6 | `[[variant.item]]` (this section) |
 | **G4** | **No declared focus order.** Nothing ties the item order to the slot geometry, so a ring can be built backwards and no gate can see it | §4.1, F1/F5 | declared order + `item-order-not-slot-order` |
-| **G5** | **The scene schema is tiles-only**: `kind`/`resident`/`shares_image` say what a scene *draws*, and nothing says whether it can take the focus or how it enters/leaves | §1.6, §3, UI-2 | `focus`/`enter`/`edge` fields + three refusals |
+| **G5** | **The scene schema is tiles-only**: `kind`/`resident`/`shares_image` say what a scene *draws*, and nothing says whether it can take the focus or how it enters/leaves | §1.6, §3, `LIST` | `focus`/`enter`/`edge` fields + three refusals |
 | **G6** | **No indicator term in any budget.** Chrome tiles (10 today, 9 after U4's retirement) and the OBJ ceiling (AP-6's) both have no focus-indicator line, so either option in §4.2 would be an *unaudited* tile | §4.2, R14's rule | `focus_art_tiles` (BG) or `obj_focus_*` (sprite) + `focus-indicator-over-budget`. **Closed 2026-12-04 (UI-4):** the variant declares `obj_focus_entries`/`obj_focus_tiles`/`obj_focus_banks`, `obj-over-budget` refuses a sum above the OBJ budget, and `focus_ring.rs`'s consts assert the code against the spec. The source-side half is `make album-sprites-check` |
 | **G7** | **Scenes are functions, not stateful objects.** `SceneId` is an enum and `surface.rs` paints each scene from `(album, scene)`; there is no place a cursor or a scroll offset could live | §1.7, §3 | the `scene/` structs + the `SceneState` enum (U8) |
 | **G8** | **No item-count declaration, and there must not be one for `list`** — the count is `ALBM1`'s `n_tracks`. The schema has `min_visible_rows` (a floor), not an item count, and the audit must not start reading one | §1.2, §6 | stated here; `scene-items-not-derived` refuses the temptation |
 | **G9** | **No prompt/hint element, and the art scene has no text element.** The `title_card` has four spans and an 80×80 picture; the caller's boot screen is cover + "PRESS START" | §7, U9 | U9's ruling; a declared span (card) or a backing-strip element (full-bleed) |
 | **G10** | **No gate row for interaction.** AP-0…AP-9 name probes, phases and budgets; nothing names focus, wrap, ownership or state survival | §8.1 | AP-10 (proposed) |
-| **G11** | **The existing replay scripts encode the old map** (`replay-script-a/b/c`, the `album-test` script, the card's two `Select` edges) | §8.2 | re-script through focus (UI-1/UI-2) |
+| **G11** | **The existing replay scripts encode the old map** (`replay-script-a/b/c`, the `album-test` script, the card's two `Select` edges) | §8.2 | re-script through focus (UI-1/`LIST`) |
 | **G12** | **No §10.2 budget row for a navigation move or a list scroll step.** The element rows price a bar cell, a clock digit, a title line and a region repaint — the two costs a focus model actually spends are both missing | §5.3, F6 | one row each, measured by F6's arm |
 | **G13** | **The ISR's posted slot cannot carry a repeat.** `Sampler` posts one mapped `Action` (`Detected`); `KeyFrame.repeated` never leaves the ISR (it is only *logged*, by `Input`). So "hold to walk the list" has no delivery path, and a `dropped` repeat becomes a silently skipped row | §2.3, §5.1, F6/F13 | the frame-shaped post (§2.1) + `dropped = 0` on the held-direction arm |
 | **G14** | **No repeat-phase reset.** The autorepeat burst is armed off the debounced held set and cleared only by a direction *change*, so a direction held across the `Unstarted → Started` edge fires again ≤ 134 ms after `Start` — R9's "cannot move the focus" is true for one frame and false for the next eight | §2.1, §7.2, R9 | `Keys::reset_repeat()` on the boot edge + F13 |
@@ -914,9 +917,9 @@ Proposed for §13 (none of its legs exist):
 | **F9** no regressions from the remap | audio is bit-identical (the input path is not the audio path), and no scene write leaves its rectangle | the existing `album-test` + AP-3 legs |
 | **F10** the unstarted state | before `Start`: the `boot` scene is up (`scene=boot` in the log), no period is served, the clock does not move, no focus indicator exists, and **every** action except `Start` is discarded (including held-direction repeats); a `Start` edge at frame 0 starts the same run the gate had before | replay arm asserting `state=Idle`, `scene=boot`, `periods_served=0`, `focus=none` until the press |
 | **F11** the split boot ledger | `boot → prompt` and `Start → first audible sample` are both printed and both inside their ceilings, on the arm that actually waits for the press, **including the boot scene's exit** (a full region entry, ≈ 45 ms) | `album-test`-shaped, one log line each |
-| **F12** the `previous` rule — **owned by UI-2** (it is a target-selection rule beside U16's deferred target, not a dispatcher rule: §9's leg map) | at `visit ≥ 2 s` the target is the **current** track at 0; at `visit < 2 s` it is the previous track, wrapping `0 → last`; a second activation after a restart therefore goes back a track; a press during a transition is ignored and counted | host test over the target choice + a replay leg that reads `track=`/`visit=` from the log |
-| **F13** the delivery — **split across two rungs**: the `dropped = 0` half is **UI-1d**'s, the boot-boundary half is **UI-3**'s because it needs `Boot` to exist (§9's leg map) | a held direction's repeats **reach the pane** and move one item per `REPEAT_INTERVAL_FRAMES` with `dropped = 0`, and a drop prints what it dropped; an edge and a repeat in the same frame both arrive in the declared order (UI-1d). A direction held across `Unstarted → Started` produces **no** focus move until it is released and pressed again — `Keys::reset_repeat()`, G14 (UI-3) | host test over the posted type + a replay arm that holds a direction through the press and prints `focus:` with `dropped=` |
-| **F14** the paused transport — **owned by UI-2** | whatever U14/U16 rule, with the *deferred* option as the reference: `track=`/`visit=` show the target applied **at the resume**, the clock reads `0:00` while paused after the press, and a second `previous` while paused reads the displayed visit and goes back one more track | replay leg reading `track=`/`visit=`/`state=` + host test over the target choice |
+| **F12** the `previous` rule — **owned by `LIST`** (it is a target-selection rule beside U16's deferred target, not a dispatcher rule: §9's leg map) | at `visit ≥ 2 s` the target is the **current** track at 0; at `visit < 2 s` it is the previous track, wrapping `0 → last`; a second activation after a restart therefore goes back a track; a press during a transition is ignored and counted | host test over the target choice + a replay leg that reads `track=`/`visit=` from the log |
+| **F13** the delivery — **split across two rungs**: the `dropped = 0` half is **UI-1d**'s, the boot-boundary half is **`BOOT`**'s because it needs `Boot` to exist (§9's leg map) | a held direction's repeats **reach the pane** and move one item per `REPEAT_INTERVAL_FRAMES` with `dropped = 0`, and a drop prints what it dropped; an edge and a repeat in the same frame both arrive in the declared order (UI-1d). A direction held across `Unstarted → Started` produces **no** focus move until it is released and pressed again — `Keys::reset_repeat()`, G14 (`BOOT`) | host test over the posted type + a replay arm that holds a direction through the press and prints `focus:` with `dropped=` |
+| **F14** the paused transport — **owned by `LIST`** | whatever U14/U16 rule, with the *deferred* option as the reference: `track=`/`visit=` show the target applied **at the resume**, the clock reads `0:00` while paused after the press, and a second `previous` while paused reads the displayed visit and goes back one more track | replay leg reading `track=`/`visit=`/`state=` + host test over the target choice |
 
 ### 8.2 What the new map breaks, and how each is re-baselined
 
@@ -941,6 +944,20 @@ Proposed for §13 (none of its legs exist):
 
 The work does not need a new phase; it lands inside the ladder that already exists, in this order.
 
+**Naming: the remaining work is named by what it delivers, not by a second number.** The landed rungs keep their `UI-N` numbers — they are in commit messages, PR titles and the record — but from UI-5 onward a work item is named by a **slug**, and that slug is its stable ID. `UI-N` and `ALBUM-PLAYER.md`'s phase-local `PR-(N)` survive only as aliases in the table below. `AP-N` names a **gate** (evidence), never a step; `F`/`R`/`U`/`G`/`C`/`ACT` name a leg, rule, question, gap, disposition or acceptance leg. A PR is titled with its slug (`LIST: …`) and quotes its old name once in the body (`Was: UI-2 / 2b PR-(6)`).
+
+| step | was | scope |
+|---|---|---|
+| **`LIST`** — **LANDED 2026-12-05** | UI-2 / 2b PR-(6) | the scene pane and the track list: `SceneState`, cursor, scroll, now-playing mark, enter/leave, and the pane handoff; F3/F7/F12, and F14's *target choice* |
+| **`PAUSED-SEEK`** | F14's shell half (was bundled into UI-2) | retarget while `Paused`: the displayed track moves at the press and the resume applies it (U14/U16); the paused *application*, not the choice (which `LIST` landed) |
+| **`BOOT`** | UI-3 | the `boot` scene, `Start` gating audio, `Keys::reset_repeat`, and AP-1 restated; F10/F11/F13's boot half |
+| **`CHROME-OBJ`** | 2b PR-(5) | the chrome as OBJ with a double-buffered OAM shadow DMA'd at VBlank; owes AP-3c arm D. Independent of `LIST`/`BOOT` (either order) |
+| **`BADGE`** | 2b "`PAUSED` badge" | the paused badge sprite (reserved, still undrawn) |
+| **`VIZ`** | Phase 4 / A9 | the viz set and AP-6's per-viz share |
+| **`PRODUCTION`** | 2b PR-(7) | the 2b close-out ("productionization") |
+
+`UI-4` (the ring), `UI-5` (the paint budget) and `LIST` are **landed history** and keep their names/numbers. The ULI2 track (`W3.x`) keeps its own naming and is not part of this list.
+
 **Re-cut 2026-11-28, for the second time, because the first re-cut's UI-1 was still not a rung.** Its
 four stated jobs were a spec schema, a generator change, an ISR contract change and a runtime
 dispatcher; the schema was split off as UI-0 and landed. What remained was still one interlocking
@@ -953,16 +970,16 @@ change, and the three rules that produced the cut are stated under the table.
 
 | step | what | depends on | existing home |
 |---|---|---|---|
-| **UI-0 — the schema — LANDED 2026-11-28** | `[[variant.item]]` (identity, verb, slot), the scene's `focus`/`enter`/`edge`/**`cycle`**, the indicator term, **G1's re-layout** (three items at 21/23/25, `select`/`restart` retired), and **the eleven refusals by id** in `album-layout-test`'s register (F8). **What it landed as:** three `[[variant.item]]` rows per variant at 21/23/25 and no `[[variant.control]]`; `layout.rs` emits `ITEM_SLOTS`; chrome **8**, B's distinct sum **461**; register **19 of 19** (the eleventh, `scene-boot-and-cycled`, named-not-fired until UI-3), 126 reproduction legs. Gates green: `album-layout-test`, `album-pack-check`, `album-card-test`, `album-test`, `album-seam-test`, `make check`. **Not purely declarative:** retiring the two slots deletes their authored drawings (`ICON_TILES` 6 → 4, `TILE_COUNT` 19 → 17, `BAR_FIRST` 10 → 8, `preview.rs`'s char map, the boot composite's `"SB><R"`) | G1–G6, G8 | its own PR **before** PR-(5). No audio, no `ui.rs`, no runtime behaviour |
+| **UI-0 — the schema — LANDED 2026-11-28** | `[[variant.item]]` (identity, verb, slot), the scene's `focus`/`enter`/`edge`/**`cycle`**, the indicator term, **G1's re-layout** (three items at 21/23/25, `select`/`restart` retired), and **the eleven refusals by id** in `album-layout-test`'s register (F8). **What it landed as:** three `[[variant.item]]` rows per variant at 21/23/25 and no `[[variant.control]]`; `layout.rs` emits `ITEM_SLOTS`; chrome **8**, B's distinct sum **461**; register **19 of 19** (the eleventh, `scene-boot-and-cycled`, named-not-fired until `BOOT`), 126 reproduction legs. Gates green: `album-layout-test`, `album-pack-check`, `album-card-test`, `album-test`, `album-seam-test`, `make check`. **Not purely declarative:** retiring the two slots deletes their authored drawings (`ICON_TILES` 6 → 4, `TILE_COUNT` 19 → 17, `BAR_FIRST` 10 → 8, `preview.rs`'s char map, the boot composite's `"SB><R"`) | G1–G6, G8 | its own PR **before** `CHROME-OBJ`. No audio, no `ui.rs`, no runtime behaviour |
 | **UI-1a — the caret exists — LANDED 2026-11-28** | one authored tile (`ICON_FOCUS`, an upward chevron in the band's lower row), `focus_art_tiles = 1`, `chrome_art_tiles = 9`, so B's distinct sum **461 → 462** — exactly §4.2's predicted figure — plus the pool leg and the shape-distinctness leg (F5's shape half). **Nothing draws it yet**, and that is the point: the tile, the term and the audit agree at every commit | UI-0 | this PR |
 | **UI-1b — the caret is drawn, from a value the shell supplies — LANDED 2026-12-01** (PR #214) | `View` gains the focus index, `surface.rs` draws the caret as a **one-cell diff in the band's lower row** (two writes per move: clear + set), and two surface host legs pin it. The shell passes `None` — R8's zero state — so **the ROM's appearance does not change**. **What it landed as:** `View.focus: Option<usize>`; `draw_focus` with the clear writing the *transparent page tile* (so the band art shows through again) and a `const` assert that every caret cell stays inside its item's band; a `^` arm in `preview.rs`; 28 surface legs (floor 18 → 20). The PR also carried §9.1's measurement fix and §9.2/§10.6, because the bound had no term for the event this rung's cost exposed | UI-1a | its own PR |
 | **UI-1c — the map and the vocabulary move to `ui.rs`; no behaviour change — LANDED 2026-12-01** | `ui.rs` owns `Action` and the const button→action table; `keys::Action`/`Cursor`/`now_playing_action`/`cursor_action` are **deleted with their last consumer replaced** (`album_play_main.rs` calls `ui::action_for(pressed)`); `Sampler` still posts one mapped action, the replay scripts do not change, and **F9 is the witness**: the audio and the cartridge's behaviour are bit-identical. **What it landed as:** `ui::NOW_PLAYING` (5 `Binding` rows, precedence order) and `ui::CURSOR` (2 rows) with `const fn action_for` / `cursor_for` as linear readers of them — so the *declared order* is the precedence rule rather than a branch order; `keys.rs` keeps the machine, the `BTN_*` bits, the chord and the slot, and names the two lookups to stamp one posted action; **one new seam leg** (`the_now_playing_table_and_its_lookup_agree_row_by_row`: every row reachable, masks inside `BUTTON_MASK`, no duplicate verb, pairwise order = precedence) takes the seam suite to **69**. `album-test`'s verdict is unchanged, `pcm`/`fifo` still `MATCH`, `album-card-test` green | UI-1b | its own PR |
-| **UI-1d-a — the model — LANDED 2026-12-01** | the focus model, with its legs, on the host: `Pane`/`Focus`/`Ui`, the chrome ring with wrap (R2), the zero state (R8) as an `Option` so "one indicator" is a type property, the transfer axis (R3) and the scene's declared edge (R4), R5's two remembered positions through one writer (`focus_chrome`), §2.1's `Action`/`MAP` in §2.2's precedence order, and §6's `Verb` read from each item's declared `activate`. **`Ui` is a router, not a dispatcher with a branch per pane**: the chrome's ring, activation and remembered item are [`ui::Chrome`]'s and a scene's rows are [`ui::Scene`]'s (`enter`/`handle`/`leave`, §3's contract), so a future scene fills in the scene type's bodies rather than adding an arm to `Ui::dispatch` — which is what stops the dispatcher growing with the registry (§5.2, §12). **Plus the instrument that makes the caret visible before the product has a focus**: `make album-preview ALBUM_PREVIEW_FOCUS=<id>`. **What the split is, and why** — §9's rule (i): the flip re-scripts *both* replay arms and re-derives `album-test`'s traversal asserts, so the model lands first with the legs that can be witnessed now (F1, F2, F4, F5's model half, U11's no-fall-through, U13's entry, the cycle both ways, the map and its precedence) and the ROM keeps `now_playing_for` — the Phase-1 table §10 C2 keeps as the record. **One file per pane, and one per scene kind that has interaction:** `ui/mod.rs` is the router and the shared vocabulary; `ui/chrome.rs` owns the ring/activation/remembered item; `ui/scene/mod.rs` is the pane (`Scene` + `SceneState`) and **`ui/scene/list.rs` is the first kind** — its rows, its remembered cursor and its declared edge, with the sparse parts (`Activate`, `paint`, scroll) named as PR-(6)'s. The kinds that declare `focus = "none"` (`art`, `title_card`, `blank`, and `boot` from UI-3) are `SceneState::Unfocusable` and get **no file**: they have no interaction, and their drawing is already `surface::paint_*`. So a new scene is a file and a variant, never an arm in the router. **New gate:** `tests/album_ui_host.rs`, 10 legs, run inside `make album-seam-test` with its own floor | UI-1c | this PR |
-| **UI-1d-b — the map flip — LANDED 2026-12-03** | the ROM consumes `ui::action_for` and `Ui`: one `match` on `panes.dispatch(…)` over the frame's edge and then its repeat (§2.2's order; a scene change from the edge drops the repeat), and the four hand-written blocks are gone; **the ISR posts masks** (`keys::Detected { frame, pressed, repeated }`) so a repeat reaches a pane (G13), and the `NowPlaying`/`Cursor` vocabulary is **deleted with its last consumer replaced** (§9's rule (iii), §10 C2); **one commit site per pass** — the pass's `present()`, with `focus: moves= printed= commits= max_cells=` and a `cells=` on every move row (F6); and the two re-scripted arms — `album-test` (23 edges, 7 repeats, 8 skips, 2 pause pairs, and 80 held-direction frames walking the ring) and `album-card-test`'s two `Select` edges become two `R` shoulders. **`Keys::reset_repeat` is not here**: §8.1's leg map puts F13's boot-boundary half in UI-3, because it is the boot edge that needs the reset. **What it landed as:** `album-seam-test` 68 legs (the map leg is `album_ui_host`'s; the seam keeps the posting and delivery contract), `album-test`/`album-card-test` green, `album-preview-check`/`album-layout-test`/`make check` green | UI-1d-a | this PR, before PR-(5) |
-| **UI-2 — the scene pane and the list** | the `SceneState` enum and `items`/`enter`/`leave`/`handle`, `list` with cursor, scroll, now-playing mark, enter/leave; **F3, F7, F14**, and **F12** — see the leg map below, because the `previous` rule is a *target-selection* rule and belongs beside U16's deferred target, not beside the dispatcher | UI-1d; the list's geometry is already declared; PR-(6) already owns the list's content | 2b PR-(6), which already owns "scroll, cursor, now-playing mark" |
-| **UI-3 — the boot flow** | `Boot::Unstarted` + `State::Idle`; the **`boot` scene** (five spans + prompt, `cycle = false`) is what is up; `Start` arms audio *and* enters the default scene; the leash condition (G16); `Keys::reset_repeat` on the boot edge (G14, F13's other half); the three AP-1 terms restated in the same PR, including the scene entry | UI-1d (focus); **U9a ruled: C**; **U15 ruled: its own scene** | its own PR (§5.2/§5.3 say so) |
-| **UI-4 — the focus ring — LANDED 2026-12-04** | the **16×16 hollow ring** (ruled 2026-11-28): `obj_focus_entries`/`obj_focus_tiles`, the OAM placement — **centred on the item's cell at `(cell − 4)`, overhanging the band by 4 px into the title band (ruled acceptable 2026-12-03)** — and the caret's retirement (`focus_art_tiles` → 0). **The asset is already authored and tracked (2026-12-04, PR #227):** `assets/sprites/focus-ring.aseprite`, read through `include_aseprite!` by `src/focus_ring.rs`, with `make album-sprites-check` as its gate — so it authored no art, and its reviewer-facing witness is that audit's unpacking report plus the caller's inspection of the `ring-probe` ROM (§10 C19) | AP-6's **declared** OBJ ceiling must exist: the source-side audit landed with PR #227 (`album-sprites-check`), but no `[variant.obj]` term and no `focus-indicator-over-budget` id does, and a declared sprite is still invisible to every BG-side refusal. **Not PR-(5)**: the 2026-12-03 ruling drops the icons-as-sprites geometry, and one entry needs none of PR-(5)'s shadow/DMA3 present | **landed** as its own PR, after UI-1d-b and independent of PR-(5) (it was "inside PR-(5)" until 2026-12-03; §10 C18): the ring is the indicator, `focus_art_tiles` is 0, and the caret and the probe are gone |
-| **UI-5 — the paint budget — LANDED 2026-12-04** | §9.2's rule as its own PR: a pass carries a decode frame **or** a large scene paint, never both; a pending paint is forced within 20 video frames; and a paint never blocks the producer when the ring is below its prefill, where an entry is instead spread under the cell budget (*N* = 570 cells, `surface::PAINT_CELLS_PER_PASS`). **What it landed as:** the loop's `pushed` boolean, a resumable `ScenePaint` (two batches, `batch`/`offset`, rebuilt each pass) with `surface::Painted::apply_scene_range`, and a `paint:` line (`passes= pushes= video_frames= paint_passes= pushes_with_paint= max_cells= budget= wait_max= deadline= spread= forced= mixed_over=`). Its legs are **ACT-1…4**: `album-test` reads ACT-1/2/4 (gate arm: `mixed_over=0`, `wait_max=0`, duty **0.135** = 2,892 ÷ 21,430 — the gate script paints no scene, so its ACT-1/2 are the printed vacuous case and the card/paint arms are the real ones); `album-card-test` pins the healthy-ring whole-entry path (`max_cells=736`, `spread=0`, `wait_max=0`); **the new `make album-paint-test`** owns ACT-3 (`replay-script-act3`, one `R` after a skip: `spread=1`, `max_cells=570`, `wait_max=20`, `forced=2`, `underflows=0`) | UI-1d (it changes the `R` arm's scheduling) and **must land before PR-(6)**: the list's window repaint is 704 writes ≈ 874 k c, more than one pass may carry. It does **not** depend on PR-(5) | **landed** as its own PR, before UI-2/PR-(6) (§9.2, `ALBUM-PLAYER.md` §10.6) |
+| **UI-1d-a — the model — LANDED 2026-12-01** | the focus model, with its legs, on the host: `Pane`/`Focus`/`Ui`, the chrome ring with wrap (R2), the zero state (R8) as an `Option` so "one indicator" is a type property, the transfer axis (R3) and the scene's declared edge (R4), R5's two remembered positions through one writer (`focus_chrome`), §2.1's `Action`/`MAP` in §2.2's precedence order, and §6's `Verb` read from each item's declared `activate`. **`Ui` is a router, not a dispatcher with a branch per pane**: the chrome's ring, activation and remembered item are [`ui::Chrome`]'s and a scene's rows are [`ui::Scene`]'s (`enter`/`handle`/`leave`, §3's contract), so a future scene fills in the scene type's bodies rather than adding an arm to `Ui::dispatch` — which is what stops the dispatcher growing with the registry (§5.2, §12). **Plus the instrument that makes the caret visible before the product has a focus**: `make album-preview ALBUM_PREVIEW_FOCUS=<id>`. **What the split is, and why** — §9's rule (i): the flip re-scripts *both* replay arms and re-derives `album-test`'s traversal asserts, so the model lands first with the legs that can be witnessed now (F1, F2, F4, F5's model half, U11's no-fall-through, U13's entry, the cycle both ways, the map and its precedence) and the ROM keeps `now_playing_for` — the Phase-1 table §10 C2 keeps as the record. **One file per pane, and one per scene kind that has interaction:** `ui/mod.rs` is the router and the shared vocabulary; `ui/chrome.rs` owns the ring/activation/remembered item; `ui/scene/mod.rs` is the pane (`Scene` + `SceneState`) and **`ui/scene/list.rs` is the first kind** — its rows, its remembered cursor and its declared edge, with the sparse parts (`Activate`, `paint`, scroll) named as `LIST`'s. The kinds that declare `focus = "none"` (`art`, `title_card`, `blank`, and `boot` from `BOOT`) are `SceneState::Unfocusable` and get **no file**: they have no interaction, and their drawing is already `surface::paint_*`. So a new scene is a file and a variant, never an arm in the router. **New gate:** `tests/album_ui_host.rs`, 10 legs, run inside `make album-seam-test` with its own floor | UI-1c | this PR |
+| **UI-1d-b — the map flip — LANDED 2026-12-03** | the ROM consumes `ui::action_for` and `Ui`: one `match` on `panes.dispatch(…)` over the frame's edge and then its repeat (§2.2's order; a scene change from the edge drops the repeat), and the four hand-written blocks are gone; **the ISR posts masks** (`keys::Detected { frame, pressed, repeated }`) so a repeat reaches a pane (G13), and the `NowPlaying`/`Cursor` vocabulary is **deleted with its last consumer replaced** (§9's rule (iii), §10 C2); **one commit site per pass** — the pass's `present()`, with `focus: moves= printed= commits= max_cells=` and a `cells=` on every move row (F6); and the two re-scripted arms — `album-test` (23 edges, 7 repeats, 8 skips, 2 pause pairs, and 80 held-direction frames walking the ring) and `album-card-test`'s two `Select` edges become two `R` shoulders. **`Keys::reset_repeat` is not here**: §8.1's leg map puts F13's boot-boundary half in `BOOT`, because it is the boot edge that needs the reset. **What it landed as:** `album-seam-test` 68 legs (the map leg is `album_ui_host`'s; the seam keeps the posting and delivery contract), `album-test`/`album-card-test` green, `album-preview-check`/`album-layout-test`/`make check` green | UI-1d-a | this PR, before `CHROME-OBJ` |
+| **`LIST` — the scene pane and the track list — LANDED 2026-12-05** *(was UI-2 / 2b PR-(6))* | the `SceneState` enum and `items`/`enter`/`leave`/`handle`, `list` with cursor, scroll, now-playing mark, enter/leave; **F3, F7, F12**, and F14's *target choice*. **What it landed as:** the bake emits a scene's `focus`/`enter`/`edge`/`cycle` into `layout::SCENES` (one declaration, read by the model); `SceneId::List` joins the cycle (`blank → art → list → title_card`, four implemented scenes); `List` holds `rows` (`ALBM1`), `cursor`, `scroll` under the declared `LIST_WINDOW` (8), a cold `first` entry and R5's remembered cursor across scene switches, and `A` returns `Command::Track(row)`; **the list draws itself** — `ui/scene/list.rs::paint` composes its window and asks the drawer's generic `surface::TextRow` for each row (480 cells) with `surface::Mark::Focus`/`Mark::Current` placed in the list's own columns, so no marker character, row count or cell arithmetic lives in `surface.rs` (the 2026-12-05 review's four points; §5.2's split); `ui::previous_target` is F12's one rule and the shell's `TrackPrev` uses it; the replay arm `replay-script-list` walks to the list, moves three rows (cold entry is the first row) and activates the short final track, and `make album-list-test` gates it. `album_ui_host` 14 → **21** legs (F3/F7/F12 + declared-field agreement + all four `enter` policies + the pane kind from `focus`; floor 18 → 21), `album_surface_host` 27 → **32** (the scene's window paint read through the scene, the marker-area/title-area split, a mark outside its window, the drawer's mark placement, the declared-window leg), the card arm's cycle script 2 → 3 `R` edges (`implemented=4`) | UI-1d; the list's geometry is already declared; UI-5's paint budget (landed) makes the window repaint schedulable | **landed** as its own PR (the former 2b PR-(6)), which already owns "scroll, cursor, now-playing mark" |
+| **`BOOT` — the boot flow** *(was UI-3)* | `Boot::Unstarted` + `State::Idle`; the **`boot` scene** (five spans + prompt, `cycle = false`) is what is up; `Start` arms audio *and* enters the default scene; the leash condition (G16); `Keys::reset_repeat` on the boot edge (G14, F13's other half); the three AP-1 terms restated in the same PR, including the scene entry | UI-1d (focus); **U9a ruled: C**; **U15 ruled: its own scene** | its own PR (§5.2/§5.3 say so) |
+| **UI-4 — the focus ring — LANDED 2026-12-04** | the **16×16 hollow ring** (ruled 2026-11-28): `obj_focus_entries`/`obj_focus_tiles`, the OAM placement — **centred on the item's cell at `(cell − 4)`, overhanging the band by 4 px into the title band (ruled acceptable 2026-12-03)** — and the caret's retirement (`focus_art_tiles` → 0). **The asset is already authored and tracked (2026-12-04, PR #227):** `assets/sprites/focus-ring.aseprite`, read through `include_aseprite!` by `src/focus_ring.rs`, with `make album-sprites-check` as its gate — so it authored no art, and its reviewer-facing witness is that audit's unpacking report plus the caller's inspection of the `ring-probe` ROM (§10 C19) | AP-6's **declared** OBJ ceiling must exist: the source-side audit landed with PR #227 (`album-sprites-check`), but no `[variant.obj]` term and no `focus-indicator-over-budget` id does, and a declared sprite is still invisible to every BG-side refusal. **Not `CHROME-OBJ`**: the 2026-12-03 ruling drops the icons-as-sprites geometry, and one entry needs none of its shadow/DMA3 present | **landed** as its own PR, after UI-1d-b and independent of `CHROME-OBJ` (it was "inside" it until 2026-12-03; §10 C18): the ring is the indicator, `focus_art_tiles` is 0, and the caret and the probe are gone |
+| **UI-5 — the paint budget — LANDED 2026-12-04** | §9.2's rule as its own PR: a pass carries a decode frame **or** a large scene paint, never both; a pending paint is forced within 20 video frames; and a paint never blocks the producer when the ring is below its prefill, where an entry is instead spread under the cell budget (*N* = 570 cells, `surface::PAINT_CELLS_PER_PASS`). **What it landed as:** the loop's `pushed` boolean, a resumable `ScenePaint` (two batches, `batch`/`offset`, rebuilt each pass) with `surface::Painted::apply_scene_range`, and a `paint:` line (`passes= pushes= video_frames= paint_passes= pushes_with_paint= max_cells= budget= wait_max= deadline= spread= forced= mixed_over=`). Its legs are **ACT-1…4**: `album-test` reads ACT-1/2/4 (gate arm: `mixed_over=0`, `wait_max=0`, duty **0.135** = 2,892 ÷ 21,430 — the gate script paints no scene, so its ACT-1/2 are the printed vacuous case and the card/paint arms are the real ones); `album-card-test` pins the healthy-ring whole-entry path (`max_cells=736`, `spread=0`, `wait_max=0`); **the new `make album-paint-test`** owns ACT-3 (`replay-script-act3`, one `R` after a skip: `spread=1`, `max_cells=570`, `wait_max=20`, `forced=2`, `underflows=0`) | UI-1d (it changes the `R` arm's scheduling) and **must land before `LIST`**: the list's window repaint (704 at AP-3b's mean-advance bound; 480 cell-addressed) is more than one pass may carry beside a frame. It does **not** depend on `CHROME-OBJ` | **landed** as its own PR, before `LIST` (§9.2, `ALBUM-PLAYER.md` §10.6) |
 
 **The three rules the cut produced, stated so a later rung is not scoped the same way twice.**
 
@@ -972,8 +989,8 @@ changes wearing one title. UI-1c and UI-1d are the split this rule forces: the v
 behaviour change (no script moves), and the behaviour changes only once the vocabulary is already home.
 
 *(ii) A rung's acceptance legs must be witnessable by the ROM that rung builds.* The first re-cut put
-F13 in UI-1, whose boot half needs `Boot::Unstarted` (UI-3), and F3 in UI-1 too, whose transfer half
-needs a scene with items (UI-2) — so two of its legs could only be witnessed against states that did not
+F13 in UI-1, whose boot half needs `Boot::Unstarted` (`BOOT`), and F3 in UI-1 too, whose transfer half
+needs a scene with items (`LIST`) — so two of its legs could only be witnessed against states that did not
 exist yet. **When a leg needs a later state, the leg moves; the rung never absorbs the state to keep its
 legs.**
 
@@ -986,18 +1003,19 @@ from a behaviour change.
 **The leg map, since F1–F14 are now spread across four rungs** (each leg lands with the rung that can
 witness it, per rule *ii*): **F1, F2, F4, F5** (movement, one-indicator), **F6** and **F13**'s delivery
 half → **UI-1d**; **F5**'s shape half → **UI-1a** (landed: the caret is in the distinctness leg);
-**F8** → **UI-0** (landed); **F3, F7, F9's remap witness, F12, F14** → **UI-2**; **F10, F11, F13**'s
-boot-boundary half → **UI-3**. **F9** is every rung's own leg: it says the input path is not the audio
+**F8** → **UI-0** (landed); **F3, F7, F9's remap witness, F12** → **`LIST`** (landed); **F14**'s
+target choice → **`LIST`** and its paused application → **`PAUSED-SEEK`**; **F10, F11, F13**'s
+boot-boundary half → **`BOOT`**. **F9** is every rung's own leg: it says the input path is not the audio
 path, so it is the cheapest thing to re-run at each step rather than a claim one rung owns.
 
-**The pane handoff and the scene pane are one step, and it is UI-2**, because `SceneId::IMPLEMENTED`
+**The pane handoff and the scene pane are one step, and it is `LIST`**, because `SceneId::IMPLEMENTED`
 is `art`, `title_card`, `blank` today and **all three have no items** — a scene pane built before the
 list has nothing to hand the focus to, so its ROM legs would be unreachable and its host legs would be
 the only witness. UI-1d's ROM leg is therefore the chrome ring alone (fully testable: wrap, one owner,
-zero state, the indicator, the commit count), and F3/F7 are UI-2's.
+zero state, the indicator, the commit count), and F3/F7 are `LIST`'s.
 
 **UI-4's home moved twice, and the second move is the caller's ruling (2026-12-03).** The 2026-11-28
-placement put the ring inside PR-(5) because the ring's asset and the chrome-as-OBJ path were one
+placement put the ring inside `CHROME-OBJ` because the ring's asset and the chrome-as-OBJ path were one
 change: an 8×8 BG icon cannot be centred in the 16 px band, so the icons had to become sprites too, and
 a 16×16 ring centred on a BG icon would spill into the title band over variant B's bar. **The caller
 ruled that spill acceptable** — only the highlighting of the item has to be right — which deletes the
@@ -1009,18 +1027,18 @@ used to name. **Superseded 2026-12-04 by the caller:** the asset is the tracked
 which reads the file, applies agb's own rules and prints the pixel grid — and the `preview` composite
 cannot stand in for it, because it draws `Write`s into BG cells and a sprite is invisible to it. A
 host OBJ compositor is §5.7's cost to pay when a viz needs one, not UI-4's (§10 C19).
-**PR-(5) keeps its own reason**: the chrome's ~56 entries want a double-buffered OAM
+**`CHROME-OBJ` keeps its own reason**: the chrome's ~56 entries want a double-buffered OAM
 shadow presented by DMA3 at VBlank, because a full per-frame OAM commit is the cost AP-3c arm B
 prices; one sprite on the ordinary object path does not.
 
-The ladder is therefore serial through UI-1d-b, and the two presentation PRs no longer compete for a
-window: **UI-0 → UI-1a → UI-1b → UI-1c → UI-1d-a → UI-1d-b → UI-4 / PR-(5) (either order) → UI-2 →
-UI-3**.
+The ladder is therefore serial through UI-1d-b, and the two presentation items no longer compete for a
+window: **UI-0 → UI-1a → UI-1b → UI-1c → UI-1d-a → UI-1d-b → UI-4 (landed) / `CHROME-OBJ` (either
+order) → UI-5 (landed) → `LIST` (landed) → `BOOT`**, with `PAUSED-SEEK` independent of `BOOT`.
 
 **None of the four UI-1 rungs is the smallest *runtime* step any more — that title belonged to a rung
 that could not be built.** UI-1a is a tile and a term; UI-1b is a drawing and a diff; UI-1c is a move;
-UI-1d is the model. UI-2 is the first step whose behaviour generalises past one pane, and UI-3 is the
-only step that moves AP-1.
+UI-1d is the model. `LIST` is the first step whose behaviour generalises past one pane, and `BOOT` is
+the only step that moves AP-1.
 
 ### 9.1 The finding UI-1b hit, and the measurement fix that cleared it *(2026-12-01)*
 
@@ -1095,10 +1113,11 @@ it is **not** part of UI-1b — it changes the loop's scheduling, so it needs it
 pushed nothing.
 
 **Liveness: a deadline, not an optimisation.** A pending paint is **forced after 20 video frames**
-(≈335 ms) whatever the producer is doing. The caller's ruling (2026-12-01) is what licenses that
-number: *visible lag is not important for this project; only audible artifacts are.* Without a
-deadline the rule degenerates into "never paint" whenever the transport is behind — a wedge that no
-existing leg would catch.
+(≈335 ms) whatever the producer is doing — **applied one pass early**: a pass cannot be preempted
+mid-frame, so waiting for the first pass *at* 20 can paint at 21–24 and overshoot the bound by one
+pass. The caller's ruling (2026-12-01) is what licenses that number: *visible lag is not important
+for this project; only audible artifacts are.* Without a deadline the rule degenerates into "never
+paint" whenever the transport is behind — a wedge that no existing leg would catch.
 
 **Tie-break: audio wins, and the paint spreads instead of blocking.** The deadline must not be spent
 by putting a ~2 M c no-decode pass on the *shallowest* ring — that is the one combination this whole
@@ -1121,9 +1140,9 @@ whole entry, because its price is bounded by the full steady bound rather than b
 share plus headroom. That is why "painted whole on the first idle pass" and "spread under *N* when
 shallow" are both true and neither needs a third rule: the entry spreads only when it must share a
 pass with a frame (the deadline) or when the ring is below prefill. The **list's** window repaint
-(704 writes ≈ 874 k at the 16 px pitch, AP-3b) does not fit `N`, so it can only be painted whole on a
+(measured 480 cell-addressed writes; 704 at AP-3b's mean-advance bound) does not fit `N` beside a frame, so it can only be painted whole on a
 pass that pushes nothing and is spread (`N` per pass) whenever it is forced or the ring is shallow —
-which is why this rule has to exist before **PR-(6)** rather than after it.
+which is why this rule has to exist before **`LIST`** rather than after it.
 
 **What this is not: partial commits.** The question came up and the answer is no, for three reasons
 that should stop it being re-proposed:
@@ -1173,8 +1192,8 @@ what a real transport does to them. `album-test` reads ACT-1/2/4 from the gate a
 pins the healthy-ring whole-entry path (`max_cells=736`, `spread=0`, `wait_max=0`), and
 `album-paint-test` owns ACT-3.
 
-**Home and order.** Its own PR — **UI-5** — landed 2026-12-04, after **UI-1d** and **before PR-(6)**,
-whose list is the first scene whose paint exceeds one pass. It does not depend on **PR-(5)**'s
+**Home and order.** Its own PR — **UI-5** — landed 2026-12-04, after **UI-1d** and **before `LIST`**,
+whose list is the first scene whose paint exceeds one pass. It does not depend on **`CHROME-OBJ`**'s
 chrome-as-OBJ path. `ALBUM-PLAYER.md` §10.6 is the budget half of this rule; §5.7 is why the
 partial-commit route is closed.
 
@@ -1214,7 +1233,7 @@ measurement until §7's own PR.
 |---|---|---|
 | **U1** | — | **Answered 2026-11-27 (the caller).** *No indicator at first*: the **zero state** (R8) — nothing owns the focus until the first D-pad press, which gives it to the **chrome on its first item** (`previous`). A scene can never be the first pane to take focus |
 | **U2** | — | **Answered 2026-11-27 (the caller).** "Wrapping is a principle, but individual scenes are responsible for their own behaviour": the chrome is a ring (R2), its vertical axis is the pane transfer (R3), and a scene declares its own `edge` (R4) — **the list uses `exit_to_chrome`**, which is the journey, and `wrap` stays legal for a scene that wants it |
-| **U3** | — | **Answered 2026-11-27 (the caller): remembered cursor wins.** R5/§1.6: a re-entry restores the scene's cursor; `enter` is what a **cold** entry (or a declared `first`) uses. The list declares `now_playing` for the cold case, which is the journey's "first element" when the album is at track 1 |
+| **U3** | — | **Answered 2026-11-27 (the caller): remembered cursor wins.** R5/§1.6: a re-entry restores the scene's cursor; `enter` is what a **cold** entry uses. **Amended 2026-12-05 (the caller): a cold entry is the `first` row.** The list declared `now_playing` until that ruling; the now-playing row is the `*` mark, and starting the cursor there on a first entry was an unexplained second cursor ("there is no intelligible reason to focus the second element"). `first` is now the declared policy, and `now_playing` remains a legal policy for a scene that wants it |
 | **U4** | — | **Answered 2026-11-27 (the caller): retire the slot, the drawing and the action**, and roll restarting into `previous` (§4.5). Drawn set = focusable set = ring = three items; chrome term 10 → 9, B's pool sum 463 → 462. This is the CD-player model: the player assumes the last "track" was a mis-press |
 | **U14** | The `previous` rule's two parameters: the dwell threshold, and what a transport item does while **paused** | **Answered 2026-11-28 (the caller): threshold 2 s, paused behaviour = defer.** 2 s (32,768 samples) is the upper end of "one or two seconds", so a deliberate press just after the start does not fight the rule. While paused the press moves the **painted** track to the target at `0:00` and the **resume** applies the audio — no frozen re-target, no amendment to §4.4's no-seek invariant, one `Option` and one branch (§4.5). It folds into U16, which is the same mechanism for every transport item |
 | **U5** | What does `Select` become? | **Unbound and reserved for v1** (recorded, not merely unimplemented), because an unbound button is a promise and a bound one is a decision. Candidates for later: a settings/menu entrance (currently a §16 non-goal) or "toggle the now-playing pane" |
@@ -1229,10 +1248,10 @@ measurement until §7's own PR.
 | **U12** | Is the debug word's strip (9 cells) the long-term hint line, i.e. does the `state-word` flip now have a *reason* to happen? | **Answered 2026-11-28 (the caller): keep it debug-only.** No affordance legend (U17) and no focused-item name — "I don't think we need that extra UI information, but can always resurrect it later". So the strip stays behind `state-word` for v1, the caret is the whole of the chrome's state signal, and resurrecting a name later is a feature-flag flip rather than a schema question |
 | **U13** | — | **Answered 2026-11-27 (the caller): the first menu item, for every direction.** Entering the chrome with no previous focus always lands on `previous`; the pressed direction is not consulted. `A`/`B` from the zero state are still ignored — no focused item to activate, no pane to leave |
 | **U15** | **The boot prompt: a fifth span on the card, or a scene of its own?** (raised 2026-11-28; C16) | **Answered 2026-11-28 (the caller): a scene of its own — `boot`, `cycle = false`.** What the fifth span would have bought is *one element instead of six*; what the scene buys is the rule enforced by the registry rather than by an `if`, a `paint_card` that stays stateless, and a boot screen that can later go full-bleed without touching the card. **`cycle = false` is a per-scene declared field, not a boot-specific flag** (confirmed 2026-11-28: the scene says it should not be in the `L`/`R` toggle), and the boot scene **reuses the card's renderer** with the prompt as an optional span so there is one copy of the drawing rules; only the element boxes are duplicated, and that is still under the caller's review. The scene's real costs are named rather than waved at: a `cycle` field + two refusals (UI-0), five duplicated element blocks, `SceneId::Boot` kept *out* of `IMPLEMENTED`, one registry-count assertion, and one scene entry at the press (§7.3). Pool cost: **0 tiles** |
-| **U16** | **What a transport-reaching item does while the transport is `Paused`** (G17) | **Answered 2026-11-28 (the caller): it works like it does while playing.** *"Not being able to switch tracks while paused is a deficiency … going to the next track or the previous track should work similarly to while music is playing."* So `next`, `previous` and `A` on a list row all re-target, and the transport **stays `Paused`** on the new track at `0:00`; the audio is deferred to the resume (U14's mechanism, generalised to `{kind, index}`). The display half is named in §4.5: the title line, the clock, the bar and the list's now-playing mark all read the pending target, or the chrome shows the old title over the new `0:00`. **This is a UI-2 prerequisite** because it decides what `A` on a row means |
+| **U16** | **What a transport-reaching item does while the transport is `Paused`** (G17) | **Answered 2026-11-28 (the caller): it works like it does while playing.** *"Not being able to switch tracks while paused is a deficiency … going to the next track or the previous track should work similarly to while music is playing."* So `next`, `previous` and `A` on a list row all re-target, and the transport **stays `Paused`** on the new track at `0:00`; the audio is deferred to the resume (U14's mechanism, generalised to `{kind, index}`). The display half is named in §4.5: the title line, the clock, the bar and the list's now-playing mark all read the pending target, or the chrome shows the old title over the new `0:00`. **This is a `LIST` prerequisite** because it decides what `A` on a row means |
 | **U17** | **Does the chrome still read as a button legend?** The drawn row was five *button* icons; after the remap they are three *items* activated by `A`, and `L`/`R` cycle scenes | **Answered 2026-11-28 (the caller): three icons, no affordance text, salience from the focus indicator.** *"Nothing on the screen needs to tell the user to press A … so long as focus indicators are salient. The other UI affordances can't be focused and so naturally won't be interactable."* So: `previous`, `play_pause`, `next` and nothing else; the ring is **spaced** (21/23/25) so a caret under one item is unambiguous; and the dismissal of the `L`/`R`/`B` drawings follows from the focus model itself — an unfocusable thing needs no drawing to say it cannot be activated. AP-7a's human leg still judges whether the caret is salient *enough* |
-| **U19** | **What *is* the focus indicator, and when is its sprite asset authored?** (raised and answered 2026-11-28; placement amended 2026-12-03) | **A 16×16 hollow ring, as an OBJ, authored in UI-4 (its own PR)** — the caller's vision, and the largest ring that is the chrome band rather than four times it (the band is 16 px). One OAM entry and four OBJ tiles, so the term is `obj_focus_entries = 1` / `obj_focus_tiles = 4` in AP-6's budget. **UI-1 still ships the caret** (one BG tile, `focus_art_tiles` 0 → 1, chrome 9 / distinct 462) because it needs none of the OAM machinery; the ring replaces it in UI-4, and the caret retires then — a ring plus a caret is two indicators. **There is no separate sprite-asset task to start early:** the ring is a 16-row 1bpp bitmap table beside `chrome.rs`'s `TILES` (instrument-class, tracked, reviewable in a diff), not an `album_art.py` render. **The early-placement argument is gone (ruled 2026-12-03):** the ring may cross the chrome band's boundary, so the icon stays a BG tile, the ring is centred on the icon's cell and overhangs by 4 px, and UI-4 can land before PR-(5) (§4.2, §10 C18) |
-| **U18** | **Does the scene pane need a throwaway one-item scene so F3/F7 can be witnessed on the ROM before the list exists?** | **Answered 2026-11-28 (the caller): no, and not in a product ROM at all.** *"We can always build a one-off ROM with strange scene implementations / variants for testing purposes. Anything esoteric like that should not make its way into final ROMs, which should be configurable to not include them."* That mechanism already exists twice: a `product = false` variant (§5.0) and a gate-only build. So §9's answer stands — the pane handoff ships with the list in UI-2, F3 is a host leg over `SceneState` until then — and a synthetic scene, if someone wants one, is a **non-product variant's** scene and never a registry entry in the shipped variant |
+| **U19** | **What *is* the focus indicator, and when is its sprite asset authored?** (raised and answered 2026-11-28; placement amended 2026-12-03) | **A 16×16 hollow ring, as an OBJ, authored in UI-4 (its own PR)** — the caller's vision, and the largest ring that is the chrome band rather than four times it (the band is 16 px). One OAM entry and four OBJ tiles, so the term is `obj_focus_entries = 1` / `obj_focus_tiles = 4` in AP-6's budget. **UI-1 still ships the caret** (one BG tile, `focus_art_tiles` 0 → 1, chrome 9 / distinct 462) because it needs none of the OAM machinery; the ring replaces it in UI-4, and the caret retires then — a ring plus a caret is two indicators. **There is no separate sprite-asset task to start early:** the ring is a 16-row 1bpp bitmap table beside `chrome.rs`'s `TILES` (instrument-class, tracked, reviewable in a diff), not an `album_art.py` render. **The early-placement argument is gone (ruled 2026-12-03):** the ring may cross the chrome band's boundary, so the icon stays a BG tile, the ring is centred on the icon's cell and overhangs by 4 px, and UI-4 can land before `CHROME-OBJ` (§4.2, §10 C18) |
+| **U18** | **Does the scene pane need a throwaway one-item scene so F3/F7 can be witnessed on the ROM before the list exists?** | **Answered 2026-11-28 (the caller): no, and not in a product ROM at all.** *"We can always build a one-off ROM with strange scene implementations / variants for testing purposes. Anything esoteric like that should not make its way into final ROMs, which should be configurable to not include them."* That mechanism already exists twice: a `product = false` variant (§5.0) and a gate-only build. So §9's answer stands — the pane handoff ships with the list in `LIST`, F3 is a host leg over `SceneState` until then — and a synthetic scene, if someone wants one, is a **non-product variant's** scene and never a registry entry in the shipped variant |
 
 ---
 

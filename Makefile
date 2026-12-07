@@ -16,8 +16,8 @@
         uli-player-cross uli-player-cross-rom \
         uli-overlay-test uli-kernel-twin \
         album-probe-art album-probe-test album-probe-rom album-probe \
-        album-bake album-pack-check album-seam-test album-geometry-test album-layout-test album-glyphs-test album-rom album-player-rom album-test album-card-test album-paint-test album-art-check album-sprites-check \
-        album-refusal-test album-uli2-bake album-uli2-pack-check album-uli2-seam-test album-uli2-rom-test \
+        album-bake album-pack-check album-seam-test album-geometry-test album-layout-test album-glyphs-test album-rom album-player-rom album-test album-card-test album-paint-test album-list-test album-art-check album-sprites-check \
+        album-refusal-test album-uli2-bake album-uli2-pack-check album-uli2-seam-test album-uli2-rom-test album-uli2-test \
         album-preview album-snapshots album-preview-check album-diff-rom \
         clean clean-cache check help toolchain-check target-spec-check
 
@@ -304,6 +304,8 @@ ALBUM_CARD_ROM := album-card.gba
 ALBUM_CARD_LOG := album-card-test.log
 ALBUM_PAINT_ROM := album-paint.gba
 ALBUM_PAINT_LOG := album-paint-test.log
+ALBUM_LIST_ROM := album-list.gba
+ALBUM_LIST_LOG := album-list-test.log
 ALBUM_ART_LOG := album-art-test.log
 
 # --- the core and its overlay -------------------------------------------------
@@ -2012,7 +2014,7 @@ album-seam-test: toolchain-check
 	  [ $$status -eq 0 ] \
 	    || { tail -n 40 $(abspath $(ALBUM_SEAM_GATE_LOG)); echo "album-seam-test: ui.rs's focus-model legs (album_ui_host) did not pass — see $(abspath $(ALBUM_SEAM_GATE_LOG))"; exit 1; }; \
 	  u=$$(sed -n 's/^test result: ok\. \([0-9][0-9]*\) passed.*/\1/p' $(abspath $(ALBUM_SEAM_GATE_LOG)) | tail -1); \
-	  [ -n "$$u" ] && [ "$$u" -ge 12 ] || { echo "album-seam-test: collected '$$u' focus-model tests, needs >= 12 — the ring, one owner, state survival, the transfer axis, the zero state, the cycle, the map and the verb table are the whole of what ALBUM-UI.md §1-§2 can be witnessed against until the list lands"; exit 1; }
+	  [ -n "$$u" ] && [ "$$u" -ge 21 ] || { echo "album-seam-test: collected '$$u' focus-model tests, needs >= 21 — the ring, one owner, state survival, the transfer axis, the zero state, the cycle, the map, the verb table, the declared interaction fields including all four enter policies, and the pane's kind read from the declared focus are the whole of what ALBUM-UI.md §1-§3 can be witnessed against"; exit 1; }
 	@cd $(GATE_NEUTRAL_CWD) && \
 	  $(CARGO) build --release --manifest-path $(ALBUM_MANIFEST) --target $(HOST_TRIPLE) \
 	    --no-default-features --features backend-stub >> $(abspath $(ALBUM_SEAM_GATE_LOG)) 2>&1 \
@@ -2155,7 +2157,7 @@ album-layout-test: toolchain-check album-bake
 	  [ $$status -eq 0 ] \
 	    || { tail -n 60 $(abspath $(ALBUM_LAYOUT_GATE_LOG)); echo "album-layout-test: the surface's host legs did not pass — see $(ALBUM_LAYOUT_GATE_LOG)"; exit 1; }; \
 	  s=$$(sed -n 's/^test result: ok\. \([0-9][0-9]*\) passed.*/\1/p' $(abspath $(ALBUM_LAYOUT_GATE_LOG)) | tail -1); \
-	  [ -n "$$s" ] && [ "$$s" -ge 20 ] || { echo "album-layout-test: collected '$$s' surface tests, needs >= 20 — the boot frame, the redraw rule, the clock, the bar, the line cut, the tile indices, the tiles, the palettes, the two rectangles, the bar-cell conversion, the icon packing, the source-aware composite, the batch's overflow count, the page fill, the layered fall-through and the focus ring's placement leg (ALBUM-UI.md §4.2 option C, UI-4: a 16x16 OBJ centred on the item's cell, with no map cells for the indicator) are the whole of what 2a draws"; exit 1; }
+	  [ -n "$$s" ] && [ "$$s" -ge 32 ] || { echo "album-layout-test: collected '$$s' surface tests, needs >= 32 — the boot frame, the redraw rule, the clock, the bar, the line cut, the tile indices, the tiles, the palettes, the two rectangles, the bar-cell conversion, the icon packing, the source-aware composite, the batch's overflow count, the page fill, the layered fall-through, the focus ring's placement leg (ALBUM-UI.md §4.2 option C, UI-4: a 16x16 OBJ centred on the item's cell, with no map cells for the indicator), and the list scene drawing its own window through the generic text row with marks placed by kind (ALBUM-UI.md §5.2) are the whole of what 2a draws"; exit 1; }
 	@echo "album-layout-test passed: §9.0's nine fireable 2a refusals each fired by id on a spec written"
 	@echo "  to be wrong about it, the measured face/interaction geometry reproduces from the tracked files"
 	@echo "  with every expected number labelled by its source, the declared bar grid reaches the ALBM1 header"
@@ -2419,9 +2421,11 @@ album-uli2-test: album-uli2-bake toolchain-check
 	@echo "  underflows and a clean period audit on the gate and card scripts, with its producer frame inside"
 	@echo "  95 % of the 262,144-c period."
 
-# 2b PR-(3)'s card arm: the gate script plus one `Select` edge (frames 90/96 — between the
-# pause's release and the first skip), so the card's paint path runs with live audio: a
-# scene-map write into the region background, its own commit, and the chrome untouched.
+# 2b PR-(3)'s card arm: the gate script plus three `R` edges that walk
+# blank -> art -> list -> title_card (`LIST` put the list into the cycle), so the card's paint
+# path runs with live audio: a scene-map write into the region background, its own commit, and
+# the chrome untouched. The list entry is a real 480-cell window paint on the same pass path the
+# card uses, which is why the target now witnesses two scene shapes, not one.
 # The assertions are deliberately few and each names its own failure: the verdict line
 # aggregates the audio/transport terms, the `scene:` line is the action, and the feed line
 # proves the paint did not starve the ring. The card's geometry and opaqueness are the host
@@ -2438,8 +2442,8 @@ album-card-test: toolchain-check album-bake
 	    || echo "album-card-test: the runner exited $$status; the log is still the verdict"; \
 	  grep -q '^\[album-rom\] verdict PASSED' $(ALBUM_CARD_LOG) \
 	    || { echo "album-card-test: no 'verdict PASSED' line — see $(ALBUM_CARD_LOG)"; exit 1; }; \
-	  grep -q '^\[album-rom\] scene: last=title_card changes=2 implemented=3 declared=4' $(ALBUM_CARD_LOG) \
-	    || { echo "album-card-test: the two R edges did not reach the title card — the post-drain scene summary is missing or names another scene"; exit 1; }; \
+	  grep -q '^\[album-rom\] scene: last=title_card changes=3 implemented=4 declared=4' $(ALBUM_CARD_LOG) \
+	    || { echo "album-card-test: the three R edges did not reach the title card — the post-drain scene summary is missing or names another scene"; exit 1; }; \
 	  grep -q 'feed: .*underflows=0' $(ALBUM_CARD_LOG) \
 	    || { echo "album-card-test: the ring booked an underflow across the card's paint — see $(ALBUM_CARD_LOG)"; exit 1; }; \
 	  grep -q 'card=declared' $(ALBUM_CARD_LOG) \
@@ -2487,6 +2491,44 @@ album-paint-test: toolchain-check album-bake
 	  grep -q '^\[album-rom\] paint: .* \[PASS\]$$' $(ALBUM_PAINT_LOG) \
 	    || { echo "album-paint-test: the paint line is not [PASS] — see $(ALBUM_PAINT_LOG)"; exit 1; }
 	@echo "album-paint-test passed: a Select immediately after a skip spread under the cell budget across passes, ACT-1/ACT-2 hold, and the ring never underflowed"
+
+# LIST's runtime witness: the scene pane and the track list. The script walks the cycle to the list
+# (blank -> art -> list), transfers the focus in with `Up` or `Down` (the cold entry focuses the
+# **first** row, `enter = "first"`), moves three rows to the short final track and activates it. The assertions are the
+# scene summary (`last=list`), the skip row the activation produced (`→track 3`, content_at=5), a
+# real list window on the paint line (`max_cells` >= one window, `mixed_over=0`), and the audio
+# ledger (`underflows=0`, `end=ALBUM_END`). The host model's F3/F7/F12 legs are `album_ui_host`'s.
+album-list-test: toolchain-check album-bake
+	cd $(ALBUM_CRATE_DIR) && $(CARGO) build --release --target $(TARGET_SPEC) --bin album-play \
+	  --features "input-replay deep-audit replay-script-list"
+	agb-gbafix $(ALBUM_ROM_BIN) -o $(ALBUM_LIST_ROM)
+	@status=0; \
+	  timeout -k 5 240 $(GBA_TEST_RUNNER) $(ALBUM_LIST_ROM) > $(ALBUM_LIST_LOG) 2>&1 || status=$$?; \
+	  [ $$status -eq 124 ] \
+	    && echo "album-list-test: the runner ended at the leash (exit 124), which is the pass path" \
+	    || echo "album-list-test: the runner exited $$status; the log is still the verdict"; \
+	  grep -q '^\[album-rom\] verdict PASSED' $(ALBUM_LIST_LOG) \
+	    || { echo "album-list-test: no 'verdict PASSED' line — see $(ALBUM_LIST_LOG)"; exit 1; }; \
+	  grep -q '^\[album-rom\] scene: last=list changes=2 implemented=4 declared=4' $(ALBUM_LIST_LOG) \
+	    || { echo "album-list-test: the scene summary does not name the list with the registry's four implemented scenes — the cycle or the pane did not reach it"; exit 1; }; \
+	  grep -q 'feed: .*underflows=0' $(ALBUM_LIST_LOG) \
+	    || { echo "album-list-test: the ring booked an underflow across the list's paint — see $(ALBUM_LIST_LOG)"; exit 1; }; \
+	  grep -q '^\[album-rom\] skip: →track 3 (from 1) content_at=5 periods' $(ALBUM_LIST_LOG) \
+	    || { echo "album-list-test: the row activation did not retarget the transport to track 3 (the short final track) through the skip hand-off"; exit 1; }; \
+	  grep -q '^\[album-rom\] traversal: .* end=ALBUM_END' $(ALBUM_LIST_LOG) \
+	    || { echo "album-list-test: the run did not reach end=ALBUM_END after the list's retarget"; exit 1; }; \
+	  lpassed=$$(sed -n 's/^\[album-rom\] paint: .* paint_passes=\([0-9][0-9]*\) .*/\1/p' $(ALBUM_LIST_LOG)); \
+	  lcells=$$(sed -n 's/^\[album-rom\] paint: .* max_cells=\([0-9][0-9]*\) .*/\1/p' $(ALBUM_LIST_LOG)); \
+	  lmixed=$$(sed -n 's/^\[album-rom\] paint: .* mixed_over=\([0-9][0-9]*\) .*/\1/p' $(ALBUM_LIST_LOG)); \
+	  [ -n "$$lpassed" ] && [ "$$lpassed" -ge 1 ] \
+	    || { echo "album-list-test: the paint line shows no list window (paint_passes='$$lpassed')"; exit 1; }; \
+	  [ -n "$$lcells" ] && [ "$$lcells" -ge 480 ] \
+	    || { echo "album-list-test: max_cells='$$lcells' is under one list window (480 cells) — the list did not paint"; exit 1; }; \
+	  [ -n "$$lmixed" ] && [ "$$lmixed" -eq 0 ] \
+	    || { echo "album-list-test: ACT-1 failed — a pass carried a producer frame and more than the cell budget (mixed_over='$$lmixed')"; exit 1; }; \
+	  grep -q '^\[album-rom\] paint: .* \[PASS\]$$' $(ALBUM_LIST_LOG) \
+	    || { echo "album-list-test: the paint line is not [PASS] — see $(ALBUM_LIST_LOG)"; exit 1; }
+	@echo "album-list-test passed: the cycle reached the list, Up transferred the focus, the cursor moved to the short final track, A retargeted the transport, and the ring never underflowed"
 
 # The same ROM, built without `deep-audit`: a **player** artifact, not a gate artifact. It plays the
 # album and runs every always-on witness (the ALBM1 structure fold, the per-track tripwires, the pin
@@ -2550,9 +2592,12 @@ album-sprites-check:
 	@python3 scripts/sprite_audit.py --self-test
 	@python3 scripts/sprite_audit.py --scan $(ALBUM_CRATE_DIR) $(SPRITE_SRC_DIR)
 
+# The human artifact, and the **only** build that names `product-start`: it opens on the record's
+# first track (track 0). The gate arms keep track 1, whose 4.3-minute master would make a scripted
+# traversal pay for nothing (the `START_TRACK` doc explains the split).
 album-player-rom: album-bake
 	cd $(ALBUM_CRATE_DIR) && $(CARGO) build --release --target $(TARGET_SPEC) --bin album-play \
-	  --no-default-features --features "backend-flac arm-kernel"
+	  --no-default-features --features "backend-flac arm-kernel product-start"
 	agb-gbafix $(ALBUM_ROM_BIN) -o $(ALBUM_FAST_ROM)
 	@ls -l $(ALBUM_FAST_ROM)
 	@size -A $(ALBUM_ROM_BIN) | grep -E '^(File|\.text|\.iwram|\.bss)'
