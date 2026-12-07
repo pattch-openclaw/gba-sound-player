@@ -21,8 +21,8 @@ use album_player::ui::chrome::{next_item, prev_item, verb_for, verb_of_item};
 use album_player::ui::scene::SceneState;
 use album_player::ui::scene::list::List;
 use album_player::ui::{
-    Action, Command, Context, Edge, Enter, Focus, Handled, Nav, PREVIOUS_DWELL_SAMPLES, Pane, Ui,
-    Verb, action_for, previous_target,
+    Action, Boot, Command, Context, Edge, Enter, Focus, Handled, Nav, PREVIOUS_DWELL_SAMPLES, Pane,
+    Ui, Verb, action_for, previous_target,
 };
 
 /// A context for the scene on screen and its declared edge policy. The **row count is the kind's**
@@ -519,11 +519,42 @@ fn r8_the_zero_state_ignores_everything_but_start_and_the_cycle() {
     assert_eq!(ui.focus(), None, "the scene cycle moved the focus");
 }
 
-/// **The scene cycle is the registry's, both ways** (§1.5). `R`/`L` walk `SceneId::IMPLEMENTED` and
-/// wrap, and `prev` is derived from `next` rather than written twice.
+/// **The scene cycle is the declared ring, both ways** (§1.5, and `BOOT`'s amendment to it: U15, F12).
+/// `R`/`L` walk `SceneId::IMPLEMENTED` and wrap, and `prev` is derived from `next` rather than written
+/// twice — but since `BOOT` the ring is the registry **minus** the scenes the spec keeps out of it, and
+/// the boot screen is one of them (`cycle = false`): it is entered by the shell before a transport exists
+/// and left by `Start`, so a ring that could walk into it would strand the listener on a screen no key
+/// answers.
 #[test]
-fn the_scene_cycle_walks_the_implemented_registry_both_ways() {
+fn the_scene_cycle_walks_the_declared_ring_and_never_the_boot_screen() {
+    // The registry, and the ring the spec declares inside it (`BOOT`, U15/§6.2, F12). Before `BOOT` the
+    // claim was "the ring *is* the registry": every scene declared cyclic, so walking `IMPLEMENTED` was
+    // the whole rule. Now the two differ by one member, so the leg has to name it and hold the ring
+    // closed under both directions.
+    let ring: Vec<SceneId> = SceneId::IMPLEMENTED
+        .iter()
+        .copied()
+        .filter(|scene| scene.cycles())
+        .collect();
+    assert_eq!(
+        ring.len(),
+        SceneId::IMPLEMENTED.len() - 1,
+        "`BOOT` takes exactly one scene out of the ring"
+    );
+    assert!(
+        !ring.contains(&SceneId::Boot) && !SceneId::Boot.cycles(),
+        "and the scene it takes out is the boot screen's"
+    );
     for scene in SceneId::IMPLEMENTED {
+        if !scene.cycles() {
+            // Neither direction *enters* it, and neither direction is stranded by it: from the screen the
+            // ring skips, both steps land inside the ring. `L` and `R` cannot leave the album on a screen
+            // no key answers, and they cannot reach one.
+            assert_ne!(scene.next(), scene, "{} is a step onto itself", scene.id());
+            assert_ne!(scene.prev(), scene);
+            assert!(scene.next().cycles() && scene.prev().cycles());
+            continue;
+        }
         assert_eq!(
             scene.prev().next(),
             scene,
@@ -534,19 +565,115 @@ fn the_scene_cycle_walks_the_implemented_registry_both_ways() {
     }
     let mut ui = Ui::new();
     let mut scene = SceneId::Art;
-    for _ in 0..SceneId::IMPLEMENTED.len() {
+    for _ in 0..ring.len() {
         let c = Context::empty(scene);
         scene = match ui.dispatch(Action::SceneNext, &c) {
             Command::Scene(s) => s,
             other => panic!("SceneNext produced {other:?}"),
         };
     }
-    assert_eq!(scene, SceneId::Art, "R did not wrap the registry");
+    assert_eq!(scene, SceneId::Art, "R did not wrap the ring");
     let c = Context::empty(SceneId::Art);
     assert!(matches!(
         ui.dispatch(Action::ScenePrev, &c),
         Command::Scene(SceneId::Blank)
     ));
+}
+
+/// `BOOT` F10 (ALBUM-UI.md §7.2): while the boot screen is up, **no action but `Start` reaches the
+/// panes** — and the refusals are counted where the rule lives.
+///
+/// The count is asserted inside the model on purpose. The runtime leg (`[album-rom] boot: started …
+/// refused=N`) reads `Ui::boot_refused`, so a firmware that implemented the gate but forgot to count, or
+/// counted in its own variable, fails the leg rather than passing with a `refused=0` nobody produced.
+#[test]
+fn the_boot_screen_answers_nothing_but_start_and_counts_every_refusal() {
+    let mut ui = Ui::at(Boot::Unstarted);
+    assert_eq!(ui.boot(), Boot::Unstarted);
+    assert_eq!(ui.boot_refused(), 0);
+    // The zero state, before anything is possible: no focus, and the boot screen does not create one.
+    assert_eq!(ui.focus(), None);
+
+    // Every action the map can produce except `Start`. The scene for the context is the boot screen's
+    // own — the one the generated registry puts first — because the refusal is the model's rule and not a
+    // property of whatever happens to be on screen.
+    let refused = [
+        Action::Nav(Nav::Up),
+        Action::Nav(Nav::Down),
+        Action::Nav(Nav::Left),
+        Action::Nav(Nav::Right),
+        Action::Activate,
+        Action::Back,
+        Action::ScenePrev,
+        Action::SceneNext,
+    ];
+    let ctx = Context::for_scene(SceneId::Boot, 0);
+    for (i, action) in refused.iter().enumerate() {
+        assert_eq!(
+            ui.dispatch(*action, &ctx),
+            Command::None,
+            "the boot screen answered {action:?}"
+        );
+        assert_eq!(
+            ui.boot_refused(),
+            i as u32 + 1,
+            "the refusal was not counted"
+        );
+        assert_eq!(ui.focus(), None, "a refused action touched the panes");
+    }
+
+    // The gate is on the **action**, not the button: `Activate` on a chrome item can perform the very
+    // same verb (`transport_toggle`), and that is not the boot screen's answer.
+    assert!(!Ui::boot_allows(Action::Activate));
+    assert!(Ui::boot_allows(Action::TransportToggle));
+
+    // `Start` — one press, not counted as a refusal, and the model is still unstarted: what the press
+    // *requests* is the transport verb; the shell turns it into the arm and only then calls `start()`.
+    assert_eq!(
+        ui.dispatch(Action::TransportToggle, &ctx),
+        Command::Transport(Verb::TransportToggle)
+    );
+    assert_eq!(
+        ui.boot(),
+        Boot::Unstarted,
+        "the press does not start the album by itself"
+    );
+    assert_eq!(ui.boot_refused(), refused.len() as u32);
+
+    // The transition the shell performs, and the contrast that makes the leg worth having: the same
+    // actions, on the same scene, now reach the panes.
+    ui.start();
+    assert_eq!(ui.boot(), Boot::Started, "`start` is idempotent and total");
+    ui.start();
+    assert_eq!(ui.boot(), Boot::Started);
+    assert_eq!(ui.dispatch(Action::Nav(Nav::Right), &ctx), Command::None);
+    assert_eq!(
+        ui.focus(),
+        Some(Focus {
+            pane: Pane::Chrome,
+            item: 0
+        }),
+        "R8's entry from the zero state: the first chrome item"
+    );
+    let refused_before = ui.boot_refused();
+    assert!(matches!(
+        ui.dispatch(Action::SceneNext, &ctx),
+        Command::Scene(_)
+    ));
+    assert_eq!(
+        ui.boot_refused(),
+        refused_before,
+        "nothing is refused once the album has started"
+    );
+
+    // And a started model is a model that was never at a boot screen: `Ui::new()` and `Ui::at(Started)`
+    // are the same object, so the boot screen cannot leave a second reading of the panes behind.
+    let mut same = Ui::at(Boot::Started);
+    let c = Context::empty(SceneId::Art);
+    assert_eq!(
+        same.dispatch(Action::SceneNext, &c),
+        Ui::new().dispatch(Action::SceneNext, &c)
+    );
 }
 
 /// **§2.1's map, and §2.2's precedence.** One row per button, `Select` unbound, and a frame carrying two

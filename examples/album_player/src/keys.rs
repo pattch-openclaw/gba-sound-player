@@ -208,6 +208,8 @@ pub struct Keys {
     repeat_dir: u16,
     /// Frames since the repeat burst's direction last changed, or since the last repeat was fired.
     repeat_frames: u16,
+    /// `BOOT`: whether the current burst has been **held off** — see [`reset_repeat`](Self::reset_repeat).
+    repeat_held_off: bool,
 }
 
 impl Keys {
@@ -220,7 +222,23 @@ impl Keys {
             candidate_frames: 0,
             repeat_dir: 0,
             repeat_frames: 0,
+            repeat_held_off: false,
         }
+    }
+
+    /// Hold off the current autorepeat burst until its direction is released (`BOOT`, ALBUM-UI.md
+    /// §7.2, F13).
+    ///
+    /// A direction held while the boot screen owns the input must not move the focus the moment the
+    /// album starts: the listener is holding a key they pressed for the *boot screen* (or none at all),
+    /// and the first thing they see after `Start` would be a row they never asked for. §2.1's rule is
+    /// that a repeat continues a burst the application accepted — so the burst is not cancelled, it is
+    /// **held off**, and the only thing that re-arms it is the direction's release (or a change of
+    /// direction), which is the same event that makes a fresh press possible. `held` is untouched: the
+    /// key is still physically down, and pretending otherwise would invent an edge.
+    pub fn reset_repeat(&mut self) {
+        self.repeat_held_off = true;
+        self.repeat_frames = 0;
     }
 
     /// The debounced held set as of the last [`sample`](Self::sample).
@@ -261,9 +279,12 @@ impl Keys {
         let mut repeated = 0u16;
         let repeat_dir = if chord { 0 } else { repeatable(held) };
         if repeat_dir != self.repeat_dir {
+            // A new or changed direction is a press the application is seeing for the first time: the
+            // burst is armed normally, and a `BOOT` hold-off ends with it.
             self.repeat_dir = repeat_dir;
             self.repeat_frames = 0;
-        } else if repeat_dir != 0 {
+            self.repeat_held_off = false;
+        } else if repeat_dir != 0 && !self.repeat_held_off {
             let next = self.repeat_frames.saturating_add(1);
             if next >= REPEAT_DELAY_FRAMES {
                 repeated = repeat_dir;
@@ -407,6 +428,16 @@ impl Sampler {
     /// The newest event, if the application has not taken it yet.
     pub fn take(&mut self) -> Option<Detected> {
         self.pending.take()
+    }
+
+    /// Hold off the current autorepeat burst — see [`Keys::reset_repeat`].
+    ///
+    /// Exposed here because the burst lives in the machine this type owns, and the caller that needs it
+    /// (`BOOT`'s acceptance, ALBUM-UI.md §7.2 F13) is the one holding the sampler, not the one holding a
+    /// [`Keys`]. Nothing about the counts changes: the frames sampled and the events posted stay as they
+    /// were, because what is being held off is a future repeat, not a past one.
+    pub fn reset_repeat(&mut self) {
+        self.keys.reset_repeat();
     }
 
     /// The newest event without consuming it — what the ISR asks when it wants the frame stamp it

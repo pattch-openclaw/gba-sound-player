@@ -616,6 +616,27 @@ short`) while the **card** script, the same length, passes `verdict PASSED` with
 book `frames=1280/1280 underflows=0 visits=10`. The arm could not reach this check before the fix, so
 there was no baseline.
 
+##### BOOT moves this gate's runtime half (2026-12-07)
+
+`BOOT` (ALBUM-UI.md §9 → `BOOT`, PR #240) landed on top of W3.4b, and one ULI2 row was inside its
+blast radius. `album-uli2-rom-test` builds the **player** image with no `input-replay`, and after
+`BOOT` that image waits for a key before it validates anything audio-shaped. A headless run has no key:
+the run stops at `boot: screen=boot cells=674 transport=IDLE periods=0 focus=none icon=play — waiting
+for Start` and never prints `prefilled`/`feed:`/`verdict`. The gate went red on the merge, exit 2,
+with the memory half unchanged (`.iwram` 26,120 / 32,768, EWRAM 128,284 / 262,144 — the same sections
+as before; `BOOT` adds no statics and the prompt paints through the EWRAM buffers W3.4a introduced).
+
+Ruled, and implemented in that PR: **re-target the row, do not re-add the run.** Claim 2 is now "boots
+to its prompt in the zero state and decodes nothing without a press", which is a stronger placement-C
+claim than the one it replaces because it is made on the product artifact rather than on a gate arm, and
+it is the only target that draws the boot screen at the ULI2 triple (`surface: … scenes=5 of 5
+declared boot=boot boot_spans=declared`). The playthrough claims were never that row's to lose:
+`make album-uli2-test` already owns them at the same triple on both scripts, and it is green with
+`BOOT` in — exit 0, `frames=1280/1280 underflows=0`, `coalesced=0 late=0`, producer frame **236,544 c**
+= 902 permille of the 262,144-c period (limit 249,036). What is genuinely gone is the **unpressed**
+playthrough, and that is now a run the product does not perform; if an unpressed arm is ever needed
+again it is the auto-start control AP-1's row names, not a grep.
+
 ##### Scope and sequencing (evaluated in isolation, 2026-12-05)
 
 The fix set is not one block. Measured against "what turns the gate green", **only step 1 is
@@ -662,9 +683,12 @@ housekeeping (leash, gate honesty) are separate work and are not part of this re
   of audio in 300 s). Raise it (~480 s) or judge the ledger on a shorter run.
 - **Ring depth:** only a transient-spike lever. If a *single* pass after fusion exceeds the 250 ms
   lead, deepen it; do not deepen it to fix an average.
-- **Gate honesty:** `album-uli2-rom-test`'s closing message says "reaches 'verdict PASSED'", but its
-  checks are memory + stack + `underflows=0`; it passed with `verdict FAILED` (leash) in the A/B.
-  Either check the verdict or change the sentence.
+- **Gate honesty:** *closed 2026-12-07.* `album-uli2-rom-test`'s closing message said "reaches 'verdict
+  PASSED'" while its checks were memory + stack + `underflows=0`, and it passed with `verdict FAILED`
+  (leash) in the A/B. The message and the checks now agree by construction: the row asserts the memory
+  gate, the stack guard and the **boot prompt in the zero state** with no decode before the press, and it
+  names `album-uli2-test` as the owner of the feed/underflow/audit/frame claims. See the note above
+  ("BOOT moves this gate's runtime half").
 - **Gapless:** the whole-period padding rule (`backend/uli2.rs` header) is unchanged by this plan;
   it is a separate product decision.
 
@@ -724,7 +748,11 @@ one lever per A/B, and re-run the memory gate after any placement change (`AGENT
 re-bake while the ULI2 bake is current. Then
 `timeout -k 5 300 mgba-test-runner album-player-uli2.gba > log` (one run is deterministic: two runs
 give identical logs). The full gates re-bake: `album-uli2-rom-test` 344 s, `album-uli2-test`
-1,257 s measured.
+1,257 s measured. **Since `BOOT` (#240), a headless player image stops at its boot prompt** — no
+key is pressed, so nothing is decoded and there is no verdict. The fast loop for any step below
+that needs a playthrough builds the replay arm instead: add `input-replay` to the ULI2 triple
+(`album-uli2-test`'s build), whose script presses `Start`. The listening image's headless
+`frames=2877 of 2877` reading (Step 1) is likewise pre-`BOOT`; on hardware the listener presses `Start`.
 
 **Step 1 — the position off-by-one (mGBA). Done 2026-12-07.**
 
@@ -743,6 +771,13 @@ give identical logs). The full gates re-bake: `album-uli2-rom-test` 344 s, `albu
 - [x] `album-uli2-test` and `album-uli2-rom-test` now gate on `verdict PASSED`. The ledger failure
       line names all ten `ledger_ok` terms instead of "the sample ledger is short", which had pointed
       this investigation at the sample ledger.
+- [x] **`BOOT` (#240) merged on top, 2026-12-07.** `album-uli2-rom-test` no longer runs a
+      playthrough (it asserts the boot prompt and that **no** `verdict` line appears), so its
+      `verdict PASSED` check was dropped there; `album-uli2-test` keeps it on both scripts. The
+      paint term's bound is now `input.seam_sampled()` — the sampler's count less the boot screen's
+      frames, taken at `Input::open_window` — because the prompt's frames, sampled through the same
+      machine (F13), had become slack in `paint.frames <= input.sampled()` that would hide this
+      off-by-one if it came back.
 - [x] After the fix, all exit 0. `album-uli2-rom-test` `1677 of 1677` PASSED. `album-uli2-test`:
       gate `3562 of 3562` PASSED, worst producer frame 236,544 c (90.2 %); card `3558 of 3562` PASSED,
       235,008 c (89.6 %). FLAC `album-test` PASSED (`13408 of 21430`). `album-geometry-test` and

@@ -476,6 +476,17 @@ impl Default for HandOffGain {
 /// The transport's states. See the module docs for each one's entry and exit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
+    /// **`BOOT`.** Nothing has been armed yet: no period has been served, no sample has been committed,
+    /// no gain ramp is in flight, and the ring's head is not a position in the timeline because there is
+    /// no timeline yet. Not [`Paused`](Self::Paused), which is a *frozen* chain whose ring head **is**
+    /// the sample a freeze stopped on and whose only exit is a resume (ALBUM-UI.md §7.2).
+    ///
+    /// This is the initial state of the static, and the state the boot screen runs in while it waits for
+    /// `Start`. It is exited once, by [`arm`](Self::arm), and only after the caller has prefilled the
+    /// ring and primed the hand-off — which is why it is not a [`Step`](Step): the transition needs work
+    /// the transport does not own (the producer, the DMA, the timer chain), so the shell performs that
+    /// work and then calls `arm`.
+    Idle,
     /// The chain is armed and the hand-off is at full gain.
     Playing,
     /// A fade-out has been issued and the chain is still running; the gain is falling to zero.
@@ -554,7 +565,6 @@ impl State {
     pub const fn feeds(self) -> bool {
         matches!(self, State::Playing | State::Repriming | State::Buffering)
     }
-
     /// Whether a main-loop pass in this state may be **timed on the audio clock**.
     ///
     /// Two requirements, and the states that meet them are not the same set as
@@ -631,14 +641,27 @@ pub struct Transport {
 }
 
 impl Transport {
-    /// Playing, at full gain, at a track's start: the state after the boot prime.
+    /// **Idle**, at full gain: the state before the first `Start` (`BOOT`). The static starts here, and
+    /// the boot screen is the only thing that runs in it.
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            state: State::Playing,
+            state: State::Idle,
             gain: HandOffGain::full(),
             served_silent: false,
         }
+    }
+
+    /// The boot's arm: [`Idle`] → [`Playing`](Self::State::Playing), at full gain, with no ramp.
+    ///
+    /// Not a [`Step`](Self): reaching this line means the shell has already prefilled the ring, primed
+    /// the hand-off and started the sound chain, and none of those are the transport's to perform
+    /// (§7.2's placement C). It is not [`toggle`](Self::toggle) either — a toggle is a *pause* pressed
+    /// onto a chain that is running or frozen on a sample, and this chain has never run.
+    pub fn arm(&mut self) {
+        self.state = State::Playing;
+        self.gain = HandOffGain::full();
+        self.served_silent = false;
     }
 
     /// The current state (the log prints it, and the main loop branches on it).
@@ -727,7 +750,13 @@ impl Transport {
             // during a skip would have to choose between the two fades. Ignored, and counted. A refill
             // counts too — including a second press while refilling, which has nothing to cancel: the
             // chain is not moving, and the burst has a target it will reach.
-            State::Pausing
+            //
+            // `Idle` joins the ignored group rather than starting the album: the boot's `Start` is not a
+            // toggle. The shell that owns the producer does the prefill and the prime and then calls
+            // [`arm`](Self::arm) — and if a `Start` reaches this line, the chain is already armed, so
+            // the press is the ordinary pause of a running album, which this arm is not.
+            State::Idle
+            | State::Pausing
             | State::Resuming
             | State::Skipping
             | State::Repriming

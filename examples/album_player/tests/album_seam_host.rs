@@ -1132,12 +1132,22 @@ fn replay_delivers_each_entry_on_its_own_frame_and_no_adjacent_one() {
 }
 
 /// The ROM's `REPLAY_SCRIPT` (`src/album_play_main.rs`), repeated here because a `[[bin]]`'s private
-/// `const` is not importable. Its end-of-run line claims **23 edges and 7 autorepeats**; this leg
-/// pins the shape the delivery claim rests on — R8's entry, a held direction whose repeats reach the
-/// pane, and the `A` that activates `play_pause`. If the ROM's script changes, this one changes with
-/// it.
-const ROM_REPLAY_SCRIPT: [(u32, u16); 4] =
-    [(8, keys::BTN_RIGHT), (88, 0), (110, keys::BTN_A), (116, 0)];
+/// `const` is not importable. Its end-of-run line reports **25 delivered edges and 7 autorepeats**, and
+/// the split is the point: **23 edges** and the 7 repeats belong to the run, and **2** belong to the boot
+/// screen — a `Select` the model refuses (F10) and the `Start` that starts the run (F11). This leg pins
+/// the shape that claim rests on: the refusal at the prompt, the press that opens the run, R8's entry, a
+/// held direction whose repeats reach the pane, and the `A` that activates `play_pause`. If the ROM's
+/// script changes, this one changes with it.
+const ROM_REPLAY_SCRIPT: [(u32, u16); 8] = [
+    (2, keys::BTN_R),
+    (4, 0),
+    (5, keys::BTN_START),
+    (7, 0),
+    (8, keys::BTN_RIGHT),
+    (88, 0),
+    (110, keys::BTN_A),
+    (116, 0),
+];
 
 #[test]
 fn the_rom_replay_script_delivers_its_edges_and_seven_repeats() {
@@ -1147,8 +1157,10 @@ fn the_rom_replay_script_delivers_its_edges_and_seven_repeats() {
     // ROM's measured figure (that is the `input:` line's `dropped=`).
     let mut source = Replay::new(&ROM_REPLAY_SCRIPT);
     let mut sampler = Sampler::new();
+    let mut boot_edges = Vec::new();
     let mut edges = Vec::new();
     let mut repeat_frames = Vec::new();
+    let mut started = false;
     for frame in 0..130u32 {
         let _ = sampler.sample(source.sample());
         if let Some(event) = sampler.take() {
@@ -1156,16 +1168,36 @@ fn the_rom_replay_script_delivers_its_edges_and_seven_repeats() {
             // detected on — never with a frame before it.
             assert_eq!(event.frame, frame);
             if event.pressed != 0 {
-                edges.push(frame);
+                if started {
+                    edges.push(frame);
+                } else {
+                    boot_edges.push(frame);
+                }
             }
             if event.repeated != 0 {
                 repeat_frames.push(frame);
             }
+            // The boot screen's acceptance, at the frame its press is detected: `Ui::start()` then
+            // `Input::reset_repeat()`, in the ROM's order. `Start` is not a repeat direction, so on *this*
+            // script the call changes nothing — worth pinning, because it is the claim that holding a
+            // burst off cannot disturb a burst the listener starts later. The direction held across the
+            // prompt is the next leg.
+            if !started && (event.pressed & keys::BTN_START) != 0 {
+                started = true;
+                sampler.reset_repeat();
+            }
         }
     }
-    // The entry is scripted at 8 and detected at 9; the `A` at 110 and detected at 111.
+    // The boot screen's two presses are the machine's first edges, and neither is a run action: the first
+    // is refused by the model, the second is what starts the run. The entry is scripted at 8 and detected
+    // at 9; the `A` at 110 and detected at 111.
+    assert_eq!(
+        boot_edges,
+        vec![3, 6],
+        "the prompt's edges precede the run's"
+    );
     assert_eq!(edges, vec![9, 111]);
-    assert_eq!(sampler.presses(), 2);
+    assert_eq!(sampler.presses(), 4);
     // Right is held from frame 9 to the scripted release at 88: first repeat REPEAT_DELAY_FRAMES
     // later, then every REPEAT_INTERVAL_FRAMES until the release clears the burst.
     assert_eq!(repeat_frames.len(), 7);
@@ -1173,6 +1205,54 @@ fn the_rom_replay_script_delivers_its_edges_and_seven_repeats() {
     assert_eq!(sampler.repeats(), 7);
     assert_eq!(sampler.dropped(), 0);
     assert_eq!(source.frame(), 130);
+}
+
+/// `BOOT` F13 (ALBUM-UI.md §7.2): a key held **through** the prompt.
+///
+/// The boot screen and the run share one key machine on purpose, so a direction already held when `Start`
+/// is taken is still held on the run's first pass. What must not happen is that it *moves* something: its
+/// edge belongs to the prompt (the model refuses it and counts the refusal, F10), and its autorepeat would
+/// be six rows the listener never asked for. `Keys::reset_repeat` holds that burst off **without**
+/// inventing a release edge — the key stays down, the run inherits the same `held` set, and the next press
+/// after a release is an ordinary press with an ordinary burst.
+#[test]
+fn a_key_held_through_the_boot_prompt_arrives_without_its_burst() {
+    // Held from the prompt frame; released at 60; pressed again at 70.
+    const HELD: [(u32, u16); 3] = [
+        (2, keys::BTN_START | keys::BTN_RIGHT),
+        (60, 0),
+        (70, keys::BTN_RIGHT),
+    ];
+    let mut source = Replay::new(&HELD);
+    let mut sampler = Sampler::new();
+    let mut press_frames = Vec::new();
+    let mut repeat_frames = Vec::new();
+    let mut started = false;
+    for frame in 0..100u32 {
+        let _ = sampler.sample(source.sample());
+        if let Some(event) = sampler.take() {
+            if event.pressed != 0 {
+                press_frames.push(frame);
+            }
+            if event.repeated != 0 {
+                repeat_frames.push(frame);
+            }
+            if !started && (event.pressed & keys::BTN_START) != 0 {
+                started = true;
+                sampler.reset_repeat();
+            }
+        }
+    }
+    assert!(started, "the prompt is left by a press, not by a timeout");
+    // One edge at the prompt — both buttons in it, which is the map's one-action-per-frame rule and the
+    // boot gate taking `Start` out of it — and the re-press after the release as the second. No edge for
+    // the direction that stayed held: it is the same held key, and a second press edge would be false.
+    assert_eq!(press_frames, vec![3, 71]);
+    // Nothing repeats across the 57 frames the direction stayed down through the album's start. After the
+    // release and re-press, the burst is armed again at the ordinary offset from that press.
+    assert_eq!(repeat_frames, vec![71 + u32::from(REPEAT_DELAY_FRAMES)]);
+    assert_eq!(sampler.repeats(), 1);
+    assert_eq!(sampler.dropped(), 0);
 }
 
 /// The ISR-shaped seam's two halves, and the property that makes the frame stamp worth carrying:
@@ -1832,10 +1912,17 @@ impl Model {
     }
 
     /// A model over an album of `tracks` lengths whose tracks each open with `lead_silent` zeros.
+    ///
+    /// The transport is **armed** here, because every leg of this suite is a session: `Transport::new()`
+    /// is now the pre-boot state (`State::Idle`, ALBUM-UI.md §7.2), which refuses every verb including
+    /// the toggle, and a leg that began there would be testing the boot screen rather than the hand-off.
+    /// The boot state has its own leg — `the_pre_boot_transport_refuses_every_verb_and_arms_once`.
     fn album(tracks: &[u32], lead_silent: u32) -> Self {
+        let mut transport = Transport::new();
+        transport.arm();
         Self {
             feed: RingFeed::new(),
-            transport: Transport::new(),
+            transport,
             source: FakeSource::album(tracks, lead_silent),
             interleaved: vec![0i16; 2 * FRAME],
             left: vec![0i32; FRAME],
@@ -2992,6 +3079,104 @@ fn the_handed_over_stream_is_contiguous_across_a_pause_except_the_declared_ramps
     );
     assert_eq!(model.committed, model.feed.consumed() as u32);
     assert_eq!(model.underflows, 0);
+}
+
+/// **`BOOT` F11's transport half (ALBUM-UI.md §7.2): `Idle` is the pre-arm state, and `arm` is the only
+/// thing that leaves it.**
+///
+/// The boot's `Start` is not a pause pressed onto a chain that is running, so it must never reach
+/// [`Transport::toggle`]: the shell that owns the producer prefills, primes and arms the chain, and only
+/// then calls [`Transport::arm`]. Both halves are pinned here, because the two ways to get it wrong are
+/// silent:
+///
+/// - if `Transport::new()` started `Playing`, the prompt would sit over a chain that has never run, and
+///   the boot line's `transport=IDLE periods=0` would be decoration rather than a reading;
+/// - if `Idle` accepted `toggle`, `Step::FadeOut` would stop a chain that was never started, and the
+///   run's first period would be a resume nobody asked for.
+///
+/// So: every command and every per-pass decision answers `Ignored` / `Idle` / `false`; the state feeds
+/// nothing and may not be timed on the audio clock (§9.1 — at the prompt that counter is not even
+/// running); and the gain is transparent, because a ramp in flight at boot would be a fade spent on
+/// audio no one has heard. Then `arm` — once — begins the album, and the ordinary pause contract is
+/// available from the next press on.
+#[test]
+fn the_pre_boot_transport_refuses_every_verb_and_arms_once() {
+    let mut transport = Transport::new();
+    assert_eq!(
+        transport.state(),
+        State::Idle,
+        "the transport does not begin in the pre-boot state"
+    );
+    assert!(
+        !State::Idle.feeds(),
+        "the prompt is a state the producer may run in, so `BOOT` would have decoded before it was asked to"
+    );
+    assert!(
+        !State::Idle.pass_timeable(),
+        "a pass at the prompt may not be timed on an audio clock that does not exist yet (§9.1)"
+    );
+    assert!(
+        transport.gain().is_transparent(),
+        "the boot begins with a ramp in flight"
+    );
+
+    // Every command the UI can issue and every per-pass decision the loop makes.
+    assert_eq!(
+        transport.toggle(true, true),
+        Step::Ignored,
+        "a Start at the prompt is treated as a pause on a running chain"
+    );
+    assert_eq!(
+        transport.toggle(true, false),
+        Step::Ignored,
+        "a Start at the prompt is treated as a resume onto a ring that cannot prime"
+    );
+    assert_eq!(
+        transport.skip(),
+        Step::Ignored,
+        "a skip at the prompt has no track to leave"
+    );
+    assert_eq!(
+        transport.end_buffer(),
+        Step::Idle,
+        "the prompt is treated as a refill that has finished"
+    );
+    assert!(
+        !transport.begin_reprime(SKIP_PRIME_CHUNKS),
+        "the prompt has a skip hand-off to re-arm"
+    );
+    assert_eq!(
+        transport.tick(),
+        Step::Idle,
+        "a prompt pass asked the loop to touch the hardware"
+    );
+    assert_eq!(
+        transport.state(),
+        State::Idle,
+        "one of the prompt's answers moved the state anyway"
+    );
+    assert!(
+        transport.gain().is_transparent(),
+        "the prompt's refusals moved the gain"
+    );
+
+    // The arm: the shell's one call, after the prefill, the prime and the chain start. The album begins
+    // here, and the ordinary contract is live from the next press on.
+    transport.arm();
+    assert_eq!(
+        transport.state(),
+        State::Playing,
+        "the arm did not begin the album"
+    );
+    assert!(
+        State::Playing.feeds() && transport.gain().is_transparent(),
+        "the arm began the album with the producer stopped or a ramp spent"
+    );
+    assert_eq!(
+        transport.toggle(true, true),
+        Step::FadeOut,
+        "after the arm a Start is not an ordinary pause — the prompt's refusal outlived the prompt"
+    );
 }
 
 /// A pause fades the **hand-off** and never the ring.

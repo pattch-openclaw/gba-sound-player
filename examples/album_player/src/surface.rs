@@ -365,6 +365,59 @@ pub const CARD_YEAR: Option<usize> = element_index_opt("card_year");
 pub const CARD_COUNTS: Option<usize> = element_index_opt("card_counts");
 pub const CARD_ART: Option<usize> = element_index_opt("card_art");
 
+/// The boot screen's spans (`BOOT`, ALBUM-UI.md §7.1/§6.2).
+///
+/// The spec declares the boot screen's boxes **under `scene = "boot"`** rather than letting it draw
+/// `title_card`'s, so “what the boot screen shows” is a fact about the spec, not about which element
+/// ids the card painter happens to use. The geometry is the card's; the one extra span is the prompt.
+/// The 8 px instrument (variant A) declares none — its boot screen is the page and the chrome, which is
+/// that row's declared behaviour — so every lookup is optional and the same whole-or-none rule as the
+/// card's applies.
+pub const BOOT_TITLE: Option<usize> = element_index_opt("boot_title");
+pub const BOOT_ARTIST: Option<usize> = element_index_opt("boot_artist");
+pub const BOOT_YEAR: Option<usize> = element_index_opt("boot_year");
+pub const BOOT_COUNTS: Option<usize> = element_index_opt("boot_counts");
+pub const BOOT_ART: Option<usize> = element_index_opt("boot_art");
+/// The `PRESS START` prompt: the boot screen's one visible act, and the only span a card has no
+/// counterpart for.
+pub const BOOT_PROMPT: Option<usize> = element_index_opt("boot_prompt");
+
+/// The prompt's text. Declared here rather than in the spec's `text` key because it is drawn by
+/// `paint_boot` from a constant: the spec's span declares its box, and the word in it is this screen's
+/// one message.
+pub const BOOT_PROMPT_TEXT: &str = "PRESS START";
+
+/// The five spans a card-shaped screen draws into: `title_card`'s own ids, or the boot screen's.
+///
+/// A parameter rather than a second copy of the painter: the two screens show the same four strings and
+/// the same picture, and the difference between them is *which declared boxes they name* — a fact the
+/// spec owns. Keeping it a parameter is what lets `BOOT` add a screen without adding a painter.
+struct CardSpans {
+    title: Option<usize>,
+    artist: Option<usize>,
+    year: Option<usize>,
+    counts: Option<usize>,
+    art: Option<usize>,
+}
+
+/// The title card's declared spans.
+const CARD_SPANS: CardSpans = CardSpans {
+    title: CARD_TITLE,
+    artist: CARD_ARTIST,
+    year: CARD_YEAR,
+    counts: CARD_COUNTS,
+    art: CARD_ART,
+};
+
+/// The boot screen's declared spans (ALBUM-UI.md §7.1).
+const BOOT_SPANS: CardSpans = CardSpans {
+    title: BOOT_TITLE,
+    artist: BOOT_ARTIST,
+    year: BOOT_YEAR,
+    counts: BOOT_COUNTS,
+    art: BOOT_ART,
+};
+
 /// §5.2's `list` element — the track window (`LIST`). Every variant this tree ships declares it,
 /// because a list scene with no `list` element would have no rectangle to draw in, which the
 /// bake's scene derivation refuses.
@@ -385,16 +438,31 @@ const _: () = assert!(
     "the title card declares its four spans and its picture together"
 );
 
+// …and so does the boot screen: its spans are the card's boxes plus its prompt, and a variant that
+// declared two of them would paint a boot screen with a hole in it.
+const _: () = assert!(
+    BOOT_TITLE.is_some() == BOOT_ARTIST.is_some()
+        && BOOT_ARTIST.is_some() == BOOT_YEAR.is_some()
+        && BOOT_YEAR.is_some() == BOOT_COUNTS.is_some()
+        && BOOT_COUNTS.is_some() == BOOT_ART.is_some()
+        && BOOT_COUNTS.is_some() == BOOT_PROMPT.is_some(),
+    "the boot screen declares its five spans, its picture and its prompt together"
+);
+
 /// The scenes this ROM implements, in the spec's order (§5.2's registry).
 ///
 /// It is a **filtered view** of the generated `layout::SCENES`: the spec declares
-/// `art`, `list`, `title_card` and `blank`, and this ROM implements all four. A host leg
+/// `boot`, `art`, `list`, `title_card` and `blank`, and this ROM implements all five. A host leg
 /// proves every id here exists in `layout::SCENES` and that this relative
-/// order is the spec's, so `Select`'s cycle is checked against the declaration rather
+/// order is the spec's, so the `L`/`R` cycle is checked against the declaration rather
 /// than against a match arm nobody rereads. Scenes land by extending this table, not
 /// by rewriting the cycle.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SceneId {
+    /// `BOOT`: the unstarted screen — the card's content with a `PRESS START` prompt, the only screen
+    /// whose answer to every action but `Start` is no, and the only one the `L`/`R` ring cannot reach
+    /// (ALBUM-UI.md §7).
+    Boot,
     /// A8: the album's cover in the region (2b PR-(4b)).
     Art,
     /// A11: the track list (`LIST`) — the one scene with `focus = "items"`.
@@ -406,9 +474,12 @@ pub enum SceneId {
 }
 
 impl SceneId {
-    /// The implemented scenes, in `layout::SCENES` order. `list` precedes `title_card` because the
-    /// spec declares it first; the order is the registry's, not this file's taste.
-    pub const IMPLEMENTED: [SceneId; 4] = [
+    /// The implemented scenes, in `layout::SCENES` order. `boot` is first because the spec declares it
+    /// first, and `list` precedes `title_card` because the spec declares it first; the order is the
+    /// registry's, not this file's taste. Being listed here means **this firmware can paint it**; being
+    /// in the `L`/`R` ring is the separate declared fact [`cycles`](Self::cycles) answers.
+    pub const IMPLEMENTED: [SceneId; 5] = [
+        SceneId::Boot,
         SceneId::Art,
         SceneId::List,
         SceneId::TitleCard,
@@ -419,6 +490,7 @@ impl SceneId {
     #[must_use]
     pub const fn id(self) -> &'static str {
         match self {
+            SceneId::Boot => "boot",
             SceneId::Art => "art",
             SceneId::List => "list",
             SceneId::TitleCard => "title_card",
@@ -426,31 +498,70 @@ impl SceneId {
         }
     }
 
-    /// The next implemented scene — §5.3's scene cycle (`L`/`R`), one press per step.
+    /// Whether the spec puts this scene in the `L`/`R` cycle: its declared `cycle` flag (`BOOT`,
+    /// U15/§6.2). `boot` declares `cycle = false` — the screen is entered by the shell before the
+    /// transport exists and left by `Start`, and a ring that could walk *into* it would leave the
+    /// listener on a screen no key answers. Read from `layout::SCENES`, so a spec that flipped the
+    /// flag changes what `L`/`R` do rather than needing this file edited (D9).
+    ///
+    /// A scene with no declaration is not in the registry at all — the pack gates' agreement leg
+    /// refuses that — so the fallback is `true`: an unregistered scene stays where the walk found it
+    /// rather than silently removing a step from the ring.
     #[must_use]
-    pub const fn next(self) -> SceneId {
-        match self {
-            SceneId::Art => SceneId::List,
-            SceneId::List => SceneId::TitleCard,
-            SceneId::TitleCard => SceneId::Blank,
-            SceneId::Blank => SceneId::Art,
-        }
-    }
-
-    /// The previous implemented scene — ALBUM-UI.md §1.5's `L`. Derived from [`Self::next`] through
-    /// [`Self::IMPLEMENTED`] rather than written as a second `match`, so extending the registry cannot
-    /// leave the two directions disagreeing.
-    #[must_use]
-    pub const fn prev(self) -> SceneId {
-        let list = Self::IMPLEMENTED;
+    pub const fn cycles(self) -> bool {
         let mut i = 0;
-        while i < list.len() {
-            let successor = list[(i + 1) % list.len()];
-            if same_scene(successor, self) {
-                return list[i];
+        while i < layout::SCENES.len() {
+            if streq(layout::SCENES[i].id, self.id()) {
+                return layout::SCENES[i].cycle;
             }
             i += 1;
         }
+        true
+    }
+
+    /// The next scene in the ring — the `L`/`R` cycle (R2), one press per step, **skipping every
+    /// scene the spec keeps out of the ring** ([`cycles`](Self::cycles)).
+    #[must_use]
+    pub const fn next(self) -> SceneId {
+        self.step(true)
+    }
+
+    /// The previous scene in the ring — ALBUM-UI.md §1.5's `L`. Derived from [`Self::next`]'s walk
+    /// through [`Self::IMPLEMENTED`] rather than written as a second `match`, so extending the
+    /// registry cannot leave the two directions disagreeing.
+    #[must_use]
+    pub const fn prev(self) -> SceneId {
+        self.step(false)
+    }
+
+    /// Walk [`IMPLEMENTED`] in registry order from `self`, `forward` or back, and answer with the next
+    /// scene the ring admits. Going a full turn without finding one means the scene is the ring's only
+    /// member: answer with itself, which is a key that does nothing rather than a key that leaves the
+    /// screen in an undefined state.
+    #[must_use]
+    const fn step(self, forward: bool) -> SceneId {
+        let list = Self::IMPLEMENTED;
+        let n = list.len();
+        let mut i = 0;
+        while i < n {
+            if same_scene(list[i], self) {
+                let mut k = 1;
+                while k <= n {
+                    let cand = if forward {
+                        list[(i + k) % n]
+                    } else {
+                        list[(i + n - k) % n]
+                    };
+                    if cand.cycles() {
+                        return cand;
+                    }
+                    k += 1;
+                }
+                return self;
+            }
+            i += 1;
+        }
+        // Not in the runtime's list: the pack gates refuse that pairing; stay put.
         self
     }
 }
@@ -459,7 +570,8 @@ impl SceneId {
 const fn same_scene(a: SceneId, b: SceneId) -> bool {
     matches!(
         (a, b),
-        (SceneId::Art, SceneId::Art)
+        (SceneId::Boot, SceneId::Boot)
+            | (SceneId::Art, SceneId::Art)
             | (SceneId::List, SceneId::List)
             | (SceneId::TitleCard, SceneId::TitleCard)
             | (SceneId::Blank, SceneId::Blank)
@@ -792,10 +904,13 @@ pub struct View<'a> {
     /// §6's progress cell, `0..=BAR_CELLS`, from [`BarCell::from_samples`] and the track's §6
     /// reciprocal. **Never a sample count**; the type exists so that mistake cannot compile.
     pub bar_cell: BarCell,
-    /// Whether the transport is `Paused` — the one bit the `start` slot's play/pause drawing needs
-    /// (§5.3, ruled 2026-11-27). True only for `Paused`: the transient states draw the pause bars,
-    /// because a press during them either pauses or is refused.
-    pub paused: bool,
+    /// Whether the `start` slot shows the **play triangle** rather than the pause bars — the one bit that
+    /// drawing needs (§5.3, ruled 2026-11-27). Named for the drawing, not for a transport state: the rule
+    /// is the action a press performs, so it is true for `Paused` and, since `BOOT`, for `Idle` — at the
+    /// boot prompt a press *starts* audio (`ALBUM-UI.md` §7.2, "the play/pause icon shows the play
+    /// triangle"). The transient states still ask for the pause bars, because a press during them either
+    /// pauses or is refused.
+    pub shows_play: bool,
     /// The transport state as a word, drawn into `keylabels` **only** under the `state-word`
     /// feature. Carried unconditionally so a caller and the host suite compile the same way in both
     /// builds; with the feature off the drawing ignores it and the cells keep the band fill.
@@ -1062,8 +1177,46 @@ impl Surface {
         card: &Card<'_>,
         art: Option<(&gba_art::art1::Art1<'_>, u8)>,
     ) {
+        Self::paint_card_into(writes, card, art, &CARD_SPANS);
+    }
+
+    /// Paint the **boot screen** (`BOOT`): the card's content, from the spans the spec declares under
+    /// `scene = "boot"`, plus the `PRESS START` prompt.
+    ///
+    /// The composition is the card's on purpose: the boot screen *is* the album's identity screen, and
+    /// its picture is the art scene's (`shares_image = "art"`), which is why the boot screen's own tile
+    /// term is zero. What it adds is the prompt; what it does not have is anything about the transport —
+    /// no position, no played time, no focus. `paint_card` stays a pure card renderer with no idea of
+    /// boot or transport state (ALBUM-UI.md §7.1's last paragraph, §7.2's “no second composition”).
+    pub fn paint_boot(
+        writes: &mut Writes,
+        card: &Card<'_>,
+        art: Option<(&gba_art::art1::Art1<'_>, u8)>,
+    ) {
+        Self::paint_card_into(writes, card, art, &BOOT_SPANS);
+        let Some(index) = BOOT_PROMPT else {
+            return;
+        };
+        let mut cells = Cells::new();
+        draw_text_on(
+            &mut cells,
+            index,
+            BOOT_PROMPT_TEXT,
+            writes,
+            chrome::FILL_SCENE,
+            chrome::BANK_TEXT,
+        );
+    }
+
+    /// One card-shaped screen, drawn into whichever spans the caller names.
+    fn paint_card_into(
+        writes: &mut Writes,
+        card: &Card<'_>,
+        art: Option<(&gba_art::art1::Art1<'_>, u8)>,
+        spans: &CardSpans,
+    ) {
         writes.clear();
-        if let Some(index) = CARD_ART {
+        if let Some(index) = spans.art {
             let e = &layout::ELEMENTS[index];
             let cols = e.w / chrome::TILE_PX;
             let rows = e.h / chrome::TILE_PX;
@@ -1110,7 +1263,7 @@ impl Surface {
 
         // One `Cells` per span: the state is the element's diff, and two spans with the
         // same dimensions but different origins would otherwise share it.
-        if let Some(index) = CARD_TITLE {
+        if let Some(index) = spans.title {
             let mut cells = Cells::new();
             draw_text_on(
                 &mut cells,
@@ -1121,7 +1274,7 @@ impl Surface {
                 chrome::BANK_TEXT,
             );
         }
-        if let Some(index) = CARD_ARTIST {
+        if let Some(index) = spans.artist {
             let mut cells = Cells::new();
             draw_text_on(
                 &mut cells,
@@ -1132,7 +1285,7 @@ impl Surface {
                 chrome::BANK_TEXT,
             );
         }
-        if let (Some(index), Some(year)) = (CARD_YEAR, year) {
+        if let (Some(index), Some(year)) = (spans.year, year) {
             let mut cells = Cells::new();
             draw_text_on(
                 &mut cells,
@@ -1143,7 +1296,7 @@ impl Surface {
                 chrome::BANK_TEXT,
             );
         }
-        if let Some(index) = CARD_COUNTS {
+        if let Some(index) = spans.counts {
             let mut cells = Cells::new();
             draw_text_on(
                 &mut cells,
@@ -1185,7 +1338,7 @@ impl Surface {
         // `keylabels`' nine cells keep whatever the band fill put there.
         #[cfg(feature = "state-word")]
         draw_text(&mut self.labels, KEYLABELS, view.state_word, writes);
-        self.draw_transport_icon(view.paused, writes);
+        self.draw_transport_icon(view.shows_play, writes);
         if let Some(title) = TITLE {
             draw_text(&mut self.title, title, view.title, writes);
         }
@@ -1196,11 +1349,11 @@ impl Surface {
     /// The `play_pause` item's drawing, swapped on a transport state change (§5.3, ruled
     /// 2026-11-27). One cell, and nothing at all when the tile is already the right one — so a still
     /// frame still writes nothing, and a pause costs one `set_tile` rather than a band redraw.
-    fn draw_transport_icon(&mut self, paused: bool, writes: &mut Writes) {
+    fn draw_transport_icon(&mut self, shows_play: bool, writes: &mut Writes) {
         let Some(slot) = TRANSPORT_SLOT else {
             return;
         };
-        let tile = chrome::transport_icon(paused);
+        let tile = chrome::transport_icon(shows_play);
         if self.icons[slot] == tile {
             return;
         }

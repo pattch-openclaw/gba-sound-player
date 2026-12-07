@@ -2007,14 +2007,14 @@ album-seam-test: toolchain-check
 	  [ $$status -eq 0 ] && grep -q '^test result: ok\.' $(abspath $(ALBUM_SEAM_GATE_LOG)) \
 	    || { echo "album-seam-test: the host suite did not pass — see $(ALBUM_SEAM_GATE_LOG)"; exit 1; }; \
 	  n=$$(sed -n 's/^test result: ok\. \([0-9][0-9]*\) passed.*/\1/p' $(abspath $(ALBUM_SEAM_GATE_LOG))); \
-	  [ -n "$$n" ] && [ "$$n" -ge 68 ] || { echo "album-seam-test: collected '$$n' tests, needs >= 68 — a green that names nothing is not a green"; exit 1; }
+	  [ -n "$$n" ] && [ "$$n" -ge 70 ] || { echo "album-seam-test: collected '$$n' tests, needs >= 70 — a green that names nothing is not a green (`BOOT` added the key held through the prompt (F13) and the transport that refuses every verb until its arm (F11))"; exit 1; }
 	@cd $(GATE_NEUTRAL_CWD) && \
 	  $(CARGO) test --release --manifest-path $(ALBUM_MANIFEST) --target $(HOST_TRIPLE) --test album_ui_host >> $(abspath $(ALBUM_SEAM_GATE_LOG)) 2>&1; \
 	  status=$$?; \
 	  [ $$status -eq 0 ] \
 	    || { tail -n 40 $(abspath $(ALBUM_SEAM_GATE_LOG)); echo "album-seam-test: ui.rs's focus-model legs (album_ui_host) did not pass — see $(abspath $(ALBUM_SEAM_GATE_LOG))"; exit 1; }; \
 	  u=$$(sed -n 's/^test result: ok\. \([0-9][0-9]*\) passed.*/\1/p' $(abspath $(ALBUM_SEAM_GATE_LOG)) | tail -1); \
-	  [ -n "$$u" ] && [ "$$u" -ge 21 ] || { echo "album-seam-test: collected '$$u' focus-model tests, needs >= 21 — the ring, one owner, state survival, the transfer axis, the zero state, the cycle, the map, the verb table, the declared interaction fields including all four enter policies, and the pane's kind read from the declared focus are the whole of what ALBUM-UI.md §1-§3 can be witnessed against"; exit 1; }
+	  [ -n "$$u" ] && [ "$$u" -ge 22 ] || { echo "album-seam-test: collected '$$u' focus-model tests, needs >= 22 — the ring, one owner, state survival, the transfer axis, the zero state, the cycle walking the declared ring with the boot screen out of it, the map, the verb table, the declared interaction fields including all four enter policies, the pane's kind read from the declared focus, and the boot screen's refusal of every action but Start (§7.2, F10) are the whole of what ALBUM-UI.md §1-§3 can be witnessed against"; exit 1; }
 	@cd $(GATE_NEUTRAL_CWD) && \
 	  $(CARGO) build --release --manifest-path $(ALBUM_MANIFEST) --target $(HOST_TRIPLE) \
 	    --no-default-features --features backend-stub >> $(abspath $(ALBUM_SEAM_GATE_LOG)) 2>&1 \
@@ -2086,8 +2086,8 @@ album-layout-test: toolchain-check album-bake
 	  tail -n 25 $(abspath $(ALBUM_LAYOUT_GATE_LOG)); \
 	  [ $$status -eq 0 ] \
 	    || { echo "album-layout-test: the layout self-test refused — see $(ALBUM_LAYOUT_GATE_LOG)"; exit 1; }; \
-	  grep -q '^  register rows fired: 21 of 21$$' $(abspath $(ALBUM_LAYOUT_GATE_LOG)) \
-	    || { echo "album-layout-test: §9.0's register did not fire all of its rows by id (2a's nine + ALBUM-UI.md §6's ten interaction rows) — see $(ALBUM_LAYOUT_GATE_LOG)"; exit 1; }; \
+	  grep -q '^  register rows fired: 22 of 22$$' $(abspath $(ALBUM_LAYOUT_GATE_LOG)) \
+	    || { echo "album-layout-test: §9.0's register did not fire all of its rows by id (2a's nine + ALBUM-UI.md §6's ten interaction rows + BOOT's scene-registry row) — see $(ALBUM_LAYOUT_GATE_LOG)"; exit 1; }; \
 	  grep -q '^  budget rows fired: 2 of 2$$' $(abspath $(ALBUM_LAYOUT_GATE_LOG)) \
 	    || { echo "album-layout-test: the two budget rows 2b PR-(1) re-homed (over-budget, over-track-count) did not both fire by id — see $(ALBUM_LAYOUT_GATE_LOG)"; exit 1; }; \
 	  grep -q '^  scene schema legs fired: 4 of 4$$' $(abspath $(ALBUM_LAYOUT_GATE_LOG)) \
@@ -2157,7 +2157,7 @@ album-layout-test: toolchain-check album-bake
 	  [ $$status -eq 0 ] \
 	    || { tail -n 60 $(abspath $(ALBUM_LAYOUT_GATE_LOG)); echo "album-layout-test: the surface's host legs did not pass — see $(ALBUM_LAYOUT_GATE_LOG)"; exit 1; }; \
 	  s=$$(sed -n 's/^test result: ok\. \([0-9][0-9]*\) passed.*/\1/p' $(abspath $(ALBUM_LAYOUT_GATE_LOG)) | tail -1); \
-	  [ -n "$$s" ] && [ "$$s" -ge 32 ] || { echo "album-layout-test: collected '$$s' surface tests, needs >= 32 — the boot frame, the redraw rule, the clock, the bar, the line cut, the tile indices, the tiles, the palettes, the two rectangles, the bar-cell conversion, the icon packing, the source-aware composite, the batch's overflow count, the page fill, the layered fall-through, the focus ring's placement leg (ALBUM-UI.md §4.2 option C, UI-4: a 16x16 OBJ centred on the item's cell, with no map cells for the indicator), and the list scene drawing its own window through the generic text row with marks placed by kind (ALBUM-UI.md §5.2) are the whole of what 2a draws"; exit 1; }
+	  [ -n "$$s" ] && [ "$$s" -ge 34 ] || { echo "album-layout-test: collected '$$s' surface tests, needs >= 34 — the boot frame, the redraw rule, the clock, the bar, the line cut, the tile indices, the tiles, the palettes, the two rectangles, the bar-cell conversion, the icon packing, the source-aware composite, the batch's overflow count, the page fill, the layered fall-through, the focus ring's placement leg (ALBUM-UI.md §4.2 option C, UI-4: a 16x16 OBJ centred on the item's cell, with no map cells for the indicator), the list scene drawing its own window through the generic text row with marks placed by kind (ALBUM-UI.md §5.2), the boot screen painting the card composition plus a prompt that fits its declared box (§6.1, §7.2), and the boot prompt drawing the play triangle with no pause bar anywhere on the frame (§7.2's inert chrome) are the whole of what 2a draws"; exit 1; }
 	@echo "album-layout-test passed: §9.0's nine fireable 2a refusals each fired by id on a spec written"
 	@echo "  to be wrong about it, the measured face/interaction geometry reproduces from the tracked files"
 	@echo "  with every expected number labelled by its source, the declared bar grid reaches the ALBM1 header"
@@ -2332,20 +2332,27 @@ album-rom-build: toolchain-check
 	@size -A $(ALBUM_ROM_BIN) | grep -E '^(File|\.text|\.iwram|\.ewram|\.bss)'
 	@echo "  backend: $(BACKEND)"
 	@echo "  run: timeout -k 5 600 $(GBA_TEST_RUNNER) $(ALBUM_BACKEND_ROM) > $(ALBUM_ROM_RUN_LOG) 2>&1"
-	@echo "  judge by the log's '[album-rom] verdict' line, never by the exit status: a PASS loops"
-	@echo "  forever, so the timeout's exit 124 IS the passing result."
+	@echo "  judge by the log, never by the exit status. A Start-gated image with no scripted key ends"
+	@echo "  at its boot prompt and prints no verdict: that is the product's behaviour, not a failure. A"
+	@echo "  run that reaches 'verdict PASSED' then loops forever, so the timeout's exit 124 IS the pass."
 
-# **W3.4a's gate: the ULI2 image exists, boots, and fits its memory** (issue #224's successor,
-# ruled 2026-12-04 in `crates/uli-lite/PLAN-OF-RECORD.md` → "W3 — the app switch").
+# **W3.4a's gate: the ULI2 image exists, boots to its prompt, and fits its memory** (issue #224's
+# successor, ruled 2026-12-04 in `crates/uli-lite/PLAN-OF-RECORD.md` → "W3 — the app switch";
+# claim 2 re-targeted 2026-12-07 by `BOOT`, ALBUM-UI.md §9 → `BOOT`).
 #
 # Three claims, none of which any other target makes:
 #
 #   1. `make album-rom BACKEND=uli2` produces a fixed `.gba` — the selector, the ULI2 bake and the
 #      three-flag feature set, together or not at all;
-#   2. the image **boots under mGBA to its verdict line**. Not "plays correctly" (that is W3.4b's
-#      `album-test` on this arm) and not "verifies content" (W3.4c's job): an image that reaches its
-#      verdict has run the whole album through the feeder, the ISR and the ring, which is the claim
-#      this row owns;
+#   2. the image **boots under mGBA to its boot prompt, in the zero state, and refuses to begin the
+#      album without a press**. This build carries no `input-replay` and no human, so the prompt *is*
+#      the headless run's end state: the row must read `transport=IDLE periods=0 focus=none
+#      icon=play`, and no `prefilled`/`feed:`/`verdict` line may appear at all — that is §7.1's
+#      placement C proved on the product artifact rather than the gate arm, i.e. an accepted album that
+#      has decoded nothing. It is also the only target that draws the boot screen at the ULI2 triple.
+#      Before `BOOT` this row ran the album to its verdict line; after `BOOT` an unpressed playthrough
+#      is a run the product does not perform, and the playthrough claims (feed, `underflows=0`, the
+#      period audit, the producer frame at this triple) are `album-uli2-test`'s, on both scripts;
 #   3. the **memory gate** this ladder carries from here on: `.iwram` <= 32,768 B and EWRAM sections
 #      <= 262,144 B, measured from `size -A` by the *address* each section is placed at rather than by
 #      its name — the ULI2 arm puts ~100 KiB of Huffman tables in EWRAM and `HotState` in IWRAM, and a
@@ -2368,7 +2375,7 @@ album-uli2-rom-test: album-uli2-bake album-rom-build
 	[ "$$ewram" -le 262144 ] || { echo "album-uli2-rom-test: EWRAM sections are $$ewram B of 262,144 — the code tables and the ring do not fit; this is the memory gate, not a warning"; exit 1; }
 	@status=0; \
 	  timeout -k 5 300 $(GBA_TEST_RUNNER) $(ALBUM_BACKEND_ROM) > $(ALBUM_ULI2_ROM_RUN_LOG) 2>&1 || status=$$?; \
-	  grep -E '^\[album-rom\] (verdict|audit|feed:)' $(ALBUM_ULI2_ROM_RUN_LOG) | tail -4 | sed 's/^/  /'; \
+	  grep -E '^\[album-rom\] (surface:|input:|boot:|scene:|feed:|verdict)' $(ALBUM_ULI2_ROM_RUN_LOG) | head -8 | sed 's/^/  /'; \
 	  if grep -q 'FAIL the stack does not fit above .iwram' $(ALBUM_ULI2_ROM_RUN_LOG); then \
 	    grep 'FAIL the stack does not fit' $(ALBUM_ULI2_ROM_RUN_LOG) | sed 's/^/  /'; \
 	    echo "album-uli2-rom-test: BLOCKED — the image's frame does not fit in the IWRAM the ULI2 arm leaves."; \
@@ -2379,12 +2386,22 @@ album-uli2-rom-test: album-uli2-bake album-rom-build
 	    echo "  the depth under main with a canary before changing placement; see PLAN-OF-RECORD.md W3.4a."; \
 	    exit 1; \
 	  fi; \
-	  grep -q 'feed: .*underflows=0' $(ALBUM_ULI2_ROM_RUN_LOG) \
-	    || { echo "album-uli2-rom-test: the ULI2 arm booked a ring underflow on its first run — see $(ALBUM_ULI2_ROM_RUN_LOG)"; exit 1; }; \
-	  grep -q '^\[album-rom\] verdict PASSED' $(ALBUM_ULI2_ROM_RUN_LOG) \
-	    || { echo "album-uli2-rom-test: no 'verdict PASSED' line — see $(ALBUM_ULI2_ROM_RUN_LOG)"; exit 1; }
+	  grep -q '^\[album-rom\] boot: screen=boot cells=[0-9][0-9]* transport=IDLE periods=0 focus=none icon=play' $(ALBUM_ULI2_ROM_RUN_LOG) \
+	    || { echo "album-uli2-rom-test: the ULI2 image did not reach its boot prompt in the zero state — see $(ALBUM_ULI2_ROM_RUN_LOG)"; exit 1; }; \
+	  grep -q '^\[album-rom\] input: HARDWARE (REG_KEYINPUT)' $(ALBUM_ULI2_ROM_RUN_LOG) \
+	    || { echo "album-uli2-rom-test: this arm is the unpressed one — if it carries a scripted key machine, what ran is not the headless claim"; exit 1; }; \
+	  if grep -qE '^\[album-rom\] (prefilled|feed:|verdict)' $(ALBUM_ULI2_ROM_RUN_LOG); then \
+	    grep -E '^\[album-rom\] (prefilled|feed:|verdict)' $(ALBUM_ULI2_ROM_RUN_LOG) | sed 's/^/  /'; \
+	    echo "album-uli2-rom-test: the unpressed run decoded audio. The prompt sits after the gate and before"; \
+	    echo "  the prefill (ALBUM-UI.md §7.1 placement C), so a headless boot stops at the prompt; the"; \
+	    echo "  playthrough claims at this triple are album-uli2-test's, on both scripts."; \
+	    exit 1; \
+	  fi
 	@echo "album-uli2-rom-test passed: BACKEND=uli2 builds a fixed .gba, the memory gate holds, and the"
-	@echo "  image reaches 'verdict PASSED' with zero underflows on the album's own first playthrough."
+	@echo "  headless image stops at its boot prompt in the zero state — IDLE, no period served, no focus,"
+	@echo "  the play triangle — and decodes nothing before a press, so placement C holds on the product"
+	@echo "  artifact and not only on the gate arm. The playthrough claims (feed, underflows, the period"
+	@echo "  audit, the producer frame) are album-uli2-test's: exit 0 on both scripts, 902 permille."
 
 # **W3.4b step 4: the ULI2 image measures its own producer frame** (`crates/uli-lite/PLAN-OF-RECORD.md`
 # → "W3.4b: the output form"). Until this target, the 95 % rule on this arm was a statement about the
@@ -2446,8 +2463,8 @@ album-card-test: toolchain-check album-bake
 	    || echo "album-card-test: the runner exited $$status; the log is still the verdict"; \
 	  grep -q '^\[album-rom\] verdict PASSED' $(ALBUM_CARD_LOG) \
 	    || { echo "album-card-test: no 'verdict PASSED' line — see $(ALBUM_CARD_LOG)"; exit 1; }; \
-	  grep -q '^\[album-rom\] scene: last=title_card changes=3 implemented=4 declared=4' $(ALBUM_CARD_LOG) \
-	    || { echo "album-card-test: the three R edges did not reach the title card — the post-drain scene summary is missing or names another scene"; exit 1; }; \
+	  grep -q '^\[album-rom\] scene: last=title_card changes=3 implemented=5 declared=5' $(ALBUM_CARD_LOG) \
+	    || { echo "album-card-test: the three R edges did not reach the title card — the post-drain scene summary is missing, names another scene, or does not count the five scenes the spec declares (BOOT put the boot screen in the registry and out of the ring)"; exit 1; }; \
 	  grep -q 'feed: .*underflows=0' $(ALBUM_CARD_LOG) \
 	    || { echo "album-card-test: the ring booked an underflow across the card's paint — see $(ALBUM_CARD_LOG)"; exit 1; }; \
 	  grep -q 'card=declared' $(ALBUM_CARD_LOG) \
@@ -2513,8 +2530,8 @@ album-list-test: toolchain-check album-bake
 	    || echo "album-list-test: the runner exited $$status; the log is still the verdict"; \
 	  grep -q '^\[album-rom\] verdict PASSED' $(ALBUM_LIST_LOG) \
 	    || { echo "album-list-test: no 'verdict PASSED' line — see $(ALBUM_LIST_LOG)"; exit 1; }; \
-	  grep -q '^\[album-rom\] scene: last=list changes=2 implemented=4 declared=4' $(ALBUM_LIST_LOG) \
-	    || { echo "album-list-test: the scene summary does not name the list with the registry's four implemented scenes — the cycle or the pane did not reach it"; exit 1; }; \
+	  grep -q '^\[album-rom\] scene: last=list changes=2 implemented=5 declared=5' $(ALBUM_LIST_LOG) \
+	    || { echo "album-list-test: the scene summary does not name the list with the registry's five implemented scenes — the cycle or the pane did not reach it"; exit 1; }; \
 	  grep -q 'feed: .*underflows=0' $(ALBUM_LIST_LOG) \
 	    || { echo "album-list-test: the ring booked an underflow across the list's paint — see $(ALBUM_LIST_LOG)"; exit 1; }; \
 	  grep -q '^\[album-rom\] skip: →track 3 (from 1) content_at=5 periods' $(ALBUM_LIST_LOG) \
@@ -2682,6 +2699,17 @@ album-diff-rom: album-bake
 # of those — `album-card-test` reported a scene pass 704 c past a bound it had no term for, while
 # every steady pass in that run was under 1.22 M c. `input: event passes=`/`worst=` is printed so the
 # excluded class is visible and countable, and `ALBUM-PLAYER.md` §10.6 is where its own bound lands.
+#
+# **`BOOT`'s legs are here, because the boot path is AP-1's path** (2026-12-07, ALBUM-UI.md §7). The gate
+# script now presses `Select` at the prompt and `Start` two frames later, so every run reaches the album
+# through the ruled flow, and four things are read off the log: the prompt is the zero state
+# (`transport=IDLE periods=0 focus=none` — a screen that says PRESS START with a period already served is
+# a run that began before the press); the non-`Start` press is refused **and counted** (`refused=1`, the
+# model's own counter) while the panes do not move (`scene: … changes=0`); the stage ledger puts the
+# prompt and the wait after `gate` and before `prefill`, which is placement C — validate the album before
+# the prompt, decode no audio before it; and the player's own boot work (`total − wait`, the listener's
+# wait subtracted because it is not the cart's) fits AP-1's 1.5 s ceiling. That last comparison is the one
+# the AP-1 row has asked for since 2026-11-20 and never had: the number was printed and nothing read it.
 album-test: toolchain-check album-bake
 	cd $(ALBUM_CRATE_DIR) && $(CARGO) build --release --target $(TARGET_SPEC) --bin album-play --features "input-replay deep-audit"
 	agb-gbafix $(ALBUM_ROM_BIN) -o $(ALBUM_REPLAY_ROM)
@@ -2696,6 +2724,21 @@ album-test: toolchain-check album-bake
 	    || { echo "album-test: a gated verdict term is not true — the verdict line names it; see $(ALBUM_TEST_LOG)"; exit 1; }; \
 	  grep -q 'built without deep-audit' $(ALBUM_TEST_LOG) \
 	    && { echo "album-test: the gate arm was built without deep-audit — its content proofs were SKIPPED, not passed"; exit 1; } || true; \
+	  grep -q '^\[album-rom\] boot: screen=boot cells=[0-9][0-9]* transport=IDLE periods=0 focus=none icon=play' $(ALBUM_TEST_LOG) \
+	    || { echo "album-test: there is no BOOT prompt line, or the prompt is not the zero state it claims — a screen that says PRESS START with the transport already IDLE-less, or with a period already served, or with a focus, or showing pause bars where the chrome should promise that a press starts audio, is a run that began before the press (ALBUM-UI.md §7.2)"; exit 1; }; \
+	  grep -q '^\[album-rom\] boot: started frames=[0-9][0-9]* refused=1 ' $(ALBUM_TEST_LOG) \
+	    || { echo "album-test: the boot screen did not report accepting Start with the script's one non-Start press refused and counted — F10's refusal count is the model's own, so a 0 here means either the press never arrived or nothing counted it"; exit 1; }; \
+	  grep -q '^\[album-rom\] boot: surface=.*gate=.*prompt=.*wait=.*prefill=.*total=' $(ALBUM_TEST_LOG) \
+	    || { echo "album-test: the boot stage ledger does not put the prompt and the wait after the gate and before the prefill — the ruled placement (ALBUM-UI.md §7.1, option C) is not what this image does: the album must be validated before the prompt, and no audio decoded before it"; exit 1; }; \
+	  totalc=$$(sed -n 's/^\[album-rom\] boot: .*total=\([0-9][0-9]*\)c$$/\1/p' $(ALBUM_TEST_LOG)); \
+	  waitc=$$(sed -n 's/^\[album-rom\] boot: .*wait=\([0-9][0-9]*\)c.*$$/\1/p' $(ALBUM_TEST_LOG)); \
+	  [ -n "$$totalc" ] && [ -n "$$waitc" ] \
+	    || { echo "album-test: the boot ledger does not print its total= and wait= terms — AP-1's 1.5 s ceiling cannot be read off a log that withholds them"; exit 1; }; \
+	  cartc=$$((totalc - waitc)); \
+	  [ "$$cartc" -le 25170000 ] \
+	    || { echo "album-test: the player's own boot work is $$cartc c, over AP-1's 1.5 s ceiling at 16.78 MHz (25,170,000 c) — the listener's wait is subtracted because it is not the cart's, so what is measured here is prompt-visible-plus-arm: the term this row has printed since 2026-11-20 and never compared against anything"; exit 1; }; \
+	  grep -q '^\[album-rom\] scene: last=blank changes=0 implemented=5 declared=5' $(ALBUM_TEST_LOG) \
+	    || { echo "album-test: the press the boot screen refused still moved the panes (changes is not 0), or the scene registry is not the five scenes the spec declares — the run's own post-drain scene summary names both"; exit 1; }; \
 	  grep -q 'feed: .*underflows=0' $(ALBUM_TEST_LOG) \
 	    || { echo "album-test: the ring booked an underflow — the feed line's underflows= is not 0"; exit 1; }; \
 	  grep -q 'audit: hw_periods=[0-9]* coalesced=0 late=0' $(ALBUM_TEST_LOG) \
@@ -2849,7 +2892,11 @@ album-test: toolchain-check album-bake
 	@echo "  clock. Printed-row counts are checked against the census"
 	@echo "  lines' printed=, not against occurred= — the log's depth is not a verdict (R13). The advance rows"
 	@echo "  above carry the derived track-boundary gap (4 of its periods are the SKIP_PRIME_CHUNKS constant; the rest is"
-	@echo "  counted). Verdict: $(ALBUM_TEST_LOG)"
+	@echo "  counted). BOOT is on the path here: the prompt was the zero state (IDLE, no period served, no focus), the"
+	@echo "  script's one non-Start press at the prompt was refused and counted (refused=1) with the panes unmoved"
+	@echo "  (changes=0), the stage ledger put the prompt after the gate and before the prefill (placement C), and the"
+	@echo "  player's own boot work — total minus the listener's wait — is inside AP-1's 1.5 s ceiling, the comparison"
+	@echo "  this row has printed a number for and never made. Verdict: $(ALBUM_TEST_LOG)"
 
 # ===========================================================================
 # Aggregates
