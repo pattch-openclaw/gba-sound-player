@@ -73,9 +73,10 @@ box — no offset, no overhang — its centre transparent so the drawing shows t
 `obj_focus_tiles` / `obj_focus_banks` and `focus_art_tiles = 0` therefore do not move at all, and the
 2026-12-03 overhang ruling stops being load-bearing. **The escape the plan offered for this — "a 24 × 24
 ring (nine OBJ tiles)" — does not exist on this hardware**, and `ALBUM-UI.md` §10 C21 records that correction
-rather than deleting it. The four `.aseprite` sources are in `assets/sprites/` with tags (`ring`, `play`,
-`pause`, `prev`, `next`) and `make album-sprites-check` passes on them; **the caller asked that incorporating
-them be taken next**, which is `CHROME-ART`'s item-drawing step — its prices, the two bake validators that
+rather than deleting it. The `.aseprite` sources are in `assets/sprites/` with tags (`ring`, `play`,
+`pause`, `prev`, `next`, and the two 8 × 8 fills `maze`, `rounded-tile`) and `make album-sprites-check`
+passes on them; **the caller asked that incorporating them be taken next**, which is `CHROME-ART`'s
+item-drawing step — its prices, the two bake validators that
 refuse the geometry today, and the legs that re-baseline are recorded there. The icons stay where they are
 today, BG art on the band, which is what §5.7 keeps and what a transparent-centred ring presupposes. **This
 does not by itself re-open ruling (a) above**: `CHROME-OBJ` still goes first, and if the caller wants the icon
@@ -4538,7 +4539,8 @@ wrong lever here**:
   262,144-cycle ULI2 period, per press** — inside §10.2's 2 % UI row, an event rather than a frame, and
   nowhere near `MAX_WRITES` (600). **The 39 slots are the number to hold onto:** that is now the whole
   remaining BG headroom for `CHROME-ART-2`'s skins and any later scene art, so the skin menu wants pricing
-  against those 39 before more pictures are drawn.
+  against those 39 before more pictures are drawn — the two tracked 8 × 8 fills, if both are used, are 2 of
+  them and nothing more.
 - **The pattern's *colour count* costs nothing. Nothing about the picture is a tile-budget question
   except how many different pictures there are.** A BG tile is 4bpp: 32 bytes of **palette indices**, so
   one 8×8 tile is one slot whether it draws one value or fifteen, and tiling it across all 60 cells of a
@@ -4768,7 +4770,10 @@ carries the art it was meant to carry rather than re-doing it.
    values. Gates: `album-layout-test`, `album-pack-check`, `album-preview-check`.
 2. **`CHROME-ART-2` — the pattern table and the skins.** `[[variant.chrome.skin]]` in the spec, indices
    exported through the generated layout module, the menu capped and `image-tiles-over-budget` refusing a
-   variant that cannot hold it. Gate, and the one that makes this reviewable: **`make album-preview-check`,
+   variant that cannot hold it. **Two sources for that table are already tracked** —
+   `assets/sprites/maze.aseprite` and `assets/sprites/rounded-tile.aseprite`, 8 × 8 fills measured in the
+   note (5a) bullet above — and for these two the order of 1 then 2 is a *dependency*, not a preference:
+   a BG tile has no palette of its own, so step 1 is what makes the authored colours appear. Gate, and the one that makes this reviewable: **`make album-preview-check`,
    whose tracked snapshot set (§9.1: one 1× PNG and one character grid per state, `SNAPSHOT_STATES`,
    `examples/album_player/tests/snapshots/` — one state, `boot`, today) grows one entry per skin** — a skin
    change is then a diff a reviewer reads cell-by-cell, with `make album-preview`'s 1×/4× composites for
@@ -4816,12 +4821,26 @@ carries the art it was meant to carry rather than re-doing it.
      `scripts/sprite_audit.py` already unpacks the ring and the drawings, so the leg is a comparison inside
      that script.
    - **And the audit prices these files in the wrong pool.** With the tags in place, `make album-sprites-check`
-     reports all five sources as OBJ — "5 source(s), 20 OBJ tile(s) (640 B) of 1024". The ring belongs there;
-     the four drawings are **BG** art and will spend 16 slots of the 512-slot regular pool, priced by
-     `chrome_art_tiles` and `image-tiles-over-budget`, neither of which that script reads. So the gate can be
-     green about art whose real budget is unbounded: give the audit a *role* per source (`obj` / `bg`) and let
-     a `bg` source be checked against the variant's declared chrome term. Until then the icons are audited as
-     sprites and budgeted as if nothing drew them.
+     reports all seven sources as OBJ — "7 source(s), 22 OBJ tile(s) (704 B) of 1024". Only the ring's 4
+     belong there; the four drawings and the two pattern tiles are **BG** art and will spend 18 slots of the
+     512-slot regular pool, priced by `chrome_art_tiles` and `image-tiles-over-budget`, neither of which that
+     script reads. So the gate can be green about art whose real budget is unbounded: give the audit a *role*
+     per source (`obj` / `bg`) and let a `bg` source be checked against the variant's declared chrome term.
+     Until then the icons are audited as sprites and budgeted as if nothing drew them.
+   - **The two 8 × 8 pattern tiles, and what they would cost.** `assets/sprites/maze.aseprite` (indices 1–2)
+     and `assets/sprites/rounded-tile.aseprite` (indices 1, 2, 14, 25), added 2026-12-07: 8 × 8, one frame,
+     tagged `maze` / `rounded-tile`, and **no transparent pixel** — they are fills, which is the right shape
+     for a chrome or backdrop skin entry and the wrong shape for an OBJ. The pool arithmetic is the good kind:
+     **one 8 × 8 slot covers any area**, because a map entry repeats a tile — the map's own VRAM is already
+     fixed at 1,024 entries — so tiling the chrome costs two distinct tiles, not a term per cell.
+     **What they cannot do today is keep their colours.** `PALETTE_TEXT` / `PALETTE_CHROME` install four values
+     in entries 0–3 and the backdrop in 4…15, so `maze` renders as its *pattern* in `WHITE`/`SLATE`, and
+     `rounded-tile` loses three of its four colours — the value 25 cannot exist in a 4bpp tile at all. None of
+     the authored values (`0x1884`, `0x1ca8`, `0x1ce6`, `0x294b`) is one of the app's (`0x0c21`, `0x7bde`,
+     `0x28c5`, `0x22b9`). This is the difference between the two kinds of art: `include_aseprite!` ships the
+     ring's palette with the ring, a BG tile takes its colours from the bank its map entry names. So
+     `CHROME-ART-1`'s generated palette is a **dependency** of using these two as authored, not a nicety — or
+     they are re-authored onto the four declared values, which is the cheap path and changes the look.
 
 **Not this item:** sprite chrome art or a sprite backdrop (that is `CHROME-OBJ`'s pool and its reservation,
 and the arithmetic above is why the band stays BG); icon *size*, which **was** the ring's ruling until
