@@ -60,9 +60,15 @@ backend    = "uli2"
 # arm is baked. A name rather than a number because the number follows from the name on both sides
 # of the seam: `clock_profiles` in `src/clock_profiles.rs`, `CLOCK_PROFILES` in
 # `scripts/album_bake.py`. The selected entry is the clock the encoder is asked for and the clock
-# `meta::parse` compares this ROM's own build against. `c32768` is the one clock the ULI2 codec
-# admits (`uli_lite::format::admits_stream`); `c16384` is the FLAC chain's.
-clock      = { uli2 = "c32768", flac = "c16384" }
+# `meta::parse` compares this ROM's own build against.
+#
+# **These two values are each codec's default clock, not a property of the codec.** The clock is a
+# configuration choice: baking ULI2 at `c16384`, or FLAC at a faster clock, are legitimate
+# configurations (`SAMPLE-RATE.md` §1, rule 4). Today the bake refuses any other pairing by name
+# (`clock-not-admissible`), because each is the only pairing that has been measured. A new
+# pairing becomes legal by admitting and measuring it, never by editing this line alone: see
+# `SAMPLE-RATE.md` §10f.
+clock      = { uli2 = "c32768", flac = "c16384" }  # defaults: ULI2 32,768 Hz, FLAC 16,384 Hz
 cart_bytes = 33554432         # 32 MiB, §10.1
 
 # Play order. Titles are exactly what §15's Q15 ruling names — "Bioluminescent 1",
