@@ -1404,13 +1404,20 @@ mod rom {
     }
 
     impl Paint {
-        const fn new() -> Self {
+        /// A reader that has already "served" `installed`: the latch read inside the critical
+        /// section that installed the input seam. The verdict's `paint.frames <= input.sampled()`
+        /// says this reader serves only frames the seam sampled, and the latch has been counting
+        /// since boot — starting at 0 made the first `due()` true at once, so the reader served the
+        /// install frame itself, which no vblank had sampled for the seam: `frames=N+1 of N` on
+        /// every run whose paint kept up with every frame (W3.4b, 2026-12-07). Starting at the
+        /// install latch makes the first serve the seam's first sampled frame.
+        const fn new(installed: u32) -> Self {
             Self {
                 total: 0,
                 base: 0,
                 last: 0,
                 visit: 0,
-                served: 0,
+                served: installed,
                 frames: 0,
                 regressions: 0,
             }
@@ -4816,8 +4823,11 @@ mod rom {
         // measures itself from `REG_TM1_DATA` only from here, so the scripted frames of the REPLAY
         // arm are video frames of the audio window and the cost is read from a free-running audio
         // clock rather than from the boot counter.
-        critical_section::with(|cs| {
+        // The latch at install is read in the same critical section, so no vblank can fall between
+        // the two: every frame after it is one the handler sampled for the seam (`Paint::new`).
+        let installed = critical_section::with(|cs| {
             *INPUT.borrow_ref_mut(cs) = Some(Input::new(input_source));
+            frame_latch()
         });
 
         // ---- §4.5's frame loop. No logging inside: one `agb::println!` is a semihosting trap,
@@ -4850,7 +4860,7 @@ mod rom {
         // that is feeding the DMA.
         let mut scene_changes = 0u32;
         let mut last_scene = surface::SceneId::Blank;
-        let mut paint = Paint::new();
+        let mut paint = Paint::new(installed);
         paint.start(producer.total_samples as u32, 0);
         let mut visits: &'static mut Visits = unsafe { &mut *core::ptr::addr_of_mut!(VISITS) };
         visits.begin(START_TRACK, 0);
@@ -5943,7 +5953,21 @@ mod rom {
         #[cfg(not(feature = "input-replay"))]
         let reaction_ok: Option<bool> = None;
         if !ledger_ok {
-            agb::println!("[album-rom] FAIL the sample ledger is short — the verdict cannot pass");
+            // Name the terms: `ledger_ok` is an AND of ten, and a single "short" sentence sent the
+            // 2026-12-07 investigation after the sample ledger when only the position term had failed.
+            agb::println!(
+                "[album-rom] FAIL the ledger — the verdict cannot pass (pushed={} consumed={} frames={} last_played={} underflows={} tails={} halt={} nonempty={} position={} visits={})",
+                pushed == content as usize + cover as usize,
+                consumed == pushed,
+                producer.frames == producer.total_frames,
+                last_played,
+                underflows == 0,
+                tails as usize <= visits.len,
+                halt.is_none(),
+                pushed != 0,
+                position_ok,
+                visits_ok
+            );
         }
         if !audit_ok {
             agb::println!(
