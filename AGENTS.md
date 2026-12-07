@@ -74,7 +74,8 @@ Run with `. .agents/env.sh`:
 | `make uli-bench` | ROM built and ran headless: `[uli-bench] PASS` |
 | `make flac-check` | pass (gates + overlay + product + playback + spike) |
 | `make gafp-pack-check` | 4 fixtures byte-identical, 9 host facts |
-| `make album-bake` then `make album-pack-check` | bake writes assets; gate passes 56 tests (flac arm), plus the 6-test `album-refusal-test` it now depends on (the floor text still says 51/55; the suite collects 56) |
+| `make album-bake` then `make album-pack-check` | bake writes assets; gate passes 56 tests (flac arm), plus the 6-test `album-refusal-test` it now depends on (the floor text still says 51/55; the suite collects 56). **Since W3.5 `album-bake` is the ULI2 product album and `album-pack-check` bakes `album_flac.toml` itself**: it is the FLAC arm's pack gate |
+| **W3.5 — ULI2 is the product codec (2026-12-07)** | `album.toml` is `uli2`/`c32768`, the crate default is the ULI2 triple, `BACKEND ?= uli2`; FLAC is `BACKEND=flac` (`album_flac.toml`). Every ROM gate builds the selected arm: `album-test`, `-card-`, `-list-` and `-paint-` pass on **both** arms (paint on ULI2 also runs its FLAC leg for ACT-3's spread witness). ULI2 `album-test`: `underflows=0`, `coalesced=0 late=0`, producer frame 235,520 c (89.8 %), boot work 12.78 M c, `pcm=true fifo=true assets=true` (the `uli2` bake writes real per-track pins via `gen_track_folds`, so the on-target proof is ARM-vs-reference). `album-seam-test` and `album-layout-test`'s pack legs build the FLAC arm explicitly. Memory on the product image: `.iwram` 26,120, EWRAM 129,312. Hardware: GBA 001 + GBA SP, both codecs, `PASSED`, clean by ear. PLAN-OF-RECORD → "W3.5 landed" |
 | `make album-uli2-bake` then `make album-uli2-pack-check` | **W3.2, added 2026-11-28; clock vocabulary changed 2026-12-01 (Q22, `SAMPLE-RATE.md` §10); feature set changed 2026-12-02 (W3.3).** Bakes the tracked `examples/album_player/album_uli2.toml` through `uli_prep.py` + `crates/uli-enc` (needs `ULI_ENC_BIN`/`ULI_PIN_BIN`, which the target builds and passes) into one `ULA2` stream + an `ALBM1` with backend byte 2; the host half runs under `--no-default-features --features backend-uli2,shape-uli2,clock-c32768` — a **codec**, a **chain shape** and a **clock profile** are three separate flags since Q22/W3.3, a half-pair does not link, and a codec at a chain it does not name is a compile error (W3.3's fourth term) — re-encodes and compares bytes, and refuses a stale `.gfp`. 448 s measured 2026-11-28, re-run exit 0 on 2026-12-01, 2026-12-02 and 2026-12-03 (two encodes of 48 s of audio; the 12-03 run is on the merge of `main` past #217/#219/#221/#222). ULI2 stays non-default: no ROM backend yet (W3.4) |
 | `make album-uli2-seam-test` | **W3.3, added 2026-12-02; 12 legs since the whole-period rule landed with it.** The app's own `PcmSource` through `src/backend/uli2.rs` over the baked ULI2 album: 12 host legs, no corpus and no oracle. Asserts the manifest's clock is what the arm reports (never the codec's), `ALBM1`'s metadata/timeline while the `ULA2` track table is cross-checked beside it, that every track occupies whole 512-sample periods **and** that a doctored mid-period boundary is refused by name while an untouched track still starts (the bake pads each track — `pad_to_period` — because the chain plays whole periods and a mid-frame track would otherwise close with the **next** track's opening audio; the gapless cost of that choice is recorded in `ALBUM-PLAYER.md` §"W3.3 decision"), the buffer contract, all three windows in play order **sample-for-sample** against `uli-playback` over the portable reference decoder (incl. a seek into a middle track and a rewind), the zero-low-byte int8→int16 widening the FIFO byte makes exact, end-of-track/re-seek/cold-start, `Unsupported(Seek)`, the cost row re-derived from U4's cycle counts against `geometry::PERIOD_CYCLES`, and the whole-stream decode fold reproducing `assets::ULI2_DECODE_PINS`. Runs after `make album-uli2-bake`; needs no `GBA_AUDIO`; re-run exit 0, 12 on 2026-12-03 on the merged tree |
 | `make album-geometry-test` | **Q22, extended by W3.3.** Pins both clock profiles and both chain shapes host-side, asserts the two invalid shape/clock pairs (`clock-c32768` alone, `shape-uli2` alone) *fail to link* with the pairing rule named, and since W3.3 asserts the same for the two **backend/chain** pairs (`--features backend-uli2` alone = the ULI2 codec at the FLAC chain; `--features backend-flac,shape-uli2,clock-c32768` = the FLAC codec at the ULI2 chain) while requiring the coherent triple to link — compiled for the host **and** for `$(TARGET)`, so the
@@ -155,6 +156,9 @@ on a bare checkout.
    `scripts/album_bake.py::CLOCK_PROFILES`; the two are held together by the pack gates, which
    require `assets::CLOCK_PROFILE` and `assets::RATE_HZ` to agree with the profile the suite builds
    for. A config copied from an older branch fails at the first refusal, not silently.
+   Since W3.5 (2026-12-07) the product album `examples/album_player/album.toml` is `backend = "uli2"`,
+   `clock = "c32768"`; `album_flac.toml` is the same track list as FLAC (`c16384`), the A/B arm; and
+   `album_uli2.toml` stays the ULI2 codec's own seam fixture.
 10. **A backend, a chain shape and a clock are three flags, and a build must agree on all
    three.** `backend-uli2` is a *codec* (`uli-lite`/`uli-playback`), `shape-uli2` is a *playback
    shape*, `clock-c32768` is a *stream clock*; none of them implies another. Since W3.3 a fourth
@@ -166,6 +170,12 @@ on a bare checkout.
    triple for a ULI2 host leg is `--no-default-features --features
    backend-uli2,shape-uli2,clock-c32768`; `--no-default-features --features backend-stub` still links
    no codec at all, which is what keeps that claim observed.
+   **Since W3.5 the crate's default set *is* the ULI2 product triple** (`backend-uli2, shape-uli2,
+   clock-c32768, backend-stub, deep-audit, state-word`), and the Makefile's `BACKEND ?= uli2`. The
+   FLAC arm names itself: `--no-default-features --features backend-flac,backend-stub,arm-kernel,state-word`
+   (the Makefile's `ALBUM_FLAC_BACKEND_FEATURES`; `make album-test BACKEND=flac`). The FLAC-chain host
+   suites (`album_pack_host`, `album_seam_host`) are cfg-gated to that chain, so their targets build the
+   FLAC arm explicitly; under the default features they would collect zero tests.
 11. **The ROM binary is its own compilation unit, and `--lib` gates cannot see it.**
     `album-seam-test`, `album-pack-check` and both ULI2 gates compile `--lib` or a host `--test`; that
     is how an ungated method reading `#[cfg(feature = "input-replay")]` fields (`18c0dab0`) kept
@@ -212,13 +222,24 @@ on a bare checkout.
     permutation of fields, "this looks tidier in EWRAM", a fix attempted because the page faulted —
     stop and measure first: the difference between the two bullets above is a whole UI's headroom.
 
+14. **Two bakes write one set of generated files, so every target bakes its own arm first, and the
+    ULI2 encode is cached.** `make album-bake` (product, ULI2) and `make album-flac-bake` (A/B) both
+    write `examples/album_player/assets/` and `src/{assets,layout,glyphs}.rs`; a target that needs one
+    arm names that bake as its prerequisite (`$(ALBUM_BACKEND_BAKE)` for the ROM gates). The product
+    album is ~9.6 min of audio and an uncached `uli-enc` encode takes **7–9 min** here, so
+    `scripts/album_bake.py` keeps encoded streams in `examples/album_player/target/uli2-encode-cache/`,
+    keyed by a sha256 over the padded sources, the prep scripts, the encoder binary and the knobs; a
+    hit takes ~4 s. `ALBUM_ULI2_NO_CACHE=1` forces an encode (`album-uli2-pack-check`'s determinism leg
+    sets it). `make clean` keeps the cache and `make clean-deep` drops it. Never run two album targets at
+    once: they share the generated files and `target/…/album-play`.
+
 ## Where to look
 
 - Build/test guide: `.agents/skills/gba-build-and-test/SKILL.md`
 - Product codec decision, gates, risks: `ULI2.md`
 - Sample-rate configuration (an open ruling, not implemented): `SAMPLE-RATE.md` — why a codec must
   not own a clock, the inventory of sites that do today, and the four questions to ask first
-- The live plan, S8 sub-steps, divergence inventory: `crates/uli-lite/PLAN-OF-RECORD.md` — **W3.4b's current work is "the output form"**: the album seam's interleaved-int16 round trip is the measured cause of the ULI2 arm's underflows (376,832 → 244,736 c worst, 783 → 0 underflows with the fused form); the plan is in that section.
+- The live plan, S8 sub-steps, divergence inventory: `crates/uli-lite/PLAN-OF-RECORD.md` — **W3 closed on 2026-12-07** ("W3.5 landed": ULI2 is the product codec); its follow-ups (track-list interaction artifacts, margin sweep, target cleanup) and W4 are what remain.
 - Measurement ledger: `crates/uli-lite/RECORD.md`
 - FLAC path: `FLAC.md`, `flac-docs/`
 - Album player: `ALBUM-PLAYER.md`

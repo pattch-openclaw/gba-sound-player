@@ -2,12 +2,15 @@
 
 Status: **accepted 2026-11-13; GBA-first since 2026-11-14; decode at 1.070x
 the C + ASM reference since 2026-11-19; encoder byte-exact to the recorded
-oracle since 2026-11-26.** ULI2 is the repository's product codec and is in the
-state it needs to be used as the drop-in codec here. The format, encoder and asset path
-are in-repo; the remaining work is W3 (the album app — its geometry arm and its
-bake/manifest path landed 2026-11-27 and 2026-11-28; its backend adapter and ROM have not),
-one reopened design question (**Q22**: how a sample rate is configured rather than owned by a
-codec — [`SAMPLE-RATE.md`](SAMPLE-RATE.md)), and W4 (residuals/S9), indexed in
+oracle since 2026-11-26; the album player's product codec since 2026-12-07 (W3.5).**
+The album app builds ULI2 by default: `album.toml` is a `uli2` album, the crate's default
+features are the ULI2 triple, and `make album-rom` / `album-test` and the UI gates run it.
+FLAC remains the A/B arm (`BACKEND=flac`, `album_flac.toml`). The hardware witness is two
+units (GBA 001, GBA SP), both codecs, played to the end by ear and ending `PASSED`. Every
+audited ROM now re-decodes the visited tracks on the target and matches the reference
+decoder's per-track pins. What remains is W4 (residuals/S9), the follow-ups W3.5 recorded
+(margin-to-failure, SRAM telemetry, artifacts heard during track-list interaction), and the
+"one artifact, one rule" target cleanup, indexed in
 [`crates/uli-lite/PLAN-OF-RECORD.md`](crates/uli-lite/PLAN-OF-RECORD.md) →
 "Remaining ULI2 work — the four threads".
 
@@ -593,8 +596,7 @@ product codec.** mGBA, WAITCNT 4/2, 262,144-cycle period, both corpora pinned
   [`crates/uli-lite/PLAN-OF-RECORD.md`](crates/uli-lite/PLAN-OF-RECORD.md) §S7/§S8; the
   current MATCH table with full hashes is §S7. `cross60` is not run while `adv` is present.
 - **Still open:** the non-decode half of the gate (above); the dense-frame tail of the
-  entropy path; U5's 1 Hz text-redraw defect; the app's ULI2 backend and geometry (W3);
-  S9's `--dacw 1` and SNR licence test; and the
+  entropy path; U5's 1 Hz text-redraw defect; S9's `--dacw 1` and SNR licence test; and the
   licensing/publish decision (`publish = false`; the root is MIT, but `NOTICE.md` lists the
   three ULI2 crates as unresolved). The four work threads and their exit gates
   are indexed in [`crates/uli-lite/PLAN-OF-RECORD.md`](crates/uli-lite/PLAN-OF-RECORD.md) →
@@ -826,6 +828,9 @@ run, switch the product default to ULI2 and mark the FLAC product path as an
 alternate/archived backend. The `flac-lite` crate and its tests stay in the
 tree.
 
+**Done 2026-12-07 (W3.5).** Both units, both codecs, verdict `PASSED` and clean by ear. ULI2 is the
+default and FLAC is the A/B arm (`BACKEND=flac`). See the decision log's 2026-12-07 entry.
+
 ---
 
 ## Gates
@@ -944,6 +949,21 @@ product codec without pretending one codec covers both jobs.
 numbers *of that day* and are superseded by the current state at the top of
 [`crates/uli-lite/PLAN-OF-RECORD.md`](crates/uli-lite/PLAN-OF-RECORD.md); each
 entry is kept for the decision and its reasoning, not for its numbers.**
+
+- **2026-12-07 — W3.5: ULI2 becomes the album player's product codec; W3.4b and W3.4c close with it.**
+  Hardware witness: the caller played two fresh ROMs built at `5325f5e` with the same features except
+  the codec (`album-player-hw-uli2.gba` sha256 `78098e6d…0cf8632`, `album-player-hw-flac.gba`
+  `2c05da59…d24ba4b21`) on a **GBA 001 and a GBA SP**, each on an SD-card-backed flash cart. All four
+  runs played audibly without defects to the end and ended `PASSED`. The caller ruled the
+  margin-to-failure sweep (W3.4b's OPEN Step 2) is **not** a precondition for the switch, and that the UI
+  gates move to ULI2 in the same PR, because the UI only implements layout elements. W3.4c was redesigned in
+  that PR, not implemented as planned. The `uli2` bake now writes **real per-track content pins**
+  (`gen_track_folds`: the reference decoder's fold of each track as the app plays it), instead of
+  reporting `pcm`/`fifo` as not applicable. So every audited ROM re-decodes the visited tracks on the
+  target and matches them. That is also W3.5's bounded on-target decode fold, and it is
+  ARM-vs-reference on *these* bytes. Phase 3's "two runs per unit" is met as one run per unit per codec
+  plus the earlier listening image's `PASSED` on both units. The record is
+  [`crates/uli-lite/PLAN-OF-RECORD.md`](crates/uli-lite/PLAN-OF-RECORD.md) → "W3.5 landed".
 
 - **2026-12-01 — W3.2 reviewed, and one of its rules is reopened: a codec does not own a clock.**
   Reviewing PR #216, the caller rejected the rule that "a backend selector names its stream clock"
