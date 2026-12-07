@@ -84,7 +84,9 @@
 use crate::clock_profiles::ClockProfile;
 use crate::geometry;
 use crate::meta::Album;
-use crate::pcm::{AlbumMeta, Capability, FrameCostModel, PcmSource, SourceError, TrackMeta};
+use crate::pcm::{
+    AlbumMeta, Capability, FrameCostModel, FrameForm, PcmSource, SourceError, TrackMeta,
+};
 
 use uli_lite::format::{self, M};
 use uli_playback::source::{Frame, UliSource};
@@ -102,6 +104,11 @@ use uli_playback::source::PcmSource as _;
 /// keeps the set ([`format::PROFILES`]); `format::admits_stream` searches it; and
 /// `uli_lite::Album::parse` applies that very search to a container's header, which is why the two
 /// answers cannot disagree.
+/// This codec's native frame form: the decoder's product output is planar int8, which **is** the
+/// FIFO byte (`as u8`), so the arm hands it over planar and the producer skips the int16 round trip
+/// (W3.4b). `pull_frame` still widens, for the proof and the host suites.
+pub const FRAME_FORM: FrameForm = FrameForm::PlanarBytes;
+
 pub const fn codec_admits(clock: &ClockProfile, frame_samples: u32) -> bool {
     format::admits_stream(clock.rate_hz, frame_samples)
 }
@@ -180,13 +187,11 @@ pub struct Uli2Source {
     /// Built at the first [`PcmSource::start_track`] — opening an album must not pay for a track
     /// nobody asked for, and building this one decodes a preroll frame.
     source: Option<UliSource<'static, Decoder<'static>>>,
-    /// Decode scratch: the decoder's own frame, planar int8. Owned once, never reallocated.
-    ///
-    /// Sized by the codec's hop because the seam's `Frame` is; the chain's period is the same number
-    /// by the `M == geometry::FRAME_SAMPLES` assert above, which is what lets the arm fill exactly
-    /// one DMA period per pull.
-    left: [i8; M],
-    right: [i8; M],
+    // **No decode scratch here** (the merge of #236, measured). This value lives in the ROM main's
+    // frame, and a `[i8; M]` pair was 1,024 of its 1,384 B: with it, `main` plus the boot's open
+    // chain needed 6,444 B of the 6,392 the ULI2 arm leaves. The playback form decodes straight into
+    // the producer's bytes ([`PcmSource::pull_planar`]); the int16 form, which on the ROM is only the
+    // cold `deep-audit` proof, uses the `.bss` pair `I16_SCRATCH_L`/`_R`.
     /// The track this source is positioned on, as the app named it.
     track: usize,
     /// End of the current track (`end_of_track`), so the next pull says `Ok(0)`.
@@ -238,6 +243,13 @@ static mut CLASS: uli_lite_gba::ClassTables = uli_lite_gba::ClassTables::new();
 #[unsafe(link_section = ".iwram")]
 static mut HOT: uli_lite_gba::HotState = uli_lite_gba::HotState::new();
 
+/// The int16 form's planar scratch on the ROM ([`PcmSource::pull_frame`]): `.bss`, i.e. EWRAM, the
+/// cold access class — on the ROM that form is only the `deep-audit` proof's re-decode.
+#[cfg(target_arch = "arm")]
+static mut I16_SCRATCH_L: [i8; M] = [0; M];
+#[cfg(target_arch = "arm")]
+static mut I16_SCRATCH_R: [i8; M] = [0; M];
+
 /// The reference decoder's state, for the host arm.
 #[cfg(not(target_arch = "arm"))]
 struct PlatformState(&'static mut uli_lite::DecoderState);
@@ -261,8 +273,6 @@ impl Uli2Source {
         Ok(Self {
             album,
             source: None,
-            left: [0; M],
-            right: [0; M],
             track: 0,
             eos: true,
             resync: false,
@@ -281,6 +291,69 @@ impl Uli2Source {
             return Err(SourceError::Asset("the asset region is not a ULA2 stream"));
         }
         Ok(region)
+    }
+
+    /// One frame into `left`/`right` (the decoder's planar int8): the end-of-stream check, the size
+    /// check, the cold-start re-seek and the end-of-track latch. Both output forms call this and
+    /// differ only in where they point it, so the control flow exists once (W3.4b step 1). Returns
+    /// `M`, or `0` at end of stream.
+    fn decode_next(&mut self, left: &mut [i8], right: &mut [i8]) -> Result<usize, SourceError> {
+        if self.eos {
+            return Ok(0);
+        }
+        let need = M;
+        let have = left.len().min(right.len());
+        if have < need {
+            return Err(SourceError::BufferTooSmall { have, need });
+        }
+
+        if self.resync {
+            // §4.4's cold start: re-seek to the current track's first sample. The seek re-positions
+            // the bit reader, restores the frame's `g` state from the track entry, clears the
+            // **overlap** buffer (`p`) and decodes the preroll. It does not clear the transform and
+            // FFT buffers (`x`, `buf`) — only `Decoder::new`/`HotState::reset` does that — and it does
+            // not need to: the band loop writes every one of the `M` coefficients per frame and per
+            // channel, so no stale word reaches the output. That is what makes a re-seek equal
+            // "drop every bit of *decoded* state" for this codec; `tests/album_uli2_seam_host.rs`
+            // witnesses the equality on the portable decoder, byte for byte. No table is re-parsed,
+            // which is why this is not a rebuild.
+            let track = self.track;
+            let source = self
+                .source
+                .as_mut()
+                .ok_or(SourceError::Asset("no track has been selected"))?;
+            source
+                .seek_track(track)
+                .map_err(|_| SourceError::Asset("the seek failed"))?;
+            self.resync = false;
+        }
+
+        let source = self
+            .source
+            .as_mut()
+            .ok_or(SourceError::Asset("no track has been selected"))?;
+        let stamp = {
+            let mut frame = Frame {
+                l: left,
+                r: right,
+                l16: None,
+            };
+            match source.pull(&mut frame) {
+                Ok(stamp) => stamp,
+                Err(uli_playback::source::SourceError::End) => return Ok(0),
+                Err(error) => return Err(ulp_error(error)),
+            }
+        };
+
+        if stamp.end_of_track {
+            self.eos = true;
+        }
+        // Always a whole period. `start_track` refused any track that does not begin and end on a
+        // stream frame boundary, so `stamp.skipped` is 0 here and every sample in this frame belongs
+        // to the track the session clock is counting: the silence a mid-frame boundary would need is
+        // baked (see the module header), not carried per playback. `examples/uli_player` can use the
+        // `skip` path because it counts samples rather than owning an album timeline.
+        Ok(M)
     }
 
     /// Build the container view and the seam's source, then land on `track`.
@@ -449,70 +522,83 @@ impl PcmSource for Uli2Source {
     }
 
     fn pull_frame(&mut self, out: &mut [i16]) -> Result<usize, SourceError> {
-        if self.eos {
-            return Ok(0);
-        }
-        let need = M;
-        let have = out.len() / 2;
-        if have < need {
-            return Err(SourceError::BufferTooSmall { have, need });
-        }
-
-        if self.resync {
-            // §4.4's cold start: re-seek to the current track's first sample. The seek re-positions
-            // the bit reader, restores the frame's `g` state from the track entry, clears the
-            // **overlap** buffer (`p`) and decodes the preroll. It does not clear the transform and
-            // FFT buffers (`x`, `buf`) — only `Decoder::new`/`HotState::reset` does that — and it does
-            // not need to: the band loop writes every one of the `M` coefficients per frame and per
-            // channel, so no stale word reaches the output. That is what makes a re-seek equal
-            // "drop every bit of *decoded* state" for this codec; `tests/album_uli2_seam_host.rs`
-            // witnesses the equality on the portable decoder, byte for byte. No table is re-parsed,
-            // which is why this is not a rebuild.
-            let track = self.track;
-            let source = self
-                .source
-                .as_mut()
-                .ok_or(SourceError::Asset("no track has been selected"))?;
-            source
-                .seek_track(track)
-                .map_err(|_| SourceError::Asset("the seek failed"))?;
-            self.resync = false;
-        }
-
-        let source = self
-            .source
-            .as_mut()
-            .ok_or(SourceError::Asset("no track has been selected"))?;
-        let stamp = {
-            let mut frame = Frame {
-                l: &mut self.left,
-                r: &mut self.right,
-                l16: None,
-            };
-            match source.pull(&mut frame) {
-                Ok(stamp) => {
-                    // "Widened, not converted": see the module header. The shift is a place value,
-                    // and `gba_playback::playback::fifo_byte`'s `>> 8` recovers the exact byte.
-                    for index in 0..M {
-                        out[2 * index] = i16::from(frame.l[index]) << 8;
-                        out[2 * index + 1] = i16::from(frame.r[index]) << 8;
-                    }
-                    stamp
-                }
-                Err(uli_playback::source::SourceError::End) => return Ok(0),
-                Err(error) => return Err(ulp_error(error)),
-            }
+        // The int16 form needs the planar bytes somewhere before it interleaves them. On the ROM it
+        // is the cold `deep-audit` proof's form, so the scratch is a `.bss` pair (the same cold
+        // access class `GbaDecoder::seek_track`'s preroll scratch uses) rather than 1,024 B of the
+        // ROM main's frame. Host builds keep the arrays local: parallel host tests must not share a
+        // `static mut`, and the host arm forbids `unsafe`.
+        #[cfg(target_arch = "arm")]
+        // SAFETY: single-threaded, and this method is the only reader or writer of the pair; no
+        // borrow of it outlives this call.
+        let (left, right): (&mut [i8; M], &mut [i8; M]) = unsafe {
+            (
+                &mut *core::ptr::addr_of_mut!(I16_SCRATCH_L),
+                &mut *core::ptr::addr_of_mut!(I16_SCRATCH_R),
+            )
         };
-
-        if stamp.end_of_track {
-            self.eos = true;
+        #[cfg(not(target_arch = "arm"))]
+        let (mut host_l, mut host_r) = ([0i8; M], [0i8; M]);
+        #[cfg(not(target_arch = "arm"))]
+        let (left, right) = (&mut host_l, &mut host_r);
+        // The size contract is the int16 buffer's: two shorts per sample.
+        if out.len() / 2 < M && !self.eos {
+            return Err(SourceError::BufferTooSmall {
+                have: out.len() / 2,
+                need: M,
+            });
         }
-        // Always a whole period. `start_track` refused any track that does not begin and end on a
-        // stream frame boundary, so `stamp.skipped` is 0 here and every sample in this frame belongs
-        // to the track the session clock is counting: the silence a mid-frame boundary would need is
-        // baked (see the module header), not carried per playback. `examples/uli_player` can use the
-        // `skip` path because it counts samples rather than owning an album timeline.
-        Ok(M)
+        let n = self.decode_next(left, right)?;
+        // "Widened, not converted": see the module header. The shift is a place value, and
+        // `gba_playback::playback::fifo_byte`'s `>> 8` recovers the exact byte.
+        for index in 0..n {
+            out[2 * index] = i16::from(left[index]) << 8;
+            out[2 * index + 1] = i16::from(right[index]) << 8;
+        }
+        Ok(n)
+    }
+
+    fn frame_form(&self) -> FrameForm {
+        FRAME_FORM
+    }
+
+    /// The playback form (W3.4b): the decoder's int8 **is** the FIFO byte, so on the ROM the
+    /// decoder's OLA stage writes it straight into the caller's buffers — no scratch, no copy.
+    /// Byte-identical to `fifo_byte` over [`Self::pull_frame`]'s widened samples, which
+    /// `tests/album_uli2_seam_host.rs` checks over the whole album.
+    #[cfg(target_arch = "arm")]
+    fn pull_planar(&mut self, left: &mut [u8], right: &mut [u8]) -> Result<usize, SourceError> {
+        // SAFETY: `u8` and `i8` have the same size and alignment and every bit pattern is valid
+        // for both, so a byte slice is an `i8` slice of the same length; the borrows are the
+        // caller's and end with this call. The OLA kernel stores with `strb`, so no alignment
+        // beyond a byte is assumed of the destination.
+        let (l, r) = unsafe {
+            (
+                core::slice::from_raw_parts_mut(left.as_mut_ptr().cast::<i8>(), left.len()),
+                core::slice::from_raw_parts_mut(right.as_mut_ptr().cast::<i8>(), right.len()),
+            )
+        };
+        self.decode_next(l, r)
+    }
+
+    /// The host arm of [`Self::pull_planar`]: the same bytes through local planar scratch and a
+    /// cast, because the host arm forbids `unsafe` and has the stack to spare.
+    #[cfg(not(target_arch = "arm"))]
+    fn pull_planar(&mut self, left: &mut [u8], right: &mut [u8]) -> Result<usize, SourceError> {
+        let (mut l, mut r) = ([0i8; M], [0i8; M]);
+        if left.len().min(right.len()) < M && !self.eos {
+            return Err(SourceError::BufferTooSmall {
+                have: left.len().min(right.len()),
+                need: M,
+            });
+        }
+        let n = self.decode_next(&mut l, &mut r)?;
+        for (dst, &src) in left[..n].iter_mut().zip(&l[..n]) {
+            *dst = src as u8;
+        }
+        for (dst, &src) in right[..n].iter_mut().zip(&r[..n]) {
+            *dst = src as u8;
+        }
+        Ok(n)
     }
 
     /// The ULI2 row of the cost table: the **U4 gate total**, at the 262,144-cycle period this
