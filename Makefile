@@ -16,7 +16,7 @@
         uli-player-cross uli-player-cross-rom \
         uli-overlay-test uli-kernel-twin \
         album-probe-art album-probe-test album-probe-rom album-probe \
-        album-bake album-pack-check album-seam-test album-geometry-test album-layout-test album-glyphs-test album-rom album-player-rom album-test album-card-test album-paint-test album-list-test album-art-check album-sprites-check \
+        album-bake album-flac-bake album-pack-check album-seam-test album-geometry-test album-layout-test album-glyphs-test album-rom album-rom-test album-player-rom album-test album-card-test album-paint-test album-list-test album-art-check album-sprites-check \
         album-refusal-test album-uli2-bake album-uli2-pack-check album-uli2-seam-test album-uli2-rom-test album-uli2-test \
         album-preview album-snapshots album-preview-check album-diff-rom \
         clean clean-cache check help toolchain-check target-spec-check
@@ -261,15 +261,15 @@ ALBUM_ROM := album-player.gba
 # `make album-rom` and every ROM gate build `uli2`; `BACKEND=flac` builds the A/B arm from the same
 # `album.toml`.
 BACKEND ?= uli2
-# **Recursively expanded on purpose** (`=`, not `:=`): `album-uli2-rom-test` sets `BACKEND := uli2`
-# as a *target-specific* variable, which a parse-time `ifeq` never sees — the first version of this
-# block used `ifeq` and silently built the FLAC image under a "backend: uli2" banner. These three are
-# therefore functions of `$(BACKEND)` evaluated at use time, and the two arms are spelled once.
+# **Recursively expanded on purpose** (`=`, not `:=`): a variable read in a recipe sees the value at
+# use time, and the first version of this block used a parse-time `ifeq` and silently built the FLAC
+# image under a "backend: uli2" banner. These are therefore functions of `$(BACKEND)` evaluated at use
+# time, and the two arms are spelled once. A target that needs one arm whatever the command line says
+# re-enters make with `BACKEND=<arm>` rather than setting it target-specifically, because a
+# prerequisite list (`album-bake`'s tools) is expanded at parse time and cannot see that.
 #
-# `--no-default-features` for the ULI2 arm on purpose: the default set links `backend-flac`, and a
-# FLAC codec at a 512-sample chain is a compile error (Q22's fourth term) — so the ULI2 image names
-# its own three flags plus the debug chrome, and nothing else.
-ALBUM_BACKEND_BAKE = $(if $(filter uli2,$(BACKEND)),album-bake,album-flac-bake)
+# `--no-default-features` on both arms on purpose: each image names its own codec, chain and clock
+# flags plus the debug chrome, and nothing else.
 # The feature list lives in its own variable because `$(if)` splits its arguments on **commas**: the
 # first version inline-truncated this to `--no-default-features --features backend-uli2`, which links
 # the ULI2 codec at the FLAC chain and is exactly what `src/backend/mod.rs` refuses — the compile
@@ -301,7 +301,6 @@ ALBUM_BACKEND_SKIPPED_FOLDS = $(if $(filter uli2,$(BACKEND)),2,1)
 ifneq ($(filter $(BACKEND),flac uli2),$(BACKEND))
 $(error BACKEND=$(BACKEND) is not a backend this tree builds: use flac or uli2)
 endif
-ALBUM_ULI2_ROM_RUN_LOG := album-uli2-rom-run.log
 # W3.4b step 4: the ULI2 image's own producer frame, on the gate script and on the card script.
 ALBUM_ULI2_REPLAY_ROM := album-uli2-replay.gba
 ALBUM_ULI2_REPLAY_LOG := album-uli2-test.log
@@ -1613,18 +1612,20 @@ album-probe: album-probe-rom
 # after the layout on purpose (§5.5a step 5): it resolves the face through the variant the bake just
 # selected, so `make album-bake ALBUM=<config>` gives one variant to both emitters and the pair
 # cannot be baked against different selections.
-album-bake: toolchain-check format uli-enc-build uli-pin-tool
+#
+# **One rule for both codecs** ("one artifact, one rule", PLAN-OF-RECORD "After the switchover"):
+# `BACKEND` selects the arm the bake produces (`--backend`), the same selector every ROM target reads,
+# so the ROM and its asset cannot be two different codecs. The ULI2 encoder tools are prerequisites
+# only on that arm. A target that needs one arm whatever `BACKEND` says runs
+# `$(MAKE) album-bake BACKEND=<arm>` in its recipe, because a prerequisite list cannot set a variable.
+album-bake: toolchain-check format $(if $(filter uli2,$(BACKEND)),uli-enc-build uli-pin-tool)
 	@test -f "$(ALBUM)" || { echo "album-bake: $(ALBUM) does not exist — pass ALBUM=<config> or check the tracked fixture is present"; exit 1; }
-	$(ALBUM_ULI2_TOOL_ENV) python3 scripts/album_bake.py "$(ALBUM)" --backend uli2
+	$(if $(filter uli2,$(BACKEND)),$(ALBUM_ULI2_TOOL_ENV)) python3 scripts/album_bake.py "$(ALBUM)" --backend $(BACKEND)
 	python3 scripts/album_glyphs.py
 
-# The FLAC A/B arm's bake (W3.5): the same `album.toml`, baked `--backend flac` to `GAFP` blobs at the
-# config's declared `flac` clock. It writes the same generated files `album-bake` does, so every ROM
-# target bakes its own arm first.
-album-flac-bake: toolchain-check format
-	@test -f "$(ALBUM)" || { echo "album-flac-bake: $(ALBUM) does not exist — pass ALBUM=<config> or check the tracked fixture is present"; exit 1; }
-	python3 scripts/album_bake.py "$(ALBUM)" --backend flac
-	python3 scripts/album_glyphs.py
+# The FLAC-arm bake, for targets whose host suites are FLAC-chain-only whatever `BACKEND` says
+# (`album-seam-test`, `album-layout-test`). Not a target: a recipe line.
+ALBUM_FLAC_BAKE = $(MAKE) --no-print-directory album-bake BACKEND=flac
 
 # The Phase-1 pack gate. Five legs, all fail-closed:
 #   1. the inputs a clone must have (the tracked config, the host suite) and the
@@ -2049,7 +2050,8 @@ album-uli2-seam-test: album-uli2-bake toolchain-check
 # seam suite (`#![cfg(not(shape-uli2/clock-c32768))]`; the ULI2 chain's is `album-uli2-seam-test`).
 # So it names the FLAC arm and bakes `album.toml --backend flac` first, rather than collecting zero tests under
 # the default set. `album_ui_host` is codec-agnostic and runs under the default (product) features.
-album-seam-test: toolchain-check album-flac-bake
+album-seam-test: toolchain-check
+	$(ALBUM_FLAC_BAKE)
 	@test $$(find $(ALBUM_CRATE_DIR)/tests -name 'album_seam_host.rs' | wc -l) -eq 1 \
 	  || { echo "album-seam-test: $(ALBUM_CRATE_DIR)/tests/album_seam_host.rs is missing — the seam's host half has to exist before a backend arm can be believed"; exit 1; }
 	@mkdir -p $(GATE_NEUTRAL_CWD)
@@ -2131,7 +2133,8 @@ album-seam-test: toolchain-check album-flac-bake
 # Since W3.5 the bar/title/variant legs it filters out of `album_pack_host` are the FLAC suite's
 # (that suite is FLAC-chain-gated), so this target bakes and builds the FLAC A/B arm for them. The
 # layout itself is codec-independent: both arms bake the same `album.toml`.
-album-layout-test: toolchain-check album-flac-bake
+album-layout-test: toolchain-check
+	$(ALBUM_FLAC_BAKE)
 	@test $$(find $(ALBUM_CRATE_DIR) -maxdepth 1 -name 'layout_spec.toml' | wc -l) -eq 1 \
 	  || { echo "album-layout-test: $(ALBUM_LAYOUT_SPEC) is missing or duplicated — one tracked layout spec, or this gate is measuring nothing"; exit 1; }
 	@command -v python3 >/dev/null 2>&1 \
@@ -2370,72 +2373,60 @@ album-glyphs-test: toolchain-check album-bake
 # which is the post-audio content proof (~817,429,485 c) plus the full asset fold (~439,233,721 c) =
 # ~75 s of CPU. That is the price of a gate artifact. `make album-player-rom` drops the flag when
 # what you want is something to sit in front of, and its verdict line says the terms were SKIPPED.
-# `make album-rom` — the product image for the selected backend. `BACKEND` on the command line is
-# known at parse time, so the dependency selects the bake here; a target-specific override cannot,
-# which is why `album-uli2-rom-test` depends on `album-uli2-bake` and this recipe directly.
-album-rom: $(ALBUM_BACKEND_BAKE) album-rom-build
+# `make album-rom` — **the** product image, for the selected backend (`BACKEND=uli2|flac`, default
+# uli2): the bake, the build and the memory gate, one rule for both codecs.
+album-rom: album-bake album-rom-build
 
-# **The build half, parameterised by `$(BACKEND)`** (W3.4a). It is a separate rule because make
-# expands a *prerequisite list* at parse time: `album-uli2-rom-test` sets `BACKEND := uli2` as a
-# target-specific variable, which the recipe sees and a prerequisite list never can — so each entry
-# point names its own bake above and shares this recipe, rather than the dependency list trying to be
-# a function of a variable that is not yet set when it is read.
+# **The build half, parameterised by `$(BACKEND)`** (W3.4a), shared by `album-rom` and
+# `album-rom-test`. It carries the **memory gate** on both arms, because every product build should
+# answer it, not one test target: `.iwram` <= 32,768 B and EWRAM sections <= 262,144 B, measured from
+# `size -A` by the *address* each section is placed at rather than by its name (AGENTS.md gotcha 13).
+# The ULI2 arm puts ~100 KiB of Huffman tables in EWRAM and `HotState` in IWRAM, so a link that overruns
+# either is a build failure here, not something a cartridge session discovers.
 album-rom-build: toolchain-check
 	cd $(ALBUM_CRATE_DIR) && $(CARGO) build --release --target $(TARGET_SPEC) \
 	  $(ALBUM_BACKEND_FEATURES) --features deep-audit --bin album-play
 	agb-gbafix $(ALBUM_ROM_BIN) -o $(ALBUM_BACKEND_ROM)
 	@ls -l $(ALBUM_BACKEND_ROM)
 	@size -A $(ALBUM_ROM_BIN) | grep -E '^(File|\.text|\.iwram|\.ewram|\.bss)'
+	@iwram=$$(size -A $(ALBUM_ROM_BIN) | awk '$$3 >= 50331648 && $$3 < 50364416 { n += $$2 } END { print n + 0 }'); \
+	ewram=$$(size -A $(ALBUM_ROM_BIN) | awk '$$3 >= 33554432 && $$3 < 33816576 { n += $$2 } END { print n + 0 }'); \
+	echo "  memory gate: iwram=$$iwram / 32768 B · ewram=$$ewram / 262144 B"; \
+	[ "$$iwram" -le 32768 ] || { echo "album-rom: .iwram is $$iwram B of 32,768 — the codec's hot state does not fit beside the app; this is the memory gate, not a warning"; exit 1; }; \
+	[ "$$ewram" -le 262144 ] || { echo "album-rom: EWRAM sections are $$ewram B of 262,144 — the tables and the ring do not fit; this is the memory gate, not a warning"; exit 1; }
 	@echo "  backend: $(BACKEND)"
 	@echo "  run: timeout -k 5 600 $(GBA_TEST_RUNNER) $(ALBUM_BACKEND_ROM) > $(ALBUM_ROM_RUN_LOG) 2>&1"
 	@echo "  judge by the log, never by the exit status. A Start-gated image with no scripted key ends"
 	@echo "  at its boot prompt and prints no verdict: that is the product's behaviour, not a failure. A"
 	@echo "  run that reaches 'verdict PASSED' then loops forever, so the timeout's exit 124 IS the pass."
 
-# **W3.4a's gate: the ULI2 image exists, boots to its prompt, and fits its memory** (issue #224's
-# successor, ruled 2026-12-04 in `crates/uli-lite/PLAN-OF-RECORD.md` → "W3 — the app switch";
-# claim 2 re-targeted 2026-12-07 by `BOOT`, ALBUM-UI.md §9 → `BOOT`).
+# **The product image's own gate, on either arm** (`make album-rom-test [BACKEND=flac]`). It was
+# W3.4a's `album-uli2-rom-test` (issue #224's successor; claim 2 re-targeted by `BOOT`, ALBUM-UI.md §9),
+# made codec-generic by the "one artifact, one rule" pass. Three claims, none of which another target
+# makes:
 #
-# Three claims, none of which any other target makes:
-#
-#   1. `make album-rom BACKEND=uli2` produces a fixed `.gba` — the selector, the ULI2 bake and the
-#      three-flag feature set, together or not at all;
-#   2. the image **boots under mGBA to its boot prompt, in the zero state, and refuses to begin the
+#   1. `make album-rom` produces a fixed `.gba` for the selected backend: the selector, the bake and the
+#      feature set, together or not at all;
+#   2. the **memory gate** holds (it is `album-rom-build`'s, so every product build answers it);
+#   3. the image **boots under mGBA to its boot prompt, in the zero state, and refuses to begin the
 #      album without a press**. This build carries no `input-replay` and no human, so the prompt *is*
 #      the headless run's end state: the row must read `transport=IDLE periods=0 focus=none
-#      icon=play`, and no `prefilled`/`feed:`/`verdict` line may appear at all — that is §7.1's
-#      placement C proved on the product artifact rather than the gate arm, i.e. an accepted album that
-#      has decoded nothing. It is also the only target that draws the boot screen at the ULI2 triple.
-#      Before `BOOT` this row ran the album to its verdict line; after `BOOT` an unpressed playthrough
-#      is a run the product does not perform, and the playthrough claims (feed, `underflows=0`, the
-#      period audit, the producer frame at this triple) are `album-uli2-test`'s, on both scripts;
-#   3. the **memory gate** this ladder carries from here on: `.iwram` <= 32,768 B and EWRAM sections
-#      <= 262,144 B, measured from `size -A` by the *address* each section is placed at rather than by
-#      its name — the ULI2 arm puts ~100 KiB of Huffman tables in EWRAM and `HotState` in IWRAM, and a
-#      first link that overruns either is not something a cartridge session should discover.
+#      icon=play`, and no `prefilled`/`feed:`/`verdict` line may appear at all. That is §7.1's
+#      placement C proved on the product artifact rather than the gate arm: an accepted album that has
+#      decoded nothing. An unpressed playthrough is a run the product does not perform, so the
+#      playthrough claims (feed, `underflows=0`, the period audit, the producer frame) are `album-test`'s
+#      on the same arm.
 #
-# Since W3.5 the image is the **product** album's (`album.toml`, the `album-bake` prerequisite) and it
-# carries `deep-audit` like every `album-rom` image: a `uli2` bake now writes real per-track content
-# pins (W3.4c, `gen_track_folds`), so the audited build is the one that ships. The proofs run after the
-# audio, so a headless run that stops at the prompt never reaches them; `album-test` is their owner.
-# Order matters here: a target-specific assignment **closes** the rule it follows, so it comes first
-# and the rule (with its recipe) after it. Written the other way round, make reads the assignment as
-# the end of a rule and reports the next tab line as "recipe commences before first target".
-album-uli2-rom-test: BACKEND := uli2
-album-uli2-rom-test: album-bake album-rom-build
-	@echo "album-uli2-rom-test: memory gate on $(ALBUM_BACKEND_ROM)"
-	@iwram=$$(size -A $(ALBUM_ROM_BIN) | awk '$$3 >= 50331648 && $$3 < 50364416 { n += $$2 } END { print n + 0 }'); \
-	ewram=$$(size -A $(ALBUM_ROM_BIN) | awk '$$3 >= 33554432 && $$3 < 33816576 { n += $$2 } END { print n + 0 }'); \
-	size -A $(ALBUM_ROM_BIN) | grep -E '^(\.iwram|\.ewram|\.bss|\.data|\.text)' | sed 's/^/    /'; \
-	echo "  iwram=$$iwram / 32768 B · ewram=$$ewram / 262144 B"; \
-	[ "$$iwram" -le 32768 ] || { echo "album-uli2-rom-test: .iwram is $$iwram B of 32,768 — the ULI2 arm's HotState and ClassTables do not fit beside the app; this is the memory gate, not a warning"; exit 1; }; \
-	[ "$$ewram" -le 262144 ] || { echo "album-uli2-rom-test: EWRAM sections are $$ewram B of 262,144 — the code tables and the ring do not fit; this is the memory gate, not a warning"; exit 1; }
+# The image is the product album's and carries `deep-audit` like every `album-rom` image. The proofs run
+# after the audio, so a headless run that stops at the prompt never reaches them; `album-test` owns them.
+ALBUM_ROM_TEST_LOG = album-rom-test-$(BACKEND).log
+album-rom-test: album-bake album-rom-build
 	@status=0; \
-	  timeout -k 5 300 $(GBA_TEST_RUNNER) $(ALBUM_BACKEND_ROM) > $(ALBUM_ULI2_ROM_RUN_LOG) 2>&1 || status=$$?; \
-	  grep -E '^\[album-rom\] (surface:|input:|boot:|scene:|feed:|verdict)' $(ALBUM_ULI2_ROM_RUN_LOG) | head -8 | sed 's/^/  /'; \
-	  if grep -q 'FAIL the stack does not fit above .iwram' $(ALBUM_ULI2_ROM_RUN_LOG); then \
-	    grep 'FAIL the stack does not fit' $(ALBUM_ULI2_ROM_RUN_LOG) | sed 's/^/  /'; \
-	    echo "album-uli2-rom-test: BLOCKED — the image's frame does not fit in the IWRAM the ULI2 arm leaves."; \
+	  timeout -k 5 300 $(GBA_TEST_RUNNER) $(ALBUM_BACKEND_ROM) > $(ALBUM_ROM_TEST_LOG) 2>&1 || status=$$?; \
+	  grep -E '^\[album-rom\] (surface:|input:|boot:|scene:|feed:|verdict)' $(ALBUM_ROM_TEST_LOG) | head -8 | sed 's/^/  /'; \
+	  if grep -q 'FAIL the stack does not fit above .iwram' $(ALBUM_ROM_TEST_LOG); then \
+	    grep 'FAIL the stack does not fit' $(ALBUM_ROM_TEST_LOG) | sed 's/^/  /'; \
+	    echo "album-rom-test [$(BACKEND)]: BLOCKED — the image's frame does not fit in the IWRAM the arm leaves."; \
 	    echo "  The BIOS puts SP at 0x03007F00, so .iwram's 26,120 B (Huffman tables stay in EWRAM; HotState,"; \
 	    echo "  ClassTables and the codec's ARM kernels are in IWRAM) leaves 6,392 B. The frame is 2,432 B (2026-12-07), and the boot's open goes ~1,960 B below it"; \
 	    echo "  (cold residents as .ewram statics, one borrowed source with no decode scratch, .bss seek and"; \
@@ -2443,22 +2434,31 @@ album-uli2-rom-test: album-bake album-rom-build
 	    echo "  the depth under main with a canary before changing placement; see PLAN-OF-RECORD.md W3.4a."; \
 	    exit 1; \
 	  fi; \
-	  grep -q '^\[album-rom\] boot: screen=boot cells=[0-9][0-9]* transport=IDLE periods=0 focus=none icon=play' $(ALBUM_ULI2_ROM_RUN_LOG) \
-	    || { echo "album-uli2-rom-test: the ULI2 image did not reach its boot prompt in the zero state — see $(ALBUM_ULI2_ROM_RUN_LOG)"; exit 1; }; \
-	  grep -q '^\[album-rom\] input: HARDWARE (REG_KEYINPUT)' $(ALBUM_ULI2_ROM_RUN_LOG) \
-	    || { echo "album-uli2-rom-test: this arm is the unpressed one — if it carries a scripted key machine, what ran is not the headless claim"; exit 1; }; \
-	  if grep -qE '^\[album-rom\] (prefilled|feed:|verdict)' $(ALBUM_ULI2_ROM_RUN_LOG); then \
-	    grep -E '^\[album-rom\] (prefilled|feed:|verdict)' $(ALBUM_ULI2_ROM_RUN_LOG) | sed 's/^/  /'; \
-	    echo "album-uli2-rom-test: the unpressed run decoded audio. The prompt sits after the gate and before"; \
-	    echo "  the prefill (ALBUM-UI.md §7.1 placement C), so a headless boot stops at the prompt; the"; \
-	    echo "  playthrough claims at this triple are album-uli2-test's, on both scripts."; \
+	  grep -q '^\[album-rom\] boot: screen=boot cells=[0-9][0-9]* transport=IDLE periods=0 focus=none icon=play' $(ALBUM_ROM_TEST_LOG) \
+	    || { echo "album-rom-test [$(BACKEND)]: the image did not reach its boot prompt in the zero state — see $(ALBUM_ROM_TEST_LOG)"; exit 1; }; \
+	  grep -q '^\[album-rom\] input: HARDWARE (REG_KEYINPUT)' $(ALBUM_ROM_TEST_LOG) \
+	    || { echo "album-rom-test [$(BACKEND)]: this arm is the unpressed one — if it carries a scripted key machine, what ran is not the headless claim"; exit 1; }; \
+	  if grep -qE '^\[album-rom\] (prefilled|feed:|verdict)' $(ALBUM_ROM_TEST_LOG); then \
+	    grep -E '^\[album-rom\] (prefilled|feed:|verdict)' $(ALBUM_ROM_TEST_LOG) | sed 's/^/  /'; \
+	    echo "album-rom-test [$(BACKEND)]: the unpressed run decoded audio. The prompt sits after the gate and"; \
+	    echo "  before the prefill (ALBUM-UI.md §7.1 placement C), so a headless boot stops at the prompt; the"; \
+	    echo "  playthrough claims are album-test's, on the same arm."; \
 	    exit 1; \
 	  fi
-	@echo "album-uli2-rom-test passed: BACKEND=uli2 builds a fixed .gba, the memory gate holds, and the"
+	@echo "album-rom-test passed [$(BACKEND)]: the product image builds fixed, the memory gate holds, and the"
 	@echo "  headless image stops at its boot prompt in the zero state — IDLE, no period served, no focus,"
 	@echo "  the play triangle — and decodes nothing before a press, so placement C holds on the product"
-	@echo "  artifact and not only on the gate arm. The playthrough claims (feed, underflows, the period"
-	@echo "  audit, the producer frame) are album-uli2-test's: exit 0 on both scripts, 902 permille."
+	@echo "  artifact. The playthrough claims (feed, underflows, the period audit) are album-test's."
+
+# **Renamed targets ("one artifact, one rule", 2026-12-07).** Each old name still works: it runs the
+# new rule and prints one line naming it, so commands in the UI environment and in older notes keep
+# working. A later PR removes these once ALBUM-UI.md, ALBUM-PLAYER.md and AGENTS.md use the new names.
+album-flac-bake:
+	@echo "album-flac-bake: renamed — running 'make album-bake BACKEND=flac' (one rule for both codecs)"
+	@$(MAKE) --no-print-directory album-bake BACKEND=flac
+album-uli2-rom-test:
+	@echo "album-uli2-rom-test: renamed — running 'make album-rom-test BACKEND=uli2' (one rule for both codecs)"
+	@$(MAKE) --no-print-directory album-rom-test BACKEND=uli2
 
 # **W3.4b step 4: the ULI2 image measures its own producer frame** (`crates/uli-lite/PLAN-OF-RECORD.md`
 # → "W3.4b: the output form"). Until this target, the 95 % rule on this arm was a statement about the
@@ -2470,6 +2470,12 @@ album-uli2-rom-test: album-bake album-rom-build
 # and print a `producer frame worst` at or under 95 % of the period the run prints, and the verdict must
 # read PASSED. Its pin terms are SKIPPED on this build (W3.4c); the ledger term was ungated until the
 # paint reader stopped serving the pre-seam install frame (`Paint::new`, W3.4b, 2026-12-07).
+#
+# **Classified as the ULI2 codec fixture's instrument, not a product gate** ("one artifact, one rule",
+# 2026-12-07). It bakes `album_uli2.toml`, not the product album, so it sits with
+# `album-uli2-bake`/`-pack-check`/`-seam-test`. It stays because its gate-script run is the row of
+# record `FrameCostModel::ULI2` cites (236,544 c). The product image's playthrough gate is
+# `album-test`, which builds ULI2 by default.
 define ALBUM_ULI2_REPLAY_RUN
 	cd $(ALBUM_CRATE_DIR) && $(CARGO) build --release --target $(TARGET_SPEC) --bin album-play \
 	  $(call album_uli2_features,$(ALBUM_ULI2)),$(1)
@@ -2513,7 +2519,7 @@ album-uli2-test: album-uli2-bake toolchain-check
 # proves the paint did not starve the ring. The card's geometry and opaqueness are the host
 # gate's (`tests/album_surface_host.rs`); this target is the runtime witness that the
 # `Select` path is wired, not a second geometry gate.
-album-card-test: toolchain-check $(ALBUM_BACKEND_BAKE)
+album-card-test: toolchain-check album-bake
 	cd $(ALBUM_CRATE_DIR) && $(CARGO) build --release --target $(TARGET_SPEC) --bin album-play \
 	  $(ALBUM_BACKEND_FEATURES) --features "input-replay deep-audit replay-script-card"
 	agb-gbafix $(ALBUM_ROM_BIN) -o $(ALBUM_CARD_ROM)
@@ -2555,7 +2561,7 @@ album-card-test: toolchain-check $(ALBUM_BACKEND_BAKE)
 # the ULI2 leg asserts. The shallow-ring **spread** path is codec-agnostic code that this script
 # reaches only on the FLAC arm, so a ULI2 run finishes by running the FLAC leg too, and the witness is
 # kept rather than dropped.
-album-paint-test: toolchain-check $(ALBUM_BACKEND_BAKE)
+album-paint-test: toolchain-check album-bake
 	cd $(ALBUM_CRATE_DIR) && $(CARGO) build --release --target $(TARGET_SPEC) --bin album-play \
 	  $(ALBUM_BACKEND_FEATURES) --features "input-replay deep-audit replay-script-act3"
 	agb-gbafix $(ALBUM_ROM_BIN) -o $(ALBUM_PAINT_ROM)
@@ -2596,7 +2602,7 @@ album-paint-test: toolchain-check $(ALBUM_BACKEND_BAKE)
 # scene summary (`last=list`), the skip row the activation produced (`→track 3`, content_at=5), a
 # real list window on the paint line (`max_cells` >= one window, `mixed_over=0`), and the audio
 # ledger (`underflows=0`, `end=ALBUM_END`). The host model's F3/F7/F12 legs are `album_ui_host`'s.
-album-list-test: toolchain-check $(ALBUM_BACKEND_BAKE)
+album-list-test: toolchain-check album-bake
 	cd $(ALBUM_CRATE_DIR) && $(CARGO) build --release --target $(TARGET_SPEC) --bin album-play \
 	  $(ALBUM_BACKEND_FEATURES) --features "input-replay deep-audit replay-script-list"
 	agb-gbafix $(ALBUM_ROM_BIN) -o $(ALBUM_LIST_ROM)
@@ -2693,7 +2699,7 @@ album-sprites-check:
 # The human artifact, and the **only** build that names `product-start`: it opens on the record's
 # first track (track 0). The gate arms keep track 1, whose 4.3-minute master would make a scripted
 # traversal pay for nothing (the `START_TRACK` doc explains the split).
-album-player-rom: $(ALBUM_BACKEND_BAKE)
+album-player-rom: album-bake
 	cd $(ALBUM_CRATE_DIR) && $(CARGO) build --release --target $(TARGET_SPEC) --bin album-play \
 	  $(ALBUM_BACKEND_FEATURES) --features product-start
 	agb-gbafix $(ALBUM_ROM_BIN) -o $(ALBUM_FAST_ROM)
@@ -2709,7 +2715,7 @@ album-player-rom: $(ALBUM_BACKEND_BAKE)
 # same (mGBA initialises VRAM to zero); on a Quick-Boot loader that does not, only the fill build is
 # guaranteed to show the intended art instead of whatever VRAM held. Flash both; the one that boots
 # tells you whether the page fill was the hardware difference. Neither image is a gate artifact.
-album-diff-rom: $(ALBUM_BACKEND_BAKE)
+album-diff-rom: album-bake
 	cd $(ALBUM_CRATE_DIR) && $(CARGO) build --release --target $(TARGET_SPEC) --bin album-play \
 	  $(ALBUM_BACKEND_FEATURES)
 	agb-gbafix $(ALBUM_ROM_BIN) -o $(ALBUM_DIFF_FILL_ROM)
@@ -2787,7 +2793,7 @@ album-diff-rom: $(ALBUM_BACKEND_BAKE)
 # the prompt, decode no audio before it; and the player's own boot work (`total − wait`, the listener's
 # wait subtracted because it is not the cart's) fits AP-1's 1.5 s ceiling. That last comparison is the one
 # the AP-1 row has asked for since 2026-11-20 and never had: the number was printed and nothing read it.
-album-test: toolchain-check $(ALBUM_BACKEND_BAKE)
+album-test: toolchain-check album-bake
 	cd $(ALBUM_CRATE_DIR) && $(CARGO) build --release --target $(TARGET_SPEC) --bin album-play $(ALBUM_BACKEND_FEATURES) --features "input-replay deep-audit"
 	agb-gbafix $(ALBUM_ROM_BIN) -o $(ALBUM_REPLAY_ROM)
 	@status=0; \
@@ -3175,6 +3181,25 @@ endif
 help:
 	@echo "gba-sound-player — build targets"
 	@echo ""
+	@echo "  Album player — the product. One rule per artifact; BACKEND=uli2 (default) or BACKEND=flac"
+	@echo "  (the A/B arm of the same album.toml) selects the codec, its bake and its clock together:"
+	@echo "    album-bake           album.toml -> assets/ + src/assets.rs, layout.rs, glyphs.rs for BACKEND"
+	@echo "    album-rom            -> $(ALBUM_ROM) (FLAC: album-player-flac.gba): bake, the audited build"
+	@echo "                         and the memory gate"
+	@echo "    album-rom-test       album-rom, then a headless boot to its prompt in the zero state"
+	@echo "    album-player-rom     -> $(ALBUM_FAST_ROM): the same image without deep-audit, to sit in front of"
+	@echo "    album-test           AP-1's playthrough gate: the replay script to the album's end, every term"
+	@echo "                         read from $(ALBUM_TEST_LOG); exit 124 from the runner is the pass path"
+	@echo "  Album player — gates: album-card-test, album-paint-test, album-list-test (ROM, on BACKEND);"
+	@echo "    album-pack-check, album-seam-test, album-layout-test (host, the FLAC chain's suites),"
+	@echo "    album-geometry-test, album-glyphs-test, album-art-check, album-sprites-check,"
+	@echo "    album-refusal-test, album-preview-check (host). Details further down."
+	@echo "  Album player — instruments: album-diff-rom, album-preview, album-snapshots, album-probe*;"
+	@echo "    the ULI2 codec fixture: album-uli2-bake, album-uli2-pack-check, album-uli2-seam-test,"
+	@echo "    album-uli2-test (its producer-frame run is the row of record for FrameCostModel::ULI2)."
+	@echo "  Renamed, still working: album-flac-bake -> album-bake BACKEND=flac;"
+	@echo "    album-uli2-rom-test -> album-rom-test BACKEND=uli2."
+	@echo ""
 	@echo "  Baseline ROM:          native-rom | podman-rom   -> $(ROM)"
 	@echo ""
 	@echo "  FLAC happy path (16,384 Hz, FIXED/16-bit/2048-sample frames):"
@@ -3182,7 +3207,6 @@ help:
 	@echo "    make master-play-rom INPUT=track.wav     -> $(MASTER_PLAY_ROM) (playable)"
 	@echo "    make native-product-play-rom               -> $(PRODUCT_PLAY_ROM) (committed asset)"
 	@echo "    make native-flac-rom                       -> $(FLAC_ROM) (decode/verify only)"
-	@echo "    make native-spike-rom                      -> $(SPIKE_ROM) (measurement instrument)"
 	@echo "  A playback ROM's run ends in loop {}: with mgba-test-runner, exit 124 IS the pass."
 	@echo ""
 	@echo "  FLAC gates:"
@@ -3216,24 +3240,14 @@ help:
 	@echo "      uli-bench            build + run + read PASS: 129-frame cycle/witness image"
 	@echo "      uli-kernel-twin      the asm kernels are bit-exact on the ARM7TDMI"
 	@echo "      uli-gate-fixture     the gate total on the fixture (~2 s); uli-gate is the album (~2 min)"
-	@echo "    ULI2 player (the shipped path): uli-player (headphone), uli-player-speaker (folded),"
-	@echo "      uli-playback-test (the ring/feeder host suite), uli-play-rom (audio-only listen image)"
+	@echo "    uli-playback-test      the ring/feeder host suite of the player chain the album ships"
 	@echo "    ULI2 album-scale witnesses (need ffmpeg + the venv python; assets are"
 	@echo "      gitignored build output): uli-album-asset, uli-adversarial-asset, uli-cross-asset,"
 	@echo "      uli-two-track-asset, uli-playback-track-pin; then uli-album-bench (the tail),"
-	@echo "      uli-gate (the gate total: decode + convert + IRQ + DMA), uli-player-cross,"
-	@echo "      uli-player-two-track. ULI_CORPUS_FEATURE= selects the corpus for the bench/gate."
-	@echo "    ULI2 attribution (measurement instruments, NOT gates — pins fail by design; read the"
-	@echo "      timed window, never the verdict): uli-attrib, uli-attrib-subframe, uli-frame-ops"
+	@echo "      uli-gate (the gate total: decode + convert + IRQ + DMA)."
+	@echo "      ULI_CORPUS_FEATURE= selects the corpus for the bench/gate."
 	@echo "    Opus (OPUS.md): native-opus-rom, opus-test"
-	@echo "    Album Player, Phase 0 (AP-0 — the probe aggregate; nothing here is"
-	@echo "      wired into flac-check or test): album-probe-rom (five probe ROMs: AP-0's"
-	@echo "      three + 2b PR-(2)'s render/presentation bins),"
-	@echo "      album-probe (run all five headless; PASS and the named legs read from each log),"
-	@echo "      album-probe-art (regenerate the tracked ART1 blob + pin),"
-	@echo "      album-probe-test (the AP-0 host gate)."
-	@echo "    Album Player, Phase 1 (pack step + the app seam; ALBUM-PLAYER.md §9.0 A3a, §4.2b):"
-	@echo "      album-bake (album.toml -> assets/*.gfp + ALBM1 + src/assets.rs),"
+	@echo "    Album Player gates in detail (ALBUM-PLAYER.md §9.0 A3a, §4.2b; the product targets are at the top):"
 	@echo "      album-pack-check (two byte-identical bakes, the four refusals, the ALBM1 host gate),"
 	@echo "      album-seam-test (the seam's host gate: derived geometry vs the shipped figures, both"
 	@echo "      backend arms, the FLAC arm's fnv_pcm and fnv_fifo_l/fnv_fifo_r pins, and a stub-only"
@@ -3259,15 +3273,7 @@ help:
 	@echo "      own floored suite, which is where §5.5's one-line elision is checked against the bake's copy of"
 	@echo "      the rule; host-only, and not"
 	@echo "      a prerequisite of album-rom, which gets its atlas through album-bake),"
-	@echo "      Every album ROM target builds the product codec, ULI2 (album.toml), since W3.5; add"
-	@echo "      BACKEND=flac for the FLAC A/B arm of the same album.toml, e.g. make album-test BACKEND=flac."
-	@echo "      album-rom -> $(ALBUM_ROM) (bake + the audited ROM: all five verdict terms true; run it"
-	@echo "      with mgba-test-runner and read the [album-rom] ledger — exit 124 IS the pass),"
-	@echo "      album-player-rom -> $(ALBUM_FAST_ROM) (the same ROM built without deep-audit: no cold"
-	@echo "      re-decode, no asset fold, and the verdict says pcm/fifo/assets=SKIPPED),"
-	@echo "      album-test -> $(ALBUM_REPLAY_ROM) (AP-1's gate: the REPLAY arm run headless to the album's"
-	@echo "      end; every gated term, skip, pause and track-end advance asserted from $(ALBUM_TEST_LOG),"
-	@echo "      exit 124 being the pass path)."
+	@echo "    Album Player instruments in detail:"
 	@echo "      album-diff-rom -> $(ALBUM_DIFF_FILL_ROM) + $(ALBUM_DIFF_NOFILL_ROM) (the same player with and"
 	@echo "      without the explicit page fill; a hardware A/B for a Quick-Boot loader that leaves VRAM"
 	@echo "      uninitialised. Flash both; neither is a gate artifact),"
@@ -3276,6 +3282,17 @@ help:
 	@echo "      start slot showing its play/pause pair), from the same Write"
 	@echo "      list the ROM's map gets. An instrument for §5.6's human witness, not a gate),"
 	@echo "      and the same again as a 30x20 character grid in the .txt beside each."
+	@echo ""
+	@echo "  Instruments (measurement and listening images: not the product, not exit gates):"
+	@echo "    native-spike-rom -> $(SPIKE_ROM) (the FLAC measurement instrument; spike-test is its witness)"
+	@echo "    ULI2 player images: uli-player (headphone), uli-player-speaker (folded), uli-play-rom"
+	@echo "      (audio-only listen image), uli-player-cross, uli-player-two-track"
+	@echo "    ULI2 attribution (pins fail by design; read the timed window, never the verdict):"
+	@echo "      uli-attrib, uli-attrib-subframe, uli-frame-ops"
+	@echo "    Album Player, Phase 0 probes (AP-0; nothing here is wired into flac-check or test):"
+	@echo "      album-probe-rom (five probe ROMs: AP-0's three + 2b PR-(2)'s render/presentation bins),"
+	@echo "      album-probe (run all five headless; PASS and the named legs read from each log),"
+	@echo "      album-probe-art (regenerate the tracked ART1 blob + pin), album-probe-test (AP-0's host gate)"
 	@echo "  Tests/format:  test (test-rom + flac-test + uli-test), test-rom, check, format"
 	@echo "  Housekeeping:  clean (outputs only; caches kept), clean-deep (+ every"
 	@echo "                 workspace's target/), clean-cache (container volumes),"

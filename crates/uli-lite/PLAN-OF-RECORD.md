@@ -965,7 +965,7 @@ are not planned (2026-12-07): they return only if a hardware run reads anything 
 **Acceptance:** both units, both carts, verdict `PASSED`, no audible artifact, the SRAM figures and
 Step 2's margin-to-failure recorded here and in the W3.5 row; the FLAC arm stays green.
 
-### After the switchover: one production artifact, one make rule (noted 2026-12-04; planned 2026-12-07, next)
+### After the switchover: one production artifact, one make rule (noted 2026-12-04; planned and done 2026-12-07)
 
 The Makefile now carries a *development* surface that has quietly become the interface: parallel
 rules that each build their own ROM for their own concern — `album-rom` for the product image,
@@ -1018,6 +1018,25 @@ target must not break its commands. `ALBUM-UI.md` and `ALBUM-PLAYER.md` name `al
    targets and are listed under their own `help` heading. Nothing is deleted.
 5. **Acceptance:** every gate in AGENTS.md's table exits 0 under both its old and its new name, on
    both arms where it has two, and `make help` reads as the product surface first.
+
+**Done 2026-12-07 (branch `chore/one-artifact-one-rule`).** What was ruled:
+
+- `album-bake` bakes `--backend $(BACKEND)` and needs the ULI2 encoder tools only on that arm.
+  `album-flac-bake` is an alias for `album-bake BACKEND=flac`. The FLAC-chain host suites
+  (`album-seam-test`, `album-layout-test`) re-enter make with `BACKEND=flac` (`$(ALBUM_FLAC_BAKE)`),
+  so they get their arm whatever the command line says. `ALBUM_BACKEND_BAKE` is gone.
+- The memory gate moved into `album-rom-build`, so every `album-rom` build answers it on both arms.
+  The boot-prompt run became `album-rom-test [BACKEND=flac]`, and `album-uli2-rom-test` is an alias
+  for `album-rom-test BACKEND=uli2`.
+- **`album-uli2-test` stays, classified as the ULI2 fixture's instrument.** It bakes
+  `album_uli2.toml`, not the product album, and its gate-script run is the row of record
+  `FrameCostModel::ULI2` cites. Nothing needs folding into `album-test`: that target already runs
+  the product image at ULI2 and reads its own producer-frame line.
+- `make help` opens with the album player's product targets, then its gates, then its instruments,
+  and lists the renamed targets. Probes, the FLAC spike, the `uli-player*` images and the
+  attribution instruments sit under their own "Instruments" heading. No target was deleted.
+- Removing the two aliases is the follow-up, once `ALBUM-UI.md` and `ALBUM-PLAYER.md` use the new
+  names. Those documents belong to the UI track, and this PR leaves them alone.
 
 **Opened by the review of W3.2 (2026-12-01 → Q22 in `ALBUM-PLAYER.md` §15, and
 [`../../SAMPLE-RATE.md`](../../SAMPLE-RATE.md)).** The caller ruled that the clock is configured,
