@@ -364,6 +364,96 @@ separate 32 KiB pool), 56 of 128 OAM, 1 of 16 VPAL banks, 30 sprites on the titl
 is the one an emulator is least entitled to predict, which is why it is measured here as a
 fold rather than assumed from §5.7's "~256 cycles at 32-bit".
 
+### 2026-12-08 — arm D and arm D2: the frame-paced BG control (AP-3c)
+
+Arms A–C never *frame-paced a background*, so everything the plan said about "a chrome that
+updates every frame" (ALBUM-PLAYER.md §5.7's policy, §13's AP-3c/AP-6 rows) was arithmetic on
+AP-3b's per-cell figure. Arm D is that missing control, arm D2 its counterfactual; both are
+probe-only and touch no product file.
+
+Arm D holds all three backgrounds shown and calls `commit()` **every frame** for 60 frames,
+rewriting `cells` entries in each of `dirty_maps` of them, with the same producer and chain
+arms A–C use (a FLAC-shaped period, 573,440 c). The row `(0,3)` writes nothing; `(1,1)` and
+`(1,3)` write one cell in one map, then in three, which isolates agb's whole-map copy; the
+rest is the write curve.
+
+```
+present paced cells=0 maps=3 frames=60 pass sum=13401574 min=4169 max=287987 work/frame=40 commit/frame=158746 commit/min=3811 commit/max=287625 pass/frame=223359
+present paced cells=1 maps=1 frames=60 work/frame=1541 commit/frame=160064 commit/min=8556 pass/frame=229369
+present paced cells=1 maps=3 frames=60 work/frame=3043 commit/frame=168854 commit/min=18490 pass/frame=238204
+present paced cells=120 maps=1 frames=60 pass sum=16192657 work/frame=133943 work/cell=1116 commit/frame=69696 pass/frame=269877
+present paced cells=480 maps=1 frames=60 pass sum=45053955 work/frame=606456 work/cell=1263 commit/frame=11220 pass/frame=750899
+present paced-audio cells_per_map=480 dirty_maps=1 audio=live periods=78 late_max=3 late_over_grace=0 underflows=0
+present map_vblank frames=59 dmas=59 handler_sum=252644 handler_max=4320 handler_per_frame=4282 pass_sum=3079554 per_frame=51325 commits=0 landed=59 mismatch=0 vblank_budget=83776
+present compare_bg clean_floor/frame=158746 one_map/frame=160064 map_copy_one=1318 map_copy_three=10108 handler/frame=4282 handler/max=4320 vblank_budget=83776 video_period=280896 over_video_rows=9 starved_rows=0 rows=9
+```
+
+| row | writes/frame | per cell | `commit`/frame | pass/frame | pass max | audio |
+|---|---|---|---|---|---|---|
+| nothing dirty, 3 BGs shown | 40 c | — | mean 158,746 c, **min 3,811 c**, max 287,625 c | 223,359 c | 287,987 c | 0 underflows, `late_max=1` |
+| 1 cell × 1 map | 1,541 c | 1,541 c | 160,064 c | 229,369 c | 291,502 c | 0 |
+| 1 cell × 3 maps | 3,043 c | ×3 maps | 168,854 c | 238,204 c | 303,649 c | 0 |
+| 8 cells | 8,417 c | 1,052 c | 160,268 c | 235,215 c | 291,498 c | 0 |
+| 30 cells | 29,246 c | 974 c | 145,475 c | 240,999 c | 296,207 c | 0 |
+| 60 cells | 62,523 c | 1,042 c | 114,279 c | 244,712 c | 294,046 c | 0 |
+| 120 cells | 133,943 c | 1,116 c | 69,696 c | 269,877 c | 351,036 c | 0 |
+| 240 cells | 288,345 c | 1,201 c | 39,720 c | 411,145 c | 554,380 c | 0 |
+| 480 cells | 606,456 c | 1,263 c | 11,220 c | 750,899 c | 864,390 c | 0 |
+| **D2: same map copy, started in the VBlank handler** | 2 map cells | — | **no `commit`** | **51,325 c** | 103,093 c | 0 underflows, `late_max=5` of a 16-sample grace |
+
+**Four things come out of this, and two of them contradict the arithmetic they replaced.**
+
+1. **A clean map is not copied, and the frame-paced cost is the halt.** With nothing dirty,
+   `commit()`'s *floor* for three shown backgrounds is **3,811 c** — that is all of agb's
+   presentation bookkeeping. Its *mean* is 158,746 c and its max 287,625 c, i.e. one video
+   period, because `commit` waits for a VBlank first. Every "expensive commit" figure in this
+   file is that wait, not work.
+2. **A dirty map is copied whole, and charged per dirty map.** Read it at the **floor**, where the
+   wait is absent: one dirty 2 KiB screenblock raises `commit()` from **3,811 c to 8,556 c
+   (+4,745 c)**, and three dirty maps to **18,490 c (+14,679 c)** — about **4.8 k c per block**.
+   At the *mean* the same two rows move only **+1,318 c** and **+10,108 c**, because the copy runs
+   inside the blanking interval the pass was already waiting for: the first block is absorbed by a
+   wait this primitive performs anyway, and only the third escapes it. The copy is therefore real,
+   per dirty map, and small against a video period — and it was never what the plan's "480 cells ≈
+   440 k c ≈ 1.57 video frames" (ALBUM-PLAYER.md §13's AP-3c/AP-6 rows, §11's note (5) ruling 6) was
+   pricing: that was 480 cells of *writes* at L2's coefficient,
+   and the measurement puts 480 cells at **606,456 c/frame of writes** with at most ~15 k of copy.
+3. **The write curve is ~970–1,260 c per changed cell**, so AP-3b L2's 917 c/cell is a
+   floor, not an estimate: it holds at 8–60 cells and drifts up ~1.4× by 480. The 60 Hz
+   ceiling for a frame-paced BG repaint is where the writes reach one video period —
+   **roughly 180–240 cells**, and past that the loop runs slower than the screen.
+4. **The cost lands on the display, not on the audio.** All 9 rows had a pass whose max
+   exceeded one video period, and **not one row underflowed the producer**, including 480
+   cells/frame (`periods=78`, `underflows=0`, `late_max=3`). "It would starve the producer"
+   was the wrong argument for `CHROME-OBJ`: the producer has room; what a commit-per-frame
+   loop loses is the ability to present at the screen's rate — and at D2, with the *same*
+   2 KiB map transfer started in the VBlank handler instead, the handler pays **4,282 c
+   (max 4,320 c) against an 83,776 c blanking interval** and the main loop falls to
+   **51,325 c/frame** with zero underflows and every byte verified in VRAM (59/59).
+
+So the presentation half of the `CHROME-OBJ` case is now measured on both sides, and it says
+the expensive thing is *starting the transfer from the main loop*, not the transfer. What
+still argues for OBJ specifically is the write side: an OBJ entry change costs 226 c
+(`present obj`), against ~1,000 c for a map cell — and a chrome that moves every frame pays
+that per cell, per frame.
+
+The two DMA figures in this section are different transfers — arm C presents **256 words** of OAM
+at 2,026 c (**7.9 c/word**), D2 presents **512 words** to a BG screenblock at 4,282 c
+(**8.4 c/word**) — but they agree on a per-word cost of ~8 c, and that is the coefficient the plan's
+~900 c range-present estimate (ALBUM-PLAYER.md §11's note (5), ruling 3; 112 words) is scaled from. Both readings include the handler's entry/exit
+and its spin on the enable bit, so ~8 c/word is a coefficient for transfers of this shape and size, not a
+per-word law. The estimate stays arithmetic — no
+range-scoped present has ever run, and `deferred=` has never been read — but it is now scaled from a
+coefficient measured twice, and the "~450 c of a frame, ≈ 0.16 %" window this work first sketched was
+the same 448 B counted at 2 c per halfword: the measured figure is ~900 c, **≈ 0.32 %**.
+
+Two instrument notes, both the kind that has bitten this probe before: the log truncates a
+line at **256 characters**, so a row that wants to print fifteen columns silently loses the
+last few — the `compare_bg` row is deliberately short and the Makefile's grep is anchored at
+its end so a truncated row fails the gate rather than reading as a pass; and a `pass.max`
+ladder is **not** monotone in a path that contains a `commit`, because the wait dominates and
+absorbs the work. The gate checks monotonicity of the *writes*.
+
 ### Skip sweep — `skip_probe`, 20 skips per setting × 4 arms, audio live, fade 256
 
 §4.4 rules that a skip **drops** the queue ("the queued chunks are dropped, not played").

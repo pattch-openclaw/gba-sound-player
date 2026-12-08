@@ -9,8 +9,12 @@
 //!   generated tile banks; it never starts the OAM DMA.
 //! - `present_probe` (AP-3c) measures the **presentation path**: arm A is the 2a
 //!   shape (three BGs, an event-scoped `commit`), arm B moves the chrome to OBJ
-//!   with a double-buffered OAM shadow presented by DMA3 at VBlank, and arm C is B
-//!   under a 60 Hz synthetic chrome load.
+//!   with an app-owned OAM shadow presented by DMA3 at VBlank, arm C is B under a
+//!   60 Hz synthetic chrome load, arm D is the frame-paced BG shape at a sweep of
+//!   cells per frame (the control the OBJ arms' delta is taken against), and arm D2
+//!   hands a whole BG *map* to this module's second VBlank instrument — the map
+//!   shadow below — so a 2 KiB map transfer started inside the blanking interval can
+//!   be priced beside the same transfer started by `commit` in the main loop.
 //!
 //! ## What is deliberately *not* agb's
 //!
@@ -74,6 +78,11 @@ const REG_DMA3_CONTROL: usize = 0x0400_00DE;
 // SAFETY: all callers pass fixed I/O or VRAM addresses.
 unsafe fn io_read_u16(addr: usize) -> u16 {
     unsafe { (addr as *const u16).read_volatile() }
+}
+
+// SAFETY: all callers pass fixed I/O or VRAM addresses, and an aligned address.
+unsafe fn io_read_u32(addr: usize) -> u32 {
+    unsafe { (addr as *const u32).read_volatile() }
 }
 
 // SAFETY: all callers pass fixed I/O or VRAM addresses.
@@ -458,6 +467,183 @@ pub fn vblank_stats() -> VBlankStats {
 /// entry rather than the worst ever seen — the setup's 1 KiB paint is not arm B's.
 pub fn reset_vblank_max() {
     critical_section::with(|cs| VBLANK.borrow_ref_mut(cs).cost_max = 0);
+}
+
+// ------------------------------- a whole BG map presented from VBlank (AP-3c D2)
+//
+// arm D measures what a frame-paced background costs *as agb presents it*: a dirty
+// map is copied whole, because `Tiles` carries one all-or-nothing dirty flag
+// (`tiled/tiles.rs:16-25`, `set_tile` clears it at :91-95`) and
+// `Screenblock::copy_tiles` moves `num_tiles()` entries in one
+// `copy_from_nonoverlapping` (`tiled/screenblock.rs:42-49`). There is no per-cell
+// path, and the copy runs inside `GraphicsFrame::commit`, after its VBlank wait —
+// so it is charged to whichever context calls commit, which for the product is the
+// main loop.
+//
+// The leg here is the counterfactual: the same whole-map transfer issued by this
+// module from the VBlank handler instead, over a shadow the main loop edits, with
+// agb's frame machinery not involved at all. It is an instrument, not a proposed
+// renderer — the point is the number §5.7's "the wait is what hurts, not the copy"
+// claim needs, and whether a 2 KiB map transfer fits in the blanking interval at
+// all next to the live audio chain.
+
+/// One 32x32 map: 1,024 entries x 2 B = 2 KiB = 512 words. This is the size agb
+/// moves per dirty background, so it is the size the leg moves.
+pub const MAP_WORDS: usize = 512;
+
+struct MapShadow {
+    /// The EWRAM-side map the main loop edits. A fixed static rather than a leaked
+    /// buffer: a measured window must never allocate, and `static` keeps the
+    /// borrow-checker out of the handler's way.
+    shadow: [u32; MAP_WORDS],
+    /// The live map agb allocated for one of its backgrounds, read from its own
+    /// `BGxCNT` — see `map_base`.
+    dest: usize,
+    /// The main loop has finished writing this frame.
+    pending: bool,
+    /// Presented maps, and the handler's entry-to-exit cost.
+    frames: u32,
+    cost_sum: u64,
+    cost_max: u32,
+    wrapped: u32,
+}
+
+static MAP: Mutex<RefCell<MapShadow>> = Mutex::new(RefCell::new(MapShadow {
+    shadow: [0; MAP_WORDS],
+    dest: 0,
+    pending: false,
+    frames: 0,
+    cost_sum: 0,
+    cost_max: 0,
+    wrapped: 0,
+}));
+
+/// Where a background's live map actually is, from its own control register. Blocks
+/// are numbered from the VRAM base, so block 16 is the first map (`map_entry`
+/// above carries the reasoning; this is the same address, for writing rather than
+/// reading).
+#[must_use]
+pub fn map_base(bg: usize) -> usize {
+    BG_TILE_BASE + screen_base_index(bg) * 0x800
+}
+
+/// Seed the shadow from a live map, so the leg edits what is already on screen
+/// rather than a blank map that would redraw the whole window.
+pub fn map_shadow_seed(bg: usize) {
+    let base = map_base(bg);
+    critical_section::with(|cs| {
+        let mut m = MAP.borrow_ref_mut(cs);
+        m.dest = base;
+        for word in 0..MAP_WORDS {
+            // SAFETY: `base` is one of the eight 2 KiB map blocks; 512 aligned
+            // words starting there stay inside it. Reading VRAM is the point.
+            m.shadow[word] = unsafe { io_read_u32(base + word * 4) };
+        }
+    });
+}
+
+/// Write one map entry (a `(tile, flip, palette)` word, exactly the 16-bit value
+/// the hardware reads) into the shadow. Marked dirty by construction: the leg
+/// presents on request, and the whole map moves when it does.
+pub fn map_shadow_write(cell: usize, entry: u16) {
+    critical_section::with(|cs| {
+        let mut m = MAP.borrow_ref_mut(cs);
+        m.shadow[cell / 2] = if cell & 1 == 0 {
+            (m.shadow[cell / 2] & 0xffff_0000) | u32::from(entry)
+        } else {
+            m.shadow[cell / 2] & 0x0000_ffff | (u32::from(entry) << 16)
+        };
+    });
+}
+
+/// Read one map entry back from the live VRAM map, so a leg can prove the
+/// transfer landed rather than that it was started.
+#[must_use]
+pub fn map_peek_live(cell: usize) -> u16 {
+    let dest = critical_section::with(|cs| MAP.borrow_ref(cs).dest);
+    // SAFETY: `dest` is a map block base set by `map_shadow_seed`, and `cell` is
+    // bounded by the caller to 0..1024.
+    unsafe { io_read_u16(dest + cell * 2) }
+}
+
+/// Ask the handler to present the shadow at the next VBlank.
+pub fn map_shadow_publish() {
+    critical_section::with(|cs| MAP.borrow_ref_mut(cs).pending = true);
+}
+
+fn map_vblank_isr() {
+    let entered = read_cycles_now();
+    let presented = critical_section::with(|cs| {
+        let mut m = MAP.borrow_ref_mut(cs);
+        if !m.pending || m.dest == 0 {
+            return false;
+        }
+        // SAFETY: the shadow is a 4-byte-aligned `[u32; 512]` static; the borrow
+        // keeps the main loop out of it for the transfer; the destination is a live
+        // VRAM map block, and the transfer is 2 KiB — which stays inside the block.
+        unsafe {
+            dma3_words(
+                core::ptr::addr_of!(m.shadow) as *const u32,
+                m.dest,
+                MAP_WORDS,
+            )
+        };
+        m.pending = false;
+        true
+    });
+
+    if !presented {
+        return;
+    }
+    let cost = crate::probe_hw::timer::cycles_between(entered, read_cycles_now());
+    critical_section::with(|cs| {
+        let mut m = MAP.borrow_ref_mut(cs);
+        m.frames = m.frames.wrapping_add(1);
+        if cost == u32::MAX {
+            m.wrapped = m.wrapped.wrapping_add(1);
+        } else {
+            m.cost_sum = m.cost_sum.wrapping_add(u64::from(cost));
+            if cost > m.cost_max {
+                m.cost_max = cost;
+            }
+        }
+    });
+}
+
+/// Register the map-presenting VBlank handler. Hold the handle for the leg's
+/// lifetime.
+#[must_use]
+pub fn start_vblank_map() -> InterruptHandler {
+    // SAFETY: the handler allocates nothing and logs nothing; it writes DMA3
+    // registers and one static. agb's interrupt-handler contract.
+    unsafe { add_interrupt_handler(Interrupt::VBlank, |_| map_vblank_isr()) }
+}
+
+/// Stop presenting the map, and clear any pending request.
+pub fn stop_vblank_map() {
+    // SAFETY: fixed DMA3 register; disabling the channel is valid at any time.
+    unsafe { io_write_u16(REG_DMA3_CONTROL, 0) };
+    critical_section::with(|cs| MAP.borrow_ref_mut(cs).pending = false);
+}
+
+/// A copy of the map leg's ledger.
+#[must_use]
+pub fn map_vblank_stats() -> VBlankStats {
+    critical_section::with(|cs| {
+        let m = MAP.borrow_ref(cs);
+        VBlankStats {
+            frames: m.frames,
+            dmas: m.frames,
+            cost_sum: m.cost_sum,
+            cost_max: m.cost_max,
+            wrapped: m.wrapped,
+        }
+    })
+}
+
+/// Zero the map leg's per-arm maximum, leaving its counts and sum.
+pub fn reset_map_vblank_max() {
+    critical_section::with(|cs| MAP.borrow_ref_mut(cs).cost_max = 0);
 }
 
 // ---------------------------------------------------------------- maps
