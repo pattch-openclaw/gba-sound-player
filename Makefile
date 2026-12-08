@@ -1598,6 +1598,18 @@ album-probe: album-probe-rom
 	  || { echo "album-probe: arm B's VBlank path presented no frame — the OAM DMA never ran"; exit 1; }
 	@grep -Eq '^\[album-probe\] present vblank arm=C frames=[1-9][0-9]* dmas=[1-9][0-9]* ' album-probe-present.log \
 	  || { echo "album-probe: arm C's VBlank path presented no frame"; exit 1; }
+	@# AP-3c arm D: the frame-paced BG control. The rows are named, and the two
+	@# columns that carry its claims must be non-zero: the whole-map copy the
+	@# (1,*) rows isolate against the (0,3) floor, and the handler's cost for the
+	@# same transfer. A log that printed PASS without them measured nothing.
+	@for line in 'present paced cells=0 maps=3' 'present paced cells=1 maps=1' \
+	             'present paced cells=1 maps=3' 'present paced cells=120 maps=1' \
+	             'present map_vblank ' 'present compare_bg '; do \
+	  grep -q "\[album-probe\] $$line" album-probe-present.log \
+	    || { echo "album-probe: the present log does not carry '$$line' — AP-3c arm D's legs are not all in it"; exit 1; }; \
+	done
+	@grep -Eq '^\[album-probe\] present compare_bg clean_floor/frame=[0-9]+ one_map/frame=[0-9]+ map_copy_one=[1-9][0-9]* map_copy_three=[1-9][0-9]* handler/frame=[1-9][0-9]* handler/max=[1-9][0-9]* vblank_budget=[1-9][0-9]* video_period=[1-9][0-9]* over_video_rows=[0-9]+ starved_rows=[0-9]+ rows=[0-9]+$$' album-probe-present.log \
+	  || { echo "album-probe: arm D's comparison row shows no map copy, no handler cost, or is truncated — the control leg did not measure"; exit 1; }
 	@echo "album-probe done: album-probe-{ui,art,skip}.log hold the AP-0 tables; "
 	@echo "  album-probe-{render,present}.log hold 2b PR-(2)'s legs and arms"
 
