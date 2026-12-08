@@ -1043,6 +1043,64 @@ Until then the bake refuses `backdrop` (any value but `"none"`), `backdrop_speed
 `backdrop_pulse` by name (`viz-backdrop-not-built`), so an album cannot ask for it and silently get
 nothing.
 
+#### R3's budget: tile headroom and simplifying authored art (a concept, deferred 2026-12-08)
+
+**Deferred.** `VIZ` closes without a backdrop, and the art authoring waits. Nothing below is built;
+it records what the first authored candidate taught, so the next attempt starts from it.
+
+**The candidate.** `assets/sprites/pirate-bg.aseprite` (`a838097` on `main`): a pirate ship on a sea
+under a flat sky. Its format is right for a backdrop:
+- 256 × 128 px, which is the 32-column map's width (so it wraps) and the region's full height;
+- indexed colour, one frame, one layer, no partial alpha;
+- 9 colours, distinct after the 5-bit truncation, so they fit one bank;
+- fully opaque, with a seamless join where it wraps.
+
+What it does not fit is the budget.
+
+**The headroom.** The backdrop's tiles are a term in the shared 512-slot BG pool, which reads 476 on
+the product album (the cover's image term is 256 of it). So a backdrop has **36 tiles** today. The
+candidate has **240** distinct 8 × 8 tiles (224 with flips folded): 94 touch the ship, and 146 are
+pure sky and sea, made distinct only by where the sea's streaks start.
+
+**Simplifying authored art automatically (measured on the candidate, scratch tooling, not built).**
+Greedy tile clustering: every distinct tile starts as its own representative, the one whose loss adds
+the least colour error is dropped until the budget is met, and every cell is redrawn with its
+nearest representative, flips allowed. Half a second on this picture.
+
+| method | tiles | result |
+|---|---|---|
+| merge everything | 64 | the sea is fine; the bowsprit rope breaks, the bow's red trim is lost |
+| merge everything | 36 | the sea is fine; the rope is gone, the sails smear |
+| merge everything, ship colours weighted higher | 36 / 64 | worse: ship tiles are swapped for other ship tiles (trim on the hull, a mast fragment in the sky) |
+| **merge only the sky and sea, keep the ship exact** | **102** (ship 94 + sea 8) | indistinguishable from the original at a glance (1,040 px changed, all in the streak pattern) |
+
+Lessons:
+- **Repeating texture compresses almost for free; a subject does not.** The ship is nearly all
+  unique tiles, and merging those is what damages a picture.
+- **The artist should mark what may be simplified.** Guessing by colour failed. The workable format
+  is two layers: one the bake may merge (sky, sea, texture), one it keeps exact (the subject).
+  Exact deduplication and flip folding are always safe; merging only where the artist allowed it,
+  to a stated budget, with the changed-pixel count reported.
+- **"No generated art" holds:** the source stays the drawing, and the bake repacks only what the
+  artist marked, the same family of step as the cover's quantise and dither (`album_art.py`).
+  This is to be ruled when the work resumes.
+
+**Where a ~100-tile backdrop could live.**
+1. **A larger BG budget for the backdrop.** The hardware addresses more tile memory per background
+   than the project's 512-slot pool. Whether agb 0.25's allocator gives an app more is unchecked;
+   this is the residency ruling R4 already owes (R14).
+2. **The subject as sprites.** The texture stays a BG of a few tiles, which fits today's headroom,
+   and the subject moves to OBJ: the candidate's ship is 111 × 93 px, 168 OBJ tiles of the 1,024-tile
+   pool. OBJ priority 3 draws it behind BG0–BG2 and in front of BG3. The scroll moves it with the
+   picture, and code re-places it across the 256 px wrap (OAM x wraps at 512). It is the bigger
+   change and needs `CHROME-OBJ`'s OAM path. It is also the better fit for subjects that move on
+   their own (R5's critter).
+
+**Where an authored backdrop lives in the tree.** Not `assets/sprites/`: `album-sprites-check` audits
+every `.aseprite` there as a sprite, and a 256 × 128 picture with no tags fails it
+(`sprite-size-invalid`, `sprite-tag-missing`). A backdrop gets its own folder (e.g.
+`assets/backgrounds/`) and its own checks: size, colours, tiles against the budget.
+
 ---
 
 ## 9. The bake tools (A3a, A3b, A13)
