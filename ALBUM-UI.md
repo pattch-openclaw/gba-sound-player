@@ -1429,6 +1429,28 @@ anyway.
   one `[PASS]`, and the producer frame unchanged (235,520–236,544 c of 262,144). Those long-album rows
   are not the cap's proof: past `bar_cells` seconds a cell is already wider than a second, so the cap is
   near-inert there. They are the witness that it does not *break* a real album.
+- **The same-build A/B, which is the part that says this fixed anything.** The one call site in
+  `refresh_surface` swapped back to `BarCell::from_samples` — same branch, same ROM, same fixture,
+  nothing else changed — and `make album-short-test` run again (on `main` past ALVZ1, 2026-12-08):
+
+  | the call site | the `bar:` row | the feed row | the verdict |
+  |---|---|---|---|
+  | uncapped (`from_samples`) | `moves=244 max_per_second=55 [FAIL]` | `underflows=35`, `handler_entries=497` | `FAILED LEDGER`, `underflows` the only false term |
+  | capped (this PR) | `moves=3 max_per_second=1 [PASS]` | `underflows=0`, `handler_entries=462` | `PASSED` |
+
+  Three things about those rows are worth keeping together. The uncapped bar was **not wrong** —
+  `fills=3 ends_short=0` there too; it filled every track it should have, at a rate no producer loop
+  can pay, which is why `max_per_second` is the asserted term and completion alone is never the claim.
+  The 35 lost periods are the whole difference in the ISR's entry count (462 + 35 = 497), so nothing
+  else in the run changed. And the mechanism is now a fact rather than an inference: `present()` is
+  reached only when `refresh_surface` returns a non-zero cell count (the `!= 0` test at both of the
+  loop's paint sites), so a bar cell that moves every pass makes **every pass dirty**, and a dirty
+  pass pays the VBlank wait.
+
+  What the cap fixes, precisely: it removes the bar as a source of dirty passes, on the BG path that
+  is still shipping. It does not remove the cost of a pass that legitimately is dirty — so a chrome
+  element that genuinely wants 60 Hz (a badge, a viz, a scrolling list) puts this failure right back,
+  and that is `CHROME-OBJ`'s to remove.
 - **The drawing leg stays a drawing leg.** `the_bar_fills_left_to_right_and_stops_at_its_box` walks every
   fill position (`0..=BAR_CELLS`) at `elapsed = 0` and asserts which column and which fill tile each one
   produces — §6's cell→pixel mapping and "never a partial tile". It is not a
