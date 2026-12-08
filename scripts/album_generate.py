@@ -90,7 +90,7 @@ def read_album_file(path: Path) -> dict:
     except (tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
         raise Refusal("album-file-syntax", f"{path}: {exc}") from exc
 
-    unknown = sorted(set(doc) - set(ACCEPTED))
+    unknown = [key for key in doc if key not in ACCEPTED]
     if unknown:
         raise Refusal(
             "album-file-key",
@@ -110,7 +110,7 @@ def read_album_file(path: Path) -> dict:
               ("[art]", doc.get("art", {}), ACCEPTED["art"])]
     tables += [(f"[[track]] #{i + 1}", t, ACCEPTED["track"]) for i, t in enumerate(doc.get("track", []))]
     for where, table, accepted in tables:
-        extra = sorted(set(table) - set(accepted))
+        extra = [key for key in table if key not in accepted]
         if extra:
             raise Refusal(
                 "album-file-key",
