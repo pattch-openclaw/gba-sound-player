@@ -276,5 +276,8 @@ __pycache__/
 # `make album-list-test`'s headless run log (`LIST`): the list walk + activation, read back by
 # the target that wrote it — the same per-run rule.
 /album-list-test.log
+# `make album-short-test`'s headless run log (ALBUM-UI.md §9.3): the short album played straight
+# through, read back by the target that wrote it for its `bar:` row — the same per-run rule.
+/album-short-test.log
 # 2b PR-(4)'s art gate log: the tool self-test, two runs, and the ART1 host legs.
 /album-art-test.log

@@ -1,0 +1,120 @@
+# The Album Player's **short-track fixture** — ALBUM-UI.md §9.3.
+#
+# Six tracks: five of two seconds or less, plus the three-second control that §9.3 records as the
+# row that passed — from the same master and the same `[art]` section as `album.toml` and
+# `album_uli2.toml`. It exists because of one fact about the other two fixtures:
+# every track they name is ≥ 8 s, and the product album's tracks are ≥ 30 s. That is why no gate
+# ever saw the failure §9.3 records — a 1 s track underflowing the ring 23 times while a 3 s one
+# never did, with the progress bar the thing that made the difference. A bar's own change rate is
+# `BAR_CELLS / length`, so the rate a track asks for is *inverse* to its length: a fixture of long
+# tracks cannot produce the load at all. The short tracks are the subject of this file, not an
+# incidental property of it.
+#
+# It is baked and run by `make album-short-test` (through `make album-short-bake`), at the ULI2
+# product triple — the shipped arm — with `replay-script-a`, whose only press is the `Start` that
+# begins the run: since `BOOT` an unpressed run ends at the prompt, so "played straight through"
+# means no input *after* the run begins. That target also names `product-start`, which no other gate
+# arm does: the others begin at track 1 because track 0 of the product album is the 4.3-minute
+# master, and this record's track 0 is its control, so starting anywhere else would leave a track of
+# the fixture unplayed. The target's claims are `underflows=0`, `verdict PASSED`, six visits, and the
+# `bar:` row read both ways — `ends_short=0`/`fills=3` (the bar follows the song and is full at the end
+# of each of the three visits that have a second in them) and `max_per_second≤1` with `moves=3` exactly
+# (§9.3's rate rule, and the anti-freeze companion).
+#
+# Like the other two configs, this file is the only TRACKED artifact of the album it describes; the
+# `ULA2` stream, `ALBM1` and `src/assets.rs` are build output. **Exactly one of the three configs is
+# baked at a time** — one crate, one ROM, one set of generated paths — so any target that needs an
+# arm bakes it first (`album_short.toml` included; see `ALBUM-PLAYER.md` and `.agents/AGENTS.md`,
+# gotcha 14).
+
+[art]
+# Byte-for-byte the shipped fixture's art. Art has nothing to do with the audio arm, and two
+# fixtures that differ in an unrelated section would make their reports incomparable.
+cover       = "assets/images/bioluminescent.jpeg"
+mode        = "cover"
+box         = "128x128"
+palette_max = 15
+bit_depth   = 4
+bleed       = false
+dither      = "bayer2"
+
+[album]
+title  = "Bioluminescent — Short Cuts"
+artist = "unknown"
+year   = 2026
+fixture = true
+
+[out]
+backend    = "uli2"
+clock      = "c32768"
+cart_bytes = 33554432         # 32 MiB, §10.1
+
+# Why these lengths, and why this order. §9.3's bisect is a table of length against underflow, and the
+# cap is only a fix if a gate can see both sides of it: 3 s (the row that passed, and the control here),
+# then 2 s (5 underflows), 1 s (the worst row, 23), 0.5 s, 0.25 s (5 bar cells per audio period), and a
+# track that is not a whole second at all — the one that tests the cap's other half: at the product
+# clock a 10 ms window is 328 samples and
+# the bake pads every track to whole 512-sample periods, so the ROM plays **one period** and the
+# bar must stay empty for the whole visit rather than flip 0→full every frame — §9.3 clause 4 says
+# an empty bar on a sub-second track is acceptable, and an album of them makes anything else a
+# per-frame repaint. What the target reads back is countable from this table: the 3 s and 2 s tracks
+# each move the bar once per displayed second they last, the 1 s track only completes it at its end, and
+# nothing below a second moves it at all.
+#
+# **The order is not incidental**, and one of its two rules only became visible from a run:
+#
+# - The three sub-second tracks run **consecutively**, because a run of them is the shape §9.3's second
+#   candidate (a chrome element that redraws per track change) names — the bar is the measured half, and
+#   the same walk should not have to be built twice.
+# - Every track with a second in it is **not the last track**. Measured on this fixture's first run: an
+#   album's closing track never publishes its end position. The display follows what has been handed to the
+#   DMA, and the drain ends when the ring empties, so an album's last painted frame is short of its end
+#   while its audio is complete — a 2 s closer painted its bar at its halfway cell while `position:`
+#   reached `65536/65536` with `regressions=0`. Every **non-final** visit does publish its end, and it
+#   arrives twice, because the position clamps at `total` across the hand-off. So the completion claim is
+#   `fills=`/`ends_short=`, and those are only readable from visits the run leaves a boundary after: this
+#   fixture keeps its three ≥ 1 s visits inside the album. The gap at the album's own end is §9.3's
+#   finding, recorded there — a display that stops with the ring, not a bar that refused to fill;
+#   `final_cell=` on a sub-second closer is clause 4, not a failure.
+#
+# `start_sample`/`end_sample` are samples at the SOURCE's own rate (96,000 Hz here, probed not
+# assumed); `scripts/album_prep.py` resamples to the backend's clock. The windows are taken from
+# the same heads of the master that `album.toml` names, so the reports stay comparable per second.
+
+[[track]]
+file         = "assets/sound/bioluminescent.wav"
+title        = "Three Seconds (control)"
+start_sample = 0              # the master's own head
+end_sample   = 288000         # + 3.0 s — §9.3's row that passed, kept as this fixture's control
+
+[[track]]
+file         = "assets/sound/bioluminescent.wav"
+title        = "One Second"
+start_sample = 5472000        # t = 57.0 s
+end_sample   = 5568000        # + 1.0 s — §9.3's worst row
+
+[[track]]
+file         = "assets/sound/bioluminescent.wav"
+title        = "Two Seconds"
+start_sample = 96000          # t = 1.0 s
+end_sample   = 288000         # + 2.0 s
+
+[[track]]
+file         = "assets/sound/bioluminescent.wav"
+title        = "Half a Second"
+start_sample = 2016000        # t = 21.0 s
+end_sample   = 2064000        # + 0.5 s
+
+[[track]]
+file         = "assets/sound/bioluminescent.wav"
+title        = "Quarter Second"
+start_sample = 3072000        # t = 32.0 s
+end_sample   = 3096000        # + 0.25 s
+
+[[track]]
+file         = "assets/sound/bioluminescent.wav"
+title        = "Ten Milliseconds"
+start_sample = 4032000        # t = 42.0 s
+end_sample   = 4032960        # + 10 ms — one padded period, an empty bar by clause 4, and the closer:
+                              # an album's final track publishes no end frame, so no track with a second
+                              # in it belongs last

@@ -1050,7 +1050,7 @@ The work does not need a new phase; it lands inside the ladder that already exis
 | **`LIST`** — **LANDED 2026-12-05** | UI-2 / 2b PR-(6) | the scene pane and the track list: `SceneState`, cursor, scroll, now-playing mark, enter/leave, and the pane handoff; F3/F7/F12, and F14's *target choice* |
 | **`PAUSED-SEEK`** | F14's shell half (was bundled into UI-2) | retarget while `Paused`: the displayed track moves at the press and the resume applies it (U14/U16); the paused *application*, not the choice (which `LIST` landed) |
 | **`BOOT`** — **LANDED 2026-12-07** | UI-3 | the `boot` scene, `Start` gating audio, `Keys::reset_repeat`, and AP-1 restated; F10/F11/F13's boot half |
-| **`CHROME-OBJ`** | 2b PR-(5) | the chrome as OBJ, presented from an app-owned **range** shadow by a DMA3 started in VBlank — never from a main-loop `commit` (agb's `GraphicsFrame::commit` waits for VBlank before it touches anything). Ruled in `ALBUM-PLAYER.md` §11's note (5): the ring stays on agb's object path at slot 0 and the app owns slots `1..N`, re-publishing its range after any `frame.commit()`; **one** range shadow (448 B, `.bss`), and a write never touches it while its own DMA is in flight — that update defers by one vblank and `obj: … deferred=` counts the deferrals, which is the witness that decides whether a per-frame consumer ever needs a second buffer; the OBJ entry/tile/bank term is **derived from the declared boxes**, so an album whose geometry and art do not fit is a **bake refusal** (AP-6); and the foreground BG the chrome vacates stays allocated, shown and empty as the reserved second scene-region layer — C22. **Ladder:** AP-3c **arm D first, as its own probe-only commit**, then this PR **undivided** (the plumbing, the chrome, and `preview.rs`'s OBJ half land together — split, they ship a green whose picture lies), then AP-7a's hardware legs. **Chosen first by the caller, 2026-12-07** — it and `PAUSED-SEEK` were "(either order)", and that is now an order. It carries the chrome's **hot** set only (clock digits, bar columns, item cells, the title on a change): **the band fills stay BG**, and this is not the chrome's art work — see C20. **Its bar obeys §9.3's cadence constraint** (at most one move per displayed second, riding the clock's tick; recorded 2026-12-08 from a short-track `FAILED LEDGER`), **and it carries that constraint's witnesses with it** — the tracked short-track fixture, the surface cadence leg, the `bar:` ledger term — with the cap as that PR's first commit, so a red fixture bisects instead of becoming a rebuild (ruled by the caller 2026-12-08: the cap rides here, it is not its own PR) |
+| **`CHROME-OBJ`** | 2b PR-(5) | the chrome as OBJ, presented from an app-owned **range** shadow by a DMA3 started in VBlank — never from a main-loop `commit` (agb's `GraphicsFrame::commit` waits for VBlank before it touches anything). Ruled in `ALBUM-PLAYER.md` §11's note (5): the ring stays on agb's object path at slot 0 and the app owns slots `1..N`, re-publishing its range after any `frame.commit()`; **one** range shadow (448 B, `.bss`), and a write never touches it while its own DMA is in flight — that update defers by one vblank and `obj: … deferred=` counts the deferrals, which is the witness that decides whether a per-frame consumer ever needs a second buffer; the OBJ entry/tile/bank term is **derived from the declared boxes**, so an album whose geometry and art do not fit is a **bake refusal** (AP-6); and the foreground BG the chrome vacates stays allocated, shown and empty as the reserved second scene-region layer — C22. **Ladder:** AP-3c **arm D first, as its own probe-only commit**, then this PR **undivided** (the plumbing, the chrome, and `preview.rs`'s OBJ half land together — split, they ship a green whose picture lies), then AP-7a's hardware legs. **Chosen first by the caller, 2026-12-07** — it and `PAUSED-SEEK` were "(either order)", and that is now an order. It carries the chrome's **hot** set only (clock digits, bar columns, item cells, the title on a change): **the band fills stay BG**, and this is not the chrome's art work — see C20. **Its bar obeys §9.3's cadence constraint** (at most one move per displayed second, riding the clock's tick; recorded 2026-12-08 from a short-track `FAILED LEDGER`), **and it carries that constraint's witnesses with it** — the tracked short-track fixture, the surface cadence leg, the `bar:` ledger term — with the cap as that PR's first commit, so a red fixture bisects instead of becoming a rebuild (ruled by the caller 2026-12-08: the cap rides here, it is not its own PR). **§9.3's cap landed 2026-12-08 as that first commit** — the derivation, `examples/album_player/album_short.toml`, `make album-short-test`, the `bar:` row and the 37-leg surface floor. What is left of this row is the module, the derived OBJ term (§11 note 5 ruling 4), the loop that stops committing for a chrome-only change, and `preview.rs`'s OBJ half |
 | **`CHROME-ART`** | *(named 2026-12-07; **scoped the same day** — `ALBUM-PLAYER.md` §11's note (5a), "The `CHROME-ART` scope"; **the authoring path and the palette process are ruled the same day**: the tracked `.aseprite` palettes are the source of truth, a bake step emits the chrome tile bytes + palette bank + index-remap table, and quantising to the 5-bit grid is a build *warning*, never a refusal (`CHROME-ART-1`). Nothing is left open: the pitch is **ruled adjacent** — 21/23/25, a first attempt, with 21/24/27 available later as a spec edit (`CHROME-ART-3`)*) | the chrome region's **art**: its backdrop fills and the three item drawings (prev / play-pause / next). **A different axis from `CHROME-OBJ`** — what the pixels look like, not when they reach the screen — so it is not inside that PR and does not wait for it; nor does it need it, since a pattern is chosen at boot and a palette is written once, which makes the whole item **zero** per-frame cost. The scope prices three axes: **the palette** (0 slots, 0 cycles, and four values is the whole of the look today), **the pattern** (one slot per *distinct* 8×8 tile and nothing for how many cells point at it — so **one authored picture tiled across the band is 1 slot at 0 cycles, whatever its colour count** — and a bounded menu of dither/hatch/cap patterns plus a motif of ≤ 4×2 tiles fits while a unique tile per cell does not). **The caller's stated intent (2026-12-07): one authored 8×8 picture tiled across the chrome, with two allowed purely for variability — 1 or 2 slots, 0 cycles; the shape, its two-tile mechanics and what it does *not* authorise are recorded in the scope**), and **the item drawings at 2-tone** (0 slots — `pack()` writes only index 1, so the flat look is the authoring, not the hardware). **Amended the same day: the drawings are now 16 × 16 and 12 BG slots, and they are authored as tracked `.aseprite` sources rather than bit tables — see `ALBUM-PLAYER.md` §11's `CHROME-ART-3`.** It is per-album without touching §5.0: the **menu** is declared in the tracked spec and shared, the **selection** is one new name key in `[layout]`, and a `derive` mode would take the four colours from the album's own cover palette, which moves §5.6's floor to a bake-time refusal (`palette-contrast-below-floor`). **Two pattern sources are already tracked and are the art this item will use** (`assets/sprites/maze.aseprite`, `assets/sprites/rounded-tile.aseprite`: 8 × 8, opaque, tagged) — 2 pool slots and no cycles; their authored colours reach the screen through the generated bank, since a BG tile has no palette of its own (`ALBUM-PLAYER.md` §11 note (5a), `CHROME-ART-1`). **Not in it:** a sprite backdrop, icon *size* (**ruled 2026-12-07 — 16 × 16 drawings with the ring coincident; the "16×16-icon ↔ 24×24-ring" coupling this row pointed at is off the table, and the 24 × 24 half of it was never hardware: §4.2, §10 C21**), the `keylabels` box (`BADGE`'s and `state-word`'s), and animation. Gate: `album-layout-test` (pool legs + a new refusal fired by `--layout-self-test`), `album-pack-check`, and `album-preview-check`, whose tracked snapshot set grows one 1× image + character grid per declared skin; the legibility leg stays a human one on hardware (§5.6, AP-7a) |
 | **`BADGE`** | 2b "`PAUSED` badge" | the paused badge sprite (reserved, still undrawn) |
 | **`VIZ`** | Phase 4 / A9 | the viz set and AP-6's per-viz share |
@@ -1302,10 +1302,12 @@ whose list is the first scene whose paint exceeds one pass. It does not depend o
 chrome-as-OBJ path. `ALBUM-PLAYER.md` §10.6 is the budget half of this rule; §5.7 is why the
 partial-commit route is closed.
 
-### 9.3 The progress bar's cadence: at most once per displayed second *(constraint recorded 2026-12-08; not implemented)*
+### 9.3 The progress bar's cadence: at most once per displayed second *(constraint recorded 2026-12-08; implemented 2026-12-08, as `CHROME-OBJ`'s first commit)*
 
-**This is a constraint on the bar for whoever changes it next — `CHROME-OBJ` first.** No code
-implements it yet, and the bar is deliberately left as it is until then. It is not part of the
+**This is a constraint on the bar for whoever changes it next — `CHROME-OBJ` first.** **It is
+implemented now**, as that PR's first commit: the derivation is `BarCell::from_displayed_second`
+(`src/surface.rs`), its one publishing call site is `refresh_surface`, and the witnesses are the ROM's
+`bar:` row, the surface legs, and `make album-short-test` — all named below. It is not part of the
 album-generator work (`ALBUM-PLAYER.md` §9.2's RB items); a generated album only exposed it.
 
 **Where it lands (ruled by the caller, 2026-12-08): inside `CHROME-OBJ`, not as a separate PR, and
@@ -1353,9 +1355,14 @@ change per period and the deficit is small; at 3 s the slack absorbs it.
 1. **The bar moves at most once per displayed second of playback** (1 Hz), whatever the track's
    length. There is no visual reason to move it faster. The rate must not scale with
    `1 / track length`.
-2. **A bar move rides the clock's tick.** It is latched on a pass where the clock's displayed second
+2. **A bar move rides the clock's tick.** It lands on a pass where the clock's displayed second
    changes, a visit restarts, or the track changes, so the bar never adds a present of its own. Paused
-   means no moves, because the position does not advance.
+   means no moves, because the position does not advance. **And the intent this clause serves, stated
+   where it belongs: the bar is a *position* display — it follows the song and stands full at the end of
+   its track.** The cap is a ceiling on its rate, never a substitute for that. A bar that moves once
+   every four frames and never fills is the same defect in a different costume, and `moves=` alone cannot
+   tell the two apart — which is why the `bar:` row carries `fills=`/`ends_short=` next to
+   `max_per_second=` (see the witnesses).
 3. **This holds on the OBJ path too.** `CHROME-OBJ` removes the main-loop halt (VBlank DMA from a range
    shadow), which removes this failure's *cost*, but not the reason for the cap. An OBJ write still
    costs a present (~226 c per entry, §13 AP-6), and a write whose shadow's DMA is in flight defers a
@@ -1364,28 +1371,77 @@ change per period and the deficit is small; at 3 s the slack absorbs it.
 4. **Consequence, accepted with the cap:** a track shorter than one second shows an empty bar for its
    whole visit. Its clock reads `0:00` for the same reason.
 
-**Witnesses the change must carry** (named here so the PR that implements the cap does not have to
-rediscover them):
+**What the cap is, as implemented**: one derivation at one call site. `refresh_surface` published
+`BarCell::from_samples(paint.last, track.recip)`; it publishes
+`BarCell::from_displayed_second(paint.last, track.total_samples, track.recip)`, which floors the position
+at the second it has reached and asks the existing conversion what cell **that** is. The second's width is
+`geometry::RATE_HZ` (`clock_profiles::ACTIVE`) — the same constant the clock's own digits are derived
+from, in the same file (`surface.rs:1424`) — so the quantisation is in the units the printed seconds are
+in, and at the declared geometry a bar's second *is* its cell width: the cell boundary and the digit
+boundary are one event. That is an observation about this geometry, not a knob. The track's *duration*
+still comes from the baked reciprocal, which is why the bar stays exact at its boundaries (§6). **No mechanism, no new state, and `paint.last` / `paint.visit` keep the exact monotonicity the
+§4.4/§4.5 ledgers assert.** A track's end is not quantised: the call passes the true end cell whenever
+the position has reached `total`, so the bar stands full at its end rather than up to a second short —
+and "a track with a second in it ends full" is a *claim*, while "a track with no second in it shows
+nothing" is clause 4.
 
-- **Host:** an `album_surface_host` leg that walks tracks of 0.25 s, 0.5 s, 1 s, 2 s, 3 s and
-  4 minutes, one 512-sample period per frame. It asserts that the bar is written only on frames
-  whose displayed second changed, at most once per displayed second, and at least once on any track
-  of a second or more. A cap that froze the bar must fail it.
-- **ROM:** a tracked fixture album made only of short tracks (2 s, 1 s, 0.5 s, 0.25 s, 10 ms)
-  played straight through with no input at the ULI2 product triple. It must book
-  `underflows=0` and `verdict PASSED`. Every tracked album's tracks are ≥ 30 s today, which is
-  why no gate saw this. Two of its pieces already exist, and naming them is the difference
-  between a day and a week: **the leg is `replay-script-a`**, whose post-`BOOT` form presses
-  `Start` and nothing else (a run with no presses ends at the prompt, so "no input" here means
-  none after the run begins), and **no audio asset is needed** — `start_sample` / `end_sample`
-  windows over the tracked master are how the 30 s clips are made today. What is new is one
-  more tracked config beside `examples/album_player/album_uli2.toml` (a second tracked album
-  with its own bake target already exists as an arrangement) and a gate target whose **name is
-  owed** (`album-short-test` is a suggestion, not a decision). A `bar:` row carries `moves=`
-  and the largest moves-per-second, so clause 1 is a printed number rather than a claim, and
-  clause 3's `obj: deferred=` first becomes readable on an album of short tracks.
-- The existing `the_bar_fills_left_to_right_and_stops_at_its_box` leg drives every cell at
-  `elapsed = 0`. Under the cap it must give each cell its own second.
+**Witnesses the change must carry** → **witnesses, and where they are.** The host legs are in
+`tests/album_surface_host.rs` (**37**, the floor `make album-layout-test` enforces); the ROM fixture is
+`examples/album_player/album_short.toml`, baked by `make album-short-bake` and run by
+**`make album-short-test`** — the name that was owed is taken, and it joins the gate set with the cap
+rather than after `CHROME-OBJ`, because the short-track stress is something the presentation PR needs
+anyway.
+
+- **Host** (`tests/album_surface_host.rs`, one 512-sample period per frame, on the per-track lengths the
+  fixture declares — the same table the target plays):
+  `the_published_bar_cell_follows_the_song_and_is_full_at_the_end_of_its_track` asserts the published cell
+  is non-decreasing inside a visit, reaches its end-of-grid at the end of any visit with seconds in it,
+  stays at zero for a sub-second visit (clause 4), and never runs ahead of its own position's displayed
+  second; `the_published_bar_cell_moves_at_most_once_per_displayed_second` adds clause 1's ceiling and
+  that every move coincides with a digit boundary. A cap that froze the bar fails the first leg, which is
+  the failure mode this section warns about. `the_uncapped_cell_is_what_the_cap_exists_to_stop` is the
+  control that stops the cap leg being satisfied by a bar that simply never moves: the same positions
+  through `BarCell::from_samples` on §9.3's worst row (a 250 ms clip, advanced one mixer period at a
+  time, which is what the seam actually hands the display) still change cell **five times per audio
+  period**, while the capped path changes it **zero** times across the whole visit. That gap is the
+  finding, and it is why the control stays — asserting a capped number in a drawing leg would hide it.
+- **ROM** (`make album-short-test`): six tracks — 3 s, 2 s, 1 s, 500 ms, 250 ms, 10 ms — cut from the
+  same tracked 96 kHz master `album.toml` names, played straight through at the ULI2 product triple
+  through `replay-script-a`, which since `BOOT` presses `Start` and nothing else. It asserts
+  `underflows=0`, `coalesced=0 late=0`, `traversal: visits=6`, `end=ALBUM_END`, `verdict PASSED`, and
+  the `bar:` row the ROM now prints — `bar: moves= max_per_second= fills= ends_short= final_cell=`; the
+  target asserts four of those terms and reports the fifth:
+  - `fills=3` — the fixture has exactly three visits of a track with a second in them **that reach an end
+    the run can see**, so three is the fixture's own count and one is a claim;
+  - `ends_short=0` — none of them ended with the bar short of its end cell;
+  - `max_per_second≤1` and `moves=3` — 2 from the 3 s track, 1 from the 2 s track, 0 from the 1 s track
+    (its one cell *is* its end claim), none from the three sub-second tracks, whose clock reads `0:00`;
+  - `final_cell=` is **informational**: the last cell the screen was asked to draw. Here it is 0, which is
+    clause 4 on a 10 ms closer. The completion claim is the pair above.
+
+  Measured: `bar: moves=3 max_per_second=1 fills=3 ends_short=0`, `underflows=0`, `verdict PASSED`,
+  `visits=6`. The same row on the product album reads `moves=167 max_per_second=1 fills=2 ends_short=0`,
+  and `album_uli2.toml`'s gate and card scripts `moves=50 max_per_second=1 fills=2 ends_short=0` — every
+  one `[PASS]`, and the producer frame unchanged (235,520–236,544 c of 262,144). Those long-album rows
+  are not the cap's proof: past `bar_cells` seconds a cell is already wider than a second, so the cap is
+  near-inert there. They are the witness that it does not *break* a real album.
+- **The drawing leg stays a drawing leg.** `the_bar_fills_left_to_right_and_stops_at_its_box` walks every
+  fill position (`0..=BAR_CELLS`) at `elapsed = 0` and asserts which column and which fill tile each one
+  produces — §6's cell→pixel mapping and "never a partial tile". It is not a
+  rate leg, and rewriting it to carry one would be the same category error: a cell mapping contains no
+  clock, so it cannot be where a cadence is shown. Rate and drawing are two legs on purpose.
+
+**One finding, and it is not this constraint's.** The fixture's first run closed on a 2 s track and
+printed `final_cell=40`: an album's **closing** track never publishes its end position. The display
+follows what has been handed to the DMA and the drain ends when the ring empties, so an album's last
+painted frame is short of its end while its audio is complete — `position:` read `65536/65536` with
+`regressions=0` at that same moment, and the product album's row ends at `final_cell=77` for the same
+reason. Every **non-final** visit does publish its end, and it arrives twice (the position clamps at
+`total` across the hand-off), which is why `BarLedger` claims an end once per visit and why the fixture
+orders its ≥ 1 s tracks away from its end. This is a display-terminates-with-the-ring gap, not a bar that
+refused to fill, and it is outside §9.3: a final frame is a *present*, so it belongs to §5.7's
+presentation path — `CHROME-OBJ` is where that is decided. Named here so nobody reads `final_cell=` as a
+completion claim.
 
 **A second candidate, not measured: the title on a track change.** The same test as the bar's (does
 the element change at a rate set by the album's content, rather than by a person or the clock?)
@@ -1402,10 +1458,12 @@ above should include such a run, which makes it this candidate's witness too. **
   on 2026-12-08, with the R13 replay scripts;
 - scene entries and the state word: event-driven, and already under §9.2's paint budget.
 
-**Home and order.** With **`CHROME-OBJ`**, which rewrites the bar columns as its hot set. It may also
-land first as its own small PR, if a short-track album needs to pass before `CHROME-OBJ` lands. Either
-way it is one rule in `surface::Surface::update` (where §5.2's clock cadence already lives), not a
-throttle in the loop.
+**Home and order.** Landed with **`CHROME-OBJ`**, as its first commit — the ruling the caller made on
+2026-12-08 ("inside, not a separate PR; the cap first for the bisect") is what the branch follows, and
+the split-PR option this paragraph used to offer is closed. It is one derivation in
+`surface::BarCell::from_displayed_second`, called from `refresh_surface`; it is *not* a rule in
+`surface::Surface::update` (where §5.2's clock cadence lives) and not a throttle in the loop: the bar's
+cell stops changing on the same tick the clock's digits do, which is the whole mechanism.
 
 ## 10. What this supersedes, and what it leaves alone
 
