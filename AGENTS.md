@@ -251,7 +251,9 @@ on a bare checkout.
 - Product codec decision, gates, risks: `ULI2.md`
 - Sample-rate configuration (an open ruling, not implemented): `SAMPLE-RATE.md` — why a codec must
   not own a clock, the inventory of sites that do today, and the four questions to ask first
-- The live plan, S8 sub-steps, divergence inventory: `crates/uli-lite/PLAN-OF-RECORD.md` — **W3 closed on 2026-12-07** ("W3.5 landed": ULI2 is the product codec); ULI2 v1 is finalized. The "one artifact, one rule" target cleanup ("After the switchover") landed 2026-12-07; removing its two aliases is the follow-up. W4 is optional. **Robust album baking (RB-1) is complete since 2026-12-08**: `make album-generate` bakes an album you bring (`album-generator/ALBUM-BAKE.md`), and `make album-generate-check` is its witness (16 s on a warm encode cache; it re-bakes the test album last). Its plan is `ALBUM-PLAYER.md` §9.2, where RB-2's first item, a configurable boot scene, is ruled.
+- **The album player's v1 checklist and deferred list: `ALBUM-PLAYER.md` §17.1/§17.2.** Album player
+  work is tracked in that file; GitHub issues hold only one-offs that fit no thread.
+- The ULI2 codec's plan, S8 sub-steps, divergence inventory: `crates/uli-lite/PLAN-OF-RECORD.md` — **W3 closed on 2026-12-07** ("W3.5 landed": ULI2 is the product codec); ULI2 v1 is finalized. The "one artifact, one rule" target cleanup ("After the switchover") landed 2026-12-07; removing its two aliases is the follow-up. W4 is optional. **Robust album baking (RB-1) is complete since 2026-12-08**: `make album-generate` bakes an album you bring (`album-generator/ALBUM-BAKE.md`), and `make album-generate-check` is its witness (16 s on a warm encode cache; it re-bakes the test album last). Its plan is `ALBUM-PLAYER.md` §9.2, where RB-2's first item, a configurable boot scene, is ruled.
 - Measurement ledger: `crates/uli-lite/RECORD.md`
 - FLAC path: `FLAC.md`, `flac-docs/`
 - Album player: `ALBUM-PLAYER.md`

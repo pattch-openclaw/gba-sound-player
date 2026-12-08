@@ -1,5 +1,8 @@
 # ALBUM-PLAYER.md — proposal: the Album Player application
 
+> **Where v1 stands: §17.1 is the checklist and §17.2 the deferred list (2026-12-08).** The
+> album player's work is tracked in this file; the status paragraph below is history.
+
 Status: **proposal opened 2026-11-14; Phase 0 (AP-0) landed the same day, Phase 1 has since
 landed through PR-3c, and the plan has been reviewed, re-ruled and corrected many times since** —
 the five probe ROMs are built, run and measured, and their numbers live in
@@ -6260,6 +6263,95 @@ still closes in a ledger where the residual is named — on the lossless backend
 and behind the same surface, the same chrome bands and the same manifest on the lossy one — which is no longer gated on
 that backend being ready (U4, U5 met, 2026-11-19) but on this app writing the adapter and the
 asset path for it (Phase 5, R7) — with every target number in §10 replaced by a measurement.
+
+### 17.1 The v1 checklist *(added 2026-12-08)*
+
+The sentence above is the definition. This section is the same definition enumerated, plus the
+items it implies, with a status per row. **This file is where the album player's work is
+tracked**; the rows cite the sections, gates and threads that hold the detail (the UI ladder in
+`ALBUM-UI.md` §9, the codec in `crates/uli-lite/PLAN-OF-RECORD.md`), and GitHub issues hold only
+one-offs that fit no thread. A row closes when its evidence names a gate, a measurement or a
+ruling. IDs are `V1-*`, so they cannot collide with `AP-*`, `U*`, `C*` or `Q*`.
+
+Status: ✅ done and witnessed · ⚠️ done, with an open caveat · ❌ not done.
+
+**Audio and playback**
+
+| ID | Item | Status | Evidence / what is open |
+|---|---|---|---|
+| V1-P1 | Multiple tracks; next/previous skip with no click and a correct position | ✅ | AP-1, `make album-test` |
+| V1-P2 | Play/pause with fades, no click | ✅ | AP-1 |
+| V1-P3 | The whole album plays with `underflows=0`, `late=0`, `coalesced=0` in mGBA | ✅ | W3.5: worst producer frame 89.8 % (§10.2c) |
+| V1-P4 | The same on a GBA 001 and a GBA SP | ✅ | W3.5 hardware witness: both units, both codecs, `PASSED` (`PLAN-OF-RECORD.md` → "W3.5 landed") |
+| V1-P5 | On-device decode matches the reference decoder | ✅ | W3.4c pins, `pcm`/`fifo` MATCH on every `album-test` run |
+| V1-P6 | The FLAC arm stays a working A/B backend | ✅ | `album-test BACKEND=flac` and the FLAC-chain host suites. Whether this is a v1 promise or a kept instrument is still to rule |
+
+**Screen and UI** — the UI track's rows; their scope and order are `ALBUM-UI.md` §9's, and this
+table only records where they stand.
+
+| ID | Item | Status | Evidence / what is open |
+|---|---|---|---|
+| V1-U1 | Boot → title card → `Start` starts audio | ✅ | `BOOT`, `album-test` |
+| V1-U2 | Dithered, palette-correct cover art | ✅ | AP-4; the palette-entry-0 fix (#257) |
+| V1-U3 | Track title, elapsed/total time and a progress bar that agree | ⚠️ | 2a's chrome. Open: the bar's cadence constraint (`ALBUM-UI.md` §9.3), and AP-2's on-screen half is to be confirmed against its row |
+| V1-U4 | A track list that plays any track | ⚠️ | `LIST`, `album-list-test`. Open: #237, the cursor lags after a track switch |
+| V1-U5 | The chrome never moves on a scene change | ❌ | `CHROME-OBJ`, in progress |
+| V1-U6 | Something animates in time with the music | ❌ | `VIZ`, AP-6 |
+| V1-U7 | Retarget while paused | ❌ | `PAUSED-SEEK` |
+| V1-U8 | The `PAUSED` badge | ❌ | `BADGE` |
+| V1-U9 | Chrome art from the tracked `.aseprite` sources | ❌ | `CHROME-ART` |
+| V1-U10 | The 2b close-out | ❌ | `PRODUCTION` |
+| V1-U11 | The verdict is readable without colour vision | ✅ | §5.6, witnessed on hardware (AP-7a) |
+
+**Tool**
+
+| ID | Item | Status | Evidence / what is open |
+|---|---|---|---|
+| V1-T1 | A folder of audio plus a cover becomes a ROM with one command | ✅ | RB-1, `make album-generate` (§9.2) |
+| V1-T2 | Deterministic: two runs give identical bytes | ✅ | AP-5, `album-generate-check` |
+| V1-T3 | Bad input is refused by name, never with a traceback | ⚠️ | Open: #259 (an empty audio file crashes the ULI2 encode) |
+| V1-T4 | A user can find the tool from `README.md` | ❌ | `README.md` does not mention `make album-generate`; the guide is `album-generator/ALBUM-BAKE.md` |
+
+**Correctness and engineering**
+
+| ID | Item | Status | Evidence / what is open |
+|---|---|---|---|
+| V1-C1 | Memory gate on every ROM build | ✅ | `make album-rom` (`AGENTS.md` gotcha 13) |
+| V1-C2 | The stack high-water mark is measured and gated | ❌ | #238, its first half (the instrument and the margin). The CI pipeline is not a v1 row |
+| V1-C3 | A fresh clone plus the setup script turns every gate green | ⚠️ | Last verified 2026-11-25, before W3.5. #231 passes on the pinned venv (fontTools 4.68.0, checked 2026-12-08) |
+| V1-C4 | No codec names above `src/backend/` (AP-9, §4.2 rule 2) | ⚠️ | #239. Whether it is v1 is still to rule |
+
+**Distribution** — the project is an MIT-licensed tool; users bring their own audio and art, and
+the project makes no claim about those assets' copyright.
+
+| ID | Item | Status | Evidence / what is open |
+|---|---|---|---|
+| V1-L1 | Everything on the ROM's code path is MIT or a listed third-party licence | ❌ | `NOTICE.md` marks `uli-lite`, `uli-lite-gba`, `uli-enc`, `scripts/uli_prep.py` and `scripts/uli_resample.py` "unresolved", and ULI2 is the default codec |
+| V1-L2 | The user guide says what a distributed ROM must carry | ❌ | `agb`'s MPL-2.0 and the fonts' OFL notices (`NOTICE.md`); `ALBUM-BAKE.md` does not mention them |
+| V1-L3 | The tracked cover is stripped of its embedded preview | ❌ | `NOTICE.md`: 17,473,190 B, mostly a Photoshop APP1 preview chain |
+
+### 17.2 Deferred past v1 *(ruled 2026-12-08)*
+
+Each row is a ruling, not an omission. A row moves into §17.1 only by a new ruling.
+
+| ID | Feature | Where it was named | Ruling |
+|---|---|---|---|
+| PV-1 | A configurable boot screen; a generated album plays from power-on and its audited image opens on track 0 (removes `audited-one-track`) | §9.2, the first RB-2 item | Deferred, **high priority**. It no longer blocks testing: the replay scripts press `Start` |
+| PV-2 | Per-album scenes, sprites, `[viz]`, layout variants, an album directory anywhere in the tree | §9.2, "What RB-1 deliberately does not fix" | Deferred, **high priority** |
+| PV-3 | Resume the last track/position from SRAM | Q10 | Deferred |
+| PV-4 | Gapless ULI2 across track boundaries | §"W3.3 decision": the bake pads each track to whole 512-sample periods. Q4's "gapless by construction" predates that padding | Deferred |
+| PV-5 | Non-ASCII titles: a warning on a lossy fold (#260), transliteration, Latin-1 coverage | Q9, #260 | Deferred |
+| PV-6 | Seek within a track | Q5 | Deferred |
+| PV-7 | The margin-to-failure sweep | `PLAN-OF-RECORD.md`, OPEN item Step 2 | Deferred: the image is within its compute budget |
+| PV-8 | A spectrum view from the `bands` analysis data | Q6 | Deferred, and expected to be cheap once `VIZ` exists |
+| PV-9 | A second clock / sample rate | `SAMPLE-RATE.md` §11, #218 | Deferred |
+| PV-10 | ULI2 optimisation (W4) | `PLAN-OF-RECORD.md` W4 | Deferred: the image is within its compute budget |
+| PV-11 | The web config UI (A14) and a background toy game (A15) | §12 | Deferred |
+
+**Dropped:** the speaker/headphone output profile on `Select` (Q8), and the SRAM diagnostic
+counters (`PLAN-OF-RECORD.md`, OPEN item Step 4). **Not a feature row:** making the verdict screen
+list every failed term is test tooling, to be taken when a failure needs it, and is tracked as a
+GitHub issue rather than here.
 
 ---
 
