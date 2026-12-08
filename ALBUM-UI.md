@@ -1050,7 +1050,7 @@ The work does not need a new phase; it lands inside the ladder that already exis
 | **`LIST`** — **LANDED 2026-12-05** | UI-2 / 2b PR-(6) | the scene pane and the track list: `SceneState`, cursor, scroll, now-playing mark, enter/leave, and the pane handoff; F3/F7/F12, and F14's *target choice* |
 | **`PAUSED-SEEK`** | F14's shell half (was bundled into UI-2) | retarget while `Paused`: the displayed track moves at the press and the resume applies it (U14/U16); the paused *application*, not the choice (which `LIST` landed) |
 | **`BOOT`** — **LANDED 2026-12-07** | UI-3 | the `boot` scene, `Start` gating audio, `Keys::reset_repeat`, and AP-1 restated; F10/F11/F13's boot half |
-| **`CHROME-OBJ`** | 2b PR-(5) | the chrome as OBJ, presented from an app-owned **range** shadow by a DMA3 started in VBlank — never from a main-loop `commit` (agb's `GraphicsFrame::commit` waits for VBlank before it touches anything). Ruled in `ALBUM-PLAYER.md` §11's note (5): the ring stays on agb's object path at slot 0 and the app owns slots `1..N`, re-publishing its range after any `frame.commit()`; **one** range shadow (448 B, `.bss`), and a write never touches it while its own DMA is in flight — that update defers by one vblank and `obj: … deferred=` counts the deferrals, which is the witness that decides whether a per-frame consumer ever needs a second buffer; the OBJ entry/tile/bank term is **derived from the declared boxes**, so an album whose geometry and art do not fit is a **bake refusal** (AP-6); and the foreground BG the chrome vacates stays allocated, shown and empty as the reserved second scene-region layer — C22. **Ladder:** AP-3c **arm D first, as its own probe-only commit**, then this PR **undivided** (the plumbing, the chrome, and `preview.rs`'s OBJ half land together — split, they ship a green whose picture lies), then AP-7a's hardware legs. **Chosen first by the caller, 2026-12-07** — it and `PAUSED-SEEK` were "(either order)", and that is now an order. It carries the chrome's **hot** set only (clock digits, bar columns, item cells, the title on a change): **the band fills stay BG**, and this is not the chrome's art work — see C20 |
+| **`CHROME-OBJ`** | 2b PR-(5) | the chrome as OBJ, presented from an app-owned **range** shadow by a DMA3 started in VBlank — never from a main-loop `commit` (agb's `GraphicsFrame::commit` waits for VBlank before it touches anything). Ruled in `ALBUM-PLAYER.md` §11's note (5): the ring stays on agb's object path at slot 0 and the app owns slots `1..N`, re-publishing its range after any `frame.commit()`; **one** range shadow (448 B, `.bss`), and a write never touches it while its own DMA is in flight — that update defers by one vblank and `obj: … deferred=` counts the deferrals, which is the witness that decides whether a per-frame consumer ever needs a second buffer; the OBJ entry/tile/bank term is **derived from the declared boxes**, so an album whose geometry and art do not fit is a **bake refusal** (AP-6); and the foreground BG the chrome vacates stays allocated, shown and empty as the reserved second scene-region layer — C22. **Ladder:** AP-3c **arm D first, as its own probe-only commit**, then this PR **undivided** (the plumbing, the chrome, and `preview.rs`'s OBJ half land together — split, they ship a green whose picture lies), then AP-7a's hardware legs. **Chosen first by the caller, 2026-12-07** — it and `PAUSED-SEEK` were "(either order)", and that is now an order. It carries the chrome's **hot** set only (clock digits, bar columns, item cells, the title on a change): **the band fills stay BG**, and this is not the chrome's art work — see C20. **Its bar obeys §9.3's cadence constraint** (at most one move per displayed second, riding the clock's tick; recorded 2026-12-08 from a short-track `FAILED LEDGER`) |
 | **`CHROME-ART`** | *(named 2026-12-07; **scoped the same day** — `ALBUM-PLAYER.md` §11's note (5a), "The `CHROME-ART` scope"; **the authoring path and the palette process are ruled the same day**: the tracked `.aseprite` palettes are the source of truth, a bake step emits the chrome tile bytes + palette bank + index-remap table, and quantising to the 5-bit grid is a build *warning*, never a refusal (`CHROME-ART-1`). Nothing is left open: the pitch is **ruled adjacent** — 21/23/25, a first attempt, with 21/24/27 available later as a spec edit (`CHROME-ART-3`)*) | the chrome region's **art**: its backdrop fills and the three item drawings (prev / play-pause / next). **A different axis from `CHROME-OBJ`** — what the pixels look like, not when they reach the screen — so it is not inside that PR and does not wait for it; nor does it need it, since a pattern is chosen at boot and a palette is written once, which makes the whole item **zero** per-frame cost. The scope prices three axes: **the palette** (0 slots, 0 cycles, and four values is the whole of the look today), **the pattern** (one slot per *distinct* 8×8 tile and nothing for how many cells point at it — so **one authored picture tiled across the band is 1 slot at 0 cycles, whatever its colour count** — and a bounded menu of dither/hatch/cap patterns plus a motif of ≤ 4×2 tiles fits while a unique tile per cell does not). **The caller's stated intent (2026-12-07): one authored 8×8 picture tiled across the chrome, with two allowed purely for variability — 1 or 2 slots, 0 cycles; the shape, its two-tile mechanics and what it does *not* authorise are recorded in the scope**), and **the item drawings at 2-tone** (0 slots — `pack()` writes only index 1, so the flat look is the authoring, not the hardware). **Amended the same day: the drawings are now 16 × 16 and 12 BG slots, and they are authored as tracked `.aseprite` sources rather than bit tables — see `ALBUM-PLAYER.md` §11's `CHROME-ART-3`.** It is per-album without touching §5.0: the **menu** is declared in the tracked spec and shared, the **selection** is one new name key in `[layout]`, and a `derive` mode would take the four colours from the album's own cover palette, which moves §5.6's floor to a bake-time refusal (`palette-contrast-below-floor`). **Two pattern sources are already tracked and are the art this item will use** (`assets/sprites/maze.aseprite`, `assets/sprites/rounded-tile.aseprite`: 8 × 8, opaque, tagged) — 2 pool slots and no cycles; their authored colours reach the screen through the generated bank, since a BG tile has no palette of its own (`ALBUM-PLAYER.md` §11 note (5a), `CHROME-ART-1`). **Not in it:** a sprite backdrop, icon *size* (**ruled 2026-12-07 — 16 × 16 drawings with the ring coincident; the "16×16-icon ↔ 24×24-ring" coupling this row pointed at is off the table, and the 24 × 24 half of it was never hardware: §4.2, §10 C21**), the `keylabels` box (`BADGE`'s and `state-word`'s), and animation. Gate: `album-layout-test` (pool legs + a new refusal fired by `--layout-self-test`), `album-pack-check`, and `album-preview-check`, whose tracked snapshot set grows one 1× image + character grid per declared skin; the legibility leg stays a human one on hardware (§5.6, AP-7a) |
 | **`BADGE`** | 2b "`PAUSED` badge" | the paused badge sprite (reserved, still undrawn) |
 | **`VIZ`** | Phase 4 / A9 | the viz set and AP-6's per-viz share |
@@ -1301,6 +1301,90 @@ pins the healthy-ring whole-entry path (`max_cells=736`, `spread=0`, `wait_max=0
 whose list is the first scene whose paint exceeds one pass. It does not depend on **`CHROME-OBJ`**'s
 chrome-as-OBJ path. `ALBUM-PLAYER.md` §10.6 is the budget half of this rule; §5.7 is why the
 partial-commit route is closed.
+
+### 9.3 The progress bar's cadence: at most once per displayed second *(constraint recorded 2026-12-08; not implemented)*
+
+**This is a constraint on the bar for whoever changes it next — `CHROME-OBJ` first.** No code
+implements it yet, and the bar is deliberately left as it is until then. It is not part of the
+album-generator work (`ALBUM-PLAYER.md` §9.2's RB items); a generated album only exposed it.
+
+**What was found (2026-12-08, on `main` at `a46f1b6`).** A generated album with very short tracks
+(`thirty-two`: 32 tracks, two of them 10 ms and 0.25 s) ended `FAILED LEDGER`. The only false
+ledger term was `underflows` (periods where the ring was empty while the visit still had audio to
+decode), with every sample eventually played. Bisected headlessly (`replay-script-a`, ULI2 product
+triple, `product-start`):
+
+| track | underflows | bar cells per audio period | verdict |
+|---|---|---|---|
+| 0.25 s | 4–5 | 5.0 (one change per pass, since a pass commits at most once) | FAILED |
+| 0.5 s | 12 | 2.5 | FAILED |
+| 1 s | 23 | 1.25 | FAILED |
+| 2 s | 5 | 0.63 | FAILED |
+| 3 s | 0 | 0.42 | PASSED |
+| 1 s, **bar frozen** (probe) | **0** | 0 (`commits` 554 → 32, the clock's alone) | **PASSED** |
+
+Content, position, track count and title length were ruled out by controls. Every underflow fell
+inside the short track, in a 3-periods-served / 2-starved rhythm: the producer was running at about
+60 % of real time.
+
+**The mechanism.** The bar's resolution is per *track* (`BAR_CELLS` = 80 cells across any track), so
+its change rate is `80 / track length`: one change per 3 s on a 4-minute track, but one per period
+or faster on a short one. Today each change is a BG2 map write. That means one `present()` per pass,
+and `refresh_surface`'s §5.7 exception: a VBlank halt of up to one video period (280,896 c). That
+halt is longer than one audio period (262,144 c), on an arm whose producer frame already uses about
+90 % of a period. The exception's own premise was "clock 1 Hz, title/bar on events". A short track
+makes the bar a per-frame chrome, which that exception explicitly does not cover. The non-monotonic
+counts follow: below ~1 s the deficit lasts the whole (short) track; by 2 s the rate is under one
+change per period and the deficit is small; at 3 s the slack absorbs it.
+
+**The constraint, for the bar going forward:**
+
+1. **The bar moves at most once per displayed second of playback** (1 Hz), whatever the track's
+   length. There is no visual reason to move it faster. The rate must not scale with
+   `1 / track length`.
+2. **A bar move rides the clock's tick.** It is latched on a pass where the clock's displayed second
+   changes, a visit restarts, or the track changes, so the bar never adds a present of its own. Paused
+   means no moves, because the position does not advance.
+3. **This holds on the OBJ path too.** `CHROME-OBJ` removes the main-loop halt (VBlank DMA from a range
+   shadow), which removes this failure's *cost*, but not the reason for the cap. An OBJ write still
+   costs a present (~226 c per entry, §13 AP-6), and a write whose shadow's DMA is in flight defers a
+   vblank (`obj: … deferred=`). A bar that is per-frame on short tracks would make that counter
+   track-length-dependent.
+4. **Consequence, accepted with the cap:** a track shorter than one second shows an empty bar for its
+   whole visit. Its clock reads `0:00` for the same reason.
+
+**Witnesses the change must carry** (named here so the PR that implements the cap does not have to
+rediscover them):
+
+- **Host:** an `album_surface_host` leg that walks tracks of 0.25 s, 0.5 s, 1 s, 2 s, 3 s and
+  4 minutes, one 512-sample period per frame. It asserts that the bar is written only on frames
+  whose displayed second changed, at most once per displayed second, and at least once on any track
+  of a second or more. A cap that froze the bar must fail it.
+- **ROM:** a tracked fixture album made only of short tracks (2 s, 1 s, 0.5 s, 0.25 s, 10 ms) played
+  straight through with no input at the ULI2 product triple. It must book `underflows=0` and
+  `verdict PASSED`. Every tracked album's tracks are ≥ 30 s today, which is why no gate saw this.
+- The existing `the_bar_fills_left_to_right_and_stops_at_its_box` leg drives every cell at
+  `elapsed = 0`. Under the cap it must give each cell its own second.
+
+**A second candidate, not measured: the title on a track change.** The same test as the bar's (does
+the element change at a rate set by the album's content, rather than by a person or the clock?)
+names exactly one other chrome path. The title redraws once per track change, so a run of
+consecutive very short tracks (say a dozen 10 ms tracks, one period each) would redraw it once per
+period. That is the bar's failure in a different element. **Untested:** the one measurement taken was
+a single 10 ms track between ordinary ones, which added no underflows. If a fixture of consecutive
+tiny tracks shows it, the analogous rule is to draw a new title only once its visit has played for a
+minimum time, so a track that flashes past does not cost a redraw. The same short-track ROM fixture
+above should include such a run, which makes it this candidate's witness too. **Not candidates:**
+- the clock: already whole seconds, and the tick the bar rides;
+- held-button actions (list scroll, focus moves, a held `next`): bounded by `REPEAT_INTERVAL_FRAMES`,
+  not by content. They are still to be measured against the interaction failures reported by hand
+  on 2026-12-08, with the R13 replay scripts;
+- scene entries and the state word: event-driven, and already under §9.2's paint budget.
+
+**Home and order.** With **`CHROME-OBJ`**, which rewrites the bar columns as its hot set. It may also
+land first as its own small PR, if a short-track album needs to pass before `CHROME-OBJ` lands. Either
+way it is one rule in `surface::Surface::update` (where §5.2's clock cadence already lives), not a
+throttle in the loop.
 
 ## 10. What this supersedes, and what it leaves alone
 
