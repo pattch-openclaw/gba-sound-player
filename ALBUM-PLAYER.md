@@ -3590,9 +3590,13 @@ need them; everything else is glue.
     options the framing names. The album-config key, its build plumbing, and the bake's refusals
     (e.g. a skip asked of a layout whose ring needs the boot screen) are decided when it is planned.
     Until then a generated ROM still opens on the prompt.
-  - **What it changes for RB-1.4's open question.** With no prompt, a generated album's audited image
-    plays from power-on, so a headless run can reach `verdict PASSED` without anyone pressing a
-    key. Whether that image should also open on track 0 (and so build for one track) stays open.
+  - **It answers RB-1.4's open question: yes.** A generated album's entry is the album's own
+    start, so *both* its images open on **track 0**: the player image already does, and the audited
+    image will too. The audited image then builds for a one-track album, and the generator's
+    `audited-one-track` refusal is removed with this item. With no prompt the audited image also
+    plays from power-on, so a headless run can reach `verdict PASSED` without anyone pressing a key.
+    The test albums keep both the prompt and the gate's track-1 start; the configurable entry is
+    the per-album choice that decides it.
   - **The UI track owns the boot screen's spec** (`ALBUM-UI.md` §7). That file is developed in a
     separate environment, so this ruling is recorded here and in `album-generator/ALBUM-BAKE.md`.
     §7 gets its pointer when the RB-2 step is planned.
@@ -3683,9 +3687,10 @@ things changed from the plan:
 1. **`--audited` needs at least two tracks.** `make album-rom` builds without `product-start`, so
    its image opens on track index 1 (`START_TRACK`). On a one-track album that index is out of
    bounds, and the build fails at compile time, after the encode, with two Rust errors. The
-   generator now refuses it first, by name (`audited-one-track`). **Open for a ruling:** should the
-   audited image of a *generated* album open on track 0? It would need a build knob on
-   `album-rom`, which changes ROM build features and so was kept out of RB-1.4.
+   generator now refuses it first, by name (`audited-one-track`). **Ruled 2026-12-08: yes, a
+   generated album's audited image opens on track 0.** This is part of the configurable-entry
+   ruling above (the first RB-2 item). It needs a build knob on `album-rom`, which changes ROM build
+   features, so it lands with RB-2, not RB-1.4. When it does, `audited-one-track` is removed.
 2. **A title that slugs to nothing is refused when the config is derived**, not at the copy
    (`title-slug-empty`). Such a title is one with no ASCII letter or digit, e.g. `日本の夜`. The
    GBA shows the same ASCII fold, so the title would also display blank.

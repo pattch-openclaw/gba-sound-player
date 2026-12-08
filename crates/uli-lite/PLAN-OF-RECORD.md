@@ -844,7 +844,9 @@ and `make check`.
    and `album-generate-check` proves that the tracked test album, brought as an album file, bakes
    byte-for-byte like `make album-bake`. **Ruled 2026-12-08, the first RB-2 item:** the boot ("press
    Start") scene becomes configurable per album, and a generated album skips it and plays from
-   power-on. That is a ROM and bake change, planned in §9.2 and not yet built.
+   power-on. Both of its images then open on track 0, including the audited one, which answers
+   RB-1.4's open question with yes and lifts `audited-one-track`. That is a ROM and bake change,
+   planned in §9.2 and not yet built.
 
 #### W3.5 landed: what is still open, besides the cleanup
 

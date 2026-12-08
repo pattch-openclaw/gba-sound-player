@@ -55,7 +55,8 @@ more slowly, it opens on the **second** track, and so it needs at least two
 
 **The start screen.** Today both images open on the album art with "press Start", and nothing plays
 until you press it. That screen is going to be configurable, and a generated album will skip it
-and play from power-on (ruled 2026-12-08). This is planned as the first RB-2 step
+and play from power-on (ruled 2026-12-08). Both images will then open on the first track, so
+`--audited` will work for a one-track album too. This is planned as the first RB-2 step
 (`ALBUM-PLAYER.md` §9.2), not done yet.
 
 **How long.** The ULI2 encode is the slow part, about 0.7 s per second of audio on this project's
