@@ -11,6 +11,7 @@
 //! implementations match, not that either is right. The legs below assert *geometry* (which cells,
 //! which tiles, how many), and AP-4/AP-7a own art and hardware.
 
+use album_player::nodiv;
 use album_player::ui::scene::list;
 use album_player::{chrome, geometry, glyphs, layout, surface};
 
@@ -440,6 +441,216 @@ fn the_bar_fills_left_to_right_and_stops_at_its_box() {
         "the bar's cell grid does not fill its declared box"
     );
     assert_eq!(chrome::bar_tile(chrome::TILE_PX), chrome::BAR_FIRST + 8);
+}
+
+/// §9.3's walk, shared by the two legs below: one position walk over one track length at one stride,
+/// and the counts both claims need. It is a position walk rather than a cell walk because what is being
+/// held is a rate — `the_bar_fills_left_to_right_and_stops_at_its_box` above is the drawing leg.
+///
+/// Three things keep it a fixture rather than a tautology:
+/// - **the stride varies** (one sample, one mixer period, and a deliberately awkward 7). A cap that
+///   depended on how the position happened to be advanced would pass one stride and fail the next, and
+///   the shell's stride is a mixer period — the worst of the three for a rate limiter;
+/// - **the lengths straddle the boundary the defect lives on**, 30 s down to 10 ms, including the exact
+///   row §9.3 records as the worst (1 s) and the row that passed (3 s);
+/// - **the end position is always sampled**: `position::paint_position` returns `total` at the end of a
+///   track, which is why the `position:` ledger can compare against `total_samples`. The walk ends there
+///   whatever the stride, so an awkward stride cannot stop one sample short and call the bar incomplete
+///   for the wrong reason.
+struct BarWalk {
+    /// Displayed second → moves of the bar's **own rate** inside it. The end-of-track pass is not in
+    /// here: filling at the end is one boundary event per visit, not a rate.
+    per_second: std::collections::BTreeMap<u32, u32>,
+    /// The cell the visit's last position published.
+    final_cell: u32,
+    /// A published cell lower than the one before it, inside one visit.
+    went_backwards: bool,
+    /// A published cell ahead of what the raw sample-position conversion gives at the same position.
+    ran_ahead: bool,
+}
+
+fn walk_published_bar(total: u32, recip: u32, stride: u32) -> BarWalk {
+    let rate = geometry::RATE_HZ;
+    let mut walk = BarWalk {
+        per_second: std::collections::BTreeMap::new(),
+        final_cell: 0,
+        went_backwards: false,
+        ran_ahead: false,
+    };
+    let mut prev = surface::BarCell::from_displayed_second(0, total, recip);
+    let mut pos = stride;
+    while pos < total {
+        let cell = surface::BarCell::from_displayed_second(pos, total, recip);
+        if cell.get() < prev.get() {
+            walk.went_backwards = true;
+        }
+        if cell.get() > surface::BarCell::from_samples(pos, recip).get() {
+            walk.ran_ahead = true;
+        }
+        if cell.get() > prev.get() {
+            *walk.per_second.entry(pos / rate).or_insert(0) += 1;
+        }
+        prev = cell;
+        pos += stride;
+    }
+    let cell = surface::BarCell::from_displayed_second(total, total, recip);
+    if cell.get() < prev.get() {
+        walk.went_backwards = true;
+    }
+    walk.final_cell = cell.get();
+    walk
+}
+
+/// The lengths both legs walk: 30 s down to 10 ms, straddling the ~1 s boundary §9.3's table records.
+/// The bake's own reciprocal is used per length, so the cells these walks see are the cells a real track
+/// has — not a restatement of the arithmetic.
+fn bar_lengths() -> [(u32, &'static str); 7] {
+    let rate = geometry::RATE_HZ;
+    [
+        (30 * rate, "30 s — the product album's shape"),
+        (3 * rate, "3 s — §9.3's row that passed"),
+        (2 * rate, "2 s"),
+        (1 * rate, "1 s — §9.3's worst row"),
+        (rate / 2, "0.5 s"),
+        (rate / 4, "0.25 s — five cells per audio period uncapped"),
+        (
+            rate / 100,
+            "10 ms — one padded period, and no displayed second at all",
+        ),
+    ]
+}
+
+/// The strides: a single sample, one mixer period (what the seam advances per frame), and a stride that
+/// never lands on a second boundary.
+fn bar_strides() -> [u32; 3] {
+    [1, geometry::RATE_HZ / 64, 7]
+}
+
+/// **What the bar owes the listener: it follows the song, and it is full when the track ends.** That is
+/// the intent ALBUM-UI.md §9.3's cap exists to serve, and it is stated as its own leg so the cap is
+/// never mistaken for the point. Inside one visit the published cell never goes backwards and never runs
+/// ahead of what the raw conversion gives at the same position; at the end of a track of a second or more
+/// it is the last cell of the grid. That maximum comes from the same §6 conversion the pack gate pins
+/// (`bar_cell_has_the_four_properties_on_the_baked_reciprocals`), so it is `BAR_CELLS - 1` and the cap
+/// must not move it.
+///
+/// Below a second the expectation inverts on §9.3 clause 4, and it inverts *because* of this rule rather
+/// than in spite of it: a sub-second visit has no displayed second, so it has no bar for the same reason
+/// it has no clock digits — its `0:00` and its empty bar are one state, not two defects. Filling at the
+/// end of a 10 ms visit would be a 0→full flip per visit, and a sub-second album has more visits than it
+/// has seconds.
+#[test]
+fn the_published_bar_cell_follows_the_song_and_is_full_at_the_end_of_its_track() {
+    let rate = geometry::RATE_HZ;
+    for (total, label) in bar_lengths() {
+        let recip = nodiv::bar_recip(total, layout::BAR_CELLS);
+        assert_eq!(
+            surface::BarCell::from_displayed_second(0, total, recip).get(),
+            0,
+            "{label}: the bar did not start empty at position 0"
+        );
+        for stride in bar_strides() {
+            let walk = walk_published_bar(total, recip, stride);
+            assert!(
+                !walk.went_backwards,
+                "{label} at stride {stride}: the published bar went backwards inside one visit"
+            );
+            assert!(
+                !walk.ran_ahead,
+                "{label} at stride {stride}: the published bar ran ahead of the position it reports"
+            );
+            if total >= rate {
+                let want = nodiv::bar_cell(total, recip);
+                assert!(
+                    want >= layout::BAR_CELLS - 1,
+                    "{label}: the end-of-track conversion is {want}, below the last cell of the grid"
+                );
+                assert_eq!(
+                    walk.final_cell, want,
+                    "{label}: a track of a second or more did not end at the end of its bar",
+                );
+            } else {
+                assert_eq!(
+                    walk.final_cell, 0,
+                    "{label}: a sub-second track moved the bar — §9.3 clause 4 says its bar stays empty, exactly as its clock stays at 0:00"
+                );
+            }
+        }
+    }
+}
+
+/// **…and it moves at most once per displayed second, whatever the track's length** (ALBUM-UI.md §9.3
+/// clause 1). The rate rule is what keeps the leg above affordable rather than a per-frame chrome: the
+/// bar's own change rate is `BAR_CELLS / length`, so a short track asks for a present per column — and
+/// §9.3's bisection found the mechanism (a `refresh_surface` → `commit` halt of up to 280,896 c, longer
+/// than one audio period) at 23 underflows on a 1 s track against 0 on a 3 s one, and found the bar was
+/// the differentiator by freezing it: the same 1 s track went 23 → 0 and `commits` 554 → 32.
+///
+/// The count is asserted against the fixture, not merely bounded: every **interior** displayed second of
+/// a ≥ 1 s track moves the bar exactly once, and no other second moves it at all. So a cap that froze the
+/// bar fails here as surely as one that let one second carry two moves.
+#[test]
+fn the_published_bar_cell_moves_at_most_once_per_displayed_second() {
+    let rate = geometry::RATE_HZ;
+    for (total, label) in bar_lengths() {
+        let recip = nodiv::bar_recip(total, layout::BAR_CELLS);
+        for stride in bar_strides() {
+            let walk = walk_published_bar(total, recip, stride);
+            for (second, moves) in &walk.per_second {
+                assert!(
+                    *moves <= 1,
+                    "{label} at stride {stride}: displayed second {second} moved the published bar {moves} times — §9.3 clause 1",
+                );
+            }
+            let want = if total >= rate { total / rate - 1 } else { 0 };
+            assert_eq!(
+                walk.per_second.len(),
+                want as usize,
+                "{} at stride {}: {} displayed seconds moved the bar; the track's own seconds say {want}",
+                label,
+                stride,
+                walk.per_second.len(),
+            );
+        }
+    }
+}
+/// The control for the leg above: the same positions through the **uncapped** conversion, on
+/// §9.3's worst short row. Without this, the cap leg could be satisfied by a derivation that simply
+/// never moved, and the reason §9.3 exists — a bar that moves 320 times a second on a 0.25 s track,
+/// each move a map write and a present — would stop being visible to a gate the moment it was fixed.
+#[test]
+fn the_uncapped_cell_is_what_the_cap_exists_to_stop() {
+    let rate = geometry::RATE_HZ;
+    let total = rate / 4;
+    let recip = nodiv::bar_recip(total, layout::BAR_CELLS);
+    let period = rate / 64; // one mixer period: what the seam advances per frame
+    let mut uncapped = 0u32;
+    let mut capped = 0u32;
+    let mut prev_raw = surface::BarCell::from_samples(0, recip);
+    let mut prev_cap = surface::BarCell::from_displayed_second(0, total, recip);
+    let mut pos = period;
+    while pos <= total {
+        let raw = surface::BarCell::from_samples(pos, recip);
+        if raw.get() > prev_raw.get() {
+            uncapped += 1;
+        }
+        prev_raw = raw;
+        let cap = surface::BarCell::from_displayed_second(pos, total, recip);
+        if cap.get() > prev_cap.get() {
+            capped += 1;
+        }
+        prev_cap = cap;
+        pos += period;
+    }
+    assert_eq!(
+        capped, 0,
+        "a quarter-second track moved the capped bar {capped} times"
+    );
+    assert!(
+        uncapped >= 5,
+        "the uncapped bar moved {uncapped} times on a 0.25 s track — §9.3's row says five cells per \
+         audio period, so this control no longer measures what it is named for"
+    );
 }
 
 /// §5.5's one-line rule at the bound a cell-addressed renderer has: no drawn line is longer than its

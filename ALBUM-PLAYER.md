@@ -834,6 +834,15 @@ its own. Three checks keep them together: `bar-cells-disagree` and `bar-cells-ou
 time (§9.0), and `meta::parse`'s boot-time `Refusal::BarCellsMismatch`, the only check that catches a
 stale `layout.rs` linked against a newer manifest (R11).
 
+**The cell the ROM publishes is the capped one (2026-12-08, `CHROME-OBJ`'s first commit).**
+`surface::BarCell::from_displayed_second` quantizes the position to the displayed second before applying
+that reciprocal, so a bar move lands only on a pass where a clock digit changes, and below one second the
+two agree on zero — no displayed second, no bar, the same reason the clock reads `0:00`. `from_samples`
+is the raw conversion above and stays as the control leg. The cap changes only *when* a cell may move: it
+cannot move the end-of-grid value the bake asserts, and it is inert on a track long enough that a cell is
+already wider than a second (`bar_cells` seconds is where the two meet). Constraint, witnesses and the
+finding about the closing track: `ALBUM-UI.md` §9.3; fixture: `make album-short-test`.
+
 **AP-2 is the gate**: the bar cell and the printed elapsed derive from the same session-clock read and
 never disagree by more than one cell; the displayed total is `ALBM1`'s `n_samples`, which the bake
 cross-checks against the container and prints.
@@ -1048,7 +1057,8 @@ nothing.
 **Deferred.** `VIZ` closes without a backdrop, and the art authoring waits. Nothing below is built;
 it records what the first authored candidate taught, so the next attempt starts from it.
 
-**The candidate.** `assets/sprites/pirate-bg.aseprite` (`a838097` on `main`): a pirate ship on a sea
+**The candidate.** `assets/backgrounds/pirate-bg.aseprite` (added as `a838097`, moved out of
+`assets/sprites/` by #269; nothing reads it): a pirate ship on a sea
 under a flat sky. Its format is right for a backdrop:
 - 256 × 128 px, which is the 32-column map's width (so it wraps) and the region's full height;
 - indexed colour, one frame, one layer, no partial alpha;
@@ -1098,8 +1108,8 @@ Lessons:
 
 **Where an authored backdrop lives in the tree.** Not `assets/sprites/`: `album-sprites-check` audits
 every `.aseprite` there as a sprite, and a 256 × 128 picture with no tags fails it
-(`sprite-size-invalid`, `sprite-tag-missing`). A backdrop gets its own folder (e.g.
-`assets/backgrounds/`) and its own checks: size, colours, tiles against the budget.
+(`sprite-size-invalid`, `sprite-tag-missing`). Backdrops live in `assets/backgrounds/`, which no gate
+reads yet; when R3 resumes, that folder gets its own checks: size, colours, tiles against the budget.
 
 ---
 
@@ -1592,13 +1602,25 @@ more than 128 OAM entries).
      with the surface legs (the preview snapshots change in the same commit, so it cannot be split). Its
      green: a chrome-only pass takes no commit, `commits=` on the `focus:` row falls, the producer and
      pass bounds hold or improve. **Two terms ride inside it (ruled 2026-12-08), cap first as a bisect
-     point:** the progress bar's **cadence cap** (`ALBUM-UI.md` §9.3: derive the bar cell from the
-     displayed second, so a bar move lands only on a pass where a clock digit changed), and **a tracked
-     short-track test album** (2 s, 1 s, 0.5 s, 0.25 s, 10 ms clips of the tracked master, played through
-     with `replay-script-a` at the ULI2 triple), which must book `underflows=0` and `PASSED`. Every
-     tracked album's tracks are ≥ 30 s today, which is how `ALBUM-UI.md` §9.3's failure (23 underflows on a 1 s track)
-     reached a generated album before a gate. The target's name is open (`album-short-test` is a
-     suggestion); `bar:` joins the ledger with `moves=` and the largest moves a second.
+     point — and the cap has landed (2026-12-08), as this PR's first commit:** the bar cell is derived from
+     the displayed second (`BarCell::from_displayed_second`, one call site; no latch, no state,
+     `paint.last` and §4.5's witnesses untouched), and the test album is tracked as
+     `examples/album_player/album_short.toml` (3 s, 2 s, 1 s, 0.5 s, 0.25 s, 10 ms clips of the tracked
+     master, played through with `replay-script-a` at the ULI2 triple — the three ≥ 1 s tracks are kept off
+     the end for the reason below) under **`make album-short-test`**: the name that was open is taken. It
+     reads the new `bar:` row (`moves= max_per_second= fills= ends_short= final_cell=`); on the fixture
+     that is `moves=3 max_per_second=1 fills=3 ends_short=0` with `underflows=0` and `PASSED` — three
+     completions and three empty bars, which is §9.3's *two* claims (the bar follows the song and stands
+     full at its end; at most one move a displayed second) rather than a rate alone. The same row on the
+     product album reads `moves=167 max_per_second=1 fills=2 ends_short=0` and on `album_uli2.toml`'s gate
+     and card scripts `moves=50 max_per_second=1`, all `[PASS]` and with the producer frame unchanged at
+     235,520–236,544 c — on album-length tracks the cap is near-inert by arithmetic (§6), which is why
+     the fixture, not the product run, is where it is proved.
+     **Found wiring it:** an album's **closing** track publishes no end position — the display follows what
+     reached the DMA and the drain ends when the ring empties — so a final frame is a *presentation*
+     question, this PR's and not the cap's; §9.3 records it, and `final_cell=` is informational. What is
+     left of (b): the module, the derived entry table (ruling 4), the loop that stops committing for a
+     chrome-only change, and `preview.rs`'s OBJ half.
    - *(c)* **AP-7a's legs**: the bus contention in §5.7's cost list, the ring's placement re-baselined
      with the 16 × 16 icons, and whether a bar that moves at most once a displayed second still reads as
      playing.
@@ -1730,7 +1752,7 @@ authorities on decode, and an app change never re-decides them.
 |---|---|---|---|
 | **AP-0** | The probe ROMs run: objects + 3 BGs + text together, the frame cost closes with UI terms, the skip gap measured | `examples/album_probe/README.md` | **closed** 2026-11-14 (UI 1.89 %, feeder 0.92 %, tile write 726 c) |
 | **AP-1** | The ROM built by `make album-rom` from a fresh clone with no untracked input (§2.3) plays every track to the end; pause/resume and next/previous work from a replayed key log; `underflows = 0`; `dropped > 0` on every pressed skip and `= 0` on every track-end advance; the boundary gap printed with its decomposition (§4.4). Since `BOOT`: the prompt is the zero state, a non-`Start` press there is refused and counted, and the player's own boot work (`total − wait`) fits **1.5 s** | `make album-test` (and `album-card-test`, `album-list-test`, `album-paint-test`), on either arm | **passing** on both arms; a 2,048-session property fuzz finds no transport or ledger violation |
-| **AP-2** | Elapsed and **total** time match the bake's printed durations to ≤ 1 s (§6); bar and time never disagree by more than one cell and never move backwards; no `__aeabi_*div*` in the playback/UI path | host twin on `position.rs`/`layout.rs`, a symbol fact on the linked `.gba`, the bake's track table | **passing** |
+| **AP-2** | Elapsed and **total** time match the bake's printed durations to ≤ 1 s (§6); bar and time never disagree by more than one cell and never move backwards; no `__aeabi_*div*` in the playback/UI path. **Since 2026-12-08 the bar's cadence is in this row**: at most one move per displayed second, and full at the end of any track that has a second in it (`ALBUM-UI.md` §9.3) | host twin on `position.rs`/`layout.rs`, a symbol fact on the linked `.gba`, the bake's track table; **`make album-short-test`** reads the ROM's `bar:` row (`max_per_second` / `fills` / `ends_short`), and `album_surface_host` holds the rate and completion legs beside the drawing leg | **passing** — the fixture reads `moves=3 max_per_second=1 fills=3 ends_short=0`; product arm `moves=167 max_per_second=1 fills=2 ends_short=0` (near-inert at album lengths — §6) |
 | **AP-3** | Every product-eligible declared variant composes to its host snapshot from the generated `layout.rs`, and every string fits its derived box; non-product variants are skipped by name with the reason. The boot line prints `layout=<id>` | `make album-layout-test`, `album-glyphs-test`, `album_surface_host`, `album-preview-check`; `album-preview`'s 1× composite is the human leg (§5.6) | **passing** |
 | **AP-3b** | Three render legs at the app's cadence, live audio: (L1) per-element redraw, (L2) whole-region change, (L3) scene switch by priority, plus (L4) residency | `render_probe` | **measured** (mGBA): a changed cell 489 c, unchanged 407 c (83 %, not free); the switch is the commit, 212,386 c. The hardware leg is AP-7a's |
 | **AP-3c** | While audio plays, the main loop does not block on a display `commit` (§5.7) | `present_probe` arms A/B/C/D/D2 | **measured**; the product half is `CHROME-OBJ` (§11 note (5)): a chrome-only pass must show no commit on the `focus:`/`paint:` rows. `album-probe-present.gba` is the ROM to put on a cart for R3 |

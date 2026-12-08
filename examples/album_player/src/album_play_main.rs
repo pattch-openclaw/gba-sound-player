@@ -1540,9 +1540,11 @@ mod rom {
         /// what makes §4.4's "0 at a track start" true again once a run can skip.
         base: u32,
         /// The last painted position, in **samples**, from `position::paint_position`. The bar cell
-        /// is derived from it by `surface::BarCell::from_samples` with this track's §6 reciprocal;
-        /// it is not itself a cell (the two are both `u32`, which is how 2a PR-(3) filled the bar
-        /// on its first frame by passing this value straight to the draw path).
+        /// is derived from it by `surface::BarCell::from_displayed_second` — §9.3's cap, then this
+        /// track's §6 reciprocal; it is not itself a cell (the two are both `u32`, which is how 2a
+        /// PR-(3) filled the bar on its first frame by passing this value straight to the draw path).
+        /// The clock beside it counts [`Paint::visit`] instead, and the two differ only where the
+        /// position is clamped at a track's end.
         last: u32,
         /// Samples played inside this visit, which is what the surface's clock counts. Kept here
         /// rather than re-read by the UI so the clock and the bar can never disagree about where
@@ -1651,16 +1653,154 @@ mod rom {
     ///   frames, at this cadence — writes nothing and commits nothing.
     ///
     /// Should this path ever be asked to do more? No, and the "no" is the plan rather than a limit of
-    /// the moment: a chrome that wants 60 Hz (2b's badge, a viz, a scrolling list) does not get it by
+    /// the moment: a chrome that wants 60 Hz (`BADGE`, `VIZ`, a scrolling list) does not get it by
     /// committing harder here. It gets presented from VBlank — a shadow the ISR or a DMA copies while
     /// the producer keeps running — which is AP-3c's arm B, and the chrome-as-OBJ storage choice in
     /// §5.7 exists because it makes that presentation cheap. If AP-3c's arm A comes back clean, this
-    /// stays the shipped path and the OBJ work is 2b's; if it comes back as a producer risk, the
-    /// exception is retired early and §11's 2a row says so. Either way the decision is a measurement,
+    /// stays the shipped path and the OBJ work is `CHROME-OBJ`'s; if it comes back as a producer risk,
+    /// the exception is retired early and §11's note (5) says so. Either way the decision is a measurement,
     /// and this paragraph is the pointer to it, not an argument that the measurement is unnecessary.
     ///
     /// Called from both places a frame is served — the playback loop and the drain — so the clock and
     /// the bar keep moving through a track's ending rather than freezing one second early.
+    /// The progress bar's published cell — **ALBUM-UI.md §9.3's witness**, printed as the `bar:` row and
+    /// read by the short-track fixture's target. The two claims §9.3 exists for are held apart here so a
+    /// frozen bar cannot pass for a capped one:
+    ///
+    /// - **it tracks the song, and it is full at the end**: `fills` counts the visits of a track long
+    ///   enough to have a displayed second that ended with the bar at its end-of-grid cell, and
+    ///   `ends_short` the visits that did not. A fixture of short tracks makes that a claim about a real
+    ///   run rather than a table lookup.
+    /// - **it moves at the clock's rate, not the album's**: `max_per_second` is the largest number of bar
+    ///   moves inside one displayed second, over the whole run — a rate, which is only a claim until
+    ///   something prints it. Uncapped, a 0.25 s track moves the bar once per audio period (§9.3's
+    ///   table), so a number that scales with `1 / track length` is the defect. `moves` is the companion
+    ///   term: a cap that *froze* the bar would satisfy the rate and fail that.
+    ///
+    /// The counting is narrower than "every change", and the difference is the point:
+    /// - a **fill** is the pass at a track's end — one boundary event per visit, not a rate, and the
+    ///   thing that makes "full at the end" true without the bar moving inside the last second;
+    /// - a **move** is a forward change attributed to a displayed second — what the bar's own rate can
+    ///   produce, and what `max_per_second` bounds;
+    /// - a **re-seat** — backwards, because a skip or a track change started a new visit — is neither,
+    ///   and is not counted at all. Counting it would have made this row a second monotonicity ledger,
+    ///   which `position:` already is.
+    ///
+    /// The bucket is `(track, displayed second)`, so a skip that rewinds a track cannot merge two
+    /// visits' worth of moves into one second.
+    struct BarLedger {
+        /// The cell published on the last pass, so a "change" means a change of what the screen
+        /// was asked to draw — not of an internal quantization step.
+        last_cell: u32,
+        track: usize,
+        second: u32,
+        in_second: u32,
+        moves: u32,
+        fills: u32,
+        ends_short: u32,
+        /// Whether this visit's end has already been claimed. A track's end position is **sampled more
+        /// than once**: `position::paint_position` clamps at `total`, and the clamp holds across the
+        /// hand-off, so the boundary pass and the pass that starts the next visit both arrive with
+        /// `last >= total`. Measured on the short fixture: every non-final track's end arrives twice.
+        /// One claim per visit is the claim; the second is the same boundary.
+        in_end: bool,
+        max_per_second: u32,
+        final_cell: u32,
+        started: bool,
+    }
+
+    impl BarLedger {
+        const fn new() -> Self {
+            Self {
+                last_cell: 0,
+                track: 0,
+                second: 0,
+                in_second: 0,
+                moves: 0,
+                fills: 0,
+                ends_short: 0,
+                in_end: false,
+                max_per_second: 0,
+                final_cell: 0,
+                started: false,
+            }
+        }
+
+        /// Record the cell one pass published. `second` is the position's own whole second — the same
+        /// quantity [`surface::BarCell::from_displayed_second`] quantizes to — so a move can only ever
+        /// land in a bucket on its own boundary.
+        ///
+        /// `end` is `Some(end-of-grid cell)` on the pass that reaches the end of a track with at least
+        /// one displayed second in it, and `None` everywhere else. It is compared against **what that
+        /// pass published** rather than re-derived here, which is what makes it a claim about the run and
+        /// not about the conversion: a loop that stopped publishing before the end, or re-seated over it,
+        /// shows up as `ends_short`.
+        fn note(&mut self, track: usize, cell: u32, second: u32, end: Option<u32>) {
+            if !self.started {
+                self.started = true;
+                self.last_cell = cell;
+                self.final_cell = cell;
+                self.track = track;
+                self.second = second;
+                return;
+            }
+            if let Some(end_cell) = end {
+                self.last_cell = cell;
+                self.final_cell = cell;
+                if self.in_end {
+                    return;
+                }
+                self.in_end = true;
+                if cell >= end_cell {
+                    self.fills = self.fills.saturating_add(1);
+                } else {
+                    self.ends_short = self.ends_short.saturating_add(1);
+                }
+                return;
+            }
+            self.in_end = false;
+            if cell < self.last_cell {
+                // A re-seat: the bar went backwards, which only a new visit (or a skip into one)
+                // can do, since the position it is derived from is monotone inside a visit — the
+                // `position:` ledger holds that term, not this one. It also ends the bucket: the
+                // gate script revisits track indices (`→track 0` from 1 and later from 2), and two
+                // visits that each cross their first second are not one displayed second moving the
+                // bar twice. Counting them that way would make this row a second skip ledger.
+                self.last_cell = cell;
+                self.final_cell = cell;
+                self.in_second = 0;
+                return;
+            }
+            if cell == self.last_cell {
+                return;
+            }
+            self.last_cell = cell;
+            self.final_cell = cell;
+            self.moves = self.moves.saturating_add(1);
+            if track != self.track || second != self.second {
+                self.track = track;
+                self.second = second;
+                self.in_second = 1;
+            } else {
+                self.in_second = self.in_second.saturating_add(1);
+            }
+            self.max_per_second = self.max_per_second.max(self.in_second);
+        }
+
+        /// Clause 1, on the target rather than in a host test: no displayed second carried more
+        /// than one move of the bar's own rate.
+        fn capped_ok(&self) -> bool {
+            self.max_per_second <= 1
+        }
+
+        /// Both claims at once: the bar kept the clock's rate **and** every visit of a track with a
+        /// second in it ended at its end cell. Either term alone is satisfied by a bar that never moves,
+        /// so the row reports the pair.
+        fn within_terms(&self) -> bool {
+            self.capped_ok() && self.ends_short == 0
+        }
+    }
+
     fn refresh_surface(
         paint: &Paint,
         album: &Album<'static>,
@@ -1671,12 +1811,33 @@ mod rom {
         writes: &mut surface::Writes,
         ui_bg: &mut surface::Painted,
         tiles: &surface::Tilesets,
+        bar: &mut BarLedger,
     ) -> usize {
+        let track_info = album.track(track as u32);
+        // §9.3: the published cell is the cell of the **displayed second**. The cap is a derivation at
+        // this one site, not a latch: a move can only land on a pass where the displayed second
+        // advanced, which is a pass where a clock digit advanced too, so the bar never buys a present of
+        // its own. `bar` counts what this publishes so both halves of the rule stay numbers: the rate
+        // (`max_per_second`, `moves`) and the intent the rate exists to serve (`fills`, `ends_short` —
+        // the bar tracks the song and is full when the track ends).
+        let bar_cell =
+            surface::BarCell::from_displayed_second(paint.last, paint.total, track_info.recip);
+        // A visit "should be full at its end" only if it is long enough to have a displayed second. A
+        // sub-second visit is clause 4's accepted case — its bar stays empty exactly as its clock stays
+        // at 0:00 — so it is never an `ends_short`.
+        let end_cell = (paint.last >= paint.total && paint.total >= geometry::RATE_HZ)
+            .then(|| surface::BarCell::from_samples(paint.total, track_info.recip).get());
+        bar.note(
+            track,
+            bar_cell.get(),
+            paint.last / geometry::RATE_HZ,
+            end_cell,
+        );
         let view = surface::View {
             title: album.track_title(track as u32),
             elapsed_samples: paint.visit,
             total_samples: paint.total,
-            bar_cell: surface::BarCell::from_samples(paint.last, album.track(track as u32).recip),
+            bar_cell,
             shows_play: chrome_shows_play(state),
             state_word: transport_word(state),
             // R8's zero state (ALBUM-UI.md §1.3) is `None` — no pane holds the focus until the first
@@ -4828,6 +4989,8 @@ mod rom {
         let mut focus_cells_max = 0usize;
         let mut focus_dirty = false;
         let mut commits = 0u32;
+        // §9.3's witness, updated wherever the shell publishes a bar cell — see [`BarLedger`].
+        let mut bar = BarLedger::new();
         ui_bg.commit(&mut gfx, None);
         let after_surface = clock.read();
 
@@ -5746,6 +5909,7 @@ mod rom {
                     &mut *ui_writes,
                     &mut ui_bg,
                     &tilesets,
+                    &mut bar,
                 );
                 rendered |= cells != 0;
             } else if focus_dirty && !scene_committed {
@@ -5761,6 +5925,7 @@ mod rom {
                     &mut *ui_writes,
                     &mut ui_bg,
                     &tilesets,
+                    &mut bar,
                 );
                 rendered |= cells != 0;
             }
@@ -5991,6 +6156,7 @@ mod rom {
                     &mut *ui_writes,
                     &mut ui_bg,
                     &tilesets,
+                    &mut bar,
                 ) != 0
                 {
                     present(&mut ui_bg, &mut gfx, panes.focus_item());
@@ -6237,6 +6403,33 @@ mod rom {
                 pane_name(event.pane),
                 event.item,
                 event.cells
+            );
+        }
+        // §9.3's witness, in the same place as the other display ledgers, and in both directions: what
+        // the rule forbids (`max_per_second=` is clause 1 as a number — the largest number of moves of
+        // the bar's own rate any one displayed second carried) and what it exists to keep true
+        // (`fills=`/`ends_short=` — every visit of a track with a second in it ended with the bar at its
+        // end cell). `moves=` is the anti-freeze control a cap could otherwise hide behind, and
+        // `final_cell=` is what the last published frame showed.
+        agb::println!(
+            "[album-rom] bar: moves={} max_per_second={} fills={} ends_short={} final_cell={} [{}]",
+            bar.moves,
+            bar.max_per_second,
+            bar.fills,
+            bar.ends_short,
+            bar.final_cell,
+            if bar.within_terms() { "PASS" } else { "FAIL" }
+        );
+        if !bar.capped_ok() {
+            agb::println!(
+                "[album-rom] FAIL one displayed second carried {} bar moves — ALBUM-UI.md §9.3 caps the published cell at one per second, whatever the track's length",
+                bar.max_per_second
+            );
+        }
+        if bar.ends_short != 0 {
+            agb::println!(
+                "[album-rom] FAIL {} visits of a track of a second or more ended short of the end of the bar — the bar tracks the song and is full when the track ends (ALBUM-UI.md §9.3)",
+                bar.ends_short
             );
         }
         // UI-5's witness (ALBUM-UI.md §9.2's ACT-1..4), in this run's own numbers. `mixed_over=` is

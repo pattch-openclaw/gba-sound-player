@@ -36,9 +36,9 @@ const GLYPH_WORDS_PER_TILE: usize = 8;
 /// keeps those two questions apart for exactly this reason; a compositor that quietly merged them is
 /// how a layer bug becomes a comment bug.
 ///
-/// All three layers here are **backgrounds**, which is what the ROM draws today: no cell of any 2a
-/// product image is an OBJ, and §5.7's chrome-OBJ plan is 2b's (or AP-3c's, if that probe forces it
-/// earlier). So a picture from this canvas is evidence about the map path — the whole-screenblock
+/// All three layers here are **backgrounds**, which is what the ROM draws today: no cell of any
+/// product image is an OBJ, and the chrome-as-OBJ path is `CHROME-OBJ`'s work (§5.7, §11's note (5));
+/// AP-3c's arms measure the alternatives, they do not land them. So a picture from this canvas is evidence about the map path — the whole-screenblock
 /// copy, the transparent fall-through — and none about sprites.
 pub const LAYER_SCENE: usize = 0;
 pub const LAYER_CHROME: usize = 1;
