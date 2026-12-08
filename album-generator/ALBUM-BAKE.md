@@ -1,10 +1,8 @@
 # Baking an album you bring
 
-**Status (2026-12-08): RB-1 is in progress; the generator builds ROMs.** `./generate.sh` reads
-your album file, derives and checks the config (RB-1.3), then bakes and builds the ROM into
-`build/<slug>.gba` (RB-1.4). `--clean` and `--clean-all` work. What is still missing is the
-generator's own self-test and its make targets (RB-1.5). The plan, its steps and its
-rulings are in [`../ALBUM-PLAYER.md`](../ALBUM-PLAYER.md) §9.2. This page is the one a person reads
+**Status (2026-12-08): RB-1 is complete.** The generator reads your album file, checks it, and
+builds the ROM into `build/<slug>.gba`. Its self-test proves it produces the same bytes as the
+hand-written test album. The plan, its steps and its rulings are in [`../ALBUM-PLAYER.md`](../ALBUM-PLAYER.md) §9.2. This page is the one a person reads
 first. Each limit it lists names the tool that enforces it, so this page is never the only copy of a
 rule.
 
@@ -14,6 +12,20 @@ This tool bakes **your** album: your audio, your cover, your titles. None of it 
 and neither is the ROM it builds. That is the difference between a *generated album* (this) and the
 *test albums* in `examples/album_player/`, which exist to validate the tool and whose sources are
 tracked so anyone can re-run its gates. Only test albums are held to that rule.
+
+## Quick start
+
+1. Put `album.toml`, a cover and your audio in `album-generator/assets/`
+   ([`assets/README.md`](assets/README.md) has a complete example).
+2. Check it, in under a second: `album-generator/generate.sh --check-only`.
+3. Build it: `make album-generate` (or `album-generator/generate.sh`). Your ROM is in
+   `album-generator/build/`.
+4. Tidy up: `make album-generate-clean` keeps the ROM; `make album-generate-clean CLEAN_ALL=1`
+   removes it too.
+
+The make targets take `BACKEND=flac`, `AUDITED=1`, `VARIANT=<id>` and
+`ALBUM_GENERATE_ASSETS=<dir>` (an album folder elsewhere). The script takes the same options as
+flags (`--help`).
 
 ## What the generator does
 
@@ -40,6 +52,12 @@ builds the image the test runs use instead. It checks every decoded sample again
 reference while it plays, and prints `verdict PASSED` when played to the end in mGBA. It boots
 more slowly, it opens on the **second** track, and so it needs at least two
 (`audited-one-track`).
+
+**The start screen.** Today both images open on the album art with "press Start", and nothing plays
+until you press it. That screen is going to be configurable, and a generated album will skip it
+and play from power-on (ruled 2026-12-08). Both images will then open on the first track, so
+`--audited` will work for a one-track album too. This is planned as the first RB-2 step
+(`ALBUM-PLAYER.md` §9.2), not done yet.
 
 **How long.** The ULI2 encode is the slow part, about 0.7 s per second of audio on this project's
 reference host (an arm64 board), so a 40-minute album takes about half an hour. A repeat build of
@@ -136,6 +154,7 @@ alongside another album target. A gate run afterwards re-bakes its own fixture f
 ## What this does not do (RB-1)
 
 One crate and one layout spec; no new layout variants; only the codecs' admitted clocks; no
-per-album sprites, scenes or `[viz]`/`[game]` yet; titles stay ASCII-folded and the font is the
+per-album sprites, scenes or `[viz]`/`[game]` yet (the first per-album scene option, skipping
+the start screen, is ruled and planned for RB-2); titles stay ASCII-folded and the font is the
 tracked face. The gates stay scoped to the test albums: a generated album gets a ROM, not a green
 `album-check`.

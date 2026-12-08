@@ -839,8 +839,14 @@ and `make check`.
    ("RB-1.3 as landed"): `generate.sh` derives `album-generated.toml` through
    `scripts/album_generate.py` and checks it with `--check-only`. **RB-1.4 landed on 2026-12-08**
    ("RB-1.4 as landed"): one make call bakes and builds, the ROM is copied to
-   `album-generator/build/<slug>.gba`, and `--clean`/`--clean-all` work. Next is RB-1.5, the
-   generator's make targets and `--self-test`.
+   `album-generator/build/<slug>.gba`, and `--clean`/`--clean-all` work. **RB-1.5 landed on
+   2026-12-08, completing RB-1** ("RB-1.5 as landed"): `make album-generate` / `-clean` / `-check`,
+   and `album-generate-check` proves that the tracked test album, brought as an album file, bakes
+   byte-for-byte like `make album-bake`. **Ruled 2026-12-08, the first RB-2 item:** the boot ("press
+   Start") scene becomes configurable per album, and a generated album skips it and plays from
+   power-on. Both of its images then open on track 0, including the audited one, which answers
+   RB-1.4's open question with yes and lifts `audited-one-track`. That is a ROM and bake change,
+   planned in §9.2 and not yet built.
 
 #### W3.5 landed: what is still open, besides the cleanup
 
