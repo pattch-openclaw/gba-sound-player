@@ -180,7 +180,7 @@ examples/album_player/
   assets/                  GENERATED: per-track GAFP or one ULA2 stream, ALBM1, ART1
 ```
 
-Not yet written: `src/viz.rs` and the `ALVZ1` reader (§8, `VIZ`). The verdict screen (`PASSED` /
+Not yet written: `src/viz.rs`, the visualiser scenes over `crates/gba-viz`'s `ALVZ1` reader (§8, `VIZ`). The verdict screen (`PASSED` /
 `FAILED <term>` / `DATA ERROR`) is drawn by `album_play_main.rs`.
 
 ### 4.2 The seam is `PcmSource`
@@ -297,7 +297,7 @@ indexes:
   The refusals are §9.0's `backend-clock`, `rate-not-this-build`, `track-backend` and
   `ula2-agreement`.
 - **`ART1`**: palettised tile sets, BG maps and `Rgb15` palettes (§7).
-- **`ALVZ1`**: the reaction-data streams (§8), indexed on the album-sample timeline. Not yet built.
+- **`ALVZ1`**: the reaction-data streams (§8), indexed on the album-sample timeline. Baked when `[viz]` asks for it; read by `crates/gba-viz`.
 
 **Two rules make the decoupling real:**
 
@@ -809,7 +809,7 @@ the linked image). The clocks are powers of two:
 |---|---|---|
 | seconds | `pos >> 15` | 1 cycle |
 | frame ↔ sample | a shift by `log2(frame)` | shift |
-| `ALVZ1` tick (§8) | `(pos >> 15) * 30 + (((pos & 32767) * 30) >> 15)` | 3 multiplies |
+| `ALVZ1` tick (§8) | `pos >> tick_shift` (a tick is 1/32 s: shift 10 at 32,768 Hz, 9 at 16,384) | shift |
 | mm:ss | `m = (sec * 0x4444445) >> 32; s = sec - m*60`, exact for `sec < 2^20` (host-tested) | ~10 cycles |
 | elapsed in a track, and its total | `pos - start`; `n_samples` from `ALBM1` | 1 sub |
 
@@ -877,8 +877,9 @@ an art decoder.
 
 ## 8. Visualisation (A9): "like old Windows Media Player"
 
-**Not started; it is `VIZ` on the UI ladder, gated by AP-6.** What follows is the design to build
-against.
+**The data half is built; the screen half is not.** `ALVZ1` is baked when an album asks for
+`[viz] streams` (`scripts/album_viz.py`), read by `crates/gba-viz`, and gated by `make album-viz-check`.
+Nothing draws it yet: the visualiser scenes are `VIZ` on the UI ladder, gated by AP-6.
 
 **The budget it has to fit.** On ULI2 the image's worst producer frame is 90.2 % of the period, so a
 visualiser's per-period work fits inside the **4.8 points** under the 95 % rule (§10.2c). A
@@ -888,16 +889,21 @@ on hardware), so AP-6 measures with the late/coalesced ledger, not underflows al
 
 **Ruling: analysis is offline; the GBA only reads and draws.** The bake answers "what is the loudness,
 the beat, the spectrum right now" once per album and writes a table the ROM walks. The format is
-`ALVZ1`:
+`ALVZ1`, specified in [`crates/gba-viz/README.md`](crates/gba-viz/README.md):
 
-- **Timeline: 30 ticks a second of album time**, on the manifest's album-sample clock, so seek, skip
-  and pause cost the visualiser only an index recomputation, and the tick is the same on both codecs.
-- **Streams, each present or absent** (the bake refuses to store a stream the chosen visualiser does not
-  read): `loud`, one byte a tick, 4 bits of level per channel, dB-scaled against the album's own
-  99.5th percentile, instant attack, ~20 dB/s release; `beat`, one bit a tick, an onset flag with a
-  ~0.2 s refractory period; `bands`, six bytes per 15 Hz tick, twelve log-spaced bands, 4 bits each.
-- **Size**: `loud` + `beat` = 33.75 B/s ≈ **91 KB for 45 minutes**; `bands` = 90 B/s ≈ **243 KB**.
-  Both come out of the audio budget, and the bake prints them. v1 ships `loud` + `beat` (Q6).
+- **Opt-in, per album.** `[viz] streams = ["loud", "beat"]` in the album config (or the generator's
+  album file). Without it the bake runs no analysis and ships an empty blob, so an album that does not
+  want a visualiser pays no bake time and no cart bytes. The test album opts in.
+- **Timeline: 32 ticks a second of album time**, on the manifest's album-sample clock. A tick is a
+  power of two of samples (1,024 at 32,768 Hz, 512 at 16,384), so a position maps to a tick with a
+  shift, never a divide (§6), and seek, skip and pause cost the reader one shift. The bake refuses a
+  clock with no power-of-two tick (`viz-tick-not-shift`).
+- **Streams**: `loud`, one byte a tick, 4 bits of level per channel, dB-scaled over the 24 dB below
+  the album's own 99.5th percentile, instant attack, 20 dB/s release; `beat`, one bit a tick, an onset
+  flag from spectral flux with a 7-tick (~0.2 s) refractory period. `bands` (twelve log-spaced bands)
+  is refused by name until a visualiser reads it (PV-8).
+- **Size and time, measured on the 9.6-minute test album**: 20,813 B (36 B/s, ≈ **97 KB for 45
+  minutes**), priced in the bake's cart budget; the analysis takes about a second of a bake.
 - **Cost on target**: one or two ROM reads per tick plus the drawing. AP-6 measures it.
 
 Runtime analysis (a filterbank on the int16 tap) is an experiment, not the plan; if pursued it enters
@@ -939,7 +945,7 @@ album config ──► scripts/album_bake.py ──► per track: GAFP (FLAC) or
 | `scripts/album_art.py` | Image → `ART1` (§7) |
 | `scripts/album_glyphs.py` | The glyph atlas (§5.5a) |
 | `scripts/album_generate.py` | The generator's helper: reads the album file, derives the config, names the ROM (§9.2) |
-| `scripts/album_viz.py` | Not built: album PCM → `ALVZ1` (§8) |
+| `scripts/album_viz.py` | The prepared tracks → `ALVZ1` (§8): loudness and onsets on the album timeline. Runs only when `[viz] streams` names something |
 
 ### 9.0 The refusal register
 
@@ -969,7 +975,8 @@ print which ids they fired and which they name without firing, with the reason.
 | `glyphs` | the selected variant has no derivable glyph atlas (variant A) | `album_bake.py --check-only` |
 | `album-file-missing` / `album-file-syntax` / `album-file-key` / `album-file-value` / `cover-fallback` / `no-audio` | the generator's album file is absent, not TOML, has a key RB-1 does not accept, lacks a `title` or has a mistyped value; or a fallback finds no cover or no audio | `album_generate.py` |
 | `title-slug-empty` / `audited-one-track` | the title has no ASCII letter or digit; `--audited` asked of a one-track album (removed by PV-1) | `album_generate.py` |
-| `over-budget` / `over-track-count` | cart budget (album + art + code reserve) exceeded; more than 32 tracks | `album_bake.py` |
+| `over-budget` / `over-track-count` | cart budget (album + art + viz + code reserve) exceeded; more than 32 tracks | `album_bake.py` |
+| `viz-stream-unknown` / `viz-stream-not-built` / `viz-tick-not-shift` / `viz-source` | `[viz] streams` names an unknown stream, names one twice, or names `bands` (PV-8); the clock has no power-of-two tick of 1/32 s; a prepared track is not the album profile or is longer than `ALBM1` says | `album_viz.py`, through `album_bake.py` (`Config`, `prepare_viz`) |
 | `unused-viz-streams` / `audit-ceiling` | `ALVZ1` streams the chosen viz never reads; the album longer than the 16-bit period counter can audit (§10.4) | not built (`VIZ`) |
 
 Known input gaps: a source that decodes to zero samples passes `--check-only` and crashes in the
@@ -1012,6 +1019,9 @@ mode    = "cover"
 box     = "128x128"            # must be a box the variant derives (§7)
 dither  = "bayer2"
 
+[viz]
+streams = ["loud", "beat"]     # opt-in: omit it and the bake runs no analysis (§8)
+
 [[track]]
 file         = "assets/sound/bioluminescent.wav"
 title        = "Bioluminescent Clip 1"
@@ -1019,7 +1029,7 @@ start_sample = 96000           # a clip, in the source's own sample rate
 end_sample   = 2976000
 ```
 
-The keys `[art] mode = "cover+breathe"`, `bit_depth = 8`, `[viz]`, `[ui]` and `[game]` are refused by
+The keys `[art] mode = "cover+breathe"`, `bit_depth = 8`, `[viz] streams = ["bands"]`, `[ui]` and `[game]` are refused by
 name until the work that reads them exists.
 
 ### 9.1 The Make surface
@@ -1040,7 +1050,8 @@ All album targets are listed by `make help`. `BACKEND=uli2|flac` (default `uli2`
 | `make album-geometry-test` | the clock/shape/codec pairing; compiles `--bin album-play` for the default and ULI2 features |
 | `make album-layout-test`, `album-glyphs-test`, `album-preview`, `album-preview-check`, `album-sprites-check` | AP-3, the atlas, the previews, the sprite audit |
 | `make album-clean` | removes the bake's generated files and the album ROMs (`make clean` runs it) |
-| `make album-viz-test`, `album-check` | AP-6 and the aggregate: not built |
+| `make album-viz-check` | `ALVZ1`: the tool's self-test, the reader's unit tests, two byte-identical bakes, the host suite (§8) |
+| `make album-viz-test`, `album-check` | AP-6 (the visualiser on screen) and the aggregate: not built |
 
 `make clean` keeps the tracked configs and `layout_spec.toml`, and keeps the ULI2 encode cache
 (`make clean-deep` drops it).
@@ -1099,7 +1110,7 @@ and length come from the header); the clock is each codec's admitted default.
 **What RB-1 deliberately did not do**, the starting list for RB-2: one crate and one layout-spec path
 (the bake writes its generated modules beside the config, so an album directory elsewhere in the tree
 compiles nothing); no layout variant choice beyond `--variant` naming a declared one; no clock other
-than the codecs' defaults (`SAMPLE-RATE.md` §11); no per-album sprites, scenes, `[viz]` or `[game]`;
+than the codecs' defaults (`SAMPLE-RATE.md` §11); no per-album sprites, scenes, visualiser choice or `[game]` (an album file may ask for `[viz] streams`, §8);
 titles stay ASCII-folded and the font stays the tracked face; the gates stay fixture-scoped (a
 generated album buys a ROM, not a green `album-check`).
 
@@ -1121,7 +1132,7 @@ the prompt, because `album-test`'s `BOOT` leg asserts it.
 
 **The rest of RB-2** opens the reconfigurable surface step by step: per-album scenes and sprites,
 layout variants, `CHROME-ART`'s per-album skin (a declared tile menu plus four colours, §11 note
-(5a)), `[viz]`, and an album directory anywhere in the tree (lifting item 1 above). Each step widens
+(5a)), the choice of visualiser, and an album directory anywhere in the tree (lifting item 1 above). Each step widens
 the album file's accepted keys; a key the build would ignore is never accepted.
 
 ---
@@ -1139,7 +1150,7 @@ no ROM wait states or prefetch (R3), so hardware is stricter than every mGBA fig
 | code, tables, headers, metadata | 256 KiB reserve | reserved before the encoder sizes the audio, so code growth never silently eats samples; the real figure is the linker map |
 | `ALBM1` | ~64 B + 32 B a track + strings | §4.3 |
 | `ART1` | 7–20 KiB | §7 |
-| `ALVZ1` | 33.75 B/s for `loud` + `beat` (~91 KB per 45 min); +90 B/s for `bands` (~243 KB) | §8 |
+| `ALVZ1` | 0 without `[viz]`; 36 B/s for `loud` + `beat` (~97 KB per 45 min, measured); `bands` is not built | §8 |
 | audio | the remainder, and the loser | art and viz take from the audio budget by rule |
 
 At ULI2's ~102 kbit/s a 32 MiB cart holds about 43 minutes of audio; at FLAC's ~364 kbit/s on the
@@ -1542,7 +1553,7 @@ authorities on decode, and an app change never re-decides them.
 | **AP-3c** | While audio plays, the main loop does not block on a display `commit` (§5.7) | `present_probe` arms A/B/C/D/D2 | **measured**; the product half is `CHROME-OBJ` (§11 note (5)): a chrome-only pass must show no commit on the `focus:`/`paint:` rows. `album-probe-present.gba` is the ROM to put on a cart for R3 |
 | **AP-4** | `ART1` is reproducible byte-for-byte, re-reads through the shipping parser, stays inside its tile and palette allocation, and refuses an off-palette source; control art: every icon slot has authored art and play/pause differ by shape with colour removed; the full-bleed occlusion report | `make album-art-check` | **passing** for the fixture cover; re-baselines with `CHROME-ART-3` |
 | **AP-5** | Config + audio → ROM end to end; two runs give identical bytes; every §9.0 refusal fires with its message | `make album-generate-check`, `album-refusal-test`, `album-layout-test`'s register, `album-bake-check` | **passing**; the generator witness extends it to an album file |
-| **AP-6** | Each viz, alone and paired with art, holds `underflows = 0`, stays inside its §10.2 line, and leaves the audio cost breakdown unchanged against the `none` arm. The OBJ pool (1,024 4bpp tiles, 128 entries) is declared and audited: a sprite is invisible to every BG-side `tile_budget` refusal | `make album-viz-test` (not built); `make album-sprites-check` (the sprite sources against the declared OBJ ceilings, landed #227) | **open**: no viz is built (§8). The OBJ chrome term is still typed by hand (§11 note (5), ruling 4) |
+| **AP-6** | Each viz, alone and paired with art, holds `underflows = 0`, stays inside its §10.2 line, and leaves the audio cost breakdown unchanged against the `none` arm. The OBJ pool (1,024 4bpp tiles, 128 entries) is declared and audited: a sprite is invisible to every BG-side `tile_budget` refusal | `make album-viz-test` (not built); `make album-sprites-check` (the sprite sources against the declared OBJ ceilings, landed #227) | **open**: `ALVZ1`, the data half, is built and gated by `album-viz-check` (§8); no visualiser draws it. The OBJ chrome term is still typed by hand (§11 note (5), ruling 4) |
 | **AP-7** | Hardware: GBA 001 + GBA SP, two runs each, `none` / `bar` / `skyline` / `game`, with the memory report attached; the verdict legible without colour vision (§5.6) | two units and a written record | **partial**: both units, both codecs, `PASSED` and clean by ear (W3.5, 2026-12-07); the viz and game arms do not exist |
 | **AP-7a** | Hardware legs witnessed by a person, informal but named | the caller's notes | witnessed: clean audio, the `PASSED` screen, keys live (skip, pause, restart), the hard-cycling session that closed R13, and the zero state drawing no indicator. **Owed:** the ring's placement re-baselined with the 16 × 16 icons, §5.7's bus contention, and the bar cadence's readability (§11 note (5), step (c)) |
 | **AP-8** | Reach: the web config produces an album file the CLI bakes unchanged; the game never admits an underrun | `make album-web-check` + AP-6's arms with the game on | **not built** |
@@ -1674,7 +1685,7 @@ table only records where they stand.
 | V1-U3 | Track title, elapsed/total time and a progress bar that agree | ✅ | 2a's chrome; confirmed working 2026-12-08 |
 | V1-U4 | A track list that plays any track | ✅ | `LIST`, `album-list-test`; confirmed working 2026-12-08. #237's cursor lag is not a blocker |
 | V1-U5 | The chrome never moves on a scene change | ❌ | `CHROME-OBJ`, in progress |
-| V1-U6 | Something animates in time with the music | ❌ | `VIZ`, AP-6 |
+| V1-U6 | Something animates in time with the music | ❌ | `VIZ`, AP-6. The data half (`ALVZ1`, `[viz] streams`, `make album-viz-check`) is built; nothing draws it yet |
 | V1-U7 | Retarget while paused | ❌ | `PAUSED-SEEK` |
 | V1-U8 | The `PAUSED` badge | ❌ | `BADGE` |
 | V1-U9 | Chrome art from the tracked `.aseprite` sources | ❌ | `CHROME-ART` |
@@ -1714,7 +1725,7 @@ Each row is a ruling, not an omission. A row moves into §17.1 only by a new rul
 | ID | Feature | Where it was named | Ruling |
 |---|---|---|---|
 | PV-1 | A configurable boot screen; a generated album plays from power-on and its audited image opens on track 0 (removes `audited-one-track`) | §9.2, the first RB-2 item | Deferred, **high priority**. It no longer blocks testing: the replay scripts press `Start` |
-| PV-2 | Per-album scenes, sprites, `[viz]`, layout variants, an album directory anywhere in the tree | §9.2, "What RB-1 deliberately does not fix" | Deferred, **high priority** |
+| PV-2 | Per-album scenes, sprites, visualiser choice, layout variants, an album directory anywhere in the tree | §9.2, "What RB-1 deliberately does not fix" | Deferred, **high priority** |
 | PV-3 | Resume the last track/position from SRAM | Q10 | Deferred |
 | PV-4 | Gapless ULI2 across track boundaries | §"W3.3 decision": the bake pads each track to whole 512-sample periods. Q4's "gapless by construction" predates that padding | Deferred |
 | PV-5 | Non-ASCII titles: a warning on a lossy fold (#260), transliteration, Latin-1 coverage | Q9, #260 | Deferred |

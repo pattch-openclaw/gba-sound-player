@@ -46,6 +46,12 @@ year   = 2026             # optional; default none (the player shows no year)
 [art]
 cover = "night-swim-cover.jpg"
 
+# Optional: the visualiser's data. The bake analyses the album once (loudness per channel, and
+# beat onsets) into a small table the ROM can read: about 97 KB per 45 minutes. Leave the section
+# out and the bake runs no analysis and adds no bytes. `bands` is not built yet and is refused.
+[viz]
+streams = ["loud", "beat"]
+
 # The tracks, in play order: the first [[track]] plays first. 1..32 of them.
 # Every `file` is relative to this folder.
 
@@ -93,8 +99,8 @@ names as above. The generator prints both decisions, so you can see exactly what
 
 ## What the file does not accept (yet)
 
-Only the keys shown above: `[album]` `title`, `artist`, `year`; `[art]` `cover`; and `[[track]]`
-`file`, `title`, `artist`, `start_sample`, `end_sample`. Anything else is refused by name
+Only the keys shown above: `[album]` `title`, `artist`, `year`; `[art]` `cover`; `[viz]` `streams`;
+and `[[track]]` `file`, `title`, `artist`, `start_sample`, `end_sample`. Anything else is refused by name
 (`album-file-key`) rather than ignored, so the file never holds a setting the build would skip.
 Later steps add options (art style, layout, codec, sprites, scenes) to this same file. The codec
 and the layout variant are command-line options for now: `../generate.sh --help`.

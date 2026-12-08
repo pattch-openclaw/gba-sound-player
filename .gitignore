@@ -278,3 +278,5 @@ __pycache__/
 /album-list-test.log
 # 2b PR-(4)'s art gate log: the tool self-test, two runs, and the ART1 host legs.
 /album-art-test.log
+# ALVZ1's gate log: the album_viz self-test, the reader's unit tests, two bakes, the host legs.
+/album-viz-test.log

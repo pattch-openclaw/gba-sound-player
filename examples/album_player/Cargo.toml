@@ -39,6 +39,9 @@ license = "MIT"
 gba-playback = { path = "../../crates/gba-playback" }
 gba-scene = { path = "../../crates/gba-scene" }
 gba-art = { path = "../../crates/gba-art" }
+# ALVZ1's reader (ALBUM-PLAYER.md §8). A normal dependency so `VIZ`'s scene can read it from the
+# library; nothing calls it yet, so the ROM links none of it until then.
+gba-viz = { path = "../../crates/gba-viz" }
 # The shipped backend's decoder (§4.2b). Optional so a stub-only image
 # (`--no-default-features --features backend-stub`) links no codec at all —
 # that arm is AP-9's "the UI cannot know which codec it drives" witness, and the
