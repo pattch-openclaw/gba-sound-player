@@ -21,6 +21,7 @@
 //! | [`position`] | the 32-bit session clock (§10.4, ruled) and §4.4's `paint_position` |
 //! | [`transport`] | the playback transport: §4.4's pause / resume contract and the hand-off gain's schedule |
 //! | [`ui`] | ALBUM-UI.md's model: the router and its shared vocabulary, the chrome's ring, and one file per **scene kind with interaction** (`ui/scene/`) — a kind that has items owns its rows, its marks and the drawing of both (§5.2's split) |
+//! | [`viz`] | `VIZ` (§8): the reactors that read `ALVZ1` — a palette meter scene, a BG3 backdrop and a cover pulse, drawn once and animated by palette and register writes only |
 //!
 //! `nodiv` is a dependency, not a `#[path]` include: §2.2 rules that no Phase 1
 //! module may include or depend on anything under a spike or probe directory, and
@@ -123,3 +124,6 @@ pub mod transport;
 // What a button *means*: the action vocabulary and §5.3's map, as a declared table (UI-1c). Above
 // `keys.rs` and platform-free — the machine below it knows no screen, and this knows no register.
 pub mod ui;
+// `VIZ` (§8): the reactors that read `ALVZ1` — the palette meter, the BG3 backdrop and the cover
+// pulse. The reactor is platform-free; the present path is the ARM half.
+pub mod viz;

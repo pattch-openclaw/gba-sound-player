@@ -1616,6 +1616,7 @@ const _: () = assert!(
         == POOL_IMAGE
             + crate::layout::POOL_TEXT_DISTINCT
             + crate::layout::POOL_CHROME_DECLARED
+            + crate::layout::POOL_VIZ
             + crate::layout::BAR_PATTERN_TILES,
     "the album pool audit does not add up"
 );
@@ -1648,6 +1649,7 @@ const _: () = assert!(
         == POOL_IMAGE
             + crate::layout::POOL_TEXT_DISTINCT
             + crate::layout::POOL_CHROME_DECLARED
+            + crate::layout::POOL_VIZ
             + crate::layout::BAR_PATTERN_TILES,
     "the album pool audit does not add up"
 );
@@ -2326,8 +2328,13 @@ def bake(config_path: Path, backend: str | None = None) -> int:
         viz_meta = prepare_viz(config, viz_sources)
         if viz_meta is not None:
             print(f"album_bake: viz: {viz_meta['report']}")
-            print("album_bake: viz: note — no visualiser scene reads ALVZ1 yet (VIZ, ALBUM-PLAYER.md §8); "
-                  f"its {viz_meta['bytes']} B are priced in the cart budget below")
+            readers = [scene.name for scene in facts.variant.scenes if scene.kind == "viz"]
+            if readers:
+                print(f"album_bake: viz: read by the {', '.join(readers)} scene, the BG3 backdrop and the cover "
+                      f"pulse (VIZ, ALBUM-PLAYER.md §8); its {viz_meta['bytes']} B are priced in the cart budget below")
+            else:
+                print(f"album_bake: viz: note — variant {facts.variant.id} declares no `viz` scene, so only the "
+                      f"backdrop and the cover pulse read ALVZ1; its {viz_meta['bytes']} B are priced below")
         budget = rom_budget(facts, albm1_bytes=len(blob), audio_bytes=len(asset_region),
                             cart_bytes=config.cart_bytes,
                             viz_bytes=0 if viz_meta is None else viz_meta["bytes"])
@@ -2625,8 +2632,14 @@ ELEMENT_KINDS = ("text", "art", "bar")
 #:   * `art`       — the image term at the variant's derived ceiling (no album-side box
 #:                   exists until `[art]` lands in 2b, §5.0);
 #:   * `composite` — the sum of the image terms of the art elements it declares, and
-#:                   the shared atlas if it declares text.
-SCENE_KINDS = ("fill", "text", "art", "composite")
+#:                   the shared atlas if it declares text;
+#:   * `viz`       — the visualiser's authored tiles (`VIZ_TILES`: the meter's segments
+#:                   and the backdrop's stars, ALBUM-PLAYER.md §8). Counted once however
+#:                   many viz scenes a variant declares, because they share one set.
+SCENE_KINDS = ("fill", "text", "art", "composite", "viz")
+#: `examples/album_player/src/viz.rs`'s `TILE_COUNT`: 15 meter segments + 4 star drawings.
+#: The ROM asserts `viz::TILE_COUNT == layout::POOL_VIZ`, so the two cannot drift.
+VIZ_TILES = 19
 #: ALBUM-UI.md §1.2's closed activation vocabulary. An item's `activate` is one of
 #: these and nothing else: the verbs are the transport's, and a typo would be a
 #: dead item rather than a build failure (`item-activate-unknown`).
@@ -3982,6 +3995,9 @@ class VariantFacts:
             # `fill`: 0 — the flat fill is the region backing tile, already in the chrome
             # term. `text`: 0 — glyphs are the variant's shared atlas, one face per variant
             # (§5.5a), and counting it per scene would double it.
+            # `viz`: the authored set, on the first viz scene only (the set is shared).
+            if scene.kind == "viz" and not any("viz" in t.terms for t in self.scene_terms):
+                terms["viz"] = VIZ_TILES
             self.scene_terms.append(
                 SceneTerm(scene, sum(terms.values()), terms,
                           shares_atlas=any(element.kind == "text" for element in elements))
@@ -4982,6 +4998,9 @@ def layout_rs_text(facts: VariantFacts) -> str:
     add(f"pub const POOL_TEXT_UPPER: u32 = {_rs(facts.text_upper)};")
     add(f"pub const POOL_CHROME_DECLARED: u32 = {_rs(variant.chrome_art_tiles)};")
     add(f"pub const POOL_CHROME_DERIVED: u32 = {_rs(facts.chrome_derived)};")
+    add("/// The `viz` kind's authored tiles (§8): the meter's segments and the backdrop's stars, once")
+    add("/// per variant that declares a viz scene. `viz::TILE_COUNT` is asserted equal to it.")
+    add(f"pub const POOL_VIZ: u32 = {_rs(sum(t.terms.get('viz', 0) for t in facts.scene_terms))};")
     add(f"pub const POOL_UPPER: u32 = {_rs(facts.pool_upper)};")
     add("")
     add("/// AP-6's OBJ-side terms (ALBUM-PLAYER.md §5.1, §13): the variant's budget against the")

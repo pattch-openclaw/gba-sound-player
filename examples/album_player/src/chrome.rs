@@ -320,8 +320,15 @@ const fn bar(filled: usize) -> [u8; TILE_BYTES] {
 /// Every tile this module authors, in tileset order: the four fills, the four drawings, and the
 /// nine bar patterns (§5.1's declared terms, in the order the constants above name).
 pub const TILES: [[u8; TILE_BYTES]; TILE_COUNT] = [
-    solid(0),         // FILL_PAGE
-    solid(2),         // FILL_SCENE
+    solid(0), // FILL_PAGE
+    // FILL_SCENE: the dim slate, unless the album has `[viz]` — then the backing is transparent and
+    // the visualiser's backdrop on BG3 shows through it (ALBUM-PLAYER.md §8, `viz::BACKDROP`). The
+    // tile index is the same either way, so every scene paints the same cells.
+    if crate::viz::BACKDROP {
+        solid(0)
+    } else {
+        solid(2)
+    },
     checker(2, 0),    // FILL_CHROME
     sparse(3, 0),     // FILL_TITLE
     pack(PLAY_BITS),  // ICON_PLAY

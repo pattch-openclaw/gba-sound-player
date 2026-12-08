@@ -144,6 +144,17 @@ impl Canvas {
                 return (value, w.bank);
             }
         }
+        // `VIZ`'s backdrop: BG3, under every layer above, in the region rows only — drawn here at
+        // scroll 0, the picture the ROM boots with (the drift is the vblank handler's, §8).
+        let region = crate::surface::REGION_ROW..crate::surface::REGION_ROW + layout::REGION.rows;
+        if crate::viz::BACKDROP && region.contains(&(cell_y as u32)) {
+            if let Some(tile) = crate::viz::star_at(cell_x as u32, cell_y as u32) {
+                let value = tile_pixel(Source::Viz, tile, tx, ty);
+                if value != 0 {
+                    return (value, crate::viz::BANK_BACKDROP);
+                }
+            }
+        }
         (0, chrome::BANK_TEXT)
     }
 
@@ -180,6 +191,8 @@ pub fn cell_char(cell: Option<&Write>) -> char {
     match w.source {
         Source::Glyph => glyph_char(w.tile),
         Source::Art => 'A',
+        // A meter segment; the backdrop is BG3, which the preview does not composite.
+        Source::Viz => 'v',
         Source::Chrome => match w.tile {
             chrome::FILL_PAGE => ' ',
             chrome::FILL_SCENE => '_',
@@ -242,6 +255,10 @@ fn tile_pixel(source: Source, tile: u16, tx: u32, ty: u32) -> u8 {
         }
         // The preview's ART1 compositor is PR-(4b)'s; no art write exists yet.
         Source::Art => 0,
+        Source::Viz => {
+            let byte = crate::viz::TILES[tile as usize][(ty * 4 + tx / 2) as usize];
+            if tx % 2 == 0 { byte & 0x0F } else { byte >> 4 }
+        }
     }
 }
 
@@ -254,7 +271,14 @@ pub fn palette_rgb(bank: u8, value: u8) -> [u8; 3] {
     } else {
         &chrome::PALETTE_TEXT
     };
-    let raw = table[value as usize & 0x0F];
+    // The meter at rest: each segment's unlit colour (the ROM animates the bank from there).
+    let raw = if bank == crate::viz::BANK_METER {
+        crate::viz::dim(value & 0x0F)
+    } else if bank == crate::viz::BANK_BACKDROP {
+        crate::viz::backdrop_palette()[value as usize & 0x0F]
+    } else {
+        table[value as usize & 0x0F]
+    };
     let expand = |v: u16| -> u8 {
         let five = (v & 0x1F) as u8;
         (five << 3) | (five >> 2)

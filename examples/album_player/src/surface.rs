@@ -469,6 +469,9 @@ pub enum SceneId {
     List,
     /// A12: the album's title card, with the cover's centre crop when `[art]` exists.
     TitleCard,
+    /// `VIZ` (§8): the palette meter. Drawn once; a level is a palette write (`viz.rs`). In the ring
+    /// only when the album has `[viz]` data.
+    Meter,
     /// 2a's flat region fill — the boot scene under option (c).
     Blank,
 }
@@ -478,11 +481,12 @@ impl SceneId {
     /// first, and `list` precedes `title_card` because the spec declares it first; the order is the
     /// registry's, not this file's taste. Being listed here means **this firmware can paint it**; being
     /// in the `L`/`R` ring is the separate declared fact [`cycles`](Self::cycles) answers.
-    pub const IMPLEMENTED: [SceneId; 5] = [
+    pub const IMPLEMENTED: [SceneId; 6] = [
         SceneId::Boot,
         SceneId::Art,
         SceneId::List,
         SceneId::TitleCard,
+        SceneId::Meter,
         SceneId::Blank,
     ];
 
@@ -494,6 +498,7 @@ impl SceneId {
             SceneId::Art => "art",
             SceneId::List => "list",
             SceneId::TitleCard => "title_card",
+            SceneId::Meter => "meter",
             SceneId::Blank => "blank",
         }
     }
@@ -507,8 +512,14 @@ impl SceneId {
     /// A scene with no declaration is not in the registry at all — the pack gates' agreement leg
     /// refuses that — so the fallback is `true`: an unregistered scene stays where the walk found it
     /// rather than silently removing a step from the ring.
+    ///
+    /// The meter is also out of the ring when the album has no `[viz]` data: a meter with nothing to
+    /// read would be a dead screen (`VIZ`, ALBUM-PLAYER.md §8).
     #[must_use]
     pub const fn cycles(self) -> bool {
+        if matches!(self, SceneId::Meter) && !crate::viz::ENABLED {
+            return false;
+        }
         let mut i = 0;
         while i < layout::SCENES.len() {
             if streq(layout::SCENES[i].id, self.id()) {
@@ -574,6 +585,7 @@ const fn same_scene(a: SceneId, b: SceneId) -> bool {
             | (SceneId::Art, SceneId::Art)
             | (SceneId::List, SceneId::List)
             | (SceneId::TitleCard, SceneId::TitleCard)
+            | (SceneId::Meter, SceneId::Meter)
             | (SceneId::Blank, SceneId::Blank)
     )
 }
@@ -1160,6 +1172,29 @@ impl Surface {
         );
     }
 
+    /// `VIZ`: the meter scene's **content** batch — the fifteen segments each side of the centre, in
+    /// [`viz::METER_ROWS`] rows, every cell in the `viz` bank (§8). Drawn once on entry; the level is
+    /// the palette's business from then on, so this batch is the scene's whole map cost (180 cells).
+    pub fn paint_meter(writes: &mut Writes) {
+        writes.clear();
+        let mut row = 0;
+        while row < crate::viz::METER_ROWS {
+            let mut col = 0;
+            while col < layout::REGION.cols {
+                let n = crate::viz::segment_at(col);
+                writes.push(Write {
+                    x: col as u8,
+                    y: (REGION_ROW + crate::viz::METER_ROW0 + row) as u8,
+                    tile: crate::viz::SEGMENT_FIRST + u16::from(n) - 1,
+                    bank: crate::viz::BANK_METER,
+                    source: Source::Viz,
+                });
+                col += 1;
+            }
+            row += 1;
+        }
+    }
+
     /// 2b PR-(3): paint the title card into the scene region.
     ///
     /// Every cell the card names is written with an **opaque** tile — the region fill,
@@ -1722,6 +1757,10 @@ mod arm {
         scene: RegularBackground,
         /// BG2: the glyphs, the control drawings and the bar, drawn over BG0.
         foreground: RegularBackground,
+        /// BG3: the visualiser's backdrop (`VIZ`, §5.1's reserved layer), only in an album with
+        /// `[viz]`. A starfield in the region rows, drawn once and scrolled by `BG3HOFS` from the
+        /// vblank handler; shown fourth, so agb numbers it BG3 and keeps it in DISPCNT's mask.
+        backdrop: Option<RegularBackground>,
         /// The focus indicator: one 16x16 OBJ (ALBUM-UI.md §4.2 option C, UI-4).
         ///
         /// Shown only when a pane holds the focus (R8's zero state draws no indicator), and
@@ -1787,10 +1826,48 @@ mod arm {
             s.paint_icons(writes);
             apply_to(&mut foreground, writes, tiles);
 
+            let backdrop = crate::viz::ENABLED.then(|| {
+                gfx.set_background_palette(
+                    crate::viz::BANK_BACKDROP,
+                    &chrome::vram::palette(&crate::viz::backdrop_palette()),
+                );
+                let mut meter = [0u16; 16];
+                let mut n = 1u8;
+                while n as usize <= crate::viz::SEGMENTS {
+                    meter[n as usize] = crate::viz::dim(n);
+                    n += 1;
+                }
+                gfx.set_background_palette(crate::viz::BANK_METER, &chrome::vram::palette(&meter));
+                let mut bg = RegularBackground::new(
+                    Priority::P3,
+                    RegularBackgroundSize::Background32x32,
+                    TileFormat::FourBpp,
+                );
+                // Every column of the 32-wide map, because a horizontal scroll shows the two the
+                // screen does not; the region rows get stars, every other visible row the
+                // transparent page, so the bands above and below never show the field.
+                for y in 0..layout::SCREEN_ROWS {
+                    for x in 0..layout::MAP_COLS {
+                        let in_region = y >= REGION_ROW && y < REGION_ROW + layout::REGION.rows;
+                        let (set, tile, bank) = match crate::viz::star_at(x, y) {
+                            Some(t) if in_region => (&tiles.viz, t, crate::viz::BANK_BACKDROP),
+                            _ => (&tiles.chrome, chrome::FILL_PAGE, chrome::BANK_TEXT),
+                        };
+                        bg.set_tile(
+                            (x as i32, y as i32),
+                            set,
+                            TileSetting::new(tile, TileEffect::new(false, false, bank)),
+                        );
+                    }
+                }
+                bg
+            });
+
             Self {
                 background,
                 scene,
                 foreground,
+                backdrop,
                 ring: {
                     let mut ring = crate::focus_ring::vram::object();
                     // Over the chrome's BG row, under nothing: the ring is the only OBJ.
@@ -1892,7 +1969,14 @@ mod arm {
                 self.ring.set_pos(focus_sprite_xy(slot));
                 self.ring.show(&mut frame);
             }
+            // Fourth, so agb numbers it BG3; a background not shown into a frame is disabled.
+            if let Some(backdrop) = &mut self.backdrop {
+                backdrop.show(&mut frame);
+            }
             frame.commit();
+            // agb's commit has just written BG3's scroll and the blend registers from its own
+            // frame: put the visualiser's back inside the same VBlank (`viz::arm::republish`).
+            crate::viz::arm::republish();
         }
     }
 
@@ -1941,6 +2025,8 @@ mod arm {
         pub art_image: Option<gba_art::art1::Art1<'static>>,
         /// The first `[palette] role = "art"` bank (variant B: 3).
         pub art_bank: u8,
+        /// The visualiser's authored tiles (`viz.rs`, `Source::Viz`): uploaded only when a cell uses them.
+        pub viz: TileSet,
     }
 
     impl Tilesets {
@@ -1973,6 +2059,7 @@ mod arm {
                 art,
                 art_image,
                 art_bank,
+                viz: crate::viz::arm::tile_set(),
             }
         }
 
@@ -1981,6 +2068,7 @@ mod arm {
                 Source::Chrome => &self.chrome,
                 Source::Glyph => &self.glyphs,
                 Source::Art => &self.art,
+                Source::Viz => &self.viz,
             }
         }
     }

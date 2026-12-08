@@ -141,3 +141,221 @@ fn a_doctored_byte_is_a_checksum_refusal() {
         Err(Refusal::ChecksumMismatch { .. })
     ));
 }
+
+// ---------------------------------------------------------------------------------------------
+// `VIZ`: the reactors that read the blob (`src/viz.rs`). Platform-free, so the rules a viewer sees —
+// instant rise, a fixed fall, the peak's hold, the beat's kick, pause — are asserted here, and the
+// ROM's `viz:` row and AP-6's gate are the runtime half.
+// ---------------------------------------------------------------------------------------------
+
+use album_player::surface::{self, SceneId};
+use album_player::{chrome, layout, viz};
+
+fn input(level: u8, onset: bool, showing: viz::Showing) -> viz::Input {
+    viz::Input {
+        level,
+        onset,
+        frames: 1,
+        showing,
+    }
+}
+
+#[test]
+fn the_meter_rises_at_once_and_falls_a_level_every_four_frames() {
+    let mut r = viz::Reactor::new();
+    let mut s = viz::Shadow::new();
+    r.update(input(12, false, viz::Showing::Meter), &mut s);
+    assert_eq!(r.shown(), 12, "attack is instant");
+    assert!(s.meter_dirty);
+    assert_eq!(s.meter[12], viz::lit(12));
+    assert_eq!(s.meter[13], viz::dim(13));
+    for _ in 0..4 {
+        r.update(input(0, false, viz::Showing::Meter), &mut s);
+    }
+    assert_eq!(
+        r.shown(),
+        11,
+        "the fall is FALL_Q4 sixteenths a frame: one level per four frames"
+    );
+    assert_eq!(r.peak(), 12, "the peak holds while the level falls");
+    assert_eq!(
+        s.meter[12],
+        viz::PEAK,
+        "the held peak is lit in the peak colour"
+    );
+}
+
+#[test]
+fn the_peak_holds_then_falls_toward_the_level() {
+    let mut r = viz::Reactor::new();
+    let mut s = viz::Shadow::new();
+    r.update(input(15, false, viz::Showing::Meter), &mut s);
+    let hold = viz::PEAK_HOLD_FRAMES as usize;
+    for _ in 0..hold - 1 {
+        r.update(input(0, false, viz::Showing::Meter), &mut s);
+    }
+    assert_eq!(r.peak(), 15, "still held");
+    for _ in 0..(2 * viz::PEAK_FALL_FRAMES as usize + 1) {
+        r.update(input(0, false, viz::Showing::Meter), &mut s);
+    }
+    assert!(r.peak() < 15, "the peak falls once the hold is over");
+}
+
+#[test]
+fn an_unchanged_frame_writes_no_palette() {
+    let mut r = viz::Reactor::new();
+    let mut s = viz::Shadow::new();
+    r.update(input(0, false, viz::Showing::Other), &mut s);
+    s.meter_dirty = false;
+    s.star_dirty = false;
+    r.update(input(0, false, viz::Showing::Other), &mut s);
+    assert!(
+        !s.meter_dirty && !s.star_dirty,
+        "a still meter costs the vblank handler no palette write"
+    );
+}
+
+#[test]
+fn an_onset_kicks_the_backdrop_and_pulses_only_the_cover() {
+    let mut r = viz::Reactor::new();
+    let mut s = viz::Shadow::new();
+    s.active = true;
+    r.update(input(8, true, viz::Showing::Cover), &mut s);
+    assert!(s.kick && s.pulse_on);
+    let before = s.scroll_q8;
+    let (_, bldcnt, bldy) = s.step();
+    assert!(!s.kick, "the handler consumes the kick");
+    assert_eq!(bldcnt, viz::BLDCNT_BRIGHTEN_BG1);
+    assert_eq!(bldy, u16::from(viz::FLASH_MAX), "a kick is a full flash");
+    assert_eq!(
+        s.scroll_q8 - before,
+        u32::from(s.velocity) + viz::JOLT_Q8,
+        "one frame of drift plus the jolt"
+    );
+    for _ in 0..viz::FLASH_MAX {
+        s.step();
+    }
+    assert_eq!(s.registers().2, 0, "the flash decays to the level's floor");
+
+    r.update(input(8, true, viz::Showing::Meter), &mut s);
+    assert_eq!(
+        s.registers().1,
+        0,
+        "off the cover the colour-effect unit is left alone"
+    );
+}
+
+#[test]
+fn paused_reads_silence_and_the_drift_slows_to_its_floor() {
+    let mut r = viz::Reactor::new();
+    let mut s = viz::Shadow::new();
+    r.update(input(15, false, viz::Showing::Other), &mut s);
+    let loud = s.velocity;
+    r.update(input(0, false, viz::Showing::Other), &mut s);
+    assert_eq!(s.velocity, viz::DRIFT_BASE_Q8);
+    assert!(loud > s.velocity, "loudness speeds the drift");
+}
+
+#[test]
+fn a_seek_never_fires_a_burst_of_stale_beats() {
+    let beats = |t: u32| t == 3 || t == 100;
+    assert!(
+        viz::onset_between(beats, 0, 4),
+        "a beat inside the ticks played"
+    );
+    assert!(
+        !viz::onset_between(beats, 3, 5),
+        "the last reading's own tick is not re-read"
+    );
+    assert!(
+        !viz::onset_between(beats, 50, 2),
+        "a rewind reads only the new tick"
+    );
+    assert!(
+        !viz::onset_between(beats, 0, 99),
+        "a jump past the scan bound reads only the new tick, not the ninety-nine skipped"
+    );
+}
+
+#[test]
+fn the_meter_is_drawn_once_in_the_region_in_the_viz_bank() {
+    let mut writes = surface::Writes::new();
+    surface::Surface::paint_meter(&mut writes);
+    let cells = writes.as_slice();
+    assert_eq!(
+        cells.len(),
+        (layout::REGION.cols * viz::METER_ROWS) as usize
+    );
+    assert!(
+        cells.len() <= 256,
+        "the content batch fits one scene entry's second batch"
+    );
+    for w in cells {
+        assert_eq!(w.source, surface::Source::Viz);
+        assert_eq!(w.bank, viz::BANK_METER);
+        assert!((w.tile as usize) < viz::SEGMENTS);
+        assert!(u32::from(w.x) < layout::REGION.cols);
+        assert!(u32::from(w.y) < surface::REGION_ROW + layout::REGION.rows);
+        assert_eq!(
+            w.tile + 1,
+            u16::from(viz::segment_at(u32::from(w.x))),
+            "segment n is tile n − 1"
+        );
+    }
+    // Symmetric about the centre, 1 at the middle, 15 at the edges.
+    assert_eq!(viz::segment_at(14), 1);
+    assert_eq!(viz::segment_at(15), 1);
+    assert_eq!(viz::segment_at(0), 15);
+    assert_eq!(viz::segment_at(29), 15);
+}
+
+#[test]
+fn the_viz_tiles_are_what_the_pool_audit_counts_and_segment_n_is_entry_n() {
+    assert_eq!(viz::TILE_COUNT, layout::POOL_VIZ as usize);
+    for n in 1..=viz::SEGMENTS {
+        let tile = &viz::TILES[n - 1];
+        // Pixel (0, 0) is entry n; column 7 is the transparent gap.
+        assert_eq!(tile[0] & 0x0F, n as u8);
+        assert_eq!(tile[3] >> 4, 0);
+    }
+}
+
+#[test]
+fn the_meter_is_in_the_ring_exactly_when_the_album_has_viz() {
+    let ring: Vec<SceneId> = SceneId::IMPLEMENTED
+        .into_iter()
+        .filter(|s| s.cycles())
+        .collect();
+    assert_eq!(ring.contains(&SceneId::Meter), assets::HAS_VIZ);
+    // The replay scripts' walk is unchanged by the meter: blank → art → list → title_card.
+    assert_eq!(SceneId::Blank.next(), SceneId::Art);
+    assert_eq!(SceneId::Art.next(), SceneId::List);
+    assert_eq!(SceneId::List.next(), SceneId::TitleCard);
+    let after_card = if assets::HAS_VIZ {
+        SceneId::Meter
+    } else {
+        SceneId::Blank
+    };
+    assert_eq!(SceneId::TitleCard.next(), after_card);
+}
+
+#[test]
+fn with_viz_the_region_backing_gives_way_to_the_backdrop() {
+    let backing = &chrome::TILES[chrome::FILL_SCENE as usize];
+    let transparent = backing.iter().all(|b| *b == 0);
+    assert_eq!(
+        transparent,
+        viz::BACKDROP,
+        "the backing is transparent exactly when BG3 carries the backdrop"
+    );
+    // The field is in the region rows only, and the same picture every time.
+    let stars = (0..layout::MAP_COLS)
+        .flat_map(|x| (0..layout::REGION.rows).map(move |y| (x, y)))
+        .filter(|&(x, y)| viz::star_at(x, y).is_some())
+        .count();
+    let cells = (layout::MAP_COLS * layout::REGION.rows) as usize;
+    assert!(
+        stars > cells / 4 && stars < cells * 3 / 4,
+        "a field, not a fill or a void: {stars} of {cells}"
+    );
+}

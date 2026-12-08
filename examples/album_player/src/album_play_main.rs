@@ -618,6 +618,10 @@ mod rom {
     static mut SCREEN: surface::Surface = surface::Surface::new();
     #[unsafe(link_section = ".ewram")]
     static mut VISITS: Visits = Visits::new();
+    /// `VIZ`'s main-loop half: a few words of smoothing state, read once a video frame. EWRAM like
+    /// the other loop ledgers; the vblank half's shadow lives with it in `viz::arm::SHADOW`.
+    #[unsafe(link_section = ".ewram")]
+    static mut VIZ_REACTOR: album_player::viz::Reactor = album_player::viz::Reactor::new();
     #[unsafe(link_section = ".ewram")]
     static mut SKIPS: Skips = Skips::new();
     #[unsafe(link_section = ".ewram")]
@@ -681,9 +685,11 @@ mod rom {
     /// worst past the grace fails the run. The grace is hardware, not a knob (`geometry.rs`), so the
     /// handler fits inside it or this step is not done.
     ///
-    /// It draws nothing, logs nothing, allocates nothing, divides nothing, and touches no palette,
-    /// no DISPCNT and no VRAM, so it also cannot change what is on screen (§4.5's "nothing else.
-    /// Ever.", applied to the video clock).
+    /// It draws no cell, logs nothing, allocates nothing, divides nothing, and touches no DISPCNT and
+    /// no tile or map VRAM. Since `VIZ` it does present one thing: the visualiser's shadow
+    /// (`viz::arm::present`) — up to sixteen palette words of the `viz` banks, `BG3HOFS`, `BLDCNT`
+    /// and `BLDY` — which is the VBlank-presentation shape §5.7 rules for anything that moves every
+    /// frame, and it sits inside the bracket below so the grace term prices it.
     fn vblank(cs: critical_section::CriticalSection<'_>) {
         // The audio clock, read *first*: the measurement's whole point is how long the interrupt
         // sat, and any work before it would be outside the answer.
@@ -700,6 +706,10 @@ mod rom {
             return;
         };
         input.sample(latch);
+        // `VIZ` (§8): present the visualiser's shadow — a few palette words and three registers,
+        // only while the run is playing. Inside the bracket, so its cost is the handler's measured
+        // worst and the grace term gates it like the keypad read.
+        album_player::viz::arm::present(cs);
         input.record_handler(handler_samples(entry, audio_clock()));
     }
 
@@ -1877,6 +1887,7 @@ mod rom {
                     .as_ref()
                     .map(|image| (image, tiles.art_bank)),
             ),
+            surface::SceneId::Meter => surface::Surface::paint_meter(writes),
             surface::SceneId::Blank => writes.clear(),
         }
     }
@@ -2103,7 +2114,7 @@ mod rom {
     /// drift from the run every other term is measured on. The edges sit between the resume's release
     /// (166) and the first focus press (200) — the quietest stretch in the script, where a scene change
     /// cannot change the skip arithmetic the gate reads.
-    #[cfg(feature = "replay-script-card")]
+    #[cfg(all(feature = "replay-script-card", not(feature = "replay-script-viz")))]
     const CARD_REPLAY_INSET: [(u32, u16); 6] = [
         // Three `R` edges: the cycle is blank → art → list → title_card, so the card is the third
         // step (`LIST` inserted the list between art and the card). `BOOT` is in the registry and out of
@@ -2114,6 +2125,23 @@ mod rom {
         (174, 0),
         (186, keys::BTN_R),
         (192, 0),
+    ];
+
+    /// **`VIZ`'s replay arm (AP-6)**: the card arm's three edges and a **fourth**, which steps from
+    /// the title card to the meter (`meter` sits after `title_card` in the registry). Everything the
+    /// gate script does after it — the focus walk, the skips, the second pause — then happens with
+    /// the meter on screen and the backdrop and pulse live, which is the run AP-6's terms are read
+    /// from. `replay-script-viz` implies `replay-script-card`, so the script selection is the card's.
+    #[cfg(feature = "replay-script-viz")]
+    const CARD_REPLAY_INSET: [(u32, u16); 8] = [
+        (150u32, keys::BTN_R),
+        (156, 0),
+        (168, keys::BTN_R),
+        (174, 0),
+        (186, keys::BTN_R),
+        (192, 0),
+        (194, keys::BTN_R),
+        (198, 0),
     ];
 
     /// The length is derived from the two parts, never written out: the gate script grows at the prompt
@@ -5214,6 +5242,25 @@ mod rom {
         // that is feeding the DMA.
         let mut scene_changes = 0u32;
         let mut last_scene = surface::SceneId::Blank;
+        // `VIZ` (§8): the album's visualiser timeline, held to the manifest's clock and length before
+        // anything reads it. A refusal turns the reactors off and is printed after the run; it never
+        // stops the audio, because a visualiser is not what the listener came for.
+        let viz_data: Result<Option<gba_viz::Alvz1<'static>>, gba_viz::Refusal> =
+            if album_player::viz::ENABLED {
+                gba_viz::Alvz1::parse(assets::ALVZ1)
+                    .and_then(|v| {
+                        v.agrees_with(assets::RATE_HZ, assets::TOTAL_SAMPLES)
+                            .map(|()| v)
+                    })
+                    .map(Some)
+            } else {
+                Ok(None)
+            };
+        let viz_blob = viz_data.as_ref().ok().copied().flatten();
+        let mut viz_latch = frame_latch();
+        let mut viz_tick = 0u32;
+        let viz_reactor: &'static mut album_player::viz::Reactor =
+            unsafe { &mut *core::ptr::addr_of_mut!(VIZ_REACTOR) };
         let mut paint = Paint::new(installed);
         paint.start(producer.total_samples as u32, 0);
         let mut visits: &'static mut Visits = unsafe { &mut *core::ptr::addr_of_mut!(VISITS) };
@@ -5629,6 +5676,51 @@ mod rom {
                         scene_job = None;
                         pending_scene = None;
                     }
+                }
+            }
+            // `VIZ` (§8): once per video frame, read the playing tick and publish the reactors'
+            // shadow. No cell, no commit: the vblank handler presents it. Paused (or any state but
+            // `Playing`) reads level 0 and no onset, so the meter falls and the backdrop slows.
+            if let Some(viz) = viz_blob {
+                let latch = frame_latch();
+                if latch != viz_latch {
+                    let frames = latch.wrapping_sub(viz_latch);
+                    viz_latch = latch;
+                    let playing = matches!(transport_state(), State::Playing);
+                    let track = album.track(producer.track as u32);
+                    let in_track = position::committed_samples()
+                        .saturating_sub(paint.base)
+                        .min(track.n_samples.saturating_sub(1));
+                    let tick = viz.tick_at(track.start_sample.saturating_add(in_track));
+                    let (level, onset) = if playing {
+                        let onset = album_player::viz::onset_between(
+                            |t| viz.beat(t) == Some(true),
+                            viz_tick,
+                            tick,
+                        );
+                        (viz.loud(tick).unwrap_or(0), onset)
+                    } else {
+                        (0, false)
+                    };
+                    viz_tick = tick;
+                    let showing = match scene {
+                        surface::SceneId::Meter => album_player::viz::Showing::Meter,
+                        surface::SceneId::Art | surface::SceneId::TitleCard
+                            if tilesets.art_image.is_some() =>
+                        {
+                            album_player::viz::Showing::Cover
+                        }
+                        _ => album_player::viz::Showing::Other,
+                    };
+                    album_player::viz::arm::update(
+                        viz_reactor,
+                        album_player::viz::Input {
+                            level,
+                            onset,
+                            frames,
+                            showing,
+                        },
+                    );
                 }
             }
             // **One commit site per pass** (ALBUM-UI.md §4.2, F6's `commits=`): the clock/bar reader,
@@ -6105,6 +6197,25 @@ mod rom {
             surface::SceneId::IMPLEMENTED.len(),
             layout::SCENES.len()
         );
+        // `VIZ` (§8): stop presenting before anything else takes the screen, then say what ran. The
+        // reactor's counts are the main loop's; `presents`/`kicks` are the vblank half's. AP-6's gate
+        // reads this row beside the feed ledger and the handler's worst bracket.
+        let (viz_presents, viz_kicks) = album_player::viz::arm::stop();
+        match &viz_data {
+            Ok(Some(blob)) => agb::println!(
+                "[album-rom] viz: on ticks={} loud={} beat={} updates={} onsets={} kicks={} presents={} max_level={}",
+                blob.n_ticks(),
+                blob.has_loud(),
+                blob.has_beat(),
+                viz_reactor.updates,
+                viz_reactor.onsets,
+                viz_kicks,
+                viz_presents,
+                viz_reactor.max_level
+            ),
+            Ok(None) => agb::println!("[album-rom] viz: off (the album has no [viz])"),
+            Err(refusal) => agb::println!("[album-rom] viz: refused ({refusal})"),
+        }
         // UI-1d-b's witness: the focus the run actually walked, what each move cost, and how many
         // passes presented. §8.1's F6/F7 read this row; `cells=` is the "1–3 cells" figure, and
         // `commits=` is the one-commit-site invariant's own total.

@@ -103,8 +103,10 @@ title = "First"       # optional: else the file's tag, else its file name
 - With no `[[track]]`, every audio file in `assets/` becomes a track, in file-name order.
 - `[viz] streams` asks the bake to analyse the album once for a visualiser: `loud` (one level,
   16 times a second) and `beat` (onsets, 32 times a second): about 32 KB per 45 minutes and about
-  a second of bake time. Without it nothing is analysed and nothing is added to the cart. No visualiser draws
-  the data yet (`ALBUM-PLAYER.md` §8).
+  a second of bake time. With it, the player gains a level-meter screen (reached with `L`/`R`), a
+  slowly drifting starfield behind every screen, and a cover that pulses on the beat. Without it
+  nothing is analysed, nothing is added to the cart, and the player looks as it did before
+  (`ALBUM-PLAYER.md` §8.1).
 - The generator prints both of those decisions.
 - A missing file or a missing `title` is refused, and so is any other section or key
   (`album-file-key`): the file never holds an option the build would ignore.
