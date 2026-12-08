@@ -1642,12 +1642,12 @@ mod rom {
     ///   frames, at this cadence — writes nothing and commits nothing.
     ///
     /// Should this path ever be asked to do more? No, and the "no" is the plan rather than a limit of
-    /// the moment: a chrome that wants 60 Hz (2b's badge, a viz, a scrolling list) does not get it by
+    /// the moment: a chrome that wants 60 Hz (`BADGE`, `VIZ`, a scrolling list) does not get it by
     /// committing harder here. It gets presented from VBlank — a shadow the ISR or a DMA copies while
     /// the producer keeps running — which is AP-3c's arm B, and the chrome-as-OBJ storage choice in
     /// §5.7 exists because it makes that presentation cheap. If AP-3c's arm A comes back clean, this
-    /// stays the shipped path and the OBJ work is 2b's; if it comes back as a producer risk, the
-    /// exception is retired early and §11's 2a row says so. Either way the decision is a measurement,
+    /// stays the shipped path and the OBJ work is `CHROME-OBJ`'s; if it comes back as a producer risk,
+    /// the exception is retired early and §11's note (5) says so. Either way the decision is a measurement,
     /// and this paragraph is the pointer to it, not an argument that the measurement is unnecessary.
     ///
     /// Called from both places a frame is served — the playback loop and the drain — so the clock and

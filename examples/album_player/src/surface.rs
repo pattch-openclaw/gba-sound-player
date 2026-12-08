@@ -64,7 +64,8 @@
 //! by cell**. That quantisation is the whole of §5.7's chrome-OBJ argument as a storage question: an
 //! OAM shadow write is 8 B for the one sprite that moved, and the frame's OAM DMA is a fixed 1 KiB
 //! whether one sprite moved or fifty. BG wins when many cells move together or when the layer is
-//! static (the art, the region, the icons — all BG today and all BG in 2b's plan); OBJ wins when a
+//! static (the art and the region are BG today and stay BG); the item icons are BG today and go with
+//! the chrome's OBJ hot set once `CHROME-OBJ` lands (§11's note (5)); OBJ wins when a
 //! *few* cells move *often*, which is exactly the clock-digit and bar-boundary case above.
 //!
 //! **And the axis that actually bites is not storage.** `Painted::commit` is a rendezvous with the
@@ -74,8 +75,8 @@
 //! (`object/unmanaged/object.rs:48-66`). So a frequently updated chrome is an argument for
 //! VBlank-driven presentation **first**, and for OBJ only because OBJ is the renderer that makes that
 //! presentation easy: a shadow to write, a DMA to start, no map to invalidate. §5.7 keeps the two
-//! axes separate because the 2a answer is "BG, and spaced so the wait is not taken", and the 2b answer
-//! is "either renderer, presented from VBlank" — two different questions that one sentence about
+//! axes separate because the shipped answer is "BG, and spaced so the wait is not taken", and the ruled
+//! OBJ answer is "either renderer, presented from VBlank" — two different questions that one sentence about
 //! "OBJ vs BG" would have blurred.
 //!
 //! ## Two halves, and the reason for the split
@@ -119,8 +120,9 @@ use crate::glyphs;
 use crate::layout;
 use crate::nodiv;
 
-/// The most cells a single-line text element can hold. 2a's largest is the title's 20×2 = 40; the
-/// bound leaves headroom for a clock or label box. A multi-row text window (2b's `list`, 30×16) is
+/// The most cells a single-line text element can hold. The largest declared line is the title's
+/// 20×2 = 40; the bound leaves headroom for a clock or label box. A multi-row text window (the
+/// `LIST` pane's, 30×16) is
 /// not a line and is not drawn through [`draw_text`], which addresses one line box at a time.
 pub const MAX_CELLS: usize = 60;
 
@@ -686,7 +688,7 @@ const _: () = assert!(
     "a declared text element's face advances more than one 8 px cell per glyph: a one-glyph-per-cell drawing would overlap glyphs and clip the line, so the atlas's cell model is not this face's model"
 );
 
-/// Whether every single-line text element fits [`MAX_CELLS`]. A multi-row window (2b's list) is not
+/// Whether every single-line text element fits [`MAX_CELLS`]. A multi-row window (`LIST`'s pane) is not
 /// drawn by [`draw_text`] and is deliberately exempt.
 const fn text_elements_fit_max_cells() -> bool {
     let mut i = 0;
@@ -1898,7 +1900,7 @@ mod arm {
         /// this one to return without halting. One commit per video frame therefore halts every time,
         /// for up to `VIDEO_PERIOD_CYCLES` = 280,896 c, which is AP-0's measured number and
         /// 0.49 of the 573,440-cycle feeder period: exactly the shape a per-frame chrome would be,
-        /// and the reason that is 2b's VBlank-presentation work rather than a rate this call site
+        /// and the reason that is `CHROME-OBJ`'s VBlank-presentation work rather than a rate this call site
         /// can raise. Commits seconds apart — 2a's cadence — take the fast path as a matter of
         /// arithmetic.
         ///

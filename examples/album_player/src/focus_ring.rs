@@ -38,7 +38,7 @@
 //! (§5.7) is the presentation change that would put the chrome's ~56 entries on a
 //! VBlank-presented OAM shadow, and the 2026-12-03 ruling keeps this ring off that
 //! path — one sprite on the ordinary object path needs none of the shadow
-//! (`ALBUM-UI.md` §9's UI-4 row; `ALBUM-PLAYER.md` §11's 2b note (5)).
+//! (`ALBUM-UI.md` §9's UI-4 row; `ALBUM-PLAYER.md` §11's note (5), ruling 1).
 
 /// §4.2's declared term, from `layout_spec.toml`'s `obj_focus_*` (ALBUM-PLAYER.md §13
 /// AP-6): **one OAM entry, four OBJ tiles, one palette bank** for a 16x16 4bpp sprite.
