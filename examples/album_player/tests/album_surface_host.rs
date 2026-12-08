@@ -80,6 +80,7 @@ fn tile_char(cell: Option<&surface::Write>) -> char {
     match w.source {
         surface::Source::Glyph => glyph_char(w.tile),
         surface::Source::Art => 'A',
+        surface::Source::Viz => 'v',
         surface::Source::Chrome => match w.tile {
             chrome::FILL_PAGE => ' ',
             chrome::FILL_SCENE => '_',
@@ -1167,6 +1168,12 @@ fn every_write_names_a_tile_that_exists_in_the_tileset_it_names() {
                 }
                 // The ART1 tileset is PR-(4b)'s; the map index is 10 bits by hardware.
                 surface::Source::Art => assert!(w.tile < 1024, "{what}: art tile index is 10 bits"),
+                surface::Source::Viz => assert!(
+                    (w.tile as usize) < album_player::ui::scene::meter::TILE_COUNT,
+                    "{what}: viz tile {} is past the {} authored tiles",
+                    w.tile,
+                    album_player::ui::scene::meter::TILE_COUNT
+                ),
             }
         }
     };

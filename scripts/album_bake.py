@@ -268,6 +268,14 @@ def config_int(path: Path, field: str, value) -> int:
     return value
 
 
+#: `[viz]`'s fields (ALBUM-PLAYER.md §8.1). `cover_pulse` is `viz::Pulse` in the ROM, by name.
+VIZ_KEYS = ("streams", "cover_pulse")
+VIZ_PULSES = ("off", "subtle", "medium", "strong")
+#: The scrolling backdrop's fields (§8.1 R3), refused by name (`viz-backdrop-not-built`) until there
+#: is authored artwork for it; `album_generate.py` passes them through so the refusal is this one.
+VIZ_BACKDROP_KEYS = ("backdrop", "backdrop_speed", "backdrop_pulse")
+
+
 def check_viz_streams(streams: list[str]) -> list[str]:
     """`[viz] streams`, validated by `album_viz.py`'s own rules and re-raised as the bake's refusal."""
     try:
@@ -394,15 +402,40 @@ class Config:
 
         # ALVZ1 (ALBUM-PLAYER.md §8): the visualiser's timeline is opt-in. `[viz]` absent, or
         # `streams = []`, means no analysis runs and the album ships an empty blob, so an album that
-        # does not want a visualiser pays no bake time and no cart bytes. One key; anything else in
-        # the section is refused rather than ignored.
+        # does not want a visualiser pays no bake time and no cart bytes. Anything else in the
+        # section is refused rather than ignored.
         viz = doc.get("viz") or {}
-        for key in sorted(set(viz) - {"streams"}):
-            raise Refusal("config", f"{path}: [viz] {key} is not a field of that section; `streams` is the only one")
+        for key in sorted(set(viz) - set(VIZ_KEYS) - set(VIZ_BACKDROP_KEYS)):
+            raise Refusal("config", f"{path}: [viz] {key} is not a field of that section; "
+                                    f"the fields are {', '.join(VIZ_KEYS)}")
         streams = viz.get("streams", [])
         if not isinstance(streams, list) or not all(isinstance(s, str) for s in streams):
             raise Refusal("config", f"{path}: [viz] streams is a list of names, e.g. [\"loud\", \"beat\"]")
         self.viz_streams = check_viz_streams(streams)
+        # §8.1 R3: the backdrop is withdrawn until it has authored artwork, so its keys are refused by
+        # name rather than ignored — an album that asks for a backdrop learns it does not exist yet.
+        # `backdrop = "none"` is the one value that asks for nothing, so it is accepted.
+        for key in VIZ_BACKDROP_KEYS:
+            if key in viz and not (key == "backdrop" and viz[key] == "none"):
+                raise Refusal(
+                    "viz-backdrop-not-built",
+                    f"{path}: [viz] {key} — the scrolling backdrop is not built: it waits for authored "
+                    "artwork, and this project bakes no generated art (ALBUM-PLAYER.md §8.1 R3)",
+                )
+        # §8.1 R1: the cover pulse, the album's choice. Off unless named.
+        cover_pulse = viz.get("cover_pulse", "off")
+        if cover_pulse not in VIZ_PULSES:
+            raise Refusal("viz-style-unknown",
+                          f"{path}: [viz] cover_pulse {cover_pulse!r} is not one of {', '.join(VIZ_PULSES)}")
+        if cover_pulse != "off" and not self.viz_streams:
+            raise Refusal("viz-style-without-streams",
+                          f"{path}: [viz] cover_pulse = {cover_pulse!r} with no streams: nothing would drive "
+                          "it. Add streams = [\"loud\", \"beat\"], or leave cover_pulse out")
+        if cover_pulse != "off" and "beat" not in self.viz_streams:
+            raise Refusal("viz-style-needs-beat",
+                          f"{path}: [viz] cover_pulse = {cover_pulse!r} pulses on each beat, and streams "
+                          f"{self.viz_streams} has no \"beat\"")
+        self.viz_cover_pulse = cover_pulse
 
         self.title = str(album.get("title", ""))
         self.artist = str(album.get("artist", ""))
@@ -1594,6 +1627,10 @@ pub const ALVZ1: &[u8] = include_bytes!("../assets/alvz1.bin");
 pub const VIZ_STREAMS: &[&str] = &[{viz_streams}];
 pub const VIZ_TICKS: u32 = {dec(viz_ticks)};
 pub const VIZ_TICK_SHIFT: u32 = {viz_shift};
+/// `[viz] cover_pulse`, the album's choice (ALBUM-PLAYER.md §8.1 R1); `off` unless named.
+pub const VIZ_STYLE: crate::viz::Style = crate::viz::Style {{
+    cover_pulse: crate::viz::Pulse::{config.viz_cover_pulse.capitalize()},
+}};
 pub const ALVZ1_BYTES: usize = {dec(viz_bytes)};
 pub const ALVZ1_SHA256: &str = "{viz_sha}";
 '''
@@ -1616,6 +1653,7 @@ const _: () = assert!(
         == POOL_IMAGE
             + crate::layout::POOL_TEXT_DISTINCT
             + crate::layout::POOL_CHROME_DECLARED
+            + crate::layout::POOL_VIZ
             + crate::layout::BAR_PATTERN_TILES,
     "the album pool audit does not add up"
 );
@@ -1648,6 +1686,7 @@ const _: () = assert!(
         == POOL_IMAGE
             + crate::layout::POOL_TEXT_DISTINCT
             + crate::layout::POOL_CHROME_DECLARED
+            + crate::layout::POOL_VIZ
             + crate::layout::BAR_PATTERN_TILES,
     "the album pool audit does not add up"
 );
@@ -2020,7 +2059,8 @@ def check_only(config_path: Path, backend: str | None = None) -> int:
             shift = album_viz.tick_shift_for(config.rate_hz)
         except album_viz.Refusal as exc:
             raise Refusal(exc.rule, exc.detail) from exc
-        print(f"  viz: {'+'.join(config.viz_streams)}, ticks of {1 << shift} samples (analysed after the encode)")
+        print(f"  viz: {'+'.join(config.viz_streams)}, ticks of {1 << shift} samples (analysed after the encode); "
+              f"cover pulse {config.viz_cover_pulse}")
     else:
         print("  viz: none ([viz] absent or empty: no analysis, no ALVZ1 bytes)")
     for track in config.tracks:
@@ -2326,8 +2366,14 @@ def bake(config_path: Path, backend: str | None = None) -> int:
         viz_meta = prepare_viz(config, viz_sources)
         if viz_meta is not None:
             print(f"album_bake: viz: {viz_meta['report']}")
-            print("album_bake: viz: note — no visualiser scene reads ALVZ1 yet (VIZ, ALBUM-PLAYER.md §8); "
-                  f"its {viz_meta['bytes']} B are priced in the cart budget below")
+            readers = [scene.name for scene in facts.variant.scenes if scene.kind == "viz"]
+            pulse = f"cover pulse ({config.viz_cover_pulse})"
+            if readers:
+                print(f"album_bake: viz: read by the {', '.join(readers)} scene and the {pulse} (VIZ, "
+                      f"ALBUM-PLAYER.md §8.1); its {viz_meta['bytes']} B are priced in the cart budget below")
+            else:
+                print(f"album_bake: viz: note — variant {facts.variant.id} declares no `viz` scene, so only the "
+                      f"{pulse} reads ALVZ1; its {viz_meta['bytes']} B are priced below")
         budget = rom_budget(facts, albm1_bytes=len(blob), audio_bytes=len(asset_region),
                             cart_bytes=config.cart_bytes,
                             viz_bytes=0 if viz_meta is None else viz_meta["bytes"])
@@ -2625,8 +2671,13 @@ ELEMENT_KINDS = ("text", "art", "bar")
 #:   * `art`       — the image term at the variant's derived ceiling (no album-side box
 #:                   exists until `[art]` lands in 2b, §5.0);
 #:   * `composite` — the sum of the image terms of the art elements it declares, and
-#:                   the shared atlas if it declares text.
-SCENE_KINDS = ("fill", "text", "art", "composite")
+#:                   the shared atlas if it declares text;
+#:   * `viz`       — the meter's segment tiles (`VIZ_TILES`, ALBUM-PLAYER.md §8.1). Counted
+#:                   once however many viz scenes a variant declares, because they share one set.
+SCENE_KINDS = ("fill", "text", "art", "composite", "viz")
+#: `examples/album_player/src/ui/scene/meter.rs`'s `TILE_COUNT`: the meter's 15 segments.
+#: The ROM asserts `viz::TILE_COUNT == layout::POOL_VIZ`, so the two cannot drift.
+VIZ_TILES = 15
 #: ALBUM-UI.md §1.2's closed activation vocabulary. An item's `activate` is one of
 #: these and nothing else: the verbs are the transport's, and a typo would be a
 #: dead item rather than a build failure (`item-activate-unknown`).
@@ -3982,6 +4033,9 @@ class VariantFacts:
             # `fill`: 0 — the flat fill is the region backing tile, already in the chrome
             # term. `text`: 0 — glyphs are the variant's shared atlas, one face per variant
             # (§5.5a), and counting it per scene would double it.
+            # `viz`: the authored set, on the first viz scene only (the set is shared).
+            if scene.kind == "viz" and not any("viz" in t.terms for t in self.scene_terms):
+                terms["viz"] = VIZ_TILES
             self.scene_terms.append(
                 SceneTerm(scene, sum(terms.values()), terms,
                           shares_atlas=any(element.kind == "text" for element in elements))
@@ -4982,6 +5036,9 @@ def layout_rs_text(facts: VariantFacts) -> str:
     add(f"pub const POOL_TEXT_UPPER: u32 = {_rs(facts.text_upper)};")
     add(f"pub const POOL_CHROME_DECLARED: u32 = {_rs(variant.chrome_art_tiles)};")
     add(f"pub const POOL_CHROME_DERIVED: u32 = {_rs(facts.chrome_derived)};")
+    add("/// The `viz` kind's tiles (§8.1): the meter's segments, once per variant that declares a viz")
+    add("/// scene. `viz::TILE_COUNT` is asserted equal to it.")
+    add(f"pub const POOL_VIZ: u32 = {_rs(sum(t.terms.get('viz', 0) for t in facts.scene_terms))};")
     add(f"pub const POOL_UPPER: u32 = {_rs(facts.pool_upper)};")
     add("")
     add("/// AP-6's OBJ-side terms (ALBUM-PLAYER.md §5.1, §13): the variant's budget against the")
@@ -7332,11 +7389,28 @@ def self_test() -> int:
             both = Config(_write_config(root / "viz-both" / "album.toml",
                                         sections='[viz]\nstreams = ["beat", "loud"]'))
             assert both.viz_streams == ["loud", "beat"], both.viz_streams
+            # §8.1 R1: the cover pulse is off unless named, and every level is accepted by name.
+            assert both.viz_cover_pulse == "off", both.viz_cover_pulse
+            for level in VIZ_PULSES:
+                chosen = Config(_write_config(root / f"viz-pulse-{level}" / "album.toml",
+                                              sections=f'[viz]\nstreams = ["loud", "beat"]\ncover_pulse = "{level}"'))
+                assert chosen.viz_cover_pulse == level, (level, chosen.viz_cover_pulse)
+            # §8.1 R3: `backdrop = "none"` asks for nothing and is accepted.
+            Config(_write_config(root / "viz-backdrop-none" / "album.toml",
+                                 sections='[viz]\nstreams = ["loud", "beat"]\nbackdrop = "none"'))
             for name, sections, rule in (
                 ("reserved", '[viz]\nstreams = ["bands"]', "viz-stream-not-built"),
                 ("unknown", '[viz]\nstreams = ["sparkle"]', "viz-stream-unknown"),
                 ("extra key", '[viz]\nstreams = []\nstyle = "bar"', "config"),
                 ("not a list", '[viz]\nstreams = "loud"', "config"),
+                ("pulse level", '[viz]\nstreams = ["loud", "beat"]\ncover_pulse = "loud"', "viz-style-unknown"),
+                ("pulse alone", '[viz]\ncover_pulse = "subtle"', "viz-style-without-streams"),
+                ("pulse no beat", '[viz]\nstreams = ["loud"]\ncover_pulse = "subtle"', "viz-style-needs-beat"),
+                ("backdrop", '[viz]\nstreams = ["loud", "beat"]\nbackdrop = "stars"', "viz-backdrop-not-built"),
+                ("backdrop speed", '[viz]\nstreams = ["loud", "beat"]\nbackdrop_speed = "slow"',
+                 "viz-backdrop-not-built"),
+                ("backdrop pulse", '[viz]\nstreams = ["loud", "beat"]\nbackdrop_pulse = "subtle"',
+                 "viz-backdrop-not-built"),
             ):
                 try:
                     Config(_write_config(root / f"viz-{name.replace(' ', '-')}" / "album.toml", sections=sections))

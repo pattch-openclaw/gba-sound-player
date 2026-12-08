@@ -93,6 +93,7 @@ cover = "cover.jpg"   # relative to assets/
 
 [viz]                 # optional: omit it and the bake runs no visualiser analysis
 streams = ["loud", "beat"]
+cover_pulse = "subtle"  # optional: off (the default), subtle, medium or strong
 
 [[track]]             # tracks play in the order listed
 file  = "01 First.wav"
@@ -103,8 +104,14 @@ title = "First"       # optional: else the file's tag, else its file name
 - With no `[[track]]`, every audio file in `assets/` becomes a track, in file-name order.
 - `[viz] streams` asks the bake to analyse the album once for a visualiser: `loud` (one level,
   16 times a second) and `beat` (onsets, 32 times a second): about 32 KB per 45 minutes and about
-  a second of bake time. Without it nothing is analysed and nothing is added to the cart. No visualiser draws
-  the data yet (`ALBUM-PLAYER.md` §8).
+  a second of bake time. With it, the player gains a level-meter screen (reached with `L`/`R`).
+  Without it nothing is analysed, nothing is added to the cart, and the player looks as it did
+  before (`ALBUM-PLAYER.md` §8.1).
+- `[viz] cover_pulse` brightens the cover on each beat: `"off"` (the default), `"subtle"`,
+  `"medium"` or `"strong"`. It needs the `beat` stream.
+- A scrolling background behind the screens is planned but not built: it waits for hand-drawn
+  artwork, because this project ships no generated art. `backdrop`, `backdrop_speed` and
+  `backdrop_pulse` are refused for now (`viz-backdrop-not-built`).
 - The generator prints both of those decisions.
 - A missing file or a missing `title` is refused, and so is any other section or key
   (`album-file-key`): the file never holds an option the build would ignore.
@@ -127,7 +134,7 @@ title = "First"       # optional: else the file's tag, else its file name
 | limit | enforced by | refusal id |
 |---|---|---|
 | `assets/album.toml` exists, is valid TOML, and gives a non-empty `[album] title` | `scripts/album_generate.py` | `album-file-missing`, `album-file-syntax`, `album-file-value` |
-| the album file holds only `[album]` `title`/`artist`/`year`, `[art]` `cover`, `[viz]` `streams`, and `[[track]]` `file`/`title`/`artist`/`start_sample`/`end_sample`, each of the right type (text, or a whole number for `year` and the sample indices) | `scripts/album_generate.py` (`ACCEPTED`) | `album-file-key`, `album-file-value` |
+| the album file holds only `[album]` `title`/`artist`/`year`, `[art]` `cover`, `[viz]` `streams`/`cover_pulse`, and `[[track]]` `file`/`title`/`artist`/`start_sample`/`end_sample`, each of the right type (text, or a whole number for `year` and the sample indices) | `scripts/album_generate.py` (`ACCEPTED`) | `album-file-key`, `album-file-value` |
 | without `[art] cover`, exactly one `cover.png`/`.jpg`/`.jpeg` in `assets/` | `scripts/album_generate.py` | `cover-fallback` |
 | without `[[track]]`, at least one audio file in `assets/` (by extension: `.wav`, `.flac`, `.mp3`, `.ogg`, `.opus`, `.m4a`, `.aiff`, …) | `scripts/album_generate.py` | `no-audio` |
 | `--variant` names a variant with a glyph atlas (today only `B`) | `scripts/album_bake.py` (`check_only`, via `album_glyphs.py`) | `glyphs` |
@@ -140,6 +147,7 @@ title = "First"       # optional: else the file's tag, else its file name
 | the art box is a square multiple of 8 that the layout variant derives | `scripts/album_bake.py` (`prepare_art`) | `art-box-not-derived` |
 | art is 4 bpp, ≤ 15 colours, dither `bayer2` or `bayer4` | `scripts/album_bake.py` (`[art]` parsing) | `config` |
 | `[viz] streams` names only `loud` and `beat`, each once (`bands` is not built) | `scripts/album_viz.py`, via `album_bake.py` | `viz-stream-unknown`, `viz-stream-not-built` |
+| `[viz] cover_pulse` is `off`/`subtle`/`medium`/`strong`, and a pulse needs `streams` with `beat`; the backdrop keys are not built yet | `album_bake.py` | `viz-style-unknown`, `viz-style-without-streams`, `viz-style-needs-beat`, `viz-backdrop-not-built` |
 | the selected codec has a declared clock that it admits | `scripts/album_bake.py` (`CLOCK_PROFILES`) | `clock-missing`, `clock-unknown`, `clock-not-admissible` |
 | the whole ROM fits the 32 MiB cart — **checked only after the encode**, because it depends on the encoded size | `scripts/album_bake.py` (`rom_budget`) | `over-budget` |
 

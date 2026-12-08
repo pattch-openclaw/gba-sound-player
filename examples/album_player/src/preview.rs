@@ -180,6 +180,8 @@ pub fn cell_char(cell: Option<&Write>) -> char {
     match w.source {
         Source::Glyph => glyph_char(w.tile),
         Source::Art => 'A',
+        // A meter segment.
+        Source::Viz => 'v',
         Source::Chrome => match w.tile {
             chrome::FILL_PAGE => ' ',
             chrome::FILL_SCENE => '_',
@@ -242,6 +244,10 @@ fn tile_pixel(source: Source, tile: u16, tx: u32, ty: u32) -> u8 {
         }
         // The preview's ART1 compositor is PR-(4b)'s; no art write exists yet.
         Source::Art => 0,
+        Source::Viz => {
+            let byte = crate::ui::scene::meter::TILES[tile as usize][(ty * 4 + tx / 2) as usize];
+            if tx % 2 == 0 { byte & 0x0F } else { byte >> 4 }
+        }
     }
 }
 
@@ -254,7 +260,12 @@ pub fn palette_rgb(bank: u8, value: u8) -> [u8; 3] {
     } else {
         &chrome::PALETTE_TEXT
     };
-    let raw = table[value as usize & 0x0F];
+    // The meter at rest: each segment's unlit colour (the ROM animates the bank from there).
+    let raw = if bank == crate::ui::scene::meter::BANK {
+        crate::ui::scene::meter::dim(value & 0x0F)
+    } else {
+        table[value as usize & 0x0F]
+    };
     let expand = |v: u16| -> u8 {
         let five = (v & 0x1F) as u8;
         (five << 3) | (five >> 2)

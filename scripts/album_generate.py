@@ -57,7 +57,10 @@ BACKENDS = ("uli2", "flac")
 ACCEPTED = {
     "album": {"title": str, "artist": str, "year": int},
     "art": {"cover": str},
-    "viz": {"streams": list},
+    "viz": {"streams": list, "cover_pulse": str,
+            # The backdrop keys are accepted here only so the bake refuses them by name
+            # (`viz-backdrop-not-built`, ALBUM-PLAYER.md §8.1 R3).
+            "backdrop": str, "backdrop_speed": str, "backdrop_pulse": str},
     "track": {"file": str, "title": str, "artist": str, "start_sample": int, "end_sample": int},
 }
 DEFAULT_ARTIST = "unknown"  # the test album's spelling
@@ -268,10 +271,13 @@ def derive(assets: Path, backend: str = "uli2", variant: str = "",
     if layout:
         config["layout"] = layout
     # The visualiser timeline is the album's own choice, never copied from the test album: an album
-    # file without [viz] bakes no analysis and no ALVZ1 bytes (ALBUM-PLAYER.md §8).
-    streams = doc.get("viz", {}).get("streams", [])
-    if streams:
-        config["viz"] = {"streams": streams}
+    # file without [viz] bakes no analysis and no ALVZ1 bytes (ALBUM-PLAYER.md §8). Every key the
+    # album file wrote is carried, so the bake judges the style keys by its own rules (a pulse with no
+    # streams, the backdrop keys) and the user sees the bake's named refusal.
+    viz = doc.get("viz", {})
+    streams = viz.get("streams", [])
+    if streams or set(viz) - {"streams"}:
+        config["viz"] = dict(viz)
     config["track"] = tracks
 
     notes = [f"album: {meta['title']!r} by {meta['artist']!r}"
@@ -450,6 +456,16 @@ def self_test() -> int:
             assert any(note.startswith("viz: beat") for note in notes), notes
             write_config(config, out, assets / ALBUM_FILE)
             assert tomllib.loads(out.read_text(encoding="utf-8"))["viz"] == {"streams": ["beat"]}
+            # The style keys are carried as written, so the bake judges them (§8.1): the cover pulse
+            # by its levels, the backdrop keys by `viz-backdrop-not-built`.
+            for text, want in (
+                ('[viz]\nstreams = ["beat"]\ncover_pulse = "subtle"',
+                 {"streams": ["beat"], "cover_pulse": "subtle"}),
+                ('[viz]\nbackdrop = "stars"', {"backdrop": "stars"}),
+            ):
+                (assets / ALBUM_FILE).write_text(f'[album]\ntitle = "T"\n\n{text}\n', encoding="utf-8")
+                config, _ = derive(assets)
+                assert config.get("viz") == want, (text, config.get("viz"))
             (assets / ALBUM_FILE).write_text('[album]\ntitle = "T"\n\n[viz]\nstyle = "bar"\n', encoding="utf-8")
             try:
                 derive(assets)
@@ -619,7 +635,8 @@ def _fixture_album_file(cover_name: str) -> str:
     lines = ["[album]"] + [f"{_toml_key(k)} = {_toml_value(v)}" for k, v in album.items()]
     lines += ["", "[art]", f"cover = {_toml_value(cover_name)}"]
     if "viz" in test:
-        lines += ["", "[viz]", f"streams = {_toml_value(test['viz']['streams'])}"]
+        lines += ["", "[viz]"] + [f"{_toml_key(k)} = {_toml_value(v)}"
+                                  for k, v in test["viz"].items() if k in ACCEPTED["viz"]]
     for track in test["track"]:
         entry = {k: v for k, v in track.items() if k in ACCEPTED["track"]}
         entry["file"] = os.path.abspath(REPO / entry["file"])

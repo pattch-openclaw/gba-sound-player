@@ -283,3 +283,5 @@ __pycache__/
 /album-art-test.log
 # ALVZ1's gate log: the album_viz self-test, the reader's unit tests, two bakes, the host legs.
 /album-viz-test.log
+# `make album-viz-test`'s headless run log (AP-6): the card walk plus one `R` onto the meter.
+/album-viz-rom-test.log
