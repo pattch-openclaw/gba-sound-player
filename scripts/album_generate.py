@@ -57,6 +57,7 @@ BACKENDS = ("uli2", "flac")
 ACCEPTED = {
     "album": {"title": str, "artist": str, "year": int},
     "art": {"cover": str},
+    "viz": {"streams": list},
     "track": {"file": str, "title": str, "artist": str, "start_sample": int, "end_sample": int},
 }
 DEFAULT_ARTIST = "unknown"  # the test album's spelling
@@ -103,10 +104,10 @@ def read_album_file(path: Path) -> dict:
         raise Refusal(
             "album-file-key",
             f"{path}: section(s) {', '.join(unknown)} are not accepted. The album file takes "
-            "[album], [art] and [[track]] (album-generator/assets/README.md); other options are "
+            "[album], [art], [viz] and [[track]] (album-generator/assets/README.md); other options are "
             "opened step by step, and a setting the build would ignore is refused, not dropped.",
         )
-    for section in ("album", "art"):
+    for section in ("album", "art", "viz"):
         if section in doc and not isinstance(doc[section], dict):
             raise Refusal("album-file-value", f"{path}: [{section}] must be a table")
     if "track" in doc and (
@@ -115,7 +116,8 @@ def read_album_file(path: Path) -> dict:
         raise Refusal("album-file-value", f"{path}: tracks are written as [[track]] tables")
 
     tables = [("[album]", doc.get("album", {}), ACCEPTED["album"]),
-              ("[art]", doc.get("art", {}), ACCEPTED["art"])]
+              ("[art]", doc.get("art", {}), ACCEPTED["art"]),
+              ("[viz]", doc.get("viz", {}), ACCEPTED["viz"])]
     tables += [(f"[[track]] #{i + 1}", t, ACCEPTED["track"]) for i, t in enumerate(doc.get("track", []))]
     for where, table, accepted in tables:
         extra = [key for key in table if key not in accepted]
@@ -265,12 +267,20 @@ def derive(assets: Path, backend: str = "uli2", variant: str = "",
         layout["variant"] = variant
     if layout:
         config["layout"] = layout
+    # The visualiser timeline is the album's own choice, never copied from the test album: an album
+    # file without [viz] bakes no analysis and no ALVZ1 bytes (ALBUM-PLAYER.md §8).
+    streams = doc.get("viz", {}).get("streams", [])
+    if streams:
+        config["viz"] = {"streams": streams}
     config["track"] = tracks
 
     notes = [f"album: {meta['title']!r} by {meta['artist']!r}"
              + (f", {meta['year']}" if "year" in meta else ", no year")
              + ("" if "artist" in album else " (artist defaulted)")]
-    notes += [cover_note] + track_notes
+    notes += [cover_note]
+    notes.append(f"viz: {'+'.join(streams)} (from [viz])" if streams
+                 else "viz: none (no [viz] streams: no analysis, no ALVZ1 bytes)")
+    notes += track_notes
     return config, notes
 
 
@@ -288,6 +298,8 @@ def _toml_value(value) -> str:
         return json.dumps(value, ensure_ascii=False)
     if isinstance(value, dict):
         return "{ " + ", ".join(f"{_toml_key(k)} = {_toml_value(v)}" for k, v in value.items()) + " }"
+    if isinstance(value, list):
+        return "[" + ", ".join(_toml_value(v) for v in value) + "]"
     raise TypeError(f"no TOML form for {value!r}")
 
 
@@ -298,7 +310,7 @@ def to_toml(config: dict, source: Path) -> str:
         "# examples/album_player/album.toml. Removed by `make album-clean`; never tracked.",
         "",
     ]
-    for section in ("album", "art", "out", "layout"):
+    for section in ("album", "art", "out", "layout", "viz"):
         if section in config:
             lines.append(f"[{section}]")
             lines += [f"{_toml_key(k)} = {_toml_value(v)}" for k, v in config[section].items()]
@@ -427,6 +439,25 @@ def self_test() -> int:
             assert "fixture" not in config["album"], "a generated album must not claim to be a test album"
             assert "rom" not in config["out"]
             assert "layout" not in config, "no [layout] unless the test album or --variant names one"
+            # [viz] is the album's own choice: the test album opts in, and that is never copied.
+            assert "viz" not in config, "an album file without [viz] must bake no analysis"
+            out = root / "copied.toml"
+            write_config(config, out, assets / ALBUM_FILE)
+            assert "[viz]" not in out.read_text(encoding="utf-8")
+            (assets / ALBUM_FILE).write_text('[album]\ntitle = "T"\n\n[viz]\nstreams = ["beat"]\n', encoding="utf-8")
+            config, notes = derive(assets)
+            assert config["viz"] == {"streams": ["beat"]}, config.get("viz")
+            assert any(note.startswith("viz: beat") for note in notes), notes
+            write_config(config, out, assets / ALBUM_FILE)
+            assert tomllib.loads(out.read_text(encoding="utf-8"))["viz"] == {"streams": ["beat"]}
+            (assets / ALBUM_FILE).write_text('[album]\ntitle = "T"\n\n[viz]\nstyle = "bar"\n', encoding="utf-8")
+            try:
+                derive(assets)
+            except Refusal as exc:
+                assert exc.rule == "album-file-key", exc.rule
+            else:
+                raise AssertionError("[viz] style was accepted")
+            (assets / ALBUM_FILE).write_text('[album]\ntitle = "T"\n', encoding="utf-8")
             config, _ = derive(assets, "flac", "A")
             assert config["out"]["backend"] == "flac"
             assert config["layout"] == {"variant": "A"}
@@ -575,8 +606,9 @@ def self_test() -> int:
 GENERATE = REPO / "album-generator" / "generate.sh"
 CRATE = REPO / "examples" / "album_player"
 #: What the generator must bake byte-for-byte like the tracked test album (review item 7): the
-#: manifest, the generated module, the cover's tiles and, on the ULI2 arm, the `ULA2` stream.
-WITNESS_FILES = ("assets/albm1.bin", "src/assets.rs", "assets/art1.bin", "assets/album.uli")
+#: manifest, the generated module, the cover's tiles, the visualiser timeline and, on the ULI2 arm,
+#: the `ULA2` stream.
+WITNESS_FILES = ("assets/albm1.bin", "src/assets.rs", "assets/art1.bin", "assets/album.uli", "assets/alvz1.bin")
 
 
 def _fixture_album_file(cover_name: str) -> str:
@@ -586,6 +618,8 @@ def _fixture_album_file(cover_name: str) -> str:
     album = {k: v for k, v in test["album"].items() if k in ACCEPTED["album"]}
     lines = ["[album]"] + [f"{_toml_key(k)} = {_toml_value(v)}" for k, v in album.items()]
     lines += ["", "[art]", f"cover = {_toml_value(cover_name)}"]
+    if "viz" in test:
+        lines += ["", "[viz]", f"streams = {_toml_value(test['viz']['streams'])}"]
     for track in test["track"]:
         entry = {k: v for k, v in track.items() if k in ACCEPTED["track"]}
         entry["file"] = os.path.abspath(REPO / entry["file"])

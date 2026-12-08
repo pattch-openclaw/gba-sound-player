@@ -1,0 +1,9 @@
+[package]
+name = "gba-viz"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT"
+description = "ALVZ1: the album visualiser timeline's reader. Platform-free no_std; the format is README.md."
+
+[workspace]

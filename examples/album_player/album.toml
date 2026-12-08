@@ -11,10 +11,8 @@
 # album reviewable and rebuildable by someone who does not have this machine's
 # audio library. `make clean` removes every generated path, this file stays.
 #
-# Phase 1 (A3a) reads only these three sections. `[art]`, `[viz]`, `[ui]` and
-# `[game]` arrive with Phase 3's verdict set (§9.0) and are refused by name until
-# then — `scripts/album_bake.py` will not silently ignore a section it does not
-# yet implement.
+# The bake reads [album], [out], [layout], [art], [viz] and [[track]]. `[ui]` and `[game]` are
+# refused by name: `scripts/album_bake.py` will not silently ignore a section it does not implement.
 #
 #   make album-bake        -> --backend uli2: assets/albm1.bin + assets/album.uli + src/assets.rs
 #   make album-flac-bake   -> --backend flac: assets/albm1.bin + assets/trackNN.gfp + src/assets.rs
@@ -38,6 +36,12 @@ palette_max = 15
 bit_depth   = 4                # 8 is the side-by-side §7 defers; refused by name
 bleed       = false            # true is legal in §7 but no variant here declares the tiles for it
 dither      = "bayer2"
+
+[viz]
+# ALVZ1 (ALBUM-PLAYER.md §8): the visualiser's timeline, analysed once at bake time by
+# `scripts/album_viz.py`. Opt-in: omit the section, or write `streams = []`, and the bake runs no
+# analysis and ships no bytes. The test album opts in so every product bake exercises the path.
+streams = ["loud", "beat"]
 
 [album]
 title  = "Bioluminescent"

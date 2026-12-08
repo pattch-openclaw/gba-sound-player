@@ -114,6 +114,7 @@ dependencies = [
  "gba-audio-hw",
  "gba-playback",
  "gba-scene",
+ "gba-viz",
  "uli-lite",
  "uli-lite-gba",
  "uli-playback",
@@ -346,6 +347,10 @@ version = "0.1.0"
 
 [[package]]
 name = "gba-scene"
+version = "0.1.0"
+
+[[package]]
+name = "gba-viz"
 version = "0.1.0"
 
 [[package]]
