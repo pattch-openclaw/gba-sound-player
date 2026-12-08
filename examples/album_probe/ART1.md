@@ -27,6 +27,16 @@ on purpose.
 - A BG map entry is `tile | hflip<<10 | vflip<<11 | palette_bank<<12`.
 - A palette bank is 16 `Rgb15` entries, 2 bytes each, entry 0 first. `Rgb15` is
   `R | G<<5 | B<<10`, 5 bits per channel.
+- **Entry 0 is transparent, so a cover's pixels use entries 1..15.** On the GBA, a
+  4bpp background pixel of index 0 shows the layer or backdrop beneath it, whatever
+  colour entry 0 holds. `scripts/album_art.py` writes a cover's (at most 15)
+  colours at entries 1..15, writes entry 0 as 0, and its reader refuses a tile
+  that uses index 0 (`transparent pixel`). Fixed 2026-12-08: before then, the
+  first colour sat at entry 0 and about 1/8 of every cover was transparent.
+  The tracked cover hid it (its entry 0 was near-black over a black backdrop),
+  but a light cover showed black stripes. `scripts/album_probe_art.py`, the
+  probe's own writer with a committed, pinned blob, still uses entry 0 and
+  is unchanged.
 - **An off-palette source colour is an error, never a nearest-match.** The
   generator refuses; it does not silently snap a colour to the nearest palette
   entry, because that is how a cover quietly turns to mud (§7).

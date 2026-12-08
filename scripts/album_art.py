@@ -41,6 +41,14 @@ TILE = 8
 TILE_BYTES = 32
 HEADER_BYTES = 64
 PALETTE_ENTRIES = 16
+#: Entry 0 of a 4 bpp background palette bank is **transparent** on the GBA: a pixel whose index
+#: is 0 shows the layer or backdrop beneath it, whatever colour entry 0 holds. So the image's
+#: colours occupy entries 1..15, no pixel is ever index 0, and entry 0 is written as 0 and never
+#: drawn. (Before 2026-12-08 the first colour of the median cut sat at entry 0, so ~1/8 of every
+#: cover was transparent. The tracked cover hid it, its entry 0 being near-black over a black
+#: backdrop; a light cover showed vertical black stripes.)
+FIRST_OPAQUE_ENTRY = 1
+OPAQUE_ENTRIES = PALETTE_ENTRIES - FIRST_OPAQUE_ENTRY  # 15
 VERSION = 1
 MASK32 = 0xFFFFFFFF
 FNV_OFFSET = 0x811C9DC5
@@ -184,8 +192,9 @@ def median_cut(fb: list[list[tuple[int, int, int]]], max_colours: int) -> list[t
             palette.append(colour)
     if not palette:
         raise Refusal("empty palette", "the cover has no pixels")
-    if len(palette) > PALETTE_ENTRIES:
-        raise Refusal("palette too large", f"{len(palette)} colours do not fit {PALETTE_ENTRIES} entries")
+    if len(palette) > OPAQUE_ENTRIES:
+        raise Refusal("palette too large",
+                      f"{len(palette)} colours do not fit the {OPAQUE_ENTRIES} opaque entries")
     return palette
 
 
@@ -250,16 +259,20 @@ def build_blob(
     dither: str,
     dither_strength: int,
 ) -> tuple[bytes, dict]:
-    if len(palette) > PALETTE_ENTRIES:
-        raise Refusal("palette too large", f"{len(palette)} > {PALETTE_ENTRIES} entries")
+    if len(palette) > OPAQUE_ENTRIES:
+        raise Refusal("palette too large", f"{len(palette)} > {OPAQUE_ENTRIES} opaque entries")
     for row in indices:
         for index in row:
             if not 0 <= index < len(palette):
                 raise Refusal("off-palette index", f"index {index} with {len(palette)} entries")
+    # `palette[i]` is written at entry `i + 1` and every pixel's index is shifted by one, so no
+    # pixel is index 0, the transparent entry (see FIRST_OPAQUE_ENTRY).
     palettes = bytearray()
     for entry in range(PALETTE_ENTRIES):
-        palettes += struct.pack("<H", rgb15(palette[entry]) if entry < len(palette) else 0)
-    tiles = pack_tiles(indices, width, height)
+        colour = entry - FIRST_OPAQUE_ENTRY
+        palettes += struct.pack("<H", rgb15(palette[colour]) if 0 <= colour < len(palette) else 0)
+    shifted = [[index + FIRST_OPAQUE_ENTRY for index in row] for row in indices]
+    tiles = pack_tiles(shifted, width, height)
     bg_map = pack_map(width, height)
     checksum = fnv1a32(bytes(palettes), tiles, bg_map)
     source_hash = fnv1a32(bytes(channel for row in fb for px in row for channel in px))
@@ -344,6 +357,13 @@ def parse_blob(blob: bytes) -> dict:
         entry = struct.unpack("<H", bg_map[cell * 2 : cell * 2 + 2])[0]
         if (entry & 0x03FF) >= cols * rows or ((entry >> 12) & 0xF) >= banks:
             raise Refusal("map", f"cell {cell} names a tile or bank outside the blob")
+    # A cover is opaque: a pixel at entry 0 would show the layer beneath it on hardware.
+    for offset, byte in enumerate(tiles):
+        if byte & 0x0F == 0 or byte >> 4 == 0:
+            tile, within = divmod(offset, TILE_BYTES)
+            raise Refusal("transparent pixel",
+                          f"tile {tile} row {within // 4} uses palette entry 0, which the GBA draws "
+                          "transparent; a cover's pixels must use entries 1..15")
     return {
         "width": width,
         "height": height,
@@ -430,6 +450,32 @@ def self_test() -> int:
     check("two runs are byte-identical",
           build_blob(fb, palette, dither_indices(fb, palette, "bayer2"), 16, 16, "bayer2", 128)[0] == blob,
           "determinism is a gate, not an intention")
+    tiles = blob[HEADER_BYTES + PALETTE_ENTRIES * 2 : HEADER_BYTES + PALETTE_ENTRIES * 2 + 4 * TILE_BYTES]
+    check("no pixel uses entry 0 (transparent on the GBA)",
+          all(byte & 0x0F and byte >> 4 for byte in tiles),
+          "every index is shifted to 1..15")
+    entry = lambda i: struct.unpack("<H", blob[HEADER_BYTES + 2 * i : HEADER_BYTES + 2 * i + 2])[0]
+    check("entry 0 is unused (0) and the first colour sits at entry 1",
+          entry(0) == 0 and entry(1) == rgb15(palette[0]) and entry(2) == rgb15(palette[1]),
+          "the colours occupy entries 1..15")
+    # A blob whose tile uses entry 0 is refused by the reader, with a valid checksum so the
+    # refusal is the transparency rule's and not the checksum's.
+    holed = bytearray(blob)
+    tiles_at = HEADER_BYTES + PALETTE_ENTRIES * 2
+    holed[tiles_at] &= 0xF0
+    n_cells = 4
+    holed[48:52] = struct.pack("<I", fnv1a32(
+        bytes(holed[HEADER_BYTES:tiles_at]),
+        bytes(holed[tiles_at : tiles_at + n_cells * TILE_BYTES]),
+        bytes(holed[tiles_at + n_cells * TILE_BYTES : tiles_at + n_cells * TILE_BYTES + n_cells * 2]),
+    ))
+    try:
+        parse_blob(bytes(holed))
+        check("a pixel at entry 0 is refused by the reader", False, "it was accepted")
+    except Refusal as exc:
+        check("a pixel at entry 0 is refused by the reader", exc.rule == "transparent pixel",
+              f"refused by {exc.rule}")
+    sixteen = sorted({(i * 8, 0, 0) for i in range(16)})
     many = sorted({(i * 8, 0, 0) for i in range(17)})
     for what, fn, rule in (
         ("a box off the tile grid", lambda: check_box(12, 8), "box not tileable"),
@@ -439,6 +485,9 @@ def self_test() -> int:
          "off-palette index"),
         ("a palette above the entry count",
          lambda: build_blob(fb, many, [[0] * 16 for _ in range(16)], 16, 16, "bayer2", 128),
+         "palette too large"),
+        ("16 colours: one more than the opaque entries",
+         lambda: build_blob(fb, sixteen, [[0] * 16 for _ in range(16)], 16, 16, "bayer2", 128),
          "palette too large"),
     ):
         try:
