@@ -86,9 +86,16 @@ fn real_music_moves_the_meter_and_has_onsets() {
     if viz.has_loud() {
         let mut seen = [false; 16];
         for t in 0..ticks {
-            let loud = viz.loud(t).unwrap();
-            assert!(loud.left <= 15 && loud.right <= 15);
-            seen[usize::from(loud.left)] = true;
+            let level = viz.loud(t).unwrap();
+            assert!(level <= 15);
+            if t & 1 == 1 {
+                assert_eq!(
+                    viz.loud(t - 1),
+                    Some(level),
+                    "a level spans a pair of ticks (16 Hz)"
+                );
+            }
+            seen[usize::from(level)] = true;
         }
         let distinct = seen.iter().filter(|s| **s).count();
         assert!(

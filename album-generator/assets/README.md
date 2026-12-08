@@ -46,8 +46,8 @@ year   = 2026             # optional; default none (the player shows no year)
 [art]
 cover = "night-swim-cover.jpg"
 
-# Optional: the visualiser's data. The bake analyses the album once (loudness per channel, and
-# beat onsets) into a small table the ROM can read: about 97 KB per 45 minutes. Leave the section
+# Optional: the visualiser's data. The bake analyses the album once (a loudness level and
+# beat onsets) into a small table the ROM can read: about 32 KB per 45 minutes. Leave the section
 # out and the bake runs no analysis and adds no bytes. `bands` is not built yet and is refused.
 [viz]
 streams = ["loud", "beat"]

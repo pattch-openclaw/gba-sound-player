@@ -10,7 +10,7 @@ pub const MAGIC: [u8; 4] = *b"ALVZ";
 pub const VERSION: u32 = 1;
 /// The fixed header, in bytes.
 pub const HEADER_BYTES: usize = 32;
-/// `streams` bit for the per-channel loudness stream.
+/// `streams` bit for the mono 16 Hz loudness stream.
 pub const STREAM_LOUD: u32 = 1 << 0;
 /// `streams` bit for the onset stream.
 pub const STREAM_BEAT: u32 = 1 << 1;
@@ -140,15 +140,6 @@ impl core::fmt::Display for Refusal {
     }
 }
 
-/// One tick's loudness, `0..=15` per channel.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Loud {
-    /// The left channel's level.
-    pub left: u8,
-    /// The right channel's level.
-    pub right: u8,
-}
-
 /// A validated `ALVZ1` blob.
 #[derive(Debug, Clone, Copy)]
 pub struct Alvz1<'a> {
@@ -174,9 +165,10 @@ pub fn fnv1a32(bytes: &[u8]) -> u32 {
     hash
 }
 
-/// Bytes the `loud` section takes for `n_ticks` ticks.
+/// Bytes the `loud` section takes for `n_ticks` ticks: one 4-bit level per pair of ticks, two
+/// levels a byte.
 pub const fn loud_bytes(n_ticks: u32) -> usize {
-    n_ticks as usize
+    (n_ticks as usize).div_ceil(4)
 }
 
 /// Bytes the `beat` section takes for `n_ticks` ticks.
@@ -305,12 +297,19 @@ impl<'a> Alvz1<'a> {
         (album_sample >> self.tick_shift).min(self.n_ticks - 1)
     }
 
-    /// Tick `tick`'s loudness, or `None` when the stream is absent or the tick is off the end.
-    pub fn loud(&self, tick: u32) -> Option<Loud> {
-        let byte = *self.loud?.get(tick as usize)?;
-        Some(Loud {
-            left: byte & 0x0f,
-            right: byte >> 4,
+    /// Tick `tick`'s mono loudness, `0..=15`, or `None` when the stream is absent or the tick is off
+    /// the end. Levels are 16 Hz, so ticks `2j` and `2j + 1` read the same level `j`: two shifts and
+    /// a nibble select.
+    pub fn loud(&self, tick: u32) -> Option<u8> {
+        if tick >= self.n_ticks {
+            return None;
+        }
+        let level = tick >> 1;
+        let byte = *self.loud?.get((level >> 1) as usize)?;
+        Some(if level & 1 == 0 {
+            byte & 0x0f
+        } else {
+            byte >> 4
         })
     }
 
@@ -348,8 +347,10 @@ mod tests {
         }
         let mut at = HEADER_BYTES;
         if streams & STREAM_LOUD != 0 {
-            for t in 0..n_ticks as usize {
-                buf[at + t] = (t as u8 & 0x0f) | ((15 - (t as u8 & 0x0f)) << 4);
+            // Level j is j (mod 16): byte b holds levels 2b (low) and 2b + 1 (high).
+            for b in 0..loud_bytes(n_ticks) {
+                let lo = (2 * b) as u8 & 0x0f;
+                buf[at + b] = lo | (((lo + 1) & 0x0f) << 4);
             }
             at += loud_bytes(n_ticks);
         }
@@ -374,7 +375,13 @@ mod tests {
         let viz = Alvz1::parse(&buf[..len]).unwrap();
         assert_eq!(viz.n_ticks(), 20);
         assert!(viz.has_loud() && viz.has_beat());
-        assert_eq!(viz.loud(3), Some(Loud { left: 3, right: 12 }));
+        // 20 ticks → 10 levels → 5 bytes; ticks 2j and 2j + 1 read level j.
+        assert_eq!(loud_bytes(20), 5);
+        assert_eq!(viz.loud(0), Some(0));
+        assert_eq!(viz.loud(1), Some(0));
+        assert_eq!(viz.loud(2), Some(1));
+        assert_eq!(viz.loud(7), Some(3));
+        assert_eq!(viz.loud(19), Some(9));
         assert_eq!(viz.loud(20), None);
         assert_eq!(viz.beat(0), Some(true));
         assert_eq!(viz.beat(1), Some(false));

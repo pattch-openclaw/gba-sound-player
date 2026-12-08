@@ -37,20 +37,29 @@ or past the end reads the last tick.
 
 The file is exactly `32 + Σ section lengths` bytes.
 
-### `loud` (bit 0): `n_ticks` bytes
+### `loud` (bit 0): `ceil(n_ticks / 4)` bytes
 
-One byte a tick: **low nibble = left level, high nibble = right level**, each `0..=15`.
+One **mono** level `0..=15` per **pair of ticks** (16 Hz): tick `i` reads level `j = i >> 1`, and
+level `j` is the **low nibble of byte `j >> 1` when `j` is even, the high nibble when odd**. Unused
+trailing nibbles are zero. At 4 bits and 16 Hz the stream is 8 B/s.
 
-Each channel's level is the tick's RMS in dB, mapped onto 15 steps over the 24 dB below the
-album's own reference. The reference is the 99.5th percentile of every non-silent tick's channel
-RMS, so the meter's top is the album's loud passages, not full scale. Attack is instant. Release is
-20 dB/s (0.625 dB a tick), applied before quantising, so a meter falls smoothly instead of
-flickering.
+Each channel's level is computed per tick as RMS in dB, with instant attack and a 20 dB/s release
+(0.625 dB a tick) applied before quantising, so a meter falls smoothly instead of flickering. The
+stored level is the **largest of the four values** in its pair of ticks (two ticks × two channels),
+mapped onto 15 steps over the 24 dB below the album's own reference. Taking the maximum keeps a
+transient that lands in either tick or either channel. The reference is the 99.5th percentile of
+every non-silent tick's channel RMS, so the meter's top is the album's loud passages, not full
+scale.
+
+Why mono and 16 Hz (measured on the test album, 2026-12-08): the two channels' levels were equal on
+87 % of ticks and within one step on all of them, and halving the rate changed 20 % of values, only
+3 % by more than one step. A display smooths a 16 Hz meter at its own 60 Hz frame rate. A per-channel
+meter, if a visualiser wants one, is a separate stream an album opts into.
 
 ### `beat` (bit 1): `ceil(n_ticks / 8)` bytes
 
-One bit a tick, **tick `i` is bit `i & 7` of byte `i >> 3`** (LSB first). Unused trailing bits are
-zero. A set bit marks an onset. The detector is spectral flux on the mono mix, one spectrum a tick,
+One bit a tick at the full 32 Hz, so an onset is placed within 31 ms (4 B/s): **tick `i` is bit
+`i & 7` of byte `i >> 3`** (LSB first). Unused trailing bits are zero. A set bit marks an onset. The detector is spectral flux on the mono mix, one spectrum a tick,
 peak-picked against a local median, gated off in near-silence, with a refractory period of 7 ticks
 (~0.2 s), so two set bits are never closer than 7 ticks.
 

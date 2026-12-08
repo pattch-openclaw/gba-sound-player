@@ -898,12 +898,20 @@ the beat, the spectrum right now" once per album and writes a table the ROM walk
   power of two of samples (1,024 at 32,768 Hz, 512 at 16,384), so a position maps to a tick with a
   shift, never a divide (§6), and seek, skip and pause cost the reader one shift. The bake refuses a
   clock with no power-of-two tick (`viz-tick-not-shift`).
-- **Streams**: `loud`, one byte a tick, 4 bits of level per channel, dB-scaled over the 24 dB below
-  the album's own 99.5th percentile, instant attack, 20 dB/s release; `beat`, one bit a tick, an onset
-  flag from spectral flux with a 7-tick (~0.2 s) refractory period. `bands` (twelve log-spaced bands)
-  is refused by name until a visualiser reads it (PV-8).
-- **Size and time, measured on the 9.6-minute test album**: 20,813 B (36 B/s, ≈ **97 KB for 45
-  minutes**), priced in the bake's cart budget; the analysis takes about a second of a bake.
+- **Streams**: `loud`, one **mono** 4-bit level per **pair of ticks (16 Hz)**, the louder channel
+  and the louder tick of the pair, dB-scaled over the 24 dB below the album's own 99.5th percentile,
+  instant attack, 20 dB/s release; `beat`, one bit a tick at the full 32 Hz, an onset flag from
+  spectral flux with a 7-tick (~0.2 s) refractory period. `bands` (twelve log-spaced bands) is refused
+  by name until a visualiser reads it (PV-8).
+- **Why mono and 16 Hz (ruled 2026-12-08).** The first cut stored both channels at 32 Hz: 36 B/s,
+  0.29 % of a 32 MiB cart for 45 minutes. On the test album the channels' levels were equal on 87 % of
+  ticks and within one step on all of them, and halving the rate changed 20 % of levels, 3 % by more
+  than one step; a display smooths a 16 Hz meter at its 60 Hz frame rate. The onset stays at 32 Hz,
+  where a 62 ms error would show on anything that moves on the beat. A per-channel meter, if a
+  visualiser wants one, is a separate stream an album opts into.
+- **Size and time, measured on the 9.6-minute test album**: 6,959 B (12 B/s, ≈ **32 KB for 45
+  minutes, 0.10 % of a 32 MiB cart**), priced in the bake's cart budget; the analysis takes about a
+  second of a bake.
 - **Cost on target**: one or two ROM reads per tick plus the drawing. AP-6 measures it.
 
 Runtime analysis (a filterbank on the int16 tap) is an experiment, not the plan; if pursued it enters
@@ -1150,7 +1158,7 @@ no ROM wait states or prefetch (R3), so hardware is stricter than every mGBA fig
 | code, tables, headers, metadata | 256 KiB reserve | reserved before the encoder sizes the audio, so code growth never silently eats samples; the real figure is the linker map |
 | `ALBM1` | ~64 B + 32 B a track + strings | §4.3 |
 | `ART1` | 7–20 KiB | §7 |
-| `ALVZ1` | 0 without `[viz]`; 36 B/s for `loud` + `beat` (~97 KB per 45 min, measured); `bands` is not built | §8 |
+| `ALVZ1` | 0 without `[viz]`; 12 B/s for `loud` + `beat` (~32 KB per 45 min, 0.10 % of the cart, measured); `bands` is not built | §8 |
 | audio | the remainder, and the loser | art and viz take from the audio budget by rule |
 
 At ULI2's ~102 kbit/s a 32 MiB cart holds about 43 minutes of audio; at FLAC's ~364 kbit/s on the

@@ -11,4 +11,4 @@
 
 pub mod alvz1;
 
-pub use alvz1::{Alvz1, Loud, Refusal};
+pub use alvz1::{Alvz1, Refusal};

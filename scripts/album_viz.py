@@ -107,7 +107,9 @@ def read_track(path: Path, n_samples: int, rate_hz: int):
 
 
 def _loud(blocks, np) -> tuple[bytes, float]:
-    """Per tick, per channel: RMS → dB → 15 steps under the album's reference, with release."""
+    """Mono, 16 Hz: per tick and channel RMS → dB with release; each level is the largest of its
+    pair of ticks × both channels, quantised to 15 steps under the album's reference and packed two
+    levels a byte, low nibble first (README.md)."""
     rms = np.sqrt(np.mean(blocks * blocks, axis=1))  # (n_ticks, 2)
     audible = rms[rms > SILENCE_RMS]
     reference_db = (
@@ -119,9 +121,15 @@ def _loud(blocks, np) -> tuple[bytes, float]:
     held[0] = db[0]
     for i in range(1, len(db)):
         held[i] = np.maximum(db[i], held[i - 1] - release)
-    steps = np.floor((held - (reference_db - LOUD_RANGE_DB)) / LOUD_RANGE_DB * 15.0 + 0.5)
+    peak = held.max(axis=1)  # the louder channel, per tick
+    if len(peak) % 2:
+        peak = np.append(peak, peak[-1])
+    peak = peak.reshape(-1, 2).max(axis=1)  # the louder tick of each pair: 16 Hz
+    steps = np.floor((peak - (reference_db - LOUD_RANGE_DB)) / LOUD_RANGE_DB * 15.0 + 0.5)
     level = np.clip(steps, 0, 15).astype(np.uint8)
-    return (level[:, 0] | (level[:, 1] << 4)).astype(np.uint8).tobytes(), reference_db
+    if len(level) % 2:
+        level = np.append(level, np.uint8(0))  # the unused trailing nibble is zero
+    return (level[0::2] | (level[1::2] << 4)).astype(np.uint8).tobytes(), reference_db
 
 
 def _beat(blocks, reference_db: float, np) -> tuple[bytes, int]:
@@ -206,7 +214,7 @@ def _parse(blob: bytes) -> dict:
     """An independent re-read for the self-test: header fields and sections, by README.md's table."""
     magic = blob[:4]
     version, rate, shift, n_ticks, mask, samples, checksum = struct.unpack("<7I", blob[4:32])
-    loud_len = n_ticks if mask & 1 else 0
+    loud_len = -(-n_ticks // 4) if mask & 1 else 0
     beat_len = -(-n_ticks // 8) if mask & 2 else 0
     assert magic == MAGIC and version == VERSION
     assert len(blob) == HEADER_BYTES + loud_len + beat_len
@@ -214,8 +222,10 @@ def _parse(blob: bytes) -> dict:
     assert n_ticks == -(-samples // (1 << shift))
     loud = blob[HEADER_BYTES:HEADER_BYTES + loud_len]
     beat = blob[HEADER_BYTES + loud_len:]
+    # One level per pair of ticks: level j is byte j >> 1's low nibble when j is even, else high.
+    levels = [loud[j >> 1] >> (4 * (j & 1)) & 15 for j in range(-(-n_ticks // 2))] if loud_len else []
     return {"rate": rate, "shift": shift, "n_ticks": n_ticks, "mask": mask, "samples": samples,
-            "loud": loud, "beat": [bool(beat[i >> 3] >> (i & 7) & 1) for i in range(n_ticks)] if beat_len else []}
+            "loud": loud, "levels": levels, "beat": [bool(beat[i >> 3] >> (i & 7) & 1) for i in range(n_ticks)] if beat_len else []}
 
 
 def _write_wav(path: Path, left, right, rate: int) -> None:
@@ -272,22 +282,24 @@ def self_test() -> int:
         def deterministic() -> None:
             assert build(tracks, rate, ["loud", "beat"])[0] == build(tracks, rate, ["loud", "beat"])[0]
 
-        def loud_follows_the_channels() -> None:
+        def loud_is_mono_16hz_and_keeps_the_louder_channel() -> None:
             parsed = _parse(build(tracks, rate, ["loud"])[0])
-            ticks_a = 4 * 32
-            right_a = [byte >> 4 for byte in parsed["loud"][:ticks_a]]
-            left_b = [byte & 15 for byte in parsed["loud"][ticks_a + 4:ticks_a + 60]]
-            assert max(right_a) == 0, f"track A's right channel is silent, read {max(right_a)}"
-            assert min(left_b) >= 13, f"the loud tone should sit near the top, read {min(left_b)}"
-            tail = parsed["loud"][-1] & 15
-            assert tail < 15, "the padded tail must release, not hold the tone's level"
+            n_ticks = parsed["n_ticks"]
+            assert len(parsed["loud"]) == -(-n_ticks // 4), "one nibble per pair of ticks"
+            levels = parsed["levels"]
+            levels_a = 4 * 16  # track A: 4 s at 16 levels a second
+            # Track A is loud only on the left: a mono level that averaged or read one channel
+            # would lose the clicks; the louder channel keeps them.
+            assert max(levels[:levels_a]) >= 8, f"left-only clicks vanished: {max(levels[:levels_a])}"
+            tone = levels[levels_a + 2:levels_a + 30]
+            assert min(tone) >= 13, f"the loud tone should sit near the top, read {min(tone)}"
+            assert levels[-1] < 15, "the padded tail must release, not hold the tone's level"
 
         def release_is_gradual() -> None:
-            parsed = _parse(build(tracks, rate, ["loud"])[0])
-            levels = [byte & 15 for byte in parsed["loud"]]
-            end_b = 4 * 32 + 64  # the tone stops here, the padding is silent
+            levels = _parse(build(tracks, rate, ["loud"])[0])["levels"]
+            end_b = (4 * 32 + 64) // 2  # the tone stops at this level; the padding is silent
             fall = levels[end_b - 1] - levels[end_b + 1]
-            assert fall <= 1, f"20 dB/s release drops ~0.2 steps a tick, read a drop of {fall} in two ticks"
+            assert fall <= 2, f"20 dB/s release drops ~0.8 steps a level, read a drop of {fall} in two levels"
 
         def beats_land_on_the_clicks() -> None:
             parsed = _parse(build(tracks, rate, ["beat"])[0])
@@ -325,7 +337,7 @@ def self_test() -> int:
 
         for name, fn in (("round trip through README.md's layout", round_trip),
                          ("two builds are byte-identical", deterministic),
-                         ("loud reads each channel and the padded tail", loud_follows_the_channels),
+                         ("loud is mono at 16 Hz and keeps the louder channel", loud_is_mono_16hz_and_keeps_the_louder_channel),
                          ("loud releases at 20 dB/s, not instantly", release_is_gradual),
                          ("beat lands on clicks, respects the refractory, ignores a steady tone",
                           beats_land_on_the_clicks),
