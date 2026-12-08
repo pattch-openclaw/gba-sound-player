@@ -3177,6 +3177,8 @@ quoting a message.
 | `art-palette-count` / `art-off-palette-source` / `art-image-tiles-exceed` | an actual image needs more palettes than §5.4 allocates, carries an off-palette source colour, or exceeds the variant's image term | `album_art.py` — the only tool that reads an image | **2b** (AP-4) | bake log |
 | `art-source` | the `[art] cover` does not exist; or, **for a test album only** (`[album] fixture = true`), it is not tracked in git. A generated album brings its own cover, which is never tracked (RB-β, §9.2) | `album_bake.py` (`prepare_art`) | **2b** (AP-4); relaxed to test albums by **RB-1.2** (2026-12-08) | bake log; `--check-only` |
 | `out-rom-key` | the config names `[out] rom`: one config writes a different ROM per codec and the ROM's name is the build's, so the key is refused rather than read and dropped (RB-γ, §9.2) | `album_bake.py` (`Config`) | **RB-1.2** (2026-12-08) | bake log; `--check-only` |
+| `album-file-missing` / `album-file-syntax` / `album-file-key` / `album-file-value` / `cover-fallback` / `no-audio` | a generated album's album file is absent, not TOML, holds a section/key RB-1 does not accept, has a missing or empty `title` or a mistyped value, or leaves the cover or the tracks to a fallback that finds no answer | `album_generate.py` (`read_album_file`, `resolve_cover`, `resolve_tracks`) | **RB-1.3** (2026-12-08) | `generate.sh` output |
+| `glyphs` | the config's layout variant has no derivable glyph atlas (today: variant A, `pitch-not-tileable`) | `album_bake.py` (`check_only`, running `album_glyphs.py --print`) | **RB-1.3** (2026-12-08) | `--check-only` |
 | `over-budget` / `over-track-count` / `unused-viz-streams` / `audit-ceiling` | cart budget (album + art + viz + code reserve), the track ceiling, `ALVZ1` streams the chosen animation never reads, §10.4's 16-bit period ceiling (37.4 min at 16,384 Hz) | `album_bake.py` | **Phase 3** (A3b) for `unused-viz-streams` / `audit-ceiling`; **2b PR-(1)** for `over-budget` / `over-track-count`, re-homed 2026-11-25 (§11's 2b note: a generator that cannot say "this album does not fit" is not a budget tool, and the two `[viz]` rows keep their Phase-3 home because they read `[viz]`). `over-track-count` was claimed by both 2a and Phase 3 until the 2026-11-20 review. **Landed 2026-11-25:** `over-budget` is `code reserve + ALBM1 + art` refused before any byte is written, and `over-track-count` is the Phase-1 `track-count` refusal under its register name; both fire by id in `--layout-self-test` (`budget rows fired: 2 of 2`) | bake log (AP-5) |
 
 Four refusals are Phase 1's and already fire (AP-5's row counts the same four — that count is
@@ -3612,7 +3614,7 @@ skeleton first, so the shape can be reviewed before any glue exists:
 | **RB-1.0** | This refresh, plus the skeleton: `album-generator/ALBUM-BAKE.md` (the page, with the limits and refusals it already knows, citing the tool for each), `album-generator/generate.sh` (argument parsing and `--help`; every run exits 2 naming the step that is missing), `album-generator/assets/README.md` (the placeholder), and the `.gitignore` rule that keeps `assets/` empty in git apart from its README | **landed with this refresh** |
 | **RB-1.1** | Rulings on RB-α, RB-β, RB-γ (Q23) and OQ-1…OQ-4, plus the `build/` output and the clean operation | **ruled 2026-12-07** — recorded above and below |
 | **RB-1.2** | **The bake changes**, in `scripts/album_bake.py` and the fixtures, each with self-test legs: (a) `[album] fixture = true` gates the tracked-cover rule, declared by `album.toml` and `album_uli2.toml`, with a pack-gate leg that the fixtures declare it; (b) `[out] rom` is refused as `out-rom-key`, and the fixtures drop it; (c) `--check-only` / `--dry-run`: parse and validate the config, resolve the layout, run the art refusals into a temporary directory, `ffprobe` every source, and exit before any audio work or any write to the crate; it names `over-budget` as the one limit it cannot check (review item 5); (d) the glyph atlas follows the config's variant: `--print-variant`, passed by `album-bake` to `album_glyphs.py`, with a pack-gate leg on the non-default variant (review item 1). Plus `make album-clean`, split out of `clean-outputs` | **landed 2026-12-08** — see "RB-1.2 as landed" below |
-| **RB-1.3** | `generate.sh` derives the config through a Python helper (review items 2–3): the environment check (item 6), the album file (`[album]` with `title` required, `artist` default `"unknown"`, `year` default none; `[art] cover` or the `cover.*` fallback; `[[track]]` entries or the file-name-order fallback, both fallbacks printed; anything else `album-file-key`; every path made absolute), the flags, `[art]`, `[out]` and `[layout]` copied from `album.toml` without `fixture`, `--variant`, then `album_bake.py --check-only` on the result | open |
+| **RB-1.3** | `generate.sh` derives the config through a Python helper (review items 2–3): the environment check (item 6), the album file (`[album]` with `title` required, `artist` default `"unknown"`, `year` default none; `[art] cover` or the `cover.*` fallback; `[[track]]` entries or the file-name-order fallback, both fallbacks printed; anything else `album-file-key`; every path made absolute), the flags, `[art]`, `[out]` and `[layout]` copied from `album.toml` without `fixture`, `--variant`, then `album_bake.py --check-only` on the result | **landed 2026-12-08** — see "RB-1.3 as landed" below |
 | **RB-1.4** | `generate.sh` builds: one make call for `--backend` (and `--audited`), the copy to `build/<slug>.gba` with the slug from `album_prep.fold` (item 4), the printed path and what the ROM does not verify; `--clean` and `--clean-all` | open |
 | **RB-1.5** | `make album-generate` / `album-generate-clean` / `album-generate-check` and the generator's `--self-test`: the ULI2 byte-identical leg against the tracked `album.toml` (`ALBM1`, `assets.rs`, `art1.bin` and `album.uli`), the `build/` and `--clean` legs, the defaults leg, and the five named negatives through `--check-only` (item 7); `ALBUM-BAKE.md` and `make help` final | open |
 
@@ -3637,6 +3639,35 @@ Makefile's `album_glyph_step` (one recipe text for both bakes and the gate leg),
    (`album_prep.probe`/`frames`), which reads only `.wav` and `.flac`, so a clip of anything else is
    refused (`unreadable source`). This was true before RB-1 and was not written down. `--check-only`
    now refuses it before any work, and the album file's docs state it.
+
+**RB-1.3 as landed (2026-12-08).** `generate.sh` sources `.agents/env.sh`, runs
+`make toolchain-check`, then calls `scripts/album_generate.py derive`. That helper reads the album
+file, applies the two fallbacks and the defaults, copies `[art]` (without `cover`), `[out]`
+(without `rom`; `backend` from the flag) and `[layout]` from the tracked `album.toml`, applies
+`--variant`, and writes `album-generated.toml`. It never copies `fixture`. It prints every decision it made. Then
+`album_bake.py --check-only` runs on the result, and the script exits 2 naming RB-1.4. Details:
+
+- **The album file is checked by a table, not by hand.** `ACCEPTED` lists each section's keys
+  and types. Anything outside it is `album-file-key`; a wrong type, an empty `title` or a track
+  without `file` is `album-file-value`. The other refusals are `album-file-missing`,
+  `album-file-syntax`, `cover-fallback` and `no-audio`. All are the album file's own. Track
+  count, art box, clock and sources stay with the bake, so each rule has one owner.
+- **Paths are made absolute but symlinks are kept.** The bake's title fallback reads the file
+  name, so a linked file must keep the name the user gave it.
+- **The file-name-order fallback picks audio by extension** (`.wav`, `.flac`, `.mp3`, `.ogg`,
+  `.opus`, `.m4a`, `.aiff`, …), case-insensitively sorted. A stray file is never a track, and
+  `--check-only` then checks that each one decodes.
+- **`--check-only` now checks the variant's glyph atlas** (`glyphs`). Before this step, a
+  `--variant A` with a box of 120 px or less passed every pre-encode check and failed at the
+  bake's glyph step, after the encode.
+- **The derived config is written as TOML by hand and read back before it is kept.** Strings
+  use JSON escapes, which are a subset of TOML basic-string escapes. `write_config` asserts that
+  `tomllib` reads back exactly what was derived. The self-test covers quotes, backslashes, tabs
+  and non-ASCII text.
+- **The README's complete example is tested.** The helper's self-test pulls the example out of
+  `album-generator/assets/README.md`, fills it with stand-in files, derives it and runs
+  `--check-only` on both codecs, so the documentation cannot drift from the format.
+  `album-pack-check` runs this self-test.
 
 **The open questions, as ruled 2026-12-07:**
 

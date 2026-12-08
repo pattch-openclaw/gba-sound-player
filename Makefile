@@ -1728,6 +1728,7 @@ album-pack-check: toolchain-check album-refusal-test
 	done
 	@echo "  fixture leg: both tracked test albums declare [album] fixture = true"
 	python3 scripts/album_bake.py --self-test
+	python3 scripts/album_generate.py --self-test
 	@mkdir -p $(GATE_NEUTRAL_CWD)
 	@cd $(GATE_NEUTRAL_CWD) && \
 	  $(CARGO) test --release --manifest-path $(ALBUM_MANIFEST) --target $(HOST_TRIPLE) $(ALBUM_FLAC_BACKEND_FEATURES) --test album_pack_host > $(abspath $(ALBUM_GATE_LOG)) 2>&1; \
