@@ -740,6 +740,36 @@ mod rom {
         }
     }
 
+    /// The audio clock to the CPU cycle: an [`audio_clock`] reading plus timer0, which runs at `/1`
+    /// and overflows once per sample, so its value is the cycles into the current sample. Timer0 is
+    /// read on both sides of the clock; if it wrapped in between, the pair could disagree by a
+    /// sample, so the reading is retaken (bounded, like `audio_clock`'s own retry). No new hardware:
+    /// the chain's own timers, read only.
+    fn audio_cycles_now() -> ((u16, u16), u16) {
+        for _ in 0..3 {
+            // SAFETY: fixed I/O address, read only.
+            let before = unsafe { io_read_u16(regs::REG_TM0_DATA) };
+            let clock = audio_clock();
+            // SAFETY: as above.
+            let after = unsafe { io_read_u16(regs::REG_TM0_DATA) };
+            if after >= before {
+                return (clock, after);
+            }
+        }
+        let clock = audio_clock();
+        // SAFETY: as above.
+        (clock, unsafe { io_read_u16(regs::REG_TM0_DATA) })
+    }
+
+    /// CPU cycles between two [`audio_cycles_now`] readings: whole samples from the audio clock, and
+    /// the difference of timer0's position inside its sample. Exact for brackets far shorter than
+    /// a period's worth of samples, which is the only use (`VIZ`'s `update_worst`).
+    fn audio_cycles_between(entry: ((u16, u16), u16), exit: ((u16, u16), u16)) -> u32 {
+        let samples = handler_samples(entry.0, exit.0);
+        (samples * geometry::TICKS_PER_SAMPLE + u32::from(exit.1))
+            .saturating_sub(u32::from(entry.1))
+    }
+
     /// The handler's duration in samples of the audio clock, from two [`audio_clock`] readings.
     ///
     /// Timer1 **does not wrap to zero**: it reloads to `TM1_RELOAD` at every overflow, so a plain
@@ -5423,6 +5453,12 @@ mod rom {
         let viz_blob = viz_data.as_ref().ok().copied().flatten();
         let mut viz_latch = frame_latch();
         let mut viz_tick = 0u32;
+        // The visualiser's per-frame main-loop share, in CPU cycles (the `viz:` row): worst and sum
+        // over the brackets no interrupt landed in, and how many one did.
+        let mut viz_update_worst = 0u32;
+        let mut viz_update_sum = 0u32;
+        let mut viz_update_clean = 0u32;
+        let mut viz_update_preempted = 0u32;
         let viz_reactor: &'static mut album_player::viz::Reactor =
             unsafe { &mut *core::ptr::addr_of_mut!(VIZ_REACTOR) };
         let mut paint = Paint::new(installed);
@@ -5844,10 +5880,13 @@ mod rom {
             }
             // `VIZ` (§8): once per video frame, read the playing tick and publish the reactors'
             // shadow. No cell, no commit: the vblank handler presents it. Paused (or any state but
-            // `Playing`) reads level 0 and no onset, so the meter falls and the backdrop slows.
+            // `Playing`) reads level 0 and no onset, so the meter falls and the pulse settles. The
+            // whole of this per-frame share is timed (`update_worst=` on the `viz:` row), so a rise in
+            // the pass is attributable to it or not, rather than a bisect.
             if let Some(viz) = viz_blob {
                 let latch = frame_latch();
                 if latch != viz_latch {
+                    let viz_entry = audio_cycles_now();
                     let frames = latch.wrapping_sub(viz_latch);
                     viz_latch = latch;
                     let playing = matches!(transport_state(), State::Playing);
@@ -5885,6 +5924,19 @@ mod rom {
                             showing,
                         },
                     );
+                    // The bracket is wall-clock, so an interrupt inside it would be counted as the
+                    // visualiser's: the audio period IRQ (a Timer2 boundary) or the vblank handler (the
+                    // frame latch moved). Such a bracket is counted as preempted and kept out of the
+                    // figures, which are then this code's own cost and nothing else's.
+                    let viz_exit = audio_cycles_now();
+                    if viz_exit.0.1 == viz_entry.0.1 && frame_latch() == latch {
+                        let viz_cost = audio_cycles_between(viz_entry, viz_exit);
+                        viz_update_worst = viz_update_worst.max(viz_cost);
+                        viz_update_sum = viz_update_sum.saturating_add(viz_cost);
+                        viz_update_clean += 1;
+                    } else {
+                        viz_update_preempted += 1;
+                    }
                 }
             }
             // **One commit site per pass** (ALBUM-UI.md §4.2, F6's `commits=`): the clock/bar reader,
@@ -6370,7 +6422,7 @@ mod rom {
         let (viz_presents, viz_kicks) = album_player::viz::arm::stop();
         match &viz_data {
             Ok(Some(blob)) => agb::println!(
-                "[album-rom] viz: on cover_pulse={} ticks={} loud={} beat={} updates={} onsets={} kicks={} presents={} max_level={}",
+                "[album-rom] viz: on cover_pulse={} ticks={} loud={} beat={} updates={} onsets={} kicks={} presents={} max_level={} update_worst={}c update_mean={}c preempted={} period={}c",
                 album_player::viz::STYLE.cover_pulse.name(),
                 blob.n_ticks(),
                 blob.has_loud(),
@@ -6379,7 +6431,11 @@ mod rom {
                 viz_reactor.onsets,
                 viz_kicks,
                 viz_presents,
-                viz_reactor.max_level
+                viz_reactor.max_level,
+                viz_update_worst,
+                viz_update_sum / viz_update_clean.max(1),
+                viz_update_preempted,
+                PERIOD_CYCLES
             ),
             Ok(None) => agb::println!("[album-rom] viz: off (the album has no [viz])"),
             Err(refusal) => agb::println!("[album-rom] viz: refused ({refusal})"),

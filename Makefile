@@ -2729,9 +2729,14 @@ album-viz-test: toolchain-check album-bake
 	  fi; \
 	  [ "$$onsets" -gt 0 ] && [ "$$kicks" -gt 0 ] && [ "$$presents" -gt 0 ] && [ "$$level" -ge 8 ] \
 	    || { echo "album-viz-test: the reactors did not react (onsets=$$onsets kicks=$$kicks presents=$$presents max_level=$$level)"; exit 1; }; \
+	  vupd=$$(num update_worst); vper=$$(num period); vpre=$$(num preempted); vupds=$$(num updates); \
+	  [ -n "$$vupd" ] && [ -n "$$vper" ] && [ "$$vupd" -gt 0 ] && [ $$((vupd * 100)) -le $$((vper * 2)) ] \
+	    || { echo "album-viz-test: the visualiser's per-frame main-loop share update_worst='$$vupd' c is missing or over 2 % of the '$$vper' c period"; exit 1; }; \
+	  [ -n "$$vpre" ] && [ $$((vpre * 100)) -le $$((vupds * 5)) ] \
+	    || { echo "album-viz-test: preempted='$$vpre' of '$$vupds' updates: over 5 % were interrupted, so update_worst no longer covers the run"; exit 1; }; \
 	  echo "  $$vizline"; \
 	  grep '^\[album-rom\] input: \(vblank\|steady\)' $$log | sed 's/^/  /'
-	@echo "album-viz-test passed: the meter was reached and drawn, the reactors ran every frame from VBlank, and the audio ledger, the handler's grace, the producer frame and the paint budget all held"
+	@echo "album-viz-test passed: the meter was reached and drawn, the reactors ran every frame from VBlank, and the audio ledger, the handler's grace, the producer frame, the visualiser's own per-frame share and the paint budget all held"
 
 # UI-5's ACT-3: the gate script plus one `Select` edge **immediately after a skip**, so the entry is
 # painted on the shallowest ring this app can present — the truncate has left the ring at its

@@ -783,8 +783,8 @@ placed at `x*8, y*8`.
 
 **Memory today.** The BG pool is the tight one: variant B's `POOL_DISTINCT` is 476 / 512 on the product album (`VIZ` added the 15-tile `viz` term, the meter's lamps, §8.1) at its
 declared ceiling, and AP-3b's stand-up read 460 live slots with one glyph slot carrying 45
-references. OBJ: the focus ring only. After `CHROME-OBJ`, about 72 OAM entries and ~25 KiB of OBJ
-VRAM remain for a visualiser; **the scarce shared resource is the OAM / per-line budget**, which AP-6
+references. OBJ: the focus ring only. What remains for a visualiser after `CHROME-OBJ` is read from the derived OBJ
+reservation (§11 note (5), ruling 4), not restated here; **the scarce shared resource is the OAM / per-line budget**, which AP-6
 audits before the first moving sprite.
 
 | | BG tiles/map | OBJ sprites |
@@ -964,7 +964,7 @@ picture, so a reactor that needs one waits for authored artwork.
 | R2 | **palette meter**: the `meter` scene (kind `viz`), fifteen segments each side of the centre in one 4bpp tile each; segment *n* is entry *n* of the `viz` bank, so a level is a colour write, with a peak-hold lamp and a beat flash | loud, beat | 15 palette entries, only when the level/peak/flash moved | ≤ 15 palette writes | 15 BG tiles, one bank, 180 cells drawn on entry (one content batch) | **built** |
 | R3 | **scrolling backdrop**: a picture on BG3 behind every scene, drifting at a speed `loud` sets and moved on the beat | loud, beat | `BG3HOFS`, a few palette entries | 2–10 writes | the picture's tiles, one bank, one screenblock | **withdrawn**: built and measured, waits for authored artwork (below) |
 | R4 | **colour-cycle field**: an authored indexed picture whose colours are rotated at a speed `loud` sets and flashed on a beat | loud, beat | up to 15 palette entries | 15 writes | the picture's tiles; a full-region image needs a residency ruling (R14) | scoped; needs authored artwork |
-| R5 | **beat critter**: a sprite that bobs, hops on onsets, sleeps while paused | beat, loud | a few OAM entries | 8 B per entry | a sprite sheet in OBJ VRAM (~25 KiB free after `CHROME-OBJ`) | scoped; after `CHROME-OBJ`, from an authored `.aseprite` |
+| R5 | **beat critter**: a sprite that bobs, hops on onsets, sleeps while paused | beat, loud | a few OAM entries | 8 B per entry | a sprite sheet in OBJ VRAM; its entries, tiles and banks become a term in the derived OBJ reservation (§11 note (5), ruling 4) when it is scheduled | scoped; after `CHROME-OBJ`, from an authored `.aseprite` |
 | R6 | **scrolling history**: a strip of recent loudness, one new 16-cell column per 16 Hz level, scrolled smoothly between | loud | one column per 4 frames + a scroll | ~2,000 c a period, estimated | one screenblock, ~16 level tiles (lamp shapes, like the meter's) | scoped; the one tile-writing reactor |
 
 `skyline` (twelve bands, PV-8) is R4–R6's sibling and waits for the `bands` stream.
@@ -995,6 +995,40 @@ level 15. The FLAC arm (`BACKEND=flac`) passes too:
   reads less often (13,401 readings).
 - **Onsets:** onsets inside one reading collapse into one kick (1,903, against ULI2's 2,415).
 - **The pulse still decays smoothly**, because the handler steps it every frame (21,419 presents).
+
+**The main loop's share, printed (`update_worst=`, added 2026-12-08).** The `viz:` row prints the
+per-frame main-loop work — the blob reads, the onset scan and `Reactor::update` — as
+`update_worst=… update_mean=… preempted=… period=…`, so a rise in the pass is attributable to the
+visualiser or ruled out, not bisected. The bracket is read to the CPU cycle (the audio clock plus
+timer0's position in its sample; no new timer). It is wall-clock, so a bracket an interrupt lands in
+— the audio period IRQ or the vblank handler — is counted in `preempted` and kept out of the
+figures: the first unfiltered run read a 37,351 c worst, which was the audio IRQ, not this code.
+Measured: **ULI2 4,656 c worst / 3,081 c mean, 253 of 21,397 preempted; FLAC 4,626 c / 3,234 c,
+154 of 13,389.** `album-viz-test` requires the worst ≤ 2 % of the run's period (5,242 c on ULI2, so
+the margin there is ~11 %) and `preempted` ≤ 5 % of updates. The handler's share is already inside
+the vblank bracket the `input:` row gates.
+
+**Accepted: on FLAC the meter moves at the main loop's rate (ruled 2026-12-08).** The meter's colours
+are computed in `Reactor::update`, in the main loop, so on FLAC, where a decode frame holds the loop
+for up to 5 video frames, the meter updates at roughly 13,400 of 21,400 frames and can step by more
+than one level at once. Moving its fall into the vblank handler would make it 60 Hz on both codecs, at
+the cost of palette maths inside the interrupt, which is the handler budget the audio shares. The cover
+pulse already lives in the handler. ULI2, the product codec, reads nearly every frame, so this stays as
+is; revisit only if FLAC becomes a product arm again.
+
+**What `VIZ` relies on, and what it does not (agreed with `CHROME-OBJ`, 2026-12-08).**
+- **Two named hooks.** `viz::arm::present` runs in the vblank handler and `viz::arm::republish` runs
+  after every commit, because agb's commit rewrites `BLDCNT`/`BLDY`. They stay separate so the OAM
+  path's matching pair can be driven from the same call sites with each owner attributable. Neither
+  waits on anything (§11 note (5), ruling 2: no spinning in a handler that shares a priority with the audio).
+- **No per-frame commit.** Nothing in `VIZ` needs a commit to happen each frame: the shadow is
+  published from the main loop and presented by the handler, and the meter's 180 cells are painted once
+  on entering the scene, inside the paint budget. When `CHROME-OBJ` makes chrome-only passes
+  commit-free, nothing here loses its frame.
+- **OBJ: no reservation.** `VIZ` uses no OAM entries, OBJ tiles or OBJ banks today, and asks for none
+  in the derived OBJ reservation (§11 note (5), ruling 4). R5 asks for its own term when it is scheduled.
+  Read OBJ headroom from that derived figure; do not restate a number here.
+- **BG3 stays reserved**, and the foreground BG `CHROME-OBJ` keeps empty (C22) is untouched.
 
 Not yet run on a GBA. AP-7a's hardware leg is where the VBlank writes' bus cost would show.
 
@@ -1044,7 +1078,10 @@ sounded clean.
    is independent of the cover pulse because that one uses `BLDY`). `backdrop = "none"` keeps the
    opaque backing.
 4. **The ROM.** Restore the BG3 build, the transparent backing and the `BG3HOFS` term from `6e975e2`,
-   reading the selected tiles instead of the hash.
+   reading the selected tiles instead of the hash. **Keep `BG3HOFS` on both hooks:** the vblank
+   handler writes it every frame, and `viz::arm::republish` writes it again after agb's commit, which
+   resets the scroll registers. A scroll written only from the main loop would jump back on every
+   commit and stall whenever the loop does — the failure the OAM path avoids the same way.
 5. **The gates.** `album-viz-test` again with the backdrop live, the preview compositing BG3, and the
    snapshot re-taken.
 
@@ -1368,7 +1405,7 @@ late/underrun ledger stays at zero.** The claim that must survive is `underflows
 | whole-region rewrite, 600 cells | 550,437 c, 2.1 ULI2 periods | measured; never during playback |
 | art upload, 225 tiles | 346,057 c whole, worst tile 6,998 c | measured; first show only, sliced |
 | main-loop `commit` | §5.7's figures | measured (AP-3c) |
-| viz reactors (R1, R2) | a reading a video frame in the pass, the present in the vblank handler | measured: producer frame unchanged (235,520 c), handler worst 2 samples of 16 (§8.1, `album-viz-test`) |
+| viz reactors (R1, R2) | a reading a video frame in the pass, the present in the vblank handler | measured: producer frame unchanged (235,520 c), handler worst 2 samples of 16, the pass's reading 4,656 c worst / 3,081 c mean (`update_worst=`, 1.8 % of the period; §8.1, `album-viz-test`) |
 | content fold on the push path | 553 underflows in 1,430 periods | measured once: never on the push path |
 | post-audio proof + asset audit (`deep-audit`) | ~75 s of CPU on the FLAC fixture | measured; after the audio, audited image only |
 
