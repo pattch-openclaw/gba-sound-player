@@ -16,7 +16,7 @@
         uli-player-cross uli-player-cross-rom \
         uli-overlay-test uli-kernel-twin \
         album-probe-art album-probe-test album-probe-rom album-probe \
-        album-bake album-flac-bake album-clean album-pack-check album-seam-test album-geometry-test album-layout-test album-glyphs-test album-rom album-rom-test album-player-rom album-print-rom album-generate album-generate-clean album-generate-check album-test album-card-test album-paint-test album-list-test album-art-check album-sprites-check \
+        album-bake album-flac-bake album-clean album-pack-check album-seam-test album-geometry-test album-layout-test album-glyphs-test album-rom album-rom-test album-player-rom album-print-rom album-generate album-generate-clean album-generate-check album-test album-card-test album-paint-test album-list-test album-art-check album-viz-check album-sprites-check \
         album-refusal-test album-uli2-bake album-uli2-pack-check album-uli2-seam-test album-uli2-rom-test album-uli2-test album-short-bake album-short-test \
         album-preview album-snapshots album-preview-check album-diff-rom \
         clean clean-cache check help toolchain-check target-spec-check
@@ -200,7 +200,7 @@ ALBUM_ASSETS_DIR := $(ALBUM_CRATE_DIR)/assets
 # Path A's tracked sprite sources (ALBUM-UI.md §9's UI-4 note): the `.aseprite`
 # files a crate-side `include_aseprite!` names. Tracked at the repo root, like
 # `assets/fonts/` and `assets/images/` — NOT under the crate's `assets/`, which
-# is gitignored build output (`albm1.bin`, `art1.bin`, `trackNN.gfp`).
+# is gitignored build output (`albm1.bin`, `art1.bin`, `alvz1.bin`, `trackNN.gfp`).
 SPRITE_SRC_DIR := assets/sprites
 ALBUM_BLOB := $(ALBUM_ASSETS_DIR)/albm1.bin
 ALBUM_ASSETS_RS := $(ALBUM_CRATE_DIR)/src/assets.rs
@@ -343,6 +343,7 @@ ALBUM_SHORT := examples/album_player/album_short.toml
 ALBUM_SHORT_ROM := album-short.gba
 ALBUM_SHORT_LOG := album-short-test.log
 ALBUM_ART_LOG := album-art-test.log
+ALBUM_VIZ_LOG := album-viz-test.log
 
 # --- the core and its overlay -------------------------------------------------
 FLAC_CRATE_DIR_MANIFEST := $(abspath crates/flac-lite/Cargo.toml)
@@ -442,7 +443,7 @@ ALBUM_PROBE_ART_TOOL := scripts/album_probe_art.py
 # never reformat — a CI `make test` must not mask drift that `make check` exists
 # to fail on.
 
-WORKSPACES := . crates/flac-lite crates/flac-lite-gba crates/gba-playback crates/gba-scene crates/gba-art \
+WORKSPACES := . crates/flac-lite crates/flac-lite-gba crates/gba-playback crates/gba-scene crates/gba-art crates/gba-viz \
               crates/gba-audio-hw \
               examples/flac_spike \
               examples/overlay-kernel-check examples/opus_spike \
@@ -2798,6 +2799,39 @@ album-art-check: toolchain-check album-bake
 	    || { echo "album-art-check: collected '$$n' ART1 tests, needs >= 2"; exit 1; }
 	@echo "album-art-check passed: the tool self-tests, two runs agree, a 96x96 box is legal, and the generated blob re-reads through gba-art"
 
+# ALVZ1's gate (ALBUM-PLAYER.md §8): the visualiser timeline the bake writes when an album asks for
+# `[viz] streams`. Four instruments, each named:
+#   * the tool's own self-test (synthetic clicks and tones: layout, levels, release, onsets,
+#     refractory, refusals, determinism);
+#   * the reader's unit tests (`crates/gba-viz`), written against README.md, not against the writer;
+#   * a second bake of the same album: alvz1.bin must be byte-identical (the real path, not a fixture);
+#   * the host suite over the *generated* blob through the shipping reader, held to the manifest's
+#     clock and album length (`tests/album_viz_host.rs`).
+# The test album opts in. An album without `[viz]` bakes no analysis and an empty blob, which the
+# host suite also accepts. This is the data half of VIZ; the on-screen half is AP-6's `album-viz-test`.
+album-viz-check: toolchain-check album-bake
+	@python3 scripts/album_viz.py --self-test
+	@mkdir -p $(GATE_NEUTRAL_CWD)
+	@cd $(GATE_NEUTRAL_CWD) && \
+	  $(CARGO) test --release --manifest-path $(abspath crates/gba-viz/Cargo.toml) --target $(HOST_TRIPLE) -q \
+	    || { echo "album-viz-check: the gba-viz reader's unit tests failed"; exit 1; }
+	@tmp=$$(mktemp -d); cp $(ALBUM_CRATE_DIR)/assets/alvz1.bin $$tmp/first.bin; \
+	  $(MAKE) --no-print-directory album-bake > $$tmp/rebake.log 2>&1 \
+	    || { tail -n 20 $$tmp/rebake.log; echo "album-viz-check: the second bake failed"; rm -rf $$tmp; exit 1; }; \
+	  cmp -s $$tmp/first.bin $(ALBUM_CRATE_DIR)/assets/alvz1.bin \
+	    || { echo "album-viz-check: two bakes wrote different alvz1.bin — the analysis is not reproducible"; rm -rf $$tmp; exit 1; }; \
+	  rm -rf $$tmp
+	@cd $(GATE_NEUTRAL_CWD) && \
+	  $(CARGO) test --release --manifest-path $(ALBUM_MANIFEST) --target $(HOST_TRIPLE) \
+	    --test album_viz_host > $(abspath $(ALBUM_VIZ_LOG)) 2>&1; \
+	  status=$$?; \
+	  [ $$status -eq 0 ] && grep -q '^test result: ok\.' $(abspath $(ALBUM_VIZ_LOG)) \
+	    || { tail -n 30 $(abspath $(ALBUM_VIZ_LOG)); echo "album-viz-check: the ALVZ1 host legs did not pass — see $(ALBUM_VIZ_LOG)"; exit 1; }; \
+	  n=$$(sed -n 's/^test result: ok\. \([0-9][0-9]*\) passed.*/\1/p' $(abspath $(ALBUM_VIZ_LOG)) | tail -1); \
+	  [ -n "$$n" ] && [ "$$n" -ge 6 ] \
+	    || { echo "album-viz-check: collected '$$n' ALVZ1 tests, needs >= 6"; exit 1; }
+	@echo "album-viz-check passed: the tool self-tests, the reader's unit tests pass, two bakes agree, and the generated blob re-reads through gba-viz and agrees with ALBM1"
+
 # --- sprites: the `include_aseprite!` audit (Path A's safety net) -------------
 #
 # Path A hands the tracked `.aseprite` to `agb_image_converter` at compile time,
@@ -2845,7 +2879,7 @@ album-print-rom:
 #   make album-generate [BACKEND=flac] [AUDITED=1] [VARIANT=<id>] [ALBUM_GENERATE_ASSETS=<dir>]
 #   make album-generate-clean [CLEAN_ALL=1]   intermediates; CLEAN_ALL=1 also removes build/
 #   make album-generate-check                 the generator's self-test and its end-to-end witness:
-#     the tracked test album, brought as an album file, bakes ALBM1/assets.rs/art1.bin/album.uli
+#     the tracked test album, brought as an album file, bakes ALBM1/assets.rs/art1.bin/alvz1.bin/album.uli
 #     byte-for-byte like `make album-bake`; plus the build, --clean, the defaults and the named
 #     negatives. A few minutes; it re-bakes the test album last and never touches build/ or assets/.
 ALBUM_GENERATE_ASSETS ?= album-generator/assets
@@ -3246,7 +3280,7 @@ clean-outputs: album-clean
 	@rm -f $(SPIKE_CRATE_DIR)/src/rate_assets.rs $(SPIKE_CRATE_DIR)/src/rate_pcm.rs
 	@rm -f $(SPIKE_CRATE_DIR)/assets/rate_*.bin
 	@rm -f uli-bench*.log uli-attrib*.log
-	@rm -f album-probe*.log album-art-test.log
+	@rm -f album-probe*.log album-art-test.log album-viz-test.log
 	@rm -f $(ALBUM_GATE_LOG) $(ALBUM_SEAM_GATE_LOG) $(ALBUM_LAYOUT_GATE_LOG) $(ALBUM_GLYPHS_GATE_LOG) $(ALBUM_ULI2_GATE_LOG) $(ALBUM_REFUSAL_GATE_LOG) $(ALBUM_ROM_RUN_LOG) $(ALBUM_TEST_LOG) $(ALBUM_CARD_LOG) $(ALBUM_ART_LOG) $(ALBUM_SHORT_LOG)
 	@rm -f $(ALBUM_PREVIEW)-*.png $(ALBUM_PREVIEW)-*.png.txt
 	@find . -name __pycache__ -type d -not -path './.git/*' -prune -exec rm -rf {} + 2>/dev/null || true
@@ -3258,7 +3292,7 @@ clean-outputs: album-clean
 # with the test albums (`make clean-deep` drops it), and it never touches `album-generator/build/`.
 # After it, the crate does not compile until the next bake, exactly as after `make clean`.
 album-clean:
-	@rm -f $(ALBUM_BLOB) $(ALBUM_ULI2_BLOB) $(ALBUM_ASSETS_DIR)/art1.bin $(ALBUM_ASSETS_DIR)/*.gfp
+	@rm -f $(ALBUM_BLOB) $(ALBUM_ULI2_BLOB) $(ALBUM_ASSETS_DIR)/art1.bin $(ALBUM_ASSETS_DIR)/alvz1.bin $(ALBUM_ASSETS_DIR)/*.gfp
 	@rm -f $(ALBUM_ASSETS_RS) $(ALBUM_LAYOUT_RS) $(ALBUM_LAYOUT_REPORT) $(ALBUM_GLYPHS_RS)
 	@rm -f $(ALBUM_CRATE_DIR)/album-generated.toml
 	@rm -f album-*.gba
@@ -3361,7 +3395,7 @@ help:
 	@echo "    album-generate-check the generator's self-test + end-to-end witness (a few minutes)"
 	@echo "  Album player — gates: album-card-test, album-paint-test, album-list-test (ROM, on BACKEND);"
 	@echo "    album-pack-check, album-seam-test, album-layout-test (host, the FLAC chain's suites),"
-	@echo "    album-geometry-test, album-glyphs-test, album-art-check, album-sprites-check,"
+	@echo "    album-geometry-test, album-glyphs-test, album-art-check, album-viz-check, album-sprites-check,"
 	@echo "    album-refusal-test, album-preview-check (host). Details further down."
 	@echo "  Album player — instruments: album-diff-rom, album-preview, album-snapshots, album-probe*;"
 	@echo "    the ULI2 codec fixture: album-uli2-bake, album-uli2-pack-check, album-uli2-seam-test,"
@@ -3424,6 +3458,8 @@ help:
 	@echo "      album-geometry-test (Q22: the ULI2 chain at the c32768 profile, both declarations pinned),"
 	@echo "      album-art-check (2b PR-(4): the art tool's self-test, two byte-identical runs,"
 	@echo "      and the generated ART1 re-read through crates/gba-art — AP-4's host half),"
+	@echo "      album-viz-check (ALVZ1: the viz tool's self-test, the gba-viz reader's unit tests, two"
+	@echo "      byte-identical bakes, and the generated blob re-read and held to ALBM1 — §8's data half),"
 	@echo "      album-sprites-check (Path A's safety net: every .aseprite an include_aseprite! names,"
 	@echo "      unpacked and checked against agb's own refusals — sizes, the 15+transparent bank limit,"
 	@echo "      5-bit truncation, partial alpha, tag identity/range — plus the OBJ tile/bank sum),"

@@ -62,6 +62,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import album_prep
+import album_viz  # numpy is imported inside its functions, so an album without [viz] never loads it
 from album_prep import (
     PRODUCT_CLOCK_HZ,
     Refusal,
@@ -267,8 +268,42 @@ def config_int(path: Path, field: str, value) -> int:
     return value
 
 
+def check_viz_streams(streams: list[str]) -> list[str]:
+    """`[viz] streams`, validated by `album_viz.py`'s own rules and re-raised as the bake's refusal."""
+    try:
+        return album_viz.check_streams(streams)
+    except album_viz.Refusal as exc:
+        raise Refusal(exc.rule, exc.detail) from exc
+
+
+def prepare_viz(config: "Config", sources: list[tuple[Path, int]]) -> dict | None:
+    """The album's ALVZ1, or `None` when `[viz]` asked for nothing (and then nothing is analysed).
+
+    `sources` are the prepared tracks in play order with the `n_samples` ALBM1 gives each, so the
+    timeline is the manifest's own. The analysis is `album_viz.py`'s; this function owns only
+    whether it runs.
+    """
+    if not config.viz_streams:
+        return None
+    try:
+        album_viz.tick_shift_for(config.rate_hz)
+        blob, report = album_viz.build(sources, config.rate_hz, config.viz_streams)
+    except album_viz.Refusal as exc:
+        raise Refusal(exc.rule, exc.detail) from exc
+    return {
+        "blob": blob,
+        "bytes": len(blob),
+        "sha256": hashlib.sha256(blob).hexdigest(),
+        "streams": report["streams"],
+        "n_ticks": report["n_ticks"],
+        "tick_shift": report["tick_shift"],
+        "album_samples": report["album_samples"],
+        "report": album_viz.describe(report),
+    }
+
+
 class Config:
-    """The `[album]` / `[[track]]` / `[out]` / `[layout]` subset, as the bake reads it.
+    """The `[album]` / `[[track]]` / `[out]` / `[layout]` / `[art]` / `[viz]` subset, as the bake reads it.
 
     `backend`, when given, selects the codec this bake produces and overrides `[out] backend`,
     which names the album's default. One `album.toml` serves every codec: the album is declared
@@ -281,15 +316,11 @@ class Config:
                 doc = tomllib.load(handle)
             except tomllib.TOMLDecodeError as exc:
                 raise Refusal("config", f"{path}: {exc}") from exc
-        unknown = sorted(set(doc) - {"album", "track", "out", "layout", "art"})
+        unknown = sorted(set(doc) - {"album", "track", "out", "layout", "art", "viz"})
         if unknown:
-            # D2: the bake reads these four sections and no others. Ignoring the
-            # rest would make `album.toml` a config that lies about what it
-            # controls. `[layout]` arrived with 2a (§9.1's A13 row: "the bake
-            # step cannot generate a layout without being told which one");
-            # `[viz]`, `[ui]` and `[game]` are Phase 3's. `[art]` was refused here
-            # until 2b PR-(4) parsed it; the box list was 2a's and the box key is now
-            # 2b's, as §11's note (iii) scoped it.
+            # D2: the bake reads these sections and no others. Ignoring the rest would make
+            # `album.toml` a config that lies about what it controls. `[ui]` and `[game]` are
+            # still refused here; `[viz]` is parsed since ALVZ1 (ALBUM-PLAYER.md §8).
             raise Refusal(
                 "config-section",
                 f"{path}: section(s) {', '.join(unknown)} are not part of Phase 1's "
@@ -360,6 +391,18 @@ class Config:
                 "mode": mode, "cover": cover, "palette_max": palette_max,
                 "dither": dither, "bleed": bleed, "box_w": box_w, "box_h": box_h,
             }
+
+        # ALVZ1 (ALBUM-PLAYER.md §8): the visualiser's timeline is opt-in. `[viz]` absent, or
+        # `streams = []`, means no analysis runs and the album ships an empty blob, so an album that
+        # does not want a visualiser pays no bake time and no cart bytes. One key; anything else in
+        # the section is refused rather than ignored.
+        viz = doc.get("viz") or {}
+        for key in sorted(set(viz) - {"streams"}):
+            raise Refusal("config", f"{path}: [viz] {key} is not a field of that section; `streams` is the only one")
+        streams = viz.get("streams", [])
+        if not isinstance(streams, list) or not all(isinstance(s, str) for s in streams):
+            raise Refusal("config", f"{path}: [viz] streams is a list of names, e.g. [\"loud\", \"beat\"]")
+        self.viz_streams = check_viz_streams(streams)
 
         self.title = str(album.get("title", ""))
         self.artist = str(album.get("artist", ""))
@@ -1431,7 +1474,7 @@ def read_pin_module(path: Path) -> dict:
 
 def assets_rs(config: Config, tracks: list[dict], album_samples: int,
               facts: "VariantFacts", longest_title: tuple[float, str],
-              art: dict | None = None) -> str:
+              art: dict | None = None, viz: dict | None = None) -> str:
     """The generated pin module. Deterministic text: no timestamp, no abs path.
 
     It carries the album-side half of §5.5's fit verdict — the box lives on the
@@ -1537,6 +1580,23 @@ pub const ULI2_DECODE_PINS: [[u32; 2]; {len(tracks)}] = [
         else:
             uli2_pins = ""
 
+    if viz is None:
+        viz_streams, viz_bytes, viz_sha, viz_ticks, viz_shift = "", 0, "", 0, 0
+    else:
+        viz_streams = ", ".join(f'"{name}"' for name in viz["streams"])
+        viz_bytes, viz_sha, viz_ticks, viz_shift = viz["bytes"], viz["sha256"], viz["n_ticks"], viz["tick_shift"]
+    viz_consts = f'''/// ALVZ1, the visualiser's timeline (ALBUM-PLAYER.md §8, `crates/gba-viz/README.md`), generated by
+/// `scripts/album_viz.py` when the config asks for `[viz] streams`. Always included: an album without
+/// `[viz]` ships an empty blob and `HAS_VIZ = false`, and the bake ran no analysis for it. The host
+/// gate re-reads a non-empty blob through `gba_viz` and holds it to `RATE_HZ` and `TOTAL_SAMPLES`.
+pub const HAS_VIZ: bool = {str(viz is not None).lower()};
+pub const ALVZ1: &[u8] = include_bytes!("../assets/alvz1.bin");
+pub const VIZ_STREAMS: &[&str] = &[{viz_streams}];
+pub const VIZ_TICKS: u32 = {dec(viz_ticks)};
+pub const VIZ_TICK_SHIFT: u32 = {viz_shift};
+pub const ALVZ1_BYTES: usize = {dec(viz_bytes)};
+pub const ALVZ1_SHA256: &str = "{viz_sha}";
+'''
     if art is None:
         art_consts = f'''/// 2b PR-(4): no art in this album (`[art]` absent or `mode = "none"`). The art
 /// scene draws nothing and the card has no picture; the variant's ceiling still bounds
@@ -1683,6 +1743,7 @@ pub const YEAR: u16 = {config.year};
 pub const LAYOUT_VARIANT: &str = "{facts.variant.id}";
 
 {art_consts}
+{viz_consts}
 {fit_note}
 pub const TITLE_LONGEST: &str = {rust_str(longest_title[1])};
 pub const TITLE_LONGEST_PX: u32 = {round(longest_title[0])};
@@ -1954,6 +2015,14 @@ def check_only(config_path: Path, backend: str | None = None) -> int:
         print("  art: none")
     else:
         print(f"  art: {art_meta['w']}x{art_meta['h']} = {art_meta['tiles']} tiles")
+    if config.viz_streams:
+        try:
+            shift = album_viz.tick_shift_for(config.rate_hz)
+        except album_viz.Refusal as exc:
+            raise Refusal(exc.rule, exc.detail) from exc
+        print(f"  viz: {'+'.join(config.viz_streams)}, ticks of {1 << shift} samples (analysed after the encode)")
+    else:
+        print("  viz: none ([viz] absent or empty: no analysis, no ALVZ1 bytes)")
     for track in config.tracks:
         print(f"  track {track.index}: {check_source(track)} — {track.source()}")
     print("album_bake --check-only: PASS. Not checked: over-budget (the cart total needs the encoded "
@@ -2019,6 +2088,7 @@ def bake(config_path: Path, backend: str | None = None) -> int:
         tags_cache: dict[str, dict] = {}
         asset_region = bytearray()
         tracks: list[dict] = []
+        viz_sources: list[tuple[Path, int]] = []
         cursor = 0
 
         # W3.1's asset shape: a `uli2` album is ONE continuous `ULA2` stream, so the
@@ -2200,6 +2270,9 @@ def bake(config_path: Path, backend: str | None = None) -> int:
                 }
             )
             cursor += entry["n_samples"]
+            # ALVZ1's timeline is ALBM1's: each prepared track at the length the manifest gives it
+            # (the ULI2 arm pads to whole periods, and album_viz pads the PCM to match).
+            viz_sources.append((wav, entry["n_samples"]))
 
         album_title = fold(config.title)
         album_artist = fold(config.artist)
@@ -2250,8 +2323,14 @@ def bake(config_path: Path, backend: str | None = None) -> int:
         # to say "this album does not fit" is after the manifest's size is known and before
         # a byte is written. `over-budget` and `over-track-count` are this tool's now
         # (§9.0's register row, re-homed from Phase 3 by the same PR).
+        viz_meta = prepare_viz(config, viz_sources)
+        if viz_meta is not None:
+            print(f"album_bake: viz: {viz_meta['report']}")
+            print("album_bake: viz: note — no visualiser scene reads ALVZ1 yet (VIZ, ALBUM-PLAYER.md §8); "
+                  f"its {viz_meta['bytes']} B are priced in the cart budget below")
         budget = rom_budget(facts, albm1_bytes=len(blob), audio_bytes=len(asset_region),
-                            cart_bytes=config.cart_bytes)
+                            cart_bytes=config.cart_bytes,
+                            viz_bytes=0 if viz_meta is None else viz_meta["bytes"])
         if config.backend == "uli2":
             # One blob, one name (W3.1's shape). It is build output like every other
             # byte here, and it is the file the two-bake leg of the pack gate compares
@@ -2262,6 +2341,9 @@ def bake(config_path: Path, backend: str | None = None) -> int:
             for entry in packed_cache.values():
                 write_atomic(assets_dir / f"track{entry['index']:02d}.gfp", entry["blob"])
         write_atomic(assets_dir / "albm1.bin", blob)
+        # Always written, like art1.bin: `assets.rs` includes it unconditionally, and an album
+        # without `[viz]` gets an empty file — which is also what clears a previous bake's blob.
+        write_atomic(assets_dir / "alvz1.bin", b"" if viz_meta is None else viz_meta["blob"])
         # Generated in the same pass, from the same derivation, as the manifest:
         # there is deliberately no window in which a tree carries a manifest whose
         # reciprocals were computed for one grid next to a module that declares
@@ -2283,7 +2365,7 @@ def bake(config_path: Path, backend: str | None = None) -> int:
                 f"{facts.variant.id!r} — the module that would compile is not the one this manifest was "
                 "written for (§5.0)",
             )
-        write_atomic(assets_rs_path, assets_rs(config, tracks, cursor, facts, longest_title, art_meta).encode("utf-8"))
+        write_atomic(assets_rs_path, assets_rs(config, tracks, cursor, facts, longest_title, art_meta, viz_meta).encode("utf-8"))
         write_atomic(report_path, report_text(spec, [facts], budget=budget,
                                               budget_variant=facts.id).encode("utf-8"))
         # A track that left the config leaves its blob behind otherwise, and the
@@ -4675,24 +4757,23 @@ def cycles_block(facts: VariantFacts) -> list[str]:
 
 
 def rom_budget(facts: VariantFacts, *, albm1_bytes: int | None, audio_bytes: int | None,
-               cart_bytes: int | None) -> dict[str, int | str | None]:
+               cart_bytes: int | None, viz_bytes: int = 0) -> dict[str, int | str | None]:
     """§10.1's cart addends, and the two budget verdicts re-homed by 2b PR-(1).
 
-    `over-budget` is `code + ALBM1 + art`, where ALBM1 already carries the packed audio
-    region — the three addends the register row names. Art is priced at the variant's
-    derived ceiling in 4 bpp tiles (32 B each) until `album_art.py` exists in 2b PR-(4);
-    `viz` is Phase 3's `[viz]` and is not parsed, so it is named as absent rather than
-    counted as zero. A standalone report (`--emit-report`) has no album, so ALBM1 and the
-    audio term are `None` and the total is **not computed** — the honest answer, and the
-    reason the bake is what refuses.
+    `over-budget` is `code + ALBM1 + art + viz`, where ALBM1 already carries the packed audio
+    region. Art is priced at the image term in 4 bpp tiles (32 B each); viz is the ALVZ1 blob's
+    size, 0 for an album without `[viz]`. A standalone report (`--emit-report`) has no album, so
+    ALBM1 and the audio term are `None` and the total is **not computed** — the honest answer, and
+    the reason the bake is what refuses.
     """
     art_bytes = facts.pool_image * ART_TILE_BYTES
-    total = None if albm1_bytes is None else CODE_RESERVE_BYTES + albm1_bytes + art_bytes
+    total = None if albm1_bytes is None else CODE_RESERVE_BYTES + albm1_bytes + art_bytes + viz_bytes
     if total is not None and cart_bytes is not None and total > cart_bytes:
         raise Refusal(
             "over-budget",
             f"[[variant]] {facts.id}: code reserve {CODE_RESERVE_BYTES} B + ALBM1 {albm1_bytes} B "
-            f"(audio assets {audio_bytes} B are inside it) + art {art_bytes} B = {total} B, over the "
+            f"(audio assets {audio_bytes} B are inside it) + art {art_bytes} B + viz {viz_bytes} B "
+            f"= {total} B, over the "
             f"declared cart {cart_bytes} B. §10.1 reserves the code before the encoder sizes the audio, "
             "so a code growth can never silently eat samples; this is the verdict that says the album "
             "does not fit (2b PR-(1) re-homed it from Phase 3, §9.0's register row)",
@@ -4703,7 +4784,7 @@ def rom_budget(facts: VariantFacts, *, albm1_bytes: int | None, audio_bytes: int
         "audio_assets_bytes": audio_bytes,
         "art_bytes": art_bytes,
         "art_tile_bytes": ART_TILE_BYTES,
-        "viz_bytes": None,
+        "viz_bytes": None if albm1_bytes is None else viz_bytes,
         "total_bytes": total,
         "cart_bytes": cart_bytes,
         "verdict": "not computed" if total is None else ("fits" if cart_bytes is None or total <= cart_bytes else "over"),
@@ -7231,7 +7312,7 @@ def self_test() -> int:
                 raise AssertionError(f"--check-only accepted variant {others[0]}, which has no atlas")
 
         def unknown_section_refused() -> None:
-            album = _write_config(root / "section" / "album.toml", sections="[viz]\nstreams = []")
+            album = _write_config(root / "section" / "album.toml", sections="[ui]\ntheme = \"x\"")
             try:
                 bake(album)
             except Refusal as exc:
@@ -7239,7 +7320,31 @@ def self_test() -> int:
                 assert "Phase 3" in exc.detail, exc.detail
                 print(f"  refused — {exc.rule}: {exc.detail}")
             else:
-                raise AssertionError("[viz] was silently ignored")
+                raise AssertionError("[ui] was silently ignored")
+
+        def viz_section_is_opt_in_and_refuses_by_name() -> None:
+            # ALVZ1: `[viz]` absent and `streams = []` both mean "no analysis"; a reserved stream, an
+            # unknown one and a key the section does not have are refused before any audio is read.
+            plain = Config(_write_config(root / "viz-none" / "album.toml"))
+            assert plain.viz_streams == [], plain.viz_streams
+            empty = Config(_write_config(root / "viz-empty" / "album.toml", sections="[viz]\nstreams = []"))
+            assert empty.viz_streams == [], empty.viz_streams
+            both = Config(_write_config(root / "viz-both" / "album.toml",
+                                        sections='[viz]\nstreams = ["beat", "loud"]'))
+            assert both.viz_streams == ["loud", "beat"], both.viz_streams
+            for name, sections, rule in (
+                ("reserved", '[viz]\nstreams = ["bands"]', "viz-stream-not-built"),
+                ("unknown", '[viz]\nstreams = ["sparkle"]', "viz-stream-unknown"),
+                ("extra key", '[viz]\nstreams = []\nstyle = "bar"', "config"),
+                ("not a list", '[viz]\nstreams = "loud"', "config"),
+            ):
+                try:
+                    Config(_write_config(root / f"viz-{name.replace(' ', '-')}" / "album.toml", sections=sections))
+                except Refusal as exc:
+                    assert exc.rule == rule, f"{name}: {exc.rule}"
+                    print(f"  [viz] {name}: refused — {exc.rule}")
+                else:
+                    raise AssertionError(f"[viz] {name} was accepted")
 
         def lpc_refused_by_the_child() -> None:
             wav = _test_wav(root / "lpc.wav")
@@ -7456,6 +7561,7 @@ def self_test() -> int:
               check_only_writes_nothing_and_checks_sources)
         check("RB-1.2(d) --print-variant names the config's variant; --check-only refuses an atlas-less one (RB-1.3)", print_variant_follows_the_config)
         check("D2 unknown section refused by name", unknown_section_refused)
+        check("ALVZ1: [viz] is opt-in, and its refusals fire by name", viz_section_is_opt_in_and_refuses_by_name)
         check("(b) LPC blob refused by the real gafp_pack.py", lpc_refused_by_the_child)
         check("(c) container total_samples -2,048 refused", sample_disagreement_refused)
         check("(d) audit re-reads the writer's own output", audit_round_trip)
