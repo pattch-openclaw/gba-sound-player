@@ -1927,13 +1927,23 @@ def check_only(config_path: Path, backend: str | None = None) -> int:
     """RB-1.2(c), `--check-only` / `--dry-run`: every refusal that needs no encoded audio.
 
     The config (track count, clock, `[art]` keys, `[out] rom`), the layout and the variant it
-    selects, the art — generated into a temporary directory, so the box, palette and cover rules
+    selects, that variant's glyph atlas (RB-1.3), the art — generated into a temporary directory, so the box, palette and cover rules
     run for real — and each track's source. Nothing is written to the crate, so a run that is
     refused here costs seconds rather than an encode (ALBUM-PLAYER.md §9.2, item 6). The one
     limit left is `over-budget`, because the cart total depends on the encoded size.
     """
     config = Config(config_path, backend)
     _spec, variant, facts = layout_for(config.layout_variant)
+    # The glyph atlas is the bake's next step after this one (`album_glyph_step`), and a variant
+    # the layout spec declares can still have no derivable atlas (variant A: `pitch-not-tileable`).
+    # Print mode writes nothing and takes a tenth of a second (RB-1.3).
+    glyphs = subprocess.run(
+        [sys.executable, str(REPO / "scripts" / "album_glyphs.py"), "--variant", variant.id, "--print"],
+        capture_output=True, text=True,
+    )
+    if glyphs.returncode != 0:
+        reason = (glyphs.stderr.strip() or glyphs.stdout.strip()).splitlines()[-1:] or ["(no message)"]
+        raise Refusal("glyphs", f"layout variant {variant.id} has no glyph atlas: {reason[0]}")
     with tempfile.TemporaryDirectory() as tmp:
         art_meta = prepare_art(config, facts, Path(tmp))
     shown = config_path.relative_to(REPO) if config_path.is_relative_to(REPO) else config_path
@@ -7209,6 +7219,16 @@ def self_test() -> int:
                 printed = buffer.getvalue().strip()
                 assert status == 0 and printed == expected, f"{album}: printed {printed!r}, expected {expected!r}"
             print(f"  default {default_id}; a config naming {others[0]} prints {others[0]}")
+            # RB-1.3: `--check-only` runs the glyph step's own derivation for the config's variant,
+            # before the art, so a variant with no atlas is refused before any work and whatever
+            # the art box says (the generator's `--variant` reaches it here first).
+            try:
+                check_only(named)
+            except Refusal as exc:
+                assert exc.rule == "glyphs" and "pitch-not-tileable" in exc.detail, f"{exc.rule}: {exc.detail}"
+                print(f"  --check-only on {others[0]}: refused — {exc.rule}: {exc.detail}")
+            else:
+                raise AssertionError(f"--check-only accepted variant {others[0]}, which has no atlas")
 
         def unknown_section_refused() -> None:
             album = _write_config(root / "section" / "album.toml", sections="[viz]\nstreams = []")
@@ -7434,7 +7454,7 @@ def self_test() -> int:
               cover_tracking_is_a_fixture_rule)
         check("RB-1.2(c) --check-only checks every source and writes nothing",
               check_only_writes_nothing_and_checks_sources)
-        check("RB-1.2(d) --print-variant names the config's variant", print_variant_follows_the_config)
+        check("RB-1.2(d) --print-variant names the config's variant; --check-only refuses an atlas-less one (RB-1.3)", print_variant_follows_the_config)
         check("D2 unknown section refused by name", unknown_section_refused)
         check("(b) LPC blob refused by the real gafp_pack.py", lpc_refused_by_the_child)
         check("(c) container total_samples -2,048 refused", sample_disagreement_refused)

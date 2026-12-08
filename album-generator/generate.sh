@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # album-generator/generate.sh — bake an album you bring into a GBA ROM.
 #
-# Status: SKELETON (RB-1.0, ALBUM-PLAYER.md §9.2; interface per the RB-1.1 rulings of 2026-12-07).
-# The arguments are parsed and checked, and then every run exits 2 naming the step that is
-# missing. Nothing is derived, baked, built or cleaned yet. The steps that fill this in:
+# Status: PARTIAL (RB-1.0, ALBUM-PLAYER.md §9.2; interface per the RB-1.1 rulings of 2026-12-07).
+# The arguments are parsed and checked, the config is derived and checked, and then every run
+# exits 2 naming the step that is missing. Nothing is baked, built or cleaned yet. The steps:
 #   RB-1.2  the bake changes this script depends on (fixture-only cover rule, --check-only) — LANDED
-#   RB-1.3  derive examples/album_player/album-generated.toml and run album_bake.py --check-only
+#   RB-1.3  derive examples/album_player/album-generated.toml and run album_bake.py --check-only  — LANDED
 #   RB-1.4  one make call for the codec, the copy to build/<slug>.gba, --clean / --clean-all
 #   RB-1.5  the make targets and --self-test
 #
@@ -41,7 +41,7 @@ housekeeping:
   --self-test         run the generator's own checks (RB-1.5)
   -h, --help          show this help
 
-status: skeleton. Every run exits 2 until RB-1.3 and RB-1.4 land.
+status: derives and checks the config; every run exits 2 until RB-1.4 (the build) lands.
 EOF
 }
 
@@ -89,18 +89,38 @@ uli2 | flac) ;;
 	;;
 esac
 [ -d "$assets" ] || { echo "generate.sh: $assets is not a directory" >&2; exit 2; }
-album_file="$assets/album.toml"
-if [ ! -f "$album_file" ]; then
-	echo "generate.sh: $album_file is missing. It names your album; the smallest one is:" >&2
-	printf '  [album]\n  title = "My Album"\n' >&2
+assets="$(cd "$assets" && pwd)"
+repo="$(cd "$here/.." && pwd)"
+derived="$repo/examples/album_player/album-generated.toml"
+
+# The environment (review item 6): every make target needs the pinned toolchain and the venv
+# Python on PATH, so a missing tool is a named failure before any work.
+cd "$repo"
+if [ -f .agents/env.sh ]; then
+	set +u
+	# shellcheck source=/dev/null
+	. .agents/env.sh >/dev/null
+	set -u
+fi
+if ! make --no-print-directory toolchain-check >/dev/null 2>&1; then
+	echo "generate.sh: the toolchain check failed; run 'make toolchain-check' to see what is missing" >&2
+	echo "  (AGENTS.md, 'Reproduce the toolchain from scratch', sets it up)" >&2
 	exit 2
 fi
 
 if [ "$audited" -eq 1 ]; then rom_target="album-rom"; else rom_target="album-player-rom"; fi
 
-echo "generate.sh: album file=$album_file"
-echo "  backend=$backend variant='${variant:-spec default}' rom target=$rom_target"
-echo "generate.sh: reading the album file and deriving the config is RB-1.3 and has not landed" \
-	"(ALBUM-PLAYER.md §9.2)." >&2
-echo "  Until it does, bake the test album: make album-rom BACKEND=$backend" >&2
+# Unbuffered, so a refusal (stderr) lands after the lines that led to it when the output is piped.
+export PYTHONUNBUFFERED=1
+
+# Derive the config (RB-1.3). The helper reads the album file, applies the fallbacks, copies
+# [art]/[out]/[layout] from the tracked album.toml and prints every decision it made.
+python3 scripts/album_generate.py derive --assets "$assets" --backend "$backend" \
+	${variant:+--variant "$variant"} --out "$derived"
+
+# Every limit the bake can check before encoding, on the derived config, writing nothing.
+python3 scripts/album_bake.py "$derived" --backend "$backend" --check-only
+
+echo "generate.sh: the album checks out. Building the ROM ($rom_target, build/<slug>.gba) is RB-1.4" \
+	"and has not landed (ALBUM-PLAYER.md §9.2)." >&2
 exit 2

@@ -1,0 +1,499 @@
+#!/usr/bin/env python3
+"""Derive the bake's config from an album someone brings (RB-1.3, ALBUM-PLAYER.md §9.2).
+
+`album-generator/generate.sh` calls this. It reads the user's album file
+(`<assets>/album.toml`), applies the fallbacks the plan rules, and writes
+`examples/album_player/album-generated.toml`: a complete config the bake already
+understands. Everything that is not the album's own (art style, clock table, cart size,
+layout) is copied from the tracked test album, `examples/album_player/album.toml`.
+
+This is glue. It packs nothing, encodes nothing and emits no geometry, and it states no
+sample rate, period or frame count (SAMPLE-RATE.md §10h): the clock table is copied. Every
+limit the bake already enforces (track count, art box, clock, sources, clip windows) is
+left to `album_bake.py --check-only`, which `generate.sh` runs on the derived config next,
+so there is one copy of each rule. The refusals here are the album file's own:
+
+  album-file-missing   no album file in the assets folder
+  album-file-syntax    the file is not valid TOML
+  album-file-key       a section or key the album file does not accept (yet)
+  album-file-value     a missing or empty title, or a value of the wrong type
+  cover-fallback       no [art] cover, and not exactly one cover.png/.jpg/.jpeg in the folder
+  no-audio             no [[track]], and no audio file in the folder to fall back to
+
+Usage:
+  python3 scripts/album_generate.py derive --assets DIR [--backend uli2|flac] [--variant ID] [--out PATH]
+  python3 scripts/album_generate.py --self-test
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import tomllib
+import wave
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+TEST_ALBUM = REPO / "examples" / "album_player" / "album.toml"
+DERIVED = REPO / "examples" / "album_player" / "album-generated.toml"
+ALBUM_FILE = "album.toml"
+BACKENDS = ("uli2", "flac")
+
+#: What the album file accepts in RB-1, section by section. Each later step that opens an
+#: option widens this table; anything not in it is `album-file-key`, never ignored.
+ACCEPTED = {
+    "album": {"title": str, "artist": str, "year": int},
+    "art": {"cover": str},
+    "track": {"file": str, "title": str, "artist": str, "start_sample": int, "end_sample": int},
+}
+DEFAULT_ARTIST = "unknown"  # the test album's spelling
+COVER_NAMES = ("cover.png", "cover.jpg", "cover.jpeg")
+#: The file-name-order fallback's idea of an audio file. A closed list rather than "whatever
+#: ffprobe opens", so the fallback never turns a stray file into a track; the bake's
+#: `--check-only` then checks that each one really decodes.
+AUDIO_SUFFIXES = (".wav", ".wave", ".flac", ".mp3", ".ogg", ".oga", ".opus", ".m4a", ".aac",
+                  ".aif", ".aiff", ".wma")
+
+
+class Refusal(Exception):
+    def __init__(self, rule: str, detail: str) -> None:
+        super().__init__(f"{rule}: {detail}")
+        self.rule = rule
+        self.detail = detail
+
+
+# --- reading the album file -------------------------------------------------------------
+
+
+def _check_value(where: str, key: str, value, kind: type) -> None:
+    # `bool` is an `int` in Python; a TOML `true` is not a year or a sample index.
+    if isinstance(value, bool) or not isinstance(value, kind):
+        raise Refusal("album-file-value", f"{where} {key} is {value!r}; it must be a {kind.__name__}")
+
+
+def read_album_file(path: Path) -> dict:
+    """The album file, validated against `ACCEPTED`. Nothing is defaulted here."""
+    if not path.is_file():
+        raise Refusal(
+            "album-file-missing",
+            f"{path} does not exist. It names your album; the smallest one is:\n"
+            '  [album]\n  title = "My Album"\n'
+            "See album-generator/assets/README.md for a complete example.",
+        )
+    try:
+        doc = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
+        raise Refusal("album-file-syntax", f"{path}: {exc}") from exc
+
+    unknown = sorted(set(doc) - set(ACCEPTED))
+    if unknown:
+        raise Refusal(
+            "album-file-key",
+            f"{path}: section(s) {', '.join(unknown)} are not accepted. The album file takes "
+            "[album], [art] and [[track]] (album-generator/assets/README.md); other options are "
+            "opened step by step, and a setting the build would ignore is refused, not dropped.",
+        )
+    for section in ("album", "art"):
+        if section in doc and not isinstance(doc[section], dict):
+            raise Refusal("album-file-value", f"{path}: [{section}] must be a table")
+    if "track" in doc and (
+        not isinstance(doc["track"], list) or not all(isinstance(t, dict) for t in doc["track"])
+    ):
+        raise Refusal("album-file-value", f"{path}: tracks are written as [[track]] tables")
+
+    tables = [("[album]", doc.get("album", {}), ACCEPTED["album"]),
+              ("[art]", doc.get("art", {}), ACCEPTED["art"])]
+    tables += [(f"[[track]] #{i + 1}", t, ACCEPTED["track"]) for i, t in enumerate(doc.get("track", []))]
+    for where, table, accepted in tables:
+        extra = sorted(set(table) - set(accepted))
+        if extra:
+            raise Refusal(
+                "album-file-key",
+                f"{path}: {where} does not accept {', '.join(extra)}; it takes "
+                f"{', '.join(accepted)}",
+            )
+        for key, value in table.items():
+            _check_value(f"{path}: {where}", key, value, accepted[key])
+
+    title = doc.get("album", {}).get("title")
+    if title is None or not title.strip():
+        raise Refusal(
+            "album-file-value",
+            f"{path}: [album] title is required (and names the ROM). The generator never "
+            "invents a title.",
+        )
+    for index, track in enumerate(doc.get("track", [])):
+        if not str(track.get("file", "")).strip():
+            raise Refusal("album-file-value", f"{path}: [[track]] #{index + 1} has no file")
+    return doc
+
+
+# --- the fallbacks ----------------------------------------------------------------------
+
+
+def _absolute(assets: Path, name: str) -> str:
+    # Absolute and normalised, but symlinks are kept: a linked file's name is the one the user
+    # gave it, and the bake's title fallback reads the file name.
+    return os.path.abspath(assets / name)
+
+
+def resolve_cover(assets: Path, doc: dict) -> tuple[str, str]:
+    """The cover's absolute path and the sentence that says how it was chosen."""
+    named = doc.get("art", {}).get("cover")
+    if named is not None:
+        return _absolute(assets, named), f"cover: {named} (from [art] cover)"
+    found = sorted(p.name for p in assets.iterdir() if p.is_file() and p.name.lower() in COVER_NAMES)
+    if len(found) != 1:
+        raise Refusal(
+            "cover-fallback",
+            f"{assets}: the album file has no [art] cover, and the folder holds "
+            f"{len(found)} of {', '.join(COVER_NAMES)} ({', '.join(found) or 'none'}). "
+            "Name the cover in [art] cover, or keep exactly one of those files.",
+        )
+    return _absolute(assets, found[0]), f"cover: {found[0]} (no [art] cover; the one cover.* in the folder)"
+
+
+def resolve_tracks(assets: Path, doc: dict) -> tuple[list[dict], list[str]]:
+    """The tracks in play order, with absolute paths, and the sentences that say how."""
+    listed = doc.get("track")
+    if listed:
+        tracks = [{**t, "file": _absolute(assets, t["file"])} for t in listed]
+        notes = [f"tracks: {len(tracks)} from [[track]], in the order listed"]
+    else:
+        files = sorted(
+            (p for p in assets.iterdir() if p.is_file() and p.suffix.lower() in AUDIO_SUFFIXES),
+            key=lambda p: (p.name.casefold(), p.name),
+        )
+        if not files:
+            raise Refusal(
+                "no-audio",
+                f"{assets}: the album file has no [[track]], and the folder holds no audio file "
+                f"({', '.join(AUDIO_SUFFIXES)}) to use in its place",
+            )
+        tracks = [{"file": os.path.abspath(p)} for p in files]
+        notes = [f"tracks: {len(tracks)} audio file(s) in file-name order (no [[track]] in the album file):"]
+        notes += [f"  {i + 1}. {p.name}" for i, p in enumerate(files)]
+    untitled = sum(1 for t in tracks if "title" not in t)
+    if untitled:
+        notes.append(
+            f"titles: {untitled} track(s) name no title; the bake takes each from the file's "
+            "tags, else from its file name"
+        )
+    return tracks, notes
+
+
+# --- the derived config -----------------------------------------------------------------
+
+
+def derive(assets: Path, backend: str = "uli2", variant: str = "") -> tuple[dict, list[str]]:
+    """The full config for the bake, and the decisions to print."""
+    if backend not in BACKENDS:
+        raise Refusal("backend", f"--backend {backend!r}; this tree builds {', '.join(BACKENDS)}")
+    album_file = assets / ALBUM_FILE
+    doc = read_album_file(album_file)
+    test = tomllib.loads(TEST_ALBUM.read_text(encoding="utf-8"))
+
+    album = doc["album"]
+    meta = {"title": album["title"], "artist": album.get("artist", DEFAULT_ARTIST)}
+    if "year" in album:
+        meta["year"] = album["year"]
+    # Copied, never written: the art style and the codec settings are the test album's, with
+    # only the cover replaced. `fixture` is never copied — a generated album is not a test album.
+    art = {k: v for k, v in test["art"].items() if k != "cover"}
+    cover, cover_note = resolve_cover(assets, doc)
+    art = {"cover": cover, **art}
+    out = {k: v for k, v in test["out"].items() if k != "rom"}
+    out["backend"] = backend
+    tracks, track_notes = resolve_tracks(assets, doc)
+
+    config = {"album": meta, "art": art, "out": out}
+    layout = dict(test.get("layout", {}))
+    if variant:
+        layout["variant"] = variant
+    if layout:
+        config["layout"] = layout
+    config["track"] = tracks
+
+    notes = [f"album: {meta['title']!r} by {meta['artist']!r}"
+             + (f", {meta['year']}" if "year" in meta else ", no year")
+             + ("" if "artist" in album else " (artist defaulted)")]
+    notes += [cover_note] + track_notes
+    return config, notes
+
+
+def _toml_key(key: str) -> str:
+    return key if re.fullmatch(r"[A-Za-z0-9_-]+", key) else json.dumps(key, ensure_ascii=False)
+
+
+def _toml_value(value) -> str:
+    # JSON's string escapes are a subset of TOML basic-string escapes, so json.dumps writes a
+    # valid TOML string for any title, path or artist, including quotes, backslashes and
+    # non-ASCII text. `write_config` re-reads what it wrote to prove it.
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, str)):
+        return json.dumps(value, ensure_ascii=False)
+    if isinstance(value, dict):
+        return "{ " + ", ".join(f"{_toml_key(k)} = {_toml_value(v)}" for k, v in value.items()) + " }"
+    raise TypeError(f"no TOML form for {value!r}")
+
+
+def to_toml(config: dict, source: Path) -> str:
+    lines = [
+        "# GENERATED by album-generator (scripts/album_generate.py) — do not edit.",
+        f"# From {source}. Everything that is not the album's own is copied from",
+        "# examples/album_player/album.toml. Removed by `make album-clean`; never tracked.",
+        "",
+    ]
+    for section in ("album", "art", "out", "layout"):
+        if section in config:
+            lines.append(f"[{section}]")
+            lines += [f"{_toml_key(k)} = {_toml_value(v)}" for k, v in config[section].items()]
+            lines.append("")
+    for track in config["track"]:
+        lines.append("[[track]]")
+        lines += [f"{_toml_key(k)} = {_toml_value(v)}" for k, v in track.items()]
+        lines.append("")
+    return "\n".join(lines)
+
+
+def write_config(config: dict, path: Path, source: Path) -> None:
+    text = to_toml(config, source)
+    if tomllib.loads(text) != config:
+        raise AssertionError("the derived config does not read back as what was derived")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    tmp.replace(path)
+
+
+def run_derive(assets: Path, backend: str, variant: str, out: Path) -> int:
+    assets = Path(os.path.abspath(assets))
+    if not assets.is_dir():
+        raise Refusal("album-file-missing", f"{assets} is not a directory")
+    config, notes = derive(assets, backend, variant)
+    write_config(config, out, assets / ALBUM_FILE)
+    print(f"album_generate: {assets / ALBUM_FILE}")
+    for note in notes:
+        print(f"  {note}")
+    shown = out.relative_to(REPO) if out.is_relative_to(REPO) else out
+    print(f"album_generate: wrote {shown} ({backend} backend"
+          + (f", layout variant {variant}" if variant else "") + ")")
+    return 0
+
+
+# --- self-test --------------------------------------------------------------------------
+
+
+def _wav(path: Path, frames: int, rate: int = 48000) -> None:
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(2)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(bytes(frames * 4))
+
+
+def _readme_example() -> str:
+    """The complete example in album-generator/assets/README.md, so the docs are tested."""
+    text = (REPO / "album-generator" / "assets" / "README.md").read_text(encoding="utf-8")
+    section = text.split("## A complete example", 1)[1]
+    return re.search(r"```toml\n(.*?)```", section, re.S).group(1)
+
+
+def _check_only(config: Path, backend: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, str(REPO / "scripts" / "album_bake.py"), str(config), "--backend", backend,
+         "--check-only"],
+        capture_output=True, text=True,
+    )
+
+
+def self_test() -> int:
+    failures = 0
+    legs = 0
+
+    def check(name: str, fn) -> None:
+        nonlocal failures, legs
+        legs += 1
+        try:
+            fn()
+        except (Refusal, AssertionError, OSError, subprocess.SubprocessError) as exc:
+            failures += 1
+            print(f"FAIL {name}: {exc}")
+        else:
+            print(f"PASS {name}")
+
+    tracked_cover = REPO / "assets" / "images" / "bioluminescent.jpeg"
+    test = tomllib.loads(TEST_ALBUM.read_text(encoding="utf-8"))
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+
+        def readme_example_derives_and_passes_the_bake_checks() -> None:
+            # The README's complete example, with stand-in files of the names it uses: the
+            # config derives, keeps the play order, titles, artist and clip windows, and then
+            # passes the bake's own pre-encode checks on both codecs.
+            assets = root / "readme"
+            assets.mkdir()
+            (assets / ALBUM_FILE).write_text(_readme_example(), encoding="utf-8")
+            shutil.copyfile(tracked_cover, assets / "night-swim-cover.jpg")
+            _wav(assets / "01 Shoreline.wav", 48000)
+            _wav(assets / "live-session.wav", 5_280_000)  # 110 s at 48 kHz: both clips fit
+            _wav(root / "undertow.wav", 48000)
+            proc = subprocess.run(["flac", "-s", "-f", str(root / "undertow.wav"), "-o",
+                                   str(assets / "02 Undertow.flac")], capture_output=True, text=True)
+            assert proc.returncode == 0, f"flac: {proc.stderr}"
+            for backend in BACKENDS:
+                out = root / f"readme-{backend}.toml"
+                config, notes = derive(assets, backend)
+                write_config(config, out, assets / ALBUM_FILE)
+                assert config["album"] == {"title": "Night Swim", "artist": "Harbour Lights", "year": 2026}
+                assert [Path(t["file"]).name for t in config["track"]] == [
+                    "01 Shoreline.wav", "02 Undertow.flac", "live-session.wav", "live-session.wav"]
+                assert config["track"][1]["artist"] == "Harbour Lights feat. Mara"
+                assert (config["track"][2]["start_sample"], config["track"][2]["end_sample"]) == (480000, 2400000)
+                assert all(Path(t["file"]).is_absolute() for t in config["track"])
+                assert config["art"]["cover"] == os.path.abspath(assets / "night-swim-cover.jpg")
+                assert config["out"]["backend"] == backend
+                result = _check_only(out, backend)
+                assert result.returncode == 0, f"--check-only ({backend}) refused: {result.stderr.strip()}"
+            print("  the README's example derives, and passes --check-only on uli2 and flac")
+
+        def copied_settings_are_the_test_albums() -> None:
+            # Art style and codec settings are copied, the cover is replaced, and the test
+            # album's `fixture` never reaches a generated config.
+            assets = root / "copied"
+            assets.mkdir()
+            (assets / ALBUM_FILE).write_text('[album]\ntitle = "T"\n', encoding="utf-8")
+            shutil.copyfile(tracked_cover, assets / "cover.jpg")
+            _wav(assets / "a.wav", 4800)
+            config, _ = derive(assets)
+            expected_art = {k: v for k, v in test["art"].items() if k != "cover"}
+            assert {k: v for k, v in config["art"].items() if k != "cover"} == expected_art
+            assert config["out"]["clock"] == test["out"]["clock"], "the clock table is copied"
+            assert "fixture" not in config["album"], "a generated album must not claim to be a test album"
+            assert "rom" not in config["out"]
+            assert "layout" not in config, "no [layout] unless the test album or --variant names one"
+            config, _ = derive(assets, "flac", "A")
+            assert config["out"]["backend"] == "flac"
+            assert config["layout"] == {"variant": "A"}
+
+        def defaults_and_fallbacks() -> None:
+            # A title-only file: artist "unknown", no year, the one cover.* in the folder, and
+            # every audio file in file-name order (case-insensitive), each decision printed.
+            assets = root / "fallback"
+            assets.mkdir()
+            (assets / ALBUM_FILE).write_text('[album]\ntitle = "Only A Title"\n', encoding="utf-8")
+            shutil.copyfile(tracked_cover, assets / "cover.jpeg")
+            for name in ("b side.wav", "A side.wav", "notes.txt"):
+                _wav(assets / name, 4800) if name.endswith(".wav") else (assets / name).write_text("x")
+            _wav(root / "elsewhere.wav", 4800)
+            (assets / "c linked.wav").symlink_to(root / "elsewhere.wav")
+            config, notes = derive(assets)
+            assert config["album"] == {"title": "Only A Title", "artist": "unknown"}, config["album"]
+            assert Path(config["art"]["cover"]).name == "cover.jpeg"
+            assert [Path(t["file"]).name for t in config["track"]] == ["A side.wav", "b side.wav", "c linked.wav"], \
+                "file-name order, case-insensitive; a symlink keeps its own name (the title fallback reads it)"
+            assert any("file-name order" in n for n in notes) and any("cover.* in the folder" in n for n in notes)
+            assert any("artist defaulted" in n for n in notes)
+            out = root / "fallback.toml"
+            write_config(config, out, assets / ALBUM_FILE)
+            result = _check_only(out, "uli2")
+            assert result.returncode == 0, f"--check-only refused: {result.stderr.strip()}"
+
+        def text_survives_the_round_trip() -> None:
+            # Titles and file names with quotes, backslashes, spaces and non-ASCII text are
+            # written as valid TOML and read back unchanged (`write_config` asserts it too).
+            assets = root / "text"
+            assets.mkdir()
+            title = 'Say "Hi" \\ Ünïcødé — 日本'
+            (assets / ALBUM_FILE).write_text(
+                f'[album]\ntitle = {json.dumps(title, ensure_ascii=False)}\n'
+                '[art]\ncover = "c.jpg"\n'
+                '[[track]]\nfile = "it\'s \\"q\\".wav"\ntitle = "tab\\there"\n',
+                encoding="utf-8",
+            )
+            out = root / "text.toml"
+            config, _ = derive(assets)
+            write_config(config, out, assets / ALBUM_FILE)
+            back = tomllib.loads(out.read_text(encoding="utf-8"))
+            assert back["album"]["title"] == title
+            assert Path(back["track"][0]["file"]).name == 'it\'s "q".wav'
+            assert back["track"][0]["title"] == "tab\there"
+
+        def refusals_by_name() -> None:
+            cases = [
+                # (album file text or None, extra files, rule)
+                (None, (), "album-file-missing"),
+                ("[album\ntitle = 1", (), "album-file-syntax"),
+                ('[album]\nartist = "x"\n', (), "album-file-value"),
+                ('[album]\ntitle = "  "\n', (), "album-file-value"),
+                ('[album]\ntitle = "T"\nyear = "2026"\n', (), "album-file-value"),
+                ('[album]\ntitle = "T"\nyear = true\n', (), "album-file-value"),
+                ('[album]\ntitle = "T"\nfixture = true\n', (), "album-file-key"),
+                ('[album]\ntitle = "T"\n[viz]\nx = 1\n', (), "album-file-key"),
+                ('[album]\ntitle = "T"\n[art]\ncover = "c.jpg"\ndither = "bayer4"\n', (), "album-file-key"),
+                ('[album]\ntitle = "T"\n[out]\nbackend = "flac"\n', (), "album-file-key"),
+                ('[album]\ntitle = "T"\n[[track]]\nfile = "a.wav"\ngain = 2\n', (), "album-file-key"),
+                ('[album]\ntitle = "T"\n[[track]]\ntitle = "no file"\n', (), "album-file-value"),
+                ('[album]\ntitle = "T"\n[[track]]\nfile = "a.wav"\nstart_sample = 1.5\nend_sample = 9\n',
+                 (), "album-file-value"),
+                ('[album]\ntitle = "T"\n', ("a.wav",), "cover-fallback"),
+                ('[album]\ntitle = "T"\n', ("cover.png", "cover.jpg", "a.wav"), "cover-fallback"),
+                ('[album]\ntitle = "T"\n', ("cover.png",), "no-audio"),
+            ]
+            for index, (text, files, rule) in enumerate(cases):
+                assets = root / "refuse" / str(index)
+                assets.mkdir(parents=True)
+                if text is not None:
+                    (assets / ALBUM_FILE).write_text(text, encoding="utf-8")
+                for name in files:
+                    (assets / name).write_bytes(b"")
+                try:
+                    derive(assets)
+                except Refusal as exc:
+                    assert exc.rule == rule, f"case {index}: expected {rule!r}, got {exc.rule!r} ({exc.detail})"
+                    print(f"  refused — {exc.rule}: {exc.detail.splitlines()[0]}")
+                else:
+                    raise AssertionError(f"case {index} ({rule}) was accepted")
+
+        check("the README's complete example derives and passes --check-only on both codecs",
+              readme_example_derives_and_passes_the_bake_checks)
+        check("art style and codec settings are copied; fixture never is", copied_settings_are_the_test_albums)
+        check("a title-only file: the defaults and both fallbacks, printed", defaults_and_fallbacks)
+        check("quotes, backslashes and non-ASCII text survive the TOML round trip", text_survives_the_round_trip)
+        check("each album-file refusal fires by name", refusals_by_name)
+
+    print(f"legs: {legs}, failures: {failures}")
+    return 1 if failures else 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Derive the bake's config from an album you bring (RB-1.3).")
+    parser.add_argument("--self-test", action="store_true")
+    sub = parser.add_subparsers(dest="command")
+    d = sub.add_parser("derive", help="write the derived config from <assets>/album.toml")
+    d.add_argument("--assets", type=Path, required=True)
+    d.add_argument("--backend", default="uli2", choices=BACKENDS)
+    d.add_argument("--variant", default="")
+    d.add_argument("--out", type=Path, default=DERIVED)
+    args = parser.parse_args(argv)
+    try:
+        if args.self_test:
+            return self_test()
+        if args.command == "derive":
+            return run_derive(args.assets, args.backend, args.variant, args.out.resolve())
+        parser.print_help()
+        return 2
+    except Refusal as exc:
+        print(f"album_generate: refused — {exc.rule}: {exc.detail}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
