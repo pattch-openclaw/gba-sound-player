@@ -4738,7 +4738,9 @@ than the race it avoids. The rule instead: at write time read `REG_DMA3_CONTROL`
 copy is in flight set dirty-again and let the next VBlank present. Tearing then cannot occur by
 construction, and what it costs is a one-video-frame (16.7 ms) deferral inside the window where a race
 could have: the DMA is 224 halfwords, ~450 c of a 280,896-c frame, **≈ 0.16 %**, at the chrome's
-event-scoped cadence. The new `obj:` row carries `deferred=`, and that counter — not the argument —
+event-scoped cadence — derived from the transfer length, not observed: no build has a range-scoped present
+yet, and `deferred=` has never been read. The new `obj:` row carries `deferred=`, and that counter — not the
+argument —
 decides whether Phase 4's per-frame consumer needs copy-and-swap: `deferred=` at noise on an
 event-scoped chrome proves the cheap path for this item, and a rising `deferred=` buys the second buffer
 with a number in hand. And the product handler must **not** wait for the copy: the handler and the audio
@@ -4757,7 +4759,9 @@ placement law applied honestly: the same build with the shadow in `.iwram`, an A
 row's VBlank cost and the pass / producer-frame worst, and `make album-uli2-rom-test`'s memory gate
 re-run. The starting figure is already the EWRAM one — `render_hw`'s shadow is a `.bss` static, and a
 full 1 KiB present measured 2,026 c inside the handler (§13 AP-6) — so a 448 B range present should land
-near 900 c, and the IWRAM upside is a fraction of a number that is already ~0.3 % of a video frame.
+near 900 c — **arithmetic, not a measurement**: it is that 2,026 c scaled by the transfer length, and no
+range-scoped present has ever run, so this is a claim the plan carries until `obj:`'s VBlank column turns it
+into a number — and the IWRAM upside is a fraction of a number that is already ~0.3 % of a video frame.
 Record the pair; move the data only if the pair says to.
 
 **(4) The OBJ reservation is derived from the spec, and the bake blocks what does not fit.** The BG side
@@ -4768,7 +4772,10 @@ and `image-tiles-over-budget` are the same shape — compute the requirement fro
 it, never restate it. `obj_chrome_entries = 56` / `obj_chrome_tiles = 206` are the one term left that is
 copied by hand: `obj-over-budget` adds *those declared numbers* to the resident sprite total
 (`album_bake.py:3142-3159`), so it audits a copy rather than the geometry, and the bake report echoes it
-(`album_bake.py:4401`). Ruled: build the OBJ term the same way the BG term is built — entries, tiles and
+(`album_bake.py:4401`). **The figures this plan quotes elsewhere are copies of that copy:** the "~56 OAM
+entries / ~202–206 OBJ tiles" in §5.7 and in the AP-6 row are the spec's declared numbers, never computed
+from the boxes they claim to describe — they are a ceiling to audit against, not a measurement, and nothing
+today checks that the declared geometry would actually produce them. Ruled: build the OBJ term the same way the BG term is built — entries, tiles and
 banks from the declared `clock`, `keylabels`, `keyart`, `title_text` and `bar` boxes plus every
 `[[variant.item]]`, each at the size its own box declares — refuse when the declared ceiling is below the
 derived value, emit the derived counts into `layout.rs` with `used ≤ declared` as `const` asserts (the
@@ -4797,9 +4804,9 @@ because there is a named buyer: **AP-6's row requires each viz "alone *and paire
 on the scene layer (it landed that way in 2b PR-4b, `apply_scene`), and a BG-shaped viz over a cover
 needs a second region layer — §5.7's BG-vs-OBJ table is decided *per viz*, and once the chrome vacates
 it, the layer for that is this one. So: allocated, page-filled, shown in every frame, drawing nothing,
-reserved for a scene-region overlay and for nothing else. (`Drawing nothing` presumes the item cells go with
-the chrome's hot set, as (5a)'s `CHROME-ART-3` note now states; if that branch is reversed this layer keeps
-drawing those three cells and is not empty.) `ALBUM-UI.md` C22.
+reserved for a scene-region overlay and for nothing else. **The item cells go with the chrome's hot set —
+ruled by the caller on 2026-12-08**, on `CHROME-ART-3`'s argument below, so this layer really does draw
+nothing.** `ALBUM-UI.md` C22.
 
 **(6) The ladder.** *(a)* **arm D first, as its own commit**: `present_probe` gains the frame-paced BG
 arm and the dirty-screenblock-at-VBlank leg §13's AP-3c row has been owed since PR-(3) scoped it. It
@@ -5199,10 +5206,11 @@ carries the art it was meant to carry rather than re-doing it.
      and `CHROME-OBJ` moves the boxes it built. Ruling 4 is what makes either order safe — both pools
      derive, so whichever lands second moves a computed number instead of re-deriving one by hand — and it is
      also why the "`chrome_art_tiles` = 20 / 473 of 512" figures here and in `ALBUM-UI.md` §4.2 must be read
-     as **the price while the icons are BG**. This plan takes the OBJ branch, on the argument that decides it
-     rather than on order: a transport toggle may not dirty a map, since that 2 KiB copy plus the VBlank wait
-     is exactly the cost the presentation path exists to remove, and the item cells are the most-pressed
-     things on the band.
+     as **the price while the icons are still BG**. **The destination is ruled (2026-12-08, the caller): the OBJ
+branch**, on the argument that decides it rather than on order — a transport toggle may not dirty a map, since
+that 2 KiB copy plus the VBlank wait is exactly the cost the presentation path exists to remove, and the item
+cells are the most-pressed things on the band. Either landing order remains allowed; the BG figures above are
+simply what `CHROME-ART-3` pays first if it goes first.
    - **Two validators, and only these two.** `scripts/album_bake.py:3067` refuses any multi-tile item box —
      *"an item's drawn cell is one tile — §4.1 draws one 8x8 tile per item, and the indicator goes in the
      band's other row"* — and that rationale is dead twice over: the band's other row lost its caret with
