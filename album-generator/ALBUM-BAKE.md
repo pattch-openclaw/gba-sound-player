@@ -16,10 +16,9 @@ tracked so anyone can re-run its gates. Only test albums are held to that rule.
 ## What the generator will do
 
 ```
-album-generator/assets/   your cover, your audio, an optional tracks.tsv
+album-generator/assets/   album.toml (your title), your cover, your audio, an optional tracks.tsv
         │
-        ▼  ./generate.sh --title "My Album" [--artist …] [--year …]
-        ▼                [--backend uli2|flac] [--variant ID] [--audited]
+        ▼  ./generate.sh [--backend uli2|flac] [--variant ID] [--audited]
 examples/album_player/album-generated.toml     derived and gitignored
         │
         ▼  album_bake.py --check-only          every refusal, before any encoding
@@ -35,9 +34,26 @@ and emits no geometry. There is exactly one implementation of "make a ROM" (`ALB
 
 ## Inputs
 
-See [`assets/README.md`](assets/README.md): one cover image, 1..32 audio files, and an optional
-`tracks.tsv`. The album's title is a required flag, and it names the ROM: `--title "My Album"`
-becomes `build/my-album.gba` (`-flac` and `-audited` suffixes for those builds).
+See [`assets/README.md`](assets/README.md): an album file, one cover image, 1..32 audio files, and
+an optional `tracks.tsv`.
+
+### The album file: `assets/album.toml`
+
+Your album's own settings. It uses the same names as the test album's config
+(`examples/album_player/album.toml`), and later steps will let it carry more options (art, layout,
+codec, sprites, scenes). Today it takes only `[album]`:
+
+```toml
+[album]
+title  = "My Album"   # required; also names the ROM: build/my-album.gba
+artist = "Someone"    # optional; default "unknown"
+year   = 2026         # optional; default none (not shown on the player)
+```
+
+A missing file or a missing `title` is refused, and so is any other section or key
+(`album-file-key`): the file never holds an option the build would ignore. The ROM's name is the
+title ASCII-folded and lowercased, with other characters turned into `-`; FLAC and audited builds
+add `-flac` and `-audited`.
 
 ## Codec, clock and look
 
@@ -54,7 +70,8 @@ becomes `build/my-album.gba` (`-flac` and `-audited` suffixes for those builds).
 
 | limit | enforced by | refusal id |
 |---|---|---|
-| an album title is given | `generate.sh` | — |
+| `assets/album.toml` exists and gives `[album] title` | `generate.sh` (RB-1.3) | — |
+| the album file holds only `[album]` `title`, `artist`, `year` | `generate.sh` (RB-1.3) | `album-file-key` |
 | 1..32 tracks | `scripts/album_bake.py` (`MAX_TRACKS`) | `over-track-count` |
 | the art box is a square multiple of 8 that the layout variant derives | `scripts/album_bake.py` (`prepare_art`) | `art-box-not-derived` |
 | art is 4 bpp, ≤ 15 colours, dither `bayer2` or `bayer4` | `scripts/album_bake.py` (`[art]` parsing) | `config` |

@@ -826,9 +826,12 @@ and `make check`.
    ruled on 2026-12-07 and is recorded in §9.2 (and Q23):** test albums versus generated albums;
    production assets and built ROMs are never tracked; the tracked-cover rule applies to test
    fixtures only (`[album] fixture = true`); `[out] rom` is deleted and refused by name; ROMs go to a
-   gitignored `album-generator/build/<slug>.gba` named from a required `--title`; ULI2 is the
+   gitignored `album-generator/build/<slug>.gba` named from the album's title; ULI2 is the
    default codec; `--check-only`/`--dry-run`; `album-generated.toml`; and a `--clean` operation.
-   The next step is RB-1.2, the three bake changes.
+   **OQ-5 was ruled on 2026-12-08:** the title comes from a user-written album file
+   (`album-generator/assets/album.toml`, `[album]` only), where `title` is required, `artist`
+   defaults to `"unknown"` and `year` to none. It is the file later steps widen with the
+   reconfigurable options. The next step is RB-1.2, the bake changes.
 
 #### W3.5 landed: what is still open, besides the cleanup
 

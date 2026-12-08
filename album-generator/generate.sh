@@ -18,16 +18,16 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 usage() {
 	cat <<EOF
-usage: album-generator/generate.sh --title TITLE [options]
+usage: album-generator/generate.sh [options]
        album-generator/generate.sh --clean | --clean-all
 
-Bake the album in album-generator/assets/ (a cover, 1..32 audio files, an optional tracks.tsv)
-into album-generator/build/<title-slug>.gba. See album-generator/ALBUM-BAKE.md.
+Bake the album in album-generator/assets/ (album.toml with its title, a cover, 1..32 audio files,
+an optional tracks.tsv) into album-generator/build/<title-slug>.gba.
+See album-generator/ALBUM-BAKE.md.
+
+The album's title, artist and year come from <assets>/album.toml ([album] title is required).
 
 album:
-  --title TITLE       the album title (required); also names the ROM
-  --artist ARTIST     the album artist
-  --year YEAR         the album year
   --assets DIR        where the album's inputs are (default: album-generator/assets)
 
 build:
@@ -50,9 +50,6 @@ need_value() {
 }
 
 assets="$here/assets"
-title=""
-artist=""
-year=""
 backend="uli2"
 variant=""
 audited=0
@@ -61,9 +58,6 @@ self_test=0
 
 while [ $# -gt 0 ]; do
 	case "$1" in
-	--title) need_value "$1" $#; title="$2"; shift 2 ;;
-	--artist) need_value "$1" $#; artist="$2"; shift 2 ;;
-	--year) need_value "$1" $#; year="$2"; shift 2 ;;
 	--assets) need_value "$1" $#; assets="$2"; shift 2 ;;
 	--backend) need_value "$1" $#; backend="$2"; shift 2 ;;
 	--variant) need_value "$1" $#; variant="$2"; shift 2 ;;
@@ -94,13 +88,19 @@ uli2 | flac) ;;
 	exit 2
 	;;
 esac
-[ -n "$title" ] || { echo "generate.sh: --title is required; it names the album and its ROM" >&2; exit 2; }
 [ -d "$assets" ] || { echo "generate.sh: $assets is not a directory" >&2; exit 2; }
+album_file="$assets/album.toml"
+if [ ! -f "$album_file" ]; then
+	echo "generate.sh: $album_file is missing. It names your album; the smallest one is:" >&2
+	printf '  [album]\n  title = "My Album"\n' >&2
+	exit 2
+fi
 
 if [ "$audited" -eq 1 ]; then rom_target="album-rom"; else rom_target="album-player-rom"; fi
 
-echo "generate.sh: title='$title' artist='$artist' year='$year' assets=$assets"
+echo "generate.sh: album file=$album_file"
 echo "  backend=$backend variant='${variant:-spec default}' rom target=$rom_target"
-echo "generate.sh: deriving the config is RB-1.3 and has not landed (ALBUM-PLAYER.md §9.2)." >&2
+echo "generate.sh: reading the album file and deriving the config is RB-1.3 and has not landed" \
+	"(ALBUM-PLAYER.md §9.2)." >&2
 echo "  Until it does, bake the test album: make album-rom BACKEND=$backend" >&2
 exit 2
