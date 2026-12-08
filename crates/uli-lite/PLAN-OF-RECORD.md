@@ -837,8 +837,10 @@ and `make check`.
    fixture-only cover tracking, `out-rom-key`, `--check-only`/`--dry-run`, `--print-variant` and
    the variant-following glyph step, and `make album-clean`. **RB-1.3 landed on 2026-12-08**
    ("RB-1.3 as landed"): `generate.sh` derives `album-generated.toml` through
-   `scripts/album_generate.py` and checks it with `--check-only`. Next is RB-1.4, the build and
-   `build/<slug>.gba`.
+   `scripts/album_generate.py` and checks it with `--check-only`. **RB-1.4 landed on 2026-12-08**
+   ("RB-1.4 as landed"): one make call bakes and builds, the ROM is copied to
+   `album-generator/build/<slug>.gba`, and `--clean`/`--clean-all` work. Next is RB-1.5, the
+   generator's make targets and `--self-test`.
 
 #### W3.5 landed: what is still open, besides the cleanup
 

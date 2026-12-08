@@ -3153,6 +3153,7 @@ quoting a message.
 | `out-rom-key` | the config names `[out] rom`: one config writes a different ROM per codec and the ROM's name is the build's, so the key is refused rather than read and dropped (RB-γ, §9.2) | `album_bake.py` (`Config`) | **RB-1.2** (2026-12-08) | bake log; `--check-only` |
 | `album-file-missing` / `album-file-syntax` / `album-file-key` / `album-file-value` / `cover-fallback` / `no-audio` | a generated album's album file is absent, not TOML, holds a section/key RB-1 does not accept, has a missing or empty `title` or a mistyped value, or leaves the cover or the tracks to a fallback that finds no answer | `album_generate.py` (`read_album_file`, `resolve_cover`, `resolve_tracks`) | **RB-1.3** (2026-12-08) | `generate.sh` output |
 | `glyphs` | the config's layout variant has no derivable glyph atlas (today: variant A, `pitch-not-tileable`) | `album_bake.py` (`check_only`, running `album_glyphs.py --print`) | **RB-1.3** (2026-12-08) | `--check-only` |
+| `title-slug-empty` / `audited-one-track` | a generated album's title has no ASCII letter or digit, so it names no ROM (and the GBA, which shows the ASCII fold, would show it blank); or `--audited` is asked of a one-track album, whose audited image (opening on track index 1) does not compile | `album_generate.py` (`checked_slug`, `derive`) | **RB-1.4** (2026-12-08) | `generate.sh` output |
 | `over-budget` / `over-track-count` / `unused-viz-streams` / `audit-ceiling` | cart budget (album + art + viz + code reserve), the track ceiling, `ALVZ1` streams the chosen animation never reads, §10.4's 16-bit period ceiling (37.4 min at 16,384 Hz) | `album_bake.py` | **Phase 3** (A3b) for `unused-viz-streams` / `audit-ceiling`; **2b PR-(1)** for `over-budget` / `over-track-count`, re-homed 2026-11-25 (§11's 2b note: a generator that cannot say "this album does not fit" is not a budget tool, and the two `[viz]` rows keep their Phase-3 home because they read `[viz]`). `over-track-count` was claimed by both 2a and Phase 3 until the 2026-11-20 review. **Landed 2026-11-25:** `over-budget` is `code reserve + ALBM1 + art` refused before any byte is written, and `over-track-count` is the Phase-1 `track-count` refusal under its register name; both fire by id in `--layout-self-test` (`budget rows fired: 2 of 2`) | bake log (AP-5) |
 
 Four refusals are Phase 1's and already fire (AP-5's row counts the same four — that count is
@@ -3589,7 +3590,7 @@ skeleton first, so the shape can be reviewed before any glue exists:
 | **RB-1.1** | Rulings on RB-α, RB-β, RB-γ (Q23) and OQ-1…OQ-4, plus the `build/` output and the clean operation | **ruled 2026-12-07** — recorded above and below |
 | **RB-1.2** | **The bake changes**, in `scripts/album_bake.py` and the fixtures, each with self-test legs: (a) `[album] fixture = true` gates the tracked-cover rule, declared by `album.toml` and `album_uli2.toml`, with a pack-gate leg that the fixtures declare it; (b) `[out] rom` is refused as `out-rom-key`, and the fixtures drop it; (c) `--check-only` / `--dry-run`: parse and validate the config, resolve the layout, run the art refusals into a temporary directory, `ffprobe` every source, and exit before any audio work or any write to the crate; it names `over-budget` as the one limit it cannot check (review item 5); (d) the glyph atlas follows the config's variant: `--print-variant`, passed by `album-bake` to `album_glyphs.py`, with a pack-gate leg on the non-default variant (review item 1). Plus `make album-clean`, split out of `clean-outputs` | **landed 2026-12-08** — see "RB-1.2 as landed" below |
 | **RB-1.3** | `generate.sh` derives the config through a Python helper (review items 2–3): the environment check (item 6), the album file (`[album]` with `title` required, `artist` default `"unknown"`, `year` default none; `[art] cover` or the `cover.*` fallback; `[[track]]` entries or the file-name-order fallback, both fallbacks printed; anything else `album-file-key`; every path made absolute), the flags, `[art]`, `[out]` and `[layout]` copied from `album.toml` without `fixture`, `--variant`, then `album_bake.py --check-only` on the result | **landed 2026-12-08** — see "RB-1.3 as landed" below |
-| **RB-1.4** | `generate.sh` builds: one make call for `--backend` (and `--audited`), the copy to `build/<slug>.gba` with the slug from `album_prep.fold` (item 4), the printed path and what the ROM does not verify; `--clean` and `--clean-all` | open |
+| **RB-1.4** | `generate.sh` builds: one make call for `--backend` (and `--audited`), the copy to `build/<slug>.gba` with the slug from `album_prep.fold` (item 4), the printed path and what the ROM does not verify; `--clean` and `--clean-all` | **landed 2026-12-08** — see "RB-1.4 as landed" below |
 | **RB-1.5** | `make album-generate` / `album-generate-clean` / `album-generate-check` and the generator's `--self-test`: the ULI2 byte-identical leg against the tracked `album.toml` (`ALBM1`, `assets.rs`, `art1.bin` and `album.uli`), the `build/` and `--clean` legs, the defaults leg, and the five named negatives through `--check-only` (item 7); `ALBUM-BAKE.md` and `make help` final | open |
 
 **RB-1.2 as landed (2026-12-08).** All of (a)–(d) and `make album-clean` landed as planned. What
@@ -3613,6 +3614,28 @@ Makefile's `album_glyph_step` (one recipe text for both bakes and the gate leg),
    (`album_prep.probe`/`frames`), which reads only `.wav` and `.flac`, so a clip of anything else is
    refused (`unreadable source`). This was true before RB-1 and was not written down. `--check-only`
    now refuses it before any work, and the album file's docs state it.
+
+**RB-1.4 as landed (2026-12-08).** `generate.sh` runs one make call,
+`make album-player-rom ALBUM=<derived> BACKEND=<arm>` (or `album-rom` under `--audited`). It copies
+the file make wrote to `album-generator/build/<slug>[-flac][-audited].gba` and prints that path and
+what the image does not verify. It asks make for the source file name (`make -s album-print-rom
+[AUDITED=1]`, a new print-only target), so the Makefile's ROM names are still written in one place.
+`album_generate.py rom-name` computes the slug from `album_prep.fold`. `--clean` is
+`make album-clean`; `--clean-all` also removes `build/`. Measured on a two-track, 16 s album cut
+from the tracked master: the player image builds in about 40 s from a cold cache. The player image
+on both codecs and the audited ULI2 image (memory gate: `.iwram` 26,120, EWRAM 129,312) each boot
+headless to the Start prompt with the album's own title, rate and start track, and no fault. Two
+things changed from the plan:
+
+1. **`--audited` needs at least two tracks.** `make album-rom` builds without `product-start`, so
+   its image opens on track index 1 (`START_TRACK`). On a one-track album that index is out of
+   bounds, and the build fails at compile time, after the encode, with two Rust errors. The
+   generator now refuses it first, by name (`audited-one-track`). **Open for a ruling:** should the
+   audited image of a *generated* album open on track 0? It would need a build knob on
+   `album-rom`, which changes ROM build features and so was kept out of RB-1.4.
+2. **A title that slugs to nothing is refused when the config is derived**, not at the copy
+   (`title-slug-empty`). Such a title is one with no ASCII letter or digit, e.g. `日本の夜`. The
+   GBA shows the same ASCII fold, so the title would also display blank.
 
 **RB-1.3 as landed (2026-12-08).** `generate.sh` sources `.agents/env.sh`, runs
 `make toolchain-check`, then calls `scripts/album_generate.py derive`. That helper reads the album
