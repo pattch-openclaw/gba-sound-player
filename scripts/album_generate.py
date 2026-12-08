@@ -27,7 +27,8 @@ so there is one copy of each rule. The refusals here are the album file's own:
 Usage:
   python3 scripts/album_generate.py derive --assets DIR [--backend uli2|flac] [--variant ID] [--audited] [--out PATH]
   python3 scripts/album_generate.py rom-name [--config PATH] [--audited]
-  python3 scripts/album_generate.py --self-test
+  python3 scripts/album_generate.py --self-test     (the helper's own cases; seconds)
+  python3 scripts/album_generate.py witness         (end to end through generate.sh; minutes)
 """
 from __future__ import annotations
 
@@ -569,6 +570,165 @@ def self_test() -> int:
     return 1 if failures else 0
 
 
+# --- the end-to-end witness (RB-1.5) ----------------------------------------------------
+
+GENERATE = REPO / "album-generator" / "generate.sh"
+CRATE = REPO / "examples" / "album_player"
+#: What the generator must bake byte-for-byte like the tracked test album (review item 7): the
+#: manifest, the generated module, the cover's tiles and, on the ULI2 arm, the `ULA2` stream.
+WITNESS_FILES = ("assets/albm1.bin", "src/assets.rs", "assets/art1.bin", "assets/album.uli")
+
+
+def _fixture_album_file(cover_name: str) -> str:
+    """An album file that reproduces the tracked test album from inputs this tree tracks: its
+    title, artist and year, a cover file, and its four tracks with their titles and windows."""
+    test = tomllib.loads(TEST_ALBUM.read_text(encoding="utf-8"))
+    album = {k: v for k, v in test["album"].items() if k in ACCEPTED["album"]}
+    lines = ["[album]"] + [f"{_toml_key(k)} = {_toml_value(v)}" for k, v in album.items()]
+    lines += ["", "[art]", f"cover = {_toml_value(cover_name)}"]
+    for track in test["track"]:
+        entry = {k: v for k, v in track.items() if k in ACCEPTED["track"]}
+        entry["file"] = os.path.abspath(REPO / entry["file"])
+        lines += ["", "[[track]]"] + [f"{_toml_key(k)} = {_toml_value(v)}" for k, v in entry.items()]
+    return "\n".join(lines) + "\n"
+
+
+def witness() -> int:
+    """`generate.sh --self-test`'s end-to-end half: the generator is glue, not a second path.
+
+    It runs the real script and the real make targets. ROMs go to a scratch folder
+    (`ALBUM_GENERATE_BUILD_DIR`), so the user's `build/` and `assets/` are never touched. It
+    finishes by re-baking the tracked test album, so the crate is left as a gate expects it.
+    """
+    failures = 0
+    legs = 0
+    env = dict(os.environ, PYTHONUNBUFFERED="1")
+    # A caller's make variables (e.g. `make album-generate-check ALBUM=…`) must not reach the
+    # bakes this witness runs: each names its own ALBUM and BACKEND.
+    env.pop("MAKEFLAGS", None)
+    env.pop("MFLAGS", None)
+
+    def run(args: list[str], log: Path) -> subprocess.CompletedProcess:
+        proc = subprocess.run(args, cwd=REPO, env=env, capture_output=True, text=True)
+        log.write_text(proc.stdout + proc.stderr, encoding="utf-8")
+        return proc
+
+    def tail(proc: subprocess.CompletedProcess) -> str:
+        return "\n    ".join((proc.stdout + proc.stderr).strip().splitlines()[-6:])
+
+    def check(name: str, fn) -> None:
+        nonlocal failures, legs
+        legs += 1
+        try:
+            fn()
+        except (Refusal, AssertionError, OSError, subprocess.SubprocessError) as exc:
+            failures += 1
+            print(f"FAIL {name}: {exc}")
+        else:
+            print(f"PASS {name}")
+
+    tracked_cover = REPO / tomllib.loads(TEST_ALBUM.read_text(encoding="utf-8"))["art"]["cover"]
+    make = ["make", "--no-print-directory"]
+    bake_tracked = make + ["album-bake", f"ALBUM={TEST_ALBUM.relative_to(REPO)}", "BACKEND=uli2"]
+
+    with tempfile.TemporaryDirectory(prefix="album-generate-witness-") as tmp:
+        root = Path(tmp)
+        build = root / "build"
+        env["ALBUM_GENERATE_BUILD_DIR"] = str(build)
+
+        def byte_identical_build_and_clean() -> None:
+            # 1. The reference: a bake of the tracked album.toml on the ULI2 arm.
+            proc = run(bake_tracked, root / "bake-tracked.log")
+            assert proc.returncode == 0, f"make album-bake (tracked) failed:\n    {tail(proc)}"
+            ref = root / "ref"
+            for rel in WITNESS_FILES:
+                (ref / rel).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(CRATE / rel, ref / rel)
+            # 2. The same album, brought: an album file and a copied (untracked) cover.
+            assets = root / "fixture"
+            assets.mkdir()
+            shutil.copyfile(tracked_cover, assets / "cover.jpg")
+            (assets / ALBUM_FILE).write_text(_fixture_album_file("cover.jpg"), encoding="utf-8")
+            proc = run([str(GENERATE), "--assets", str(assets)], root / "generate.log")
+            assert proc.returncode == 0, f"generate.sh failed:\n    {tail(proc)}"
+            for rel in WITNESS_FILES:
+                assert (CRATE / rel).read_bytes() == (ref / rel).read_bytes(), \
+                    f"{rel} differs from the tracked album's bake: the generator is not glue"
+            rom = build / "bioluminescent.gba"
+            assert rom.is_file() and rom.stat().st_size > 0, f"{rom} was not written"
+            print(f"  {', '.join(WITNESS_FILES)}: byte-identical to the tracked album's bake")
+            print(f"  ROM: build/{rom.name} ({rom.stat().st_size} bytes)")
+            # 3. --clean removes the intermediates and keeps the build folder; --clean-all removes it.
+            proc = run([str(GENERATE), "--clean"], root / "clean.log")
+            assert proc.returncode == 0, f"--clean failed:\n    {tail(proc)}"
+            assert not DERIVED.exists(), "--clean left the derived config"
+            for rel in WITNESS_FILES:
+                assert not (CRATE / rel).exists(), f"--clean left {rel}"
+            assert rom.is_file(), "--clean removed the ROM; it must keep build/"
+            proc = run([str(GENERATE), "--clean-all"], root / "clean-all.log")
+            assert proc.returncode == 0, f"--clean-all failed:\n    {tail(proc)}"
+            assert not build.exists(), "--clean-all left the build folder"
+            print("  --clean kept build/; --clean-all removed it")
+
+        def defaults_through_check_only() -> None:
+            # A title-only album file beside a cover.jpg (untracked: the relaxed rule, proved from
+            # the generator's side) and two audio files: the defaults and both fallbacks.
+            assets = root / "defaults"
+            assets.mkdir()
+            (assets / ALBUM_FILE).write_text('[album]\ntitle = "Only A Title"\n', encoding="utf-8")
+            shutil.copyfile(tracked_cover, assets / "cover.jpg")
+            _wav(assets / "b second.wav", 4800)
+            _wav(assets / "A first.wav", 4800)
+            proc = run([str(GENERATE), "--assets", str(assets), "--check-only"], root / "defaults.log")
+            out = proc.stdout + proc.stderr
+            assert proc.returncode == 0, f"--check-only refused the defaults album:\n    {tail(proc)}"
+            config = tomllib.loads(DERIVED.read_text(encoding="utf-8"))
+            assert config["album"] == {"title": "Only A Title", "artist": "unknown"}, config["album"]
+            assert Path(config["art"]["cover"]).name == "cover.jpg"
+            assert [Path(t["file"]).name for t in config["track"]] == ["A first.wav", "b second.wav"]
+            for printed in ("artist defaulted", "the one cover.* in the folder", "file-name order",
+                            "nothing was baked or built"):
+                assert printed in out, f"the run did not print {printed!r}"
+            DERIVED.unlink()
+
+        def negatives_through_check_only() -> None:
+            cases = [
+                ("no album file", None, 1, "album-file-missing"),
+                ("no title", '[album]\nartist = "Someone"\n', 1, "album-file-value"),
+                ("a key RB-1 does not accept", '[album]\ntitle = "T"\nfixture = true\n', 1, "album-file-key"),
+                ("a 33rd track", '[album]\ntitle = "T"\n', 33, "over-track-count"),
+            ]
+            for name, text, n_audio, rule in cases:
+                assets = root / "neg" / re.sub(r"\W+", "-", name)
+                assets.mkdir(parents=True)
+                shutil.copyfile(tracked_cover, assets / "cover.jpg")
+                for i in range(n_audio):
+                    _wav(assets / f"{i:02d}.wav", 480)
+                if text is not None:
+                    (assets / ALBUM_FILE).write_text(text, encoding="utf-8")
+                proc = run([str(GENERATE), "--assets", str(assets), "--check-only"], assets / "run.log")
+                out = proc.stdout + proc.stderr
+                assert proc.returncode != 0, f"{name}: accepted"
+                assert rule in out, f"{name}: expected {rule!r}, got:\n    {tail(proc)}"
+                print(f"  {name}: refused — {rule}")
+            DERIVED.unlink(missing_ok=True)
+
+        check("the generator bakes the tracked test album byte-for-byte, builds, and cleans",
+              byte_identical_build_and_clean)
+        check("--check-only: the defaults and fallbacks, with an untracked cover accepted",
+              defaults_through_check_only)
+        check("--check-only: the named negatives", negatives_through_check_only)
+
+        # Leave the crate as a gate expects it: the tracked test album, baked.
+        proc = run(bake_tracked, root / "rebake.log")
+        if proc.returncode != 0:
+            failures += 1
+            print(f"FAIL re-baking the tracked test album afterwards:\n    {tail(proc)}")
+
+    print(f"witness legs: {legs}, failures: {failures}")
+    return 1 if failures else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Derive the bake's config from an album you bring (RB-1.3).")
     parser.add_argument("--self-test", action="store_true")
@@ -582,6 +742,7 @@ def main(argv: list[str] | None = None) -> int:
     r = sub.add_parser("rom-name", help="print the ROM's file name in build/ for the derived config")
     r.add_argument("--config", type=Path, default=DERIVED)
     r.add_argument("--audited", action="store_true")
+    sub.add_parser("witness", help="the end-to-end witness generate.sh --self-test runs (minutes)")
     args = parser.parse_args(argv)
     try:
         if args.self_test:
@@ -592,6 +753,8 @@ def main(argv: list[str] | None = None) -> int:
             config = tomllib.loads(args.config.read_text(encoding="utf-8"))
             print(rom_name(config, args.audited))
             return 0
+        if args.command == "witness":
+            return witness()
         parser.print_help()
         return 2
     except Refusal as exc:

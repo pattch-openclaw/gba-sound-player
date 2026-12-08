@@ -3325,7 +3325,7 @@ as a pre-step and never gating on tests):
 | `make album-art-check` / `album-bake-check` / `album-viz-test` | AP-4 / AP-5 / AP-6 | 2 / 3 / 4 |
 | `make album-geometry-test` / `album-refusal-test` / `album-uli2-bake` / `album-uli2-pack-check` / `album-uli2-seam-test` | **W3, Phase 5's app-side switch** (§"W3.1 decision", §"W3.2 decision", §"W3.3 decision"), **with the clock half re-ruled by Q22 on 2026-12-01** (`SAMPLE-RATE.md` §1b, §10). *geometry-test*: the clock profiles and the chain shapes are pinned host-side as **two separate declarations** — `ChainShape` states no rate, `ChainGeometry` is a shape at a clock — the selected pair's figures, the unmeasured pairings' arithmetic, and the manifest clock following the selected profile; plus a **pairing leg that builds each half-flag alone and requires the link to fail** naming the pairing rule (`--features clock-c32768` alone and `--features shape-uli2` alone both refuse), and from W3.3 the **backend/chain pairing leg** — Q22's fourth term, the codec's own admitted set — which requires `--features backend-uli2` alone (the ULI2 codec at the FLAC chain) and `--features backend-flac,shape-uli2,clock-c32768` (the FLAC codec at the ULI2 chain) to fail to link naming the three declarations, and requires the coherent triple to link — compiled for the host **and** for `thumbv4t-gba`, so the ARM half of the backend (`GbaDecoder`, its `.ewram`/`.iwram` statics) is code a gate compiles — because W3.4 builds a ROM from exactly it (the library only: the bin is #224). *refusal-test*: the arm-independent register — every `Refusal` variant names its rule, no backend selector and no chain supplies a clock, the profile table is one table and every chain names only clocks it is measured at, an undeclared profile name refuses rather than defaulting, and the clock refusal names the profile and two different repairs; a **prerequisite of both pack gates**, because the pack suites are `cfg`-gated apart by design. *uli2-bake*: the tracked `album_uli2.toml` through `uli_prep.py` + `crates/uli-enc --rd` (tools passed as `ULI_ENC_BIN`/`ULI_PIN_BIN`, never guessed) → one `assets/album.uli` + `ALBM1` + generated module. *uli2-pack-check*: the same legs as `album-pack-check` for that pairing — host legs under `--no-default-features --features backend-uli2,shape-uli2,clock-c32768` (from W3.3; `shape-uli2,clock-c32768` alone no longer links, because that command line keeps the default `backend-flac` and a FLAC codec at a ULI2 chain is now a link error — a build with *no* codec still links, since there is no decoder to refuse), two bakes byte-identical (manifest, **the encode**, and the generated module), a leg requiring `assets::CLOCK_PROFILE` to be the profile the suite declares, an arm leg refusing a per-track `.gfp` that survived a `uli2` bake, and the flipped-byte negative control. *uli2-seam-test* (W3.3): the app's own `PcmSource` through `src/backend/uli2.rs` over that fixture — 12 host tests, no corpus and no oracle: the manifest clock reported rather than the codec's, `ALBM1`'s metadata and timeline with the `ULA2` table cross-checked beside it, whole-period boundaries held on every entry **and** the mid-period case built by doctoring the container's track table and refused by name (the bake pads each track to a period — `pad_to_period` — so a real album cannot reach the case where a track's last frame carries the next track's opening audio; the gapless cost of that is recorded in §"W3.3 decision"), the buffer contract, all three windows in play order compared **sample for sample** against `uli-playback` over the reference decoder (seek into a middle track, rewind to a window already played), the zero-low-byte widening the FIFO byte makes exact, end-of-track/re-seek/cold-start (`reset_decoder_state` restarting the track as the FLAC arm's cold start does), `Unsupported(Seek)` for intra-track seek, the cost row recomputed from U4's cycle counts and `geometry::PERIOD_CYCLES`, and the whole-stream decode fold reproducing `assets::ULI2_DECODE_PINS` host-side | **5** — W3.1 landed 2026-11-27, W3.2 landed 2026-11-28, **Q22's clock split landed 2026-12-01**, **W3.3 landed 2026-12-02**; `album-rom BACKEND=uli2` (W3.4) and the on-target pin fold (W3.5) are not part of this row. **`make album-rom` is red on `main` and on this branch** (`Input::note_pass_cycles` reads `input-replay`-only fields ungated, from `18c0dab0`), and no host gate builds the bin — W3.4's first step, named in §"W3.3 decision" and in `PLAN-OF-RECORD.md` |
 | `make album-web` | AP-8's local config server (never a build dependency) | 6 |
-| **`make album-generate` / `make album-generate-clean` / `make album-generate-check`** | **§17's first sentence: an album you bring.** `album-generator/generate.sh` reads an album file (`album.toml`: `[album]` with a required `title`, `[art] cover`, and `[[track]]` entries in play order), a cover image and a set of audio files out of `album-generator/assets/`, *derives* the config the bake already understands (`album-generated.toml`), runs the existing `album-player-rom` / `album-rom` target for the selected codec (ULI2 by default), and leaves the ROM at `album-generator/build/<slug>.gba`. `album-generate-clean` removes the intermediates. `album-generate-check` proves the derived config bakes byte-for-byte like the hand-written one, and fires the generator's own refusals by name (§9.2) | **planned (RB-1, §9.2) — not landed; RB-1 is in progress since 2026-12-07** (the `album-generator/` skeleton exists and RB-1.1 is ruled; these targets arrive with RB-1.5). A name this file proposes rather than one §9.1 planned; it is A13's CLI half, and its witness is an extension of AP-5, not a new gate |
+| **`make album-generate` / `make album-generate-clean` / `make album-generate-check`** | **§17's first sentence: an album you bring.** `album-generator/generate.sh` reads an album file (`album.toml`: `[album]` with a required `title`, `[art] cover`, and `[[track]]` entries in play order), a cover image and a set of audio files out of `album-generator/assets/`, *derives* the config the bake already understands (`album-generated.toml`), runs the existing `album-player-rom` / `album-rom` target for the selected codec (ULI2 by default), and leaves the ROM at `album-generator/build/<slug>.gba`. `album-generate-clean` removes the intermediates. `album-generate-check` proves the derived config bakes byte-for-byte like the hand-written one, and fires the generator's own refusals by name (§9.2) | **landed 2026-12-08 (RB-1.5; RB-1 complete, §9.2).** `album-generate-check` passes 9 of 9 cases in 16 s on a warm encode cache. A name this file proposes rather than one §9.1 planned; it is A13's CLI half, and its witness is an extension of AP-5, not a new gate |
 | **`make album-check`** | the app's aggregate, the way `flac-check` is the FLAC track's | grows with the phases |
 
 `make clean` removes every generated album path (blobs, `ALBM1`, **the one `ULA2` album stream
@@ -3350,7 +3350,7 @@ never in the tree either; the thing tracked is a gate fixture, not an album.
 
 ---
 
-### 9.2 Robust building: the album you bring, and a generator that owns the glue *(named 2026-12-06; planned as one PR — **RB-1**; **refreshed 2026-12-07** against the tree after W3.5 and the "one artifact, one rule" cleanup; **in progress** — the skeleton `album-generator/` landed with the refresh, and its script refuses every run until the steps below land; **RB-1.1's rulings recorded 2026-12-07**, including RB-β's relaxation of the tracked-cover rule to test fixtures only. "RB" is a name this file proposes, in the existing habit of naming a plan item where it is recorded — it is A13's CLI half, and its gate home is AP-5.)*
+### 9.2 Robust building: the album you bring, and a generator that owns the glue *(named 2026-12-06; planned as one PR — **RB-1**; **refreshed 2026-12-07** against the tree after W3.5 and the "one artifact, one rule" cleanup; **RB-1 complete 2026-12-08** — steps RB-1.0 to RB-1.5 below, `make album-generate`, and its witness `album-generate-check`; RB-2's first item, a configurable boot scene, is ruled below; **RB-1.1's rulings recorded 2026-12-07**, including RB-β's relaxation of the tracked-cover rule to test fixtures only. "RB" is a name this file proposes, in the existing habit of naming a plan item where it is recorded — it is A13's CLI half, and its gate home is AP-5.)*
 
 > **What changed in the refresh (2026-12-07).** Two facts moved under the plan since 2026-12-06.
 > (a) **ULI2 is the product codec (W3.5).** The original plan refused `--backend uli2` at the ROM step
@@ -3580,6 +3580,22 @@ need them; everything else is glue.
   surface the framing names, opened step by step after RB-1); titles stay
   ASCII-folded and the font atlas stays the tracked face (Q9, Q19); the *gates* stay fixture-scoped
   — a generated album buys a ROM, not a green `album-check`.
+- **Ruled 2026-12-08: the boot scene is configurable, and a generated album skips it.** The "press
+  Start" screen (`BOOT`, `ALBUM-UI.md` §7, declared as the variant's first scene, `boot`, in
+  `layout_spec.toml`) becomes a per-album choice instead of a fixed property of the layout. A
+  generated album is the first album that skips it: the ROM starts playing at power-on, as it did
+  before `BOOT`. The test albums keep the prompt, because `album-test`'s `BOOT` leg asserts it.
+  - **Why it is not in RB-1.** It changes what the ROM does at boot and what the bake emits, so it
+    is not generator glue. It is the **first RB-2 item** and the first of the per-album scene
+    options the framing names. The album-config key, its build plumbing, and the bake's refusals
+    (e.g. a skip asked of a layout whose ring needs the boot screen) are decided when it is planned.
+    Until then a generated ROM still opens on the prompt.
+  - **What it changes for RB-1.4's open question.** With no prompt, a generated album's audited image
+    plays from power-on, so a headless run can reach `verdict PASSED` without anyone pressing a
+    key. Whether that image should also open on track 0 (and so build for one track) stays open.
+  - **The UI track owns the boot screen's spec** (`ALBUM-UI.md` §7). That file is developed in a
+    separate environment, so this ruling is recorded here and in `album-generator/ALBUM-BAKE.md`.
+    §7 gets its pointer when the RB-2 step is planned.
 
 **The steps, in landing order (2026-12-07).** RB-1 was planned as one PR. It is landing as a
 skeleton first, so the shape can be reviewed before any glue exists:
@@ -3591,7 +3607,7 @@ skeleton first, so the shape can be reviewed before any glue exists:
 | **RB-1.2** | **The bake changes**, in `scripts/album_bake.py` and the fixtures, each with self-test legs: (a) `[album] fixture = true` gates the tracked-cover rule, declared by `album.toml` and `album_uli2.toml`, with a pack-gate leg that the fixtures declare it; (b) `[out] rom` is refused as `out-rom-key`, and the fixtures drop it; (c) `--check-only` / `--dry-run`: parse and validate the config, resolve the layout, run the art refusals into a temporary directory, `ffprobe` every source, and exit before any audio work or any write to the crate; it names `over-budget` as the one limit it cannot check (review item 5); (d) the glyph atlas follows the config's variant: `--print-variant`, passed by `album-bake` to `album_glyphs.py`, with a pack-gate leg on the non-default variant (review item 1). Plus `make album-clean`, split out of `clean-outputs` | **landed 2026-12-08** — see "RB-1.2 as landed" below |
 | **RB-1.3** | `generate.sh` derives the config through a Python helper (review items 2–3): the environment check (item 6), the album file (`[album]` with `title` required, `artist` default `"unknown"`, `year` default none; `[art] cover` or the `cover.*` fallback; `[[track]]` entries or the file-name-order fallback, both fallbacks printed; anything else `album-file-key`; every path made absolute), the flags, `[art]`, `[out]` and `[layout]` copied from `album.toml` without `fixture`, `--variant`, then `album_bake.py --check-only` on the result | **landed 2026-12-08** — see "RB-1.3 as landed" below |
 | **RB-1.4** | `generate.sh` builds: one make call for `--backend` (and `--audited`), the copy to `build/<slug>.gba` with the slug from `album_prep.fold` (item 4), the printed path and what the ROM does not verify; `--clean` and `--clean-all` | **landed 2026-12-08** — see "RB-1.4 as landed" below |
-| **RB-1.5** | `make album-generate` / `album-generate-clean` / `album-generate-check` and the generator's `--self-test`: the ULI2 byte-identical leg against the tracked `album.toml` (`ALBM1`, `assets.rs`, `art1.bin` and `album.uli`), the `build/` and `--clean` legs, the defaults leg, and the five named negatives through `--check-only` (item 7); `ALBUM-BAKE.md` and `make help` final | open |
+| **RB-1.5** | `make album-generate` / `album-generate-clean` / `album-generate-check` and the generator's `--self-test`: the ULI2 byte-identical leg against the tracked `album.toml` (`ALBM1`, `assets.rs`, `art1.bin` and `album.uli`), the `build/` and `--clean` legs, the defaults leg, and the five named negatives through `--check-only` (item 7); `ALBUM-BAKE.md` and `make help` final | **landed 2026-12-08** — see "RB-1.5 as landed" below. **RB-1 is complete** |
 
 **RB-1.2 as landed (2026-12-08).** All of (a)–(d) and `make album-clean` landed as planned. What
 the bake now offers the generator: `[album] fixture`, refusals `out-rom-key` and the
@@ -3614,6 +3630,43 @@ Makefile's `album_glyph_step` (one recipe text for both bakes and the gate leg),
    (`album_prep.probe`/`frames`), which reads only `.wav` and `.flac`, so a clip of anything else is
    refused (`unreadable source`). This was true before RB-1 and was not written down. `--check-only`
    now refuses it before any work, and the album file's docs state it.
+
+**RB-1.5 as landed (2026-12-08); RB-1 is complete.** The make targets call the script and
+nothing else: `make album-generate [BACKEND=flac] [AUDITED=1] [VARIANT=<id>]
+[ALBUM_GENERATE_ASSETS=<dir>]`, `make album-generate-clean [CLEAN_ALL=1]` and
+`make album-generate-check`, all three in `make help`. `album-generate-check` runs
+`generate.sh --self-test`: the helper's six cases, then `album_generate.py witness`, which drives
+the real script and make targets end to end. Measured on 2026-12-08: all nine cases pass in
+**16 s with a warm encode cache**. A cold cache adds one encode of the test album, about 7 min.
+The witness proves:
+
+- **The generator is glue.** The tracked test album, brought as an album file (from
+  `album.toml`'s own title, artist, year and four `[[track]]`s) beside a copied, untracked cover,
+  bakes `ALBM1`, `assets.rs`, `art1.bin` and `album.uli` **byte-for-byte** like
+  `make album-bake` of the tracked config. It builds `bioluminescent.gba`. `--clean` removes the
+  intermediates and keeps the build folder, and `--clean-all` removes it. The ULI2 encode is a
+  cache hit, because the padded sources are the same bytes. That is the claim itself, not a shortcut.
+- **The defaults, through `generate.sh --check-only`** (a new flag, alias `--dry-run`: derive,
+  check, stop): a title-only file reads `artist = "unknown"` and no year, takes the folder's one
+  `cover.jpg` and two audio files in file-name order, and prints each choice.
+- **The named negatives**, also through `--check-only`: no album file (`album-file-missing`), no
+  title (`album-file-value`), a key RB-1 does not accept (`album-file-key`) and a 33rd track
+  (`over-track-count`, the bake's). The fifth, an **untracked cover that is accepted**, is proved
+  by both cases above, since neither cover is in git.
+
+Three choices, made while building it:
+
+1. **The witness never touches the user's folders.** `generate.sh` reads
+   `ALBUM_GENERATE_BUILD_DIR` (default `album-generator/build`), and the witness points it at a
+   temporary folder, so a self-test cannot overwrite or `--clean-all` someone's ROMs. It drops the
+   caller's `MAKEFLAGS`, so `make album-generate-check ALBUM=…` cannot redirect its bakes, and it
+   finishes by re-baking the tracked test album. The crate is then as a gate expects it (AGENTS.md
+   gotcha 4).
+2. **It is not part of `album-pack-check`.** The witness bakes, builds a ROM and runs `--clean`, so
+   it is an AP-5 extension with its own target, as planned. `album-pack-check` still runs the
+   helper's seconds-long `--self-test`.
+3. **The assertions are Python, the driving is the real script.** `album_generate.py witness`
+   runs `generate.sh` and `make` as a user would and compares the files as bytes.
 
 **RB-1.4 as landed (2026-12-08).** `generate.sh` runs one make call,
 `make album-player-rom ALBUM=<derived> BACKEND=<arm>` (or `album-rom` under `--audited`). It copies

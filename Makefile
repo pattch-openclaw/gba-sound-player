@@ -16,7 +16,7 @@
         uli-player-cross uli-player-cross-rom \
         uli-overlay-test uli-kernel-twin \
         album-probe-art album-probe-test album-probe-rom album-probe \
-        album-bake album-flac-bake album-clean album-pack-check album-seam-test album-geometry-test album-layout-test album-glyphs-test album-rom album-rom-test album-player-rom album-print-rom album-test album-card-test album-paint-test album-list-test album-art-check album-sprites-check \
+        album-bake album-flac-bake album-clean album-pack-check album-seam-test album-geometry-test album-layout-test album-glyphs-test album-rom album-rom-test album-player-rom album-print-rom album-generate album-generate-clean album-generate-check album-test album-card-test album-paint-test album-list-test album-art-check album-sprites-check \
         album-refusal-test album-uli2-bake album-uli2-pack-check album-uli2-seam-test album-uli2-rom-test album-uli2-test \
         album-preview album-snapshots album-preview-check album-diff-rom \
         clean clean-cache check help toolchain-check target-spec-check
@@ -2745,6 +2745,27 @@ album-player-rom: album-bake
 album-print-rom:
 	@echo $(if $(filter 1,$(AUDITED)),$(ALBUM_BACKEND_ROM),$(ALBUM_FAST_ROM))
 
+# **The album generator** (RB-1, ALBUM-PLAYER.md §9.2; album-generator/ALBUM-BAKE.md): an album you
+# bring, from album-generator/assets/ (or ALBUM_GENERATE_ASSETS=<dir>), to
+# album-generator/build/<slug>.gba. These targets only call the script, so the script stays the one
+# entry point; it derives a config and runs `album-player-rom` / `album-rom` itself.
+#   make album-generate [BACKEND=flac] [AUDITED=1] [VARIANT=<id>] [ALBUM_GENERATE_ASSETS=<dir>]
+#   make album-generate-clean [CLEAN_ALL=1]   intermediates; CLEAN_ALL=1 also removes build/
+#   make album-generate-check                 the generator's self-test and its end-to-end witness:
+#     the tracked test album, brought as an album file, bakes ALBM1/assets.rs/art1.bin/album.uli
+#     byte-for-byte like `make album-bake`; plus the build, --clean, the defaults and the named
+#     negatives. A few minutes; it re-bakes the test album last and never touches build/ or assets/.
+ALBUM_GENERATE_ASSETS ?= album-generator/assets
+album-generate:
+	album-generator/generate.sh --assets "$(ALBUM_GENERATE_ASSETS)" --backend $(BACKEND) \
+	  $(if $(filter 1,$(AUDITED)),--audited) $(if $(VARIANT),--variant $(VARIANT))
+
+album-generate-clean:
+	album-generator/generate.sh $(if $(filter 1,$(CLEAN_ALL)),--clean-all,--clean)
+
+album-generate-check:
+	album-generator/generate.sh --self-test
+
 # The hardware differential pair for the page-fill hypothesis (ALBUM-PLAYER.md §5.2's note; §13 AP-7a).
 # `album-player-fill.gba` is the fast player with the explicit transparent page fill over every visible
 # cell of the three backgrounds; `album-player-nofill.gba` is the same source built with
@@ -3240,6 +3261,11 @@ help:
 	@echo "    album-player-rom     -> $(ALBUM_FAST_ROM): the same image without deep-audit, to sit in front of"
 	@echo "    album-test           AP-1's playthrough gate: the replay script to the album's end, every term"
 	@echo "                         read from $(ALBUM_TEST_LOG); exit 124 from the runner is the pass path"
+	@echo "  Album generator (an album you bring; album-generator/ALBUM-BAKE.md):"
+	@echo "    album-generate       album-generator/assets/ -> album-generator/build/<slug>.gba"
+	@echo "                         [BACKEND=flac] [AUDITED=1] [VARIANT=<id>] [ALBUM_GENERATE_ASSETS=<dir>]"
+	@echo "    album-generate-clean the run's intermediates (CLEAN_ALL=1 also removes build/)"
+	@echo "    album-generate-check the generator's self-test + end-to-end witness (a few minutes)"
 	@echo "  Album player — gates: album-card-test, album-paint-test, album-list-test (ROM, on BACKEND);"
 	@echo "    album-pack-check, album-seam-test, album-layout-test (host, the FLAC chain's suites),"
 	@echo "    album-geometry-test, album-glyphs-test, album-art-check, album-sprites-check,"

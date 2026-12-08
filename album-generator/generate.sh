@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # album-generator/generate.sh — bake an album you bring into a GBA ROM.
 #
-# Status: builds (RB-1.0, ALBUM-PLAYER.md §9.2; interface per the RB-1.1 rulings of 2026-12-07).
+# Status: RB-1 complete (ALBUM-PLAYER.md §9.2; interface per the RB-1.1 rulings of 2026-12-07).
 # It derives the config, checks it, bakes and builds the ROM with one make call and copies it to
-# build/<slug>.gba; --clean and --clean-all work. Only --self-test is still missing. The steps:
-#   RB-1.2  the bake changes this script depends on (fixture-only cover rule, --check-only) — LANDED
-#   RB-1.3  derive examples/album_player/album-generated.toml and run album_bake.py --check-only  — LANDED
-#   RB-1.4  one make call for the codec, the copy to build/<slug>.gba, --clean / --clean-all  — LANDED
-#   RB-1.5  the make targets and --self-test
+# build/<slug>.gba. The steps that built it:
+#   RB-1.2  the bake changes this script depends on (fixture-only cover rule, --check-only)
+#   RB-1.3  derive examples/album_player/album-generated.toml and run album_bake.py --check-only
+#   RB-1.4  one make call for the codec, the copy to build/<slug>.gba, --clean / --clean-all
+#   RB-1.5  --check-only, --self-test, and make album-generate / -clean / -check
 #
-# This script is glue: it will derive a config and call the existing make targets. It must never
+# This script is glue: it derives a config and calls the existing make targets. It must never
 # pack, encode or emit geometry itself, and it must never state a sample rate, period or frame
 # count (SAMPLE-RATE.md §10h); the clock table is copied from the tracked album.toml.
 set -euo pipefail
@@ -34,12 +34,18 @@ build:
   --backend ARM       uli2 (default, the target codec) or flac
   --variant ID        a layout variant the layout spec declares (default: the spec's own)
   --audited           build the audited image (make album-rom) instead of album-player-rom
+  --check-only        derive the config and run every pre-encode check, then stop (no bake,
+                      no build; under a second)
 
 housekeeping:
   --clean             remove the intermediates a run leaves behind; keep build/
   --clean-all         --clean, and remove build/ too
-  --self-test         run the generator's own checks (RB-1.5)
+  --self-test         run the generator's own checks (a few minutes; rebakes the test album)
   -h, --help          show this help
+
+environment:
+  ALBUM_GENERATE_BUILD_DIR   where ROMs go and what --clean-all removes (default:
+                             album-generator/build). The self-test points it at a scratch folder.
 
 Run one album build at a time: the bake writes one set of generated files in the crate.
 EOF
@@ -55,6 +61,7 @@ variant=""
 audited=0
 clean=""   # the flag as given: --clean or --clean-all
 self_test=0
+check_only=0
 
 while [ $# -gt 0 ]; do
 	case "$1" in
@@ -62,6 +69,7 @@ while [ $# -gt 0 ]; do
 	--backend) need_value "$1" $#; backend="$2"; shift 2 ;;
 	--variant) need_value "$1" $#; variant="$2"; shift 2 ;;
 	--audited) audited=1; shift ;;
+	--check-only | --dry-run) check_only=1; shift ;;
 	--clean | --clean-all) clean="$1"; shift ;;
 	--self-test) self_test=1; shift ;;
 	-h | --help) usage; exit 0 ;;
@@ -73,7 +81,7 @@ while [ $# -gt 0 ]; do
 done
 
 repo="$(cd "$here/.." && pwd)"
-build="$here/build"
+build="${ALBUM_GENERATE_BUILD_DIR:-$here/build}"
 
 if [ -n "$clean" ]; then
 	# The intermediates are one list, `make album-clean`: the bake's generated files, the derived
@@ -87,10 +95,6 @@ if [ -n "$clean" ]; then
 		echo "generate.sh: kept ${build#"$repo"/}"
 	fi
 	exit 0
-fi
-if [ "$self_test" -eq 1 ]; then
-	echo "generate.sh: --self-test is RB-1.5 and has not landed (ALBUM-PLAYER.md §9.2)" >&2
-	exit 2
 fi
 
 case "$backend" in
@@ -124,6 +128,15 @@ if [ "$audited" -eq 1 ]; then rom_target="album-rom"; else rom_target="album-pla
 # Unbuffered, so a refusal (stderr) lands after the lines that led to it when the output is piped.
 export PYTHONUNBUFFERED=1
 
+if [ "$self_test" -eq 1 ]; then
+	# The helper's own cases (seconds), then the end-to-end witness (ALBUM-PLAYER.md §9.2, review
+	# item 7), which drives this script and the bake. Both are in Python so their assertions are
+	# plain; neither touches the real build/ or assets/.
+	python3 scripts/album_generate.py --self-test
+	python3 scripts/album_generate.py witness
+	exit 0
+fi
+
 # Derive the config (RB-1.3). The helper reads the album file, applies the fallbacks, copies
 # [art]/[out]/[layout] from the tracked album.toml and prints every decision it made.
 if [ "$audited" -eq 1 ]; then audited_flag="--audited"; else audited_flag=""; fi
@@ -132,6 +145,10 @@ python3 scripts/album_generate.py derive --assets "$assets" --backend "$backend"
 
 # Every limit the bake can check before encoding, on the derived config, writing nothing.
 python3 scripts/album_bake.py "$derived" --backend "$backend" --check-only
+if [ "$check_only" -eq 1 ]; then
+	echo "generate.sh: --check-only: the album checks out; nothing was baked or built."
+	exit 0
+fi
 
 # The names: the file make writes (asked of the Makefile, never restated here) and the one in build/.
 if [ "$audited" -eq 1 ]; then
