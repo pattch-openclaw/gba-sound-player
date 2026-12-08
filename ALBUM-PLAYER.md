@@ -19,7 +19,7 @@ How to read this file:
 
 **Companion files.** [`ALBUM-UI.md`](ALBUM-UI.md) is the interaction spec (panes, focus, the
 input map, the UI ladder). It is developed in a separate work thread, and its rungs (`CHROME-OBJ`,
-`CHROME-ART`, `PAUSED-SEEK`, `BADGE`, `VIZ`, `PRODUCTION`) are listed in §11 and §17.1 but scoped
+`CHROME-ART`, `PAUSED-SEEK`, `BADGE`, `VIZ`) are listed in §11 and §17.1 but scoped
 there. [`album-generator/ALBUM-BAKE.md`](album-generator/ALBUM-BAKE.md) is the user guide for baking an
 album. The codec tracks keep their own plans: [`ULI2.md`](ULI2.md) and
 [`crates/uli-lite/PLAN-OF-RECORD.md`](crates/uli-lite/PLAN-OF-RECORD.md) for ULI2,
@@ -1351,7 +1351,7 @@ it. W3.3's decision (the ULI2 arm is an adapter) is in §4.2b.
 The ladder's specification is [`ALBUM-UI.md`](ALBUM-UI.md) §9. Landed: UI-0…UI-4 (the focus model
 and the ring), UI-5 (the paint budget, §10.6), `LIST`, `BOOT`. Remaining, and each is a v1 row in
 §17.1: **`CHROME-OBJ`** (note (5) below), **`CHROME-ART`** (note (5a)), **`PAUSED-SEEK`**,
-**`BADGE`**, **`VIZ`** (§8, AP-6) and **`PRODUCTION`**. `CHROME-OBJ` and `CHROME-ART` may land in either
+**`BADGE`** and **`VIZ`** (§8, AP-6). `PRODUCTION` (V1-U10) was delivered by RB-1. `CHROME-OBJ` and `CHROME-ART` may land in either
 order; both derive their pool terms (ruling 4), so whichever lands second moves a computed number.
 
 #### Note (5): `CHROME-OBJ`, the presentation path (shape ruled 2026-12-08)
@@ -1590,7 +1590,7 @@ Numbered in this file's own space. Ruled questions keep one line; the reasoning 
 | Q2 | App manifest, or album fields in a codec container? | **`ALBM1`, for both codecs** (§4.3) |
 | Q3 | An in-repo encoder for the lossy codec? | **Done**: `crates/uli-enc` (W2) |
 | Q4 | Gapless playback? | **FLAC**: an inter-track gap of 214–229 ms at a track-end boundary (§4.4), documented. **ULI2**: one gapless stream, but the bake pads each track to whole 512-sample periods (up to 511 samples, 15.6 ms, §4.2b), so a boundary inside a period is not gapless. Sample-exact boundaries are PV-4 |
-| Q5 | Seek inside a track? | `PAUSED-SEEK` (V1-U7), as a `PcmSource` capability (§4.2); granularity is the codec's |
+| Q5 | Seek inside a track? | Deferred past v1 (PV-6). It arrives as a `PcmSource` capability (§4.2), and its granularity is the codec's. Not to be confused with `PAUSED-SEEK` (V1-U7), which retargets the *track* while paused |
 | Q6 | Does `bands` earn its ~243 KB? | Probably not: v1 ships `loud` + `beat`; `bands` is a priced switch (§8) |
 | Q7 | Art box size and default mode? | A field of the selected variant, validated against the derived list (§5.0, §7). The test album uses `128x128`, `cover`. `cover+breathe` is refused until built |
 | Q8 | Output profiles (headphone vs speaker)? | Ruled into the output stage: the decoder produces stereo and the fold happens after it (`crates/uli-playback/src/fold.rs`, `(L+R)/2`). Exposing it in the UI is PV-scope |
@@ -1678,7 +1678,7 @@ table only records where they stand.
 | V1-U7 | Retarget while paused | ❌ | `PAUSED-SEEK` |
 | V1-U8 | The `PAUSED` badge | ❌ | `BADGE` |
 | V1-U9 | Chrome art from the tracked `.aseprite` sources | ❌ | `CHROME-ART` |
-| V1-U10 | The 2b close-out | ❌ | `PRODUCTION` |
+| V1-U10 | The 2b close-out | ✅ | `PRODUCTION` (2b's note (7)) asked for per-album configs, `make album-rom ALBUM=…`, an output path that does not overwrite the test album, and docs for adding an album. RB-1 delivered all of it (§9.2). The remainder, an album directory anywhere in the tree, is PV-2 |
 | V1-U11 | The verdict is readable without colour vision | ✅ | §5.6, witnessed on hardware (AP-7a) |
 
 **Tool**
