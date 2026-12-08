@@ -3320,7 +3320,7 @@ as a pre-step and never gating on tests):
 | `make album-art-check` / `album-bake-check` / `album-viz-test` | AP-4 / AP-5 / AP-6 | 2 / 3 / 4 |
 | `make album-geometry-test` / `album-refusal-test` / `album-uli2-bake` / `album-uli2-pack-check` / `album-uli2-seam-test` | **W3, Phase 5's app-side switch** (§"W3.1 decision", §"W3.2 decision", §"W3.3 decision"), **with the clock half re-ruled by Q22 on 2026-12-01** (`SAMPLE-RATE.md` §1b, §10). *geometry-test*: the clock profiles and the chain shapes are pinned host-side as **two separate declarations** — `ChainShape` states no rate, `ChainGeometry` is a shape at a clock — the selected pair's figures, the unmeasured pairings' arithmetic, and the manifest clock following the selected profile; plus a **pairing leg that builds each half-flag alone and requires the link to fail** naming the pairing rule (`--features clock-c32768` alone and `--features shape-uli2` alone both refuse), and from W3.3 the **backend/chain pairing leg** — Q22's fourth term, the codec's own admitted set — which requires `--features backend-uli2` alone (the ULI2 codec at the FLAC chain) and `--features backend-flac,shape-uli2,clock-c32768` (the FLAC codec at the ULI2 chain) to fail to link naming the three declarations, and requires the coherent triple to link — compiled for the host **and** for `thumbv4t-gba`, so the ARM half of the backend (`GbaDecoder`, its `.ewram`/`.iwram` statics) is code a gate compiles — because W3.4 builds a ROM from exactly it (the library only: the bin is #224). *refusal-test*: the arm-independent register — every `Refusal` variant names its rule, no backend selector and no chain supplies a clock, the profile table is one table and every chain names only clocks it is measured at, an undeclared profile name refuses rather than defaulting, and the clock refusal names the profile and two different repairs; a **prerequisite of both pack gates**, because the pack suites are `cfg`-gated apart by design. *uli2-bake*: the tracked `album_uli2.toml` through `uli_prep.py` + `crates/uli-enc --rd` (tools passed as `ULI_ENC_BIN`/`ULI_PIN_BIN`, never guessed) → one `assets/album.uli` + `ALBM1` + generated module. *uli2-pack-check*: the same legs as `album-pack-check` for that pairing — host legs under `--no-default-features --features backend-uli2,shape-uli2,clock-c32768` (from W3.3; `shape-uli2,clock-c32768` alone no longer links, because that command line keeps the default `backend-flac` and a FLAC codec at a ULI2 chain is now a link error — a build with *no* codec still links, since there is no decoder to refuse), two bakes byte-identical (manifest, **the encode**, and the generated module), a leg requiring `assets::CLOCK_PROFILE` to be the profile the suite declares, an arm leg refusing a per-track `.gfp` that survived a `uli2` bake, and the flipped-byte negative control. *uli2-seam-test* (W3.3): the app's own `PcmSource` through `src/backend/uli2.rs` over that fixture — 12 host tests, no corpus and no oracle: the manifest clock reported rather than the codec's, `ALBM1`'s metadata and timeline with the `ULA2` table cross-checked beside it, whole-period boundaries held on every entry **and** the mid-period case built by doctoring the container's track table and refused by name (the bake pads each track to a period — `pad_to_period` — so a real album cannot reach the case where a track's last frame carries the next track's opening audio; the gapless cost of that is recorded in §"W3.3 decision"), the buffer contract, all three windows in play order compared **sample for sample** against `uli-playback` over the reference decoder (seek into a middle track, rewind to a window already played), the zero-low-byte widening the FIFO byte makes exact, end-of-track/re-seek/cold-start (`reset_decoder_state` restarting the track as the FLAC arm's cold start does), `Unsupported(Seek)` for intra-track seek, the cost row recomputed from U4's cycle counts and `geometry::PERIOD_CYCLES`, and the whole-stream decode fold reproducing `assets::ULI2_DECODE_PINS` host-side | **5** — W3.1 landed 2026-11-27, W3.2 landed 2026-11-28, **Q22's clock split landed 2026-12-01**, **W3.3 landed 2026-12-02**; `album-rom BACKEND=uli2` (W3.4) and the on-target pin fold (W3.5) are not part of this row. **`make album-rom` is red on `main` and on this branch** (`Input::note_pass_cycles` reads `input-replay`-only fields ungated, from `18c0dab0`), and no host gate builds the bin — W3.4's first step, named in §"W3.3 decision" and in `PLAN-OF-RECORD.md` |
 | `make album-web` | AP-8's local config server (never a build dependency) | 6 |
-| **`make album-generate` / `make album-generate-clean` / `make album-generate-check`** | **§17's first sentence: an album you bring.** `album-generator/generate.sh` reads an album file (`album.toml`: a required `title`, optional `artist` and `year`), a cover image, a track list and a set of audio files out of `album-generator/assets/`, *derives* the config the bake already understands (`album-generated.toml`), runs the existing `album-player-rom` / `album-rom` target for the selected codec (ULI2 by default), and leaves the ROM at `album-generator/build/<slug>.gba`. `album-generate-clean` removes the intermediates. `album-generate-check` proves the derived config bakes byte-for-byte like the hand-written one, and fires the generator's own refusals by name (§9.2) | **planned (RB-1, §9.2) — not landed; RB-1 is in progress since 2026-12-07** (the `album-generator/` skeleton exists and RB-1.1 is ruled; these targets arrive with RB-1.5). A name this file proposes rather than one §9.1 planned; it is A13's CLI half, and its witness is an extension of AP-5, not a new gate |
+| **`make album-generate` / `make album-generate-clean` / `make album-generate-check`** | **§17's first sentence: an album you bring.** `album-generator/generate.sh` reads an album file (`album.toml`: `[album]` with a required `title`, `[art] cover`, and `[[track]]` entries in play order), a cover image and a set of audio files out of `album-generator/assets/`, *derives* the config the bake already understands (`album-generated.toml`), runs the existing `album-player-rom` / `album-rom` target for the selected codec (ULI2 by default), and leaves the ROM at `album-generator/build/<slug>.gba`. `album-generate-clean` removes the intermediates. `album-generate-check` proves the derived config bakes byte-for-byte like the hand-written one, and fires the generator's own refusals by name (§9.2) | **planned (RB-1, §9.2) — not landed; RB-1 is in progress since 2026-12-07** (the `album-generator/` skeleton exists and RB-1.1 is ruled; these targets arrive with RB-1.5). A name this file proposes rather than one §9.1 planned; it is A13's CLI half, and its witness is an extension of AP-5, not a new gate |
 | **`make album-check`** | the app's aggregate, the way `flac-check` is the FLAC track's | grows with the phases |
 
 `make clean` removes every generated album path (blobs, `ALBM1`, **the one `ULA2` album stream
@@ -3433,32 +3433,48 @@ need them; everything else is glue.
 - **Album metadata comes from the album file** (OQ-5's ruling, 2026-12-08): `album.toml` in the
   assets folder, written by the user. It uses the **same section and key names** as the crate's
   config, so it reads as a partial `album.toml`, and it is where the reconfigurable options will go
-  as later steps open them. RB-1 accepts exactly:
+  as later steps open them. **It carries the cover and the track order too** (widened 2026-12-08, so
+  one file holds the whole album and `tracks.tsv` is dropped). RB-1 accepts exactly these keys; the
+  full worked example, with clips and a repeated file, is `album-generator/assets/README.md`'s:
 
   ```toml
   [album]
   title  = "My Album"   # required; also names the ROM (build/<slug>.gba)
   artist = "Someone"    # optional; default "unknown", the test album's spelling
   year   = 2026         # optional; default none (ALBM1's 0, which the player does not show)
+
+  [art]
+  cover = "cover.jpg"   # relative to the assets folder
+
+  [[track]]             # play order is the order of the entries; 1..32 of them
+  file         = "01 First.wav"  # relative to the assets folder; anything ffmpeg decodes
+  title        = "First"         # optional; else the file's tag, else its stem
+  artist       = "Someone"       # optional; else the file's tag, else blank
+  start_sample = 480000          # optional pair: a clip, in the file's own sample rate
+  end_sample   = 2400000
   ```
+
+  The `[[track]]` keys and their fallbacks are the bake's own (`TrackConfig`, and `read_tags` in
+  `scripts/album_prep.py`, which reads FLAC Vorbis comments or WAV INFO chunks and falls back to the
+  stem for a title). A track does not inherit the album's artist, because the bake does not.
+  **Fallbacks for the two optional sections:** with no `[art] cover`, the one file in the folder
+  named `cover.png|jpg|jpeg` (none, or more than one, is refused); with no `[[track]]`, every audio
+  file in the folder in file-name order. The generator **prints both decisions** rather than choosing
+  quietly (the D5 lesson below).
 
   A missing file, or a file with no `title`, is refused: the generator never invents a title (the
   D5 lesson below). Any other section or key is refused by name (`album-file-key`), so the file
-  cannot carry an option the build would ignore. Each later step that opens an option (art, variant,
-  codec, sprites, scenes) widens that list. The generator copies the file's `[album]` into the derived
-  config, and everything else comes from the tracked `album.toml`.
-- **Inputs** (all three forms accepted by the script and by `assets/README.md`): one cover image
-  (`cover.png|jpg|jpeg`, anything ffmpeg decodes — the art tool is already `scripts/album_art.py`);
-  audio as `*.wav` or anything ffmpeg decodes, prepared to the selected codec's declared clock exactly
-  as it is today (`album_prep.normalise()` on the FLAC arm, `uli_prep.py` on the ULI2 arm); and a
-  track list `tracks.tsv` — `file ⇥ title`, optionally
-  `⇥ start_sample ⇥ end_sample` for a clip, in the source's own rate as §9 says (the columns map
-  one-to-one onto `[[track]]`'s `file`, `title`, `start_sample`, `end_sample`; `file` is relative to
-  the assets folder and written to the derived config as an absolute path, which the bake already
-  accepts). With no
-  `tracks.tsv`, order is filename sort and the title is the filename stem, **and the script prints
-  that decision** rather than quietly inventing metadata (the fixture's own D5 lesson: do not put a
-  made-up title where a reviewer will read it as fact).
+  cannot carry an option the build would ignore. Each later step that opens an option (art style,
+  variant, codec, sprites, scenes) widens that list. The generator writes the file's `[album]`,
+  `[art] cover` and `[[track]]` entries into the derived config, turning every path absolute (which
+  the bake already accepts), and everything else comes from the tracked `album.toml`.
+- **Inputs**: the album file above, one cover image (anything ffmpeg decodes — the art tool is
+  already `scripts/album_art.py`), and audio as `*.wav`, `*.flac` or anything ffmpeg decodes,
+  prepared to the selected codec's declared clock exactly as it is today (`album_prep.normalise()` on
+  the FLAC arm, `uli_prep.py` on the ULI2 arm). A clip's `start_sample`/`end_sample` are in the
+  source's own rate, as §9 says. *(The 2026-12-06 plan's `tracks.tsv` is dropped: `[[track]]` in the
+  album file says the same thing with the bake's own names. Dropping it also avoids a clash with
+  the ULI2 encoder's internal `tracks.tsv`, an unrelated file.)*
 - **The codec is a flag defaulting to ULI2, and the clock is copied, never written.** ULI2 is the
   target; `--backend flac` is there for anyone who wants it (OQ-2's ruling). The flag becomes
   `BACKEND=` on every make call, so the bake and the ROM are always the same codec. The derived config
@@ -3528,16 +3544,18 @@ need them; everything else is glue.
     ignored key would be a config that lies. The tracked fixtures drop the line.
 - **The witness, so this is not prose: RB-1 extends AP-5 rather than inventing a gate.** Add an
   `album-generate-check` leg that seeds a scratch `assets/` from inputs this tree already tracks
-  (the reference master, the tracked cover, a track list that reproduces the fixture's titles and
-  windows, and an album file with `title = "Bioluminescent"`, `artist = "unknown"`, `year = 2026`),
-  runs the generator on the
+  (the reference master and the tracked cover) and an album file that reproduces the fixture:
+  `title = "Bioluminescent"`, `artist = "unknown"`, `year = 2026`, the cover, and the fixture's four
+  `[[track]]` entries with their titles and windows. It runs the generator on the
   **ULI2 arm** (OQ-2's ruling: ULI2 is the target; a FLAC leg is available under `BACKEND=flac` but
   not required), and requires the resulting `ALBM1`, `assets.rs` and `art1.bin` to be
   **byte-identical to a bake of the tracked `album.toml`**. The encode cache makes the second bake
   cheap, because the inputs are the same bytes. Then it requires the ROM at
   `album-generator/build/bioluminescent.gba`, runs `--clean` and requires the intermediates to be gone
-  and `build/` to remain. A second seeded run with an album file carrying only `title` requires the
-  derived config to read `artist = "unknown"` and no year (the defaults). Named negatives: no album
+  and `build/` to remain. A second seeded run, through `--check-only`, uses an album file carrying only
+  `title`, beside a `cover.jpg` and two audio files. It requires the derived config to read
+  `artist = "unknown"` and no year, the `cover.jpg` fallback, and both files as tracks in file-name
+  order (the defaults and the fallbacks, each also printed). Named negatives: no album
   file, an album file with no `title`, an album file with a key RB-1 does not accept (`album-file-key`), a 33rd
   track, and an untracked cover
   that is **accepted** (the relaxed rule, proved from the generator's side). The generated
@@ -3565,7 +3583,7 @@ skeleton first, so the shape can be reviewed before any glue exists:
 | **RB-1.0** | This refresh, plus the skeleton: `album-generator/ALBUM-BAKE.md` (the page, with the limits and refusals it already knows, citing the tool for each), `album-generator/generate.sh` (argument parsing and `--help`; every run exits 2 naming the step that is missing), `album-generator/assets/README.md` (the placeholder), and the `.gitignore` rule that keeps `assets/` empty in git apart from its README | **landed with this refresh** |
 | **RB-1.1** | Rulings on RB-α, RB-β, RB-γ (Q23) and OQ-1…OQ-4, plus the `build/` output and the clean operation | **ruled 2026-12-07** — recorded above and below |
 | **RB-1.2** | **The three bake changes**, in `scripts/album_bake.py` and the fixtures, each with self-test legs: (a) `[album] fixture = true` gates the tracked-cover rule, declared by `album.toml` and `album_uli2.toml`, with a pack-gate leg that the fixtures declare it; (b) `[out] rom` is refused as `out-rom-key`, and the fixtures drop it; (c) `--check-only` / `--dry-run`: parse and validate the config, resolve the layout, run the art refusals into a temporary directory, `ffprobe` every source, and exit before any audio work or any write to the crate; it names `over-budget` as the one limit it cannot check (review item 5); (d) the glyph atlas follows the config's variant: `--print-variant`, passed by `album-bake` to `album_glyphs.py`, with a pack-gate leg on the non-default variant (review item 1). Plus `make album-clean`, split out of `clean-outputs` | open — next |
-| **RB-1.3** | `generate.sh` derives the config through a Python helper (review items 2–3): the environment check (item 6), the album file (`[album]` only: `title` required, `artist` default `"unknown"`, `year` default none, anything else `album-file-key`), the flags, input discovery, `tracks.tsv` or filename order (printed), `[art]`, `[out]` and `[layout]` copied from `album.toml` without `fixture`, `--variant`, then `album_bake.py --check-only` on the result | open |
+| **RB-1.3** | `generate.sh` derives the config through a Python helper (review items 2–3): the environment check (item 6), the album file (`[album]` with `title` required, `artist` default `"unknown"`, `year` default none; `[art] cover` or the `cover.*` fallback; `[[track]]` entries or the file-name-order fallback, both fallbacks printed; anything else `album-file-key`; every path made absolute), the flags, `[art]`, `[out]` and `[layout]` copied from `album.toml` without `fixture`, `--variant`, then `album_bake.py --check-only` on the result | open |
 | **RB-1.4** | `generate.sh` builds: one make call for `--backend` (and `--audited`), the copy to `build/<slug>.gba` with the slug from `album_prep.fold` (item 4), the printed path and what the ROM does not verify; `--clean` and `--clean-all` | open |
 | **RB-1.5** | `make album-generate` / `album-generate-clean` / `album-generate-check` and the generator's `--self-test`: the ULI2 byte-identical leg against the tracked `album.toml` (`ALBM1`, `assets.rs`, `art1.bin` and `album.uli`), the `build/` and `--clean` legs, the defaults leg, and the five named negatives through `--check-only` (item 7); `ALBUM-BAKE.md` and `make help` final | open |
 
@@ -3596,8 +3614,9 @@ calls. Each finding below is already folded into the step table above.
    `--print-clock` shape), and `album-bake` passes `--variant` to `album_glyphs.py` from it. A
    pack-gate leg bakes a config naming the non-default variant and requires the atlas's
    `--check` to pass for that variant.
-2. **The derived config must be written by Python, not shell** (RB-1.3). Titles from `tracks.tsv`
-   can hold quotes, backslashes and non-ASCII text, and hand-escaping TOML in bash is a defect source.
+2. **The album file is read and the derived config written by Python, not shell** (RB-1.3). Titles
+   and file names can hold quotes, backslashes, spaces and non-ASCII text; parsing or hand-escaping
+   TOML in bash is a defect source.
    The derivation is a small Python helper that `generate.sh` calls, using the venv Python every album
    target already needs. It reads `album.toml` with `tomllib` and writes strings with TOML basic-string
    escaping. It is still glue: it writes a config and nothing else.

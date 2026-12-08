@@ -4,26 +4,94 @@ This folder is where an album you bring goes: **bring your own assets**. Nothing
 except this README (`.gitignore` keeps it that way), so your audio and cover never enter the
 repository by accident, and they never need to.
 
-What goes here (see [`../ALBUM-BAKE.md`](../ALBUM-BAKE.md) for the limits and what is refused):
+**Status:** placeholder. `../generate.sh` does not read this folder yet (RB-1.3,
+`ALBUM-PLAYER.md` §9.2). The format below is the planned one.
+
+## What goes here
 
 | file | required | what it is |
 |---|---|---|
-| `album.toml` | yes | your album file: `[album]` with `title` (required), `artist` (default `"unknown"`) and `year` (optional). See [`../ALBUM-BAKE.md`](../ALBUM-BAKE.md) |
-| `cover.png` / `cover.jpg` / `cover.jpeg` | yes | the cover image; anything ffmpeg decodes |
-| `*.wav` (or anything ffmpeg decodes) | yes, 1..32 | the tracks' audio |
-| `tracks.tsv` | no | `file ⇥ title`, optionally `⇥ start_sample ⇥ end_sample` for a clip, in the source's own rate |
+| `album.toml` | yes | your album file: the title, the cover, and the tracks in play order |
+| a cover image | yes | `.png`, `.jpg`/`.jpeg`, or anything ffmpeg decodes; named in `album.toml` |
+| audio files | yes, 1..32 tracks | `.wav`, `.flac`, or anything ffmpeg decodes; named in `album.toml` |
 
-With no `tracks.tsv`, play order is filename order and each title is the filename's stem. The
-generator prints that decision rather than inventing metadata silently.
+See [`../ALBUM-BAKE.md`](../ALBUM-BAKE.md) for the limits and what is refused.
 
-The smallest album file is one line under one heading:
+## A complete example
+
+A folder like this:
+
+```
+album-generator/assets/
+  README.md                 (this file; the only tracked one)
+  album.toml
+  night-swim-cover.jpg
+  01 Shoreline.wav
+  02 Undertow.flac
+  live-session.wav
+```
+
+with this `album.toml`:
+
+```toml
+# The album. Only `title` is required.
+[album]
+title  = "Night Swim"     # shown on the player, and names the ROM: build/night-swim.gba
+artist = "Harbour Lights" # optional; default "unknown"
+year   = 2026             # optional; default none (the player shows no year)
+
+# The cover. The path is relative to this folder.
+[art]
+cover = "night-swim-cover.jpg"
+
+# The tracks, in play order: the first [[track]] plays first. 1..32 of them.
+# Every `file` is relative to this folder.
+
+[[track]]
+file  = "01 Shoreline.wav"
+title = "Shoreline"
+
+# `title` and `artist` are optional per track. Left out, each comes from the file's own tags
+# (FLAC Vorbis comments, or WAV INFO chunks); with no tag, the title is the file name without
+# its extension and the artist is left blank. A track does not inherit the album's artist.
+[[track]]
+file   = "02 Undertow.flac"
+title  = "Undertow"
+artist = "Harbour Lights feat. Mara"
+
+# A clip: play only part of a file. Give both `start_sample` and `end_sample`, counted in the
+# file's OWN sample rate: for a 48,000 Hz file, 480000 is 10 s and 2400000 is 50 s, so this
+# track is the 40 s between them. `end_sample` must be after `start_sample` and inside the file.
+[[track]]
+file         = "live-session.wav"
+title        = "Undertow (Live, excerpt)"
+start_sample = 480000
+end_sample   = 2400000
+
+# The same file can appear more than once, e.g. a second excerpt.
+[[track]]
+file         = "live-session.wav"
+title        = "Shoreline (Live, excerpt)"
+start_sample = 3360000
+end_sample   = 5280000
+```
+
+## The smallest album file
 
 ```toml
 [album]
-title = "My Album"
+title = "Night Swim"
 ```
 
-The title also names the ROM in `../build/` (`my-album.gba`).
+With no `[art] cover`, the generator uses the one file in this folder named `cover.png`,
+`cover.jpg` or `cover.jpeg` (and refuses if there is none, or more than one). With no `[[track]]`,
+every audio file in this folder becomes a track, in file-name order, with titles from tags or file
+names as above. The generator prints both decisions, so you can see exactly what it chose.
 
-**Status:** placeholder. `../generate.sh` does not read this folder yet (RB-1.3,
-`ALBUM-PLAYER.md` §9.2).
+## What the file does not accept (yet)
+
+Only the keys shown above: `[album]` `title`, `artist`, `year`; `[art]` `cover`; and `[[track]]`
+`file`, `title`, `artist`, `start_sample`, `end_sample`. Anything else is refused by name
+(`album-file-key`) rather than ignored, so the file never holds a setting the build would skip.
+Later steps add options (art style, layout, codec, sprites, scenes) to this same file. The codec
+and the layout variant are command-line options for now: `../generate.sh --help`.

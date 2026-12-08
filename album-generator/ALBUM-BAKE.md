@@ -16,7 +16,7 @@ tracked so anyone can re-run its gates. Only test albums are held to that rule.
 ## What the generator will do
 
 ```
-album-generator/assets/   album.toml (your title), your cover, your audio, an optional tracks.tsv
+album-generator/assets/   album.toml (title, cover, tracks in order), your cover, your audio
         │
         ▼  ./generate.sh [--backend uli2|flac] [--variant ID] [--audited]
 examples/album_player/album-generated.toml     derived and gitignored
@@ -34,26 +34,37 @@ and emits no geometry. There is exactly one implementation of "make a ROM" (`ALB
 
 ## Inputs
 
-See [`assets/README.md`](assets/README.md): an album file, one cover image, 1..32 audio files, and
-an optional `tracks.tsv`.
+An album file, one cover image and 1..32 audio files, all in `assets/`.
 
 ### The album file: `assets/album.toml`
 
-Your album's own settings. It uses the same names as the test album's config
-(`examples/album_player/album.toml`), and later steps will let it carry more options (art, layout,
-codec, sprites, scenes). Today it takes only `[album]`:
+Your album in one file: its title, its cover, and its tracks in play order. It uses the same names
+as the test album's config (`examples/album_player/album.toml`), and later steps will let it carry
+more options (art style, layout, codec, sprites, scenes). **The complete worked example**, with
+clips, per-track artists and a file used twice, is in [`assets/README.md`](assets/README.md). The
+shape:
 
 ```toml
 [album]
 title  = "My Album"   # required; also names the ROM: build/my-album.gba
 artist = "Someone"    # optional; default "unknown"
 year   = 2026         # optional; default none (not shown on the player)
+
+[art]
+cover = "cover.jpg"   # relative to assets/
+
+[[track]]             # tracks play in the order listed
+file  = "01 First.wav"
+title = "First"       # optional: else the file's tag, else its file name
 ```
 
-A missing file or a missing `title` is refused, and so is any other section or key
-(`album-file-key`): the file never holds an option the build would ignore. The ROM's name is the
-title ASCII-folded and lowercased, with other characters turned into `-`; FLAC and audited builds
-add `-flac` and `-audited`.
+- With no `[art] cover`, the one `cover.png`/`.jpg`/`.jpeg` in `assets/` is used.
+- With no `[[track]]`, every audio file in `assets/` becomes a track, in file-name order.
+- The generator prints both of those decisions.
+- A missing file or a missing `title` is refused, and so is any other section or key
+  (`album-file-key`): the file never holds an option the build would ignore.
+- The ROM's name is the title ASCII-folded and lowercased, with other characters turned into `-`.
+  FLAC and audited builds add `-flac` and `-audited`.
 
 ## Codec, clock and look
 
@@ -71,7 +82,9 @@ add `-flac` and `-audited`.
 | limit | enforced by | refusal id |
 |---|---|---|
 | `assets/album.toml` exists and gives `[album] title` | `generate.sh` (RB-1.3) | — |
-| the album file holds only `[album]` `title`, `artist`, `year` | `generate.sh` (RB-1.3) | `album-file-key` |
+| the album file holds only `[album]` `title`/`artist`/`year`, `[art]` `cover`, and `[[track]]` `file`/`title`/`artist`/`start_sample`/`end_sample` | `generate.sh` (RB-1.3) | `album-file-key` |
+| without `[art] cover`, exactly one `cover.png`/`.jpg`/`.jpeg` in `assets/` | `generate.sh` (RB-1.3) | — |
+| a clip gives both `start_sample` and `end_sample`, end after start, inside the file | `scripts/album_bake.py` (`TrackConfig`), `scripts/album_prep.py` | `config` |
 | 1..32 tracks | `scripts/album_bake.py` (`MAX_TRACKS`) | `over-track-count` |
 | the art box is a square multiple of 8 that the layout variant derives | `scripts/album_bake.py` (`prepare_art`) | `art-box-not-derived` |
 | art is 4 bpp, ≤ 15 colours, dither `bayer2` or `bayer4` | `scripts/album_bake.py` (`[art]` parsing) | `config` |

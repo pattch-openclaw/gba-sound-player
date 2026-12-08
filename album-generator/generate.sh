@@ -21,11 +21,11 @@ usage() {
 usage: album-generator/generate.sh [options]
        album-generator/generate.sh --clean | --clean-all
 
-Bake the album in album-generator/assets/ (album.toml with its title, a cover, 1..32 audio files,
-an optional tracks.tsv) into album-generator/build/<title-slug>.gba.
-See album-generator/ALBUM-BAKE.md.
+Bake the album in album-generator/assets/ (album.toml, a cover, 1..32 audio files) into
+album-generator/build/<title-slug>.gba. See album-generator/ALBUM-BAKE.md.
 
-The album's title, artist and year come from <assets>/album.toml ([album] title is required).
+The album itself — title, artist, year, cover and the tracks in play order — is described by
+<assets>/album.toml ([album] title is required). A full example: album-generator/assets/README.md.
 
 album:
   --assets DIR        where the album's inputs are (default: album-generator/assets)

@@ -829,9 +829,11 @@ and `make check`.
    gitignored `album-generator/build/<slug>.gba` named from the album's title; ULI2 is the
    default codec; `--check-only`/`--dry-run`; `album-generated.toml`; and a `--clean` operation.
    **OQ-5 was ruled on 2026-12-08:** the title comes from a user-written album file
-   (`album-generator/assets/album.toml`, `[album]` only), where `title` is required, `artist`
-   defaults to `"unknown"` and `year` to none. It is the file later steps widen with the
-   reconfigurable options. The next step is RB-1.2, the bake changes.
+   (`album-generator/assets/album.toml`), where `title` is required, `artist` defaults to
+   `"unknown"` and `year` to none. Widened the same day to carry `[art] cover` and `[[track]]`
+   entries in play order (dropping the planned `tracks.tsv`), with a worked example in
+   `album-generator/assets/README.md`. It is the file later steps widen with the reconfigurable
+   options. The next step is RB-1.2, the bake changes.
 
 #### W3.5 landed: what is still open, besides the cleanup
 
