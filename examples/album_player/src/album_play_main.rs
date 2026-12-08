@@ -618,11 +618,14 @@ mod rom {
     static mut SCREEN: surface::Surface = surface::Surface::new();
     #[unsafe(link_section = ".ewram")]
     static mut VISITS: Visits = Visits::new();
-    /// `VIZ`'s main-loop half: a few words of smoothing state, read once a video frame. EWRAM like
-    /// the other loop ledgers; the vblank half's shadow lives with it in `viz::arm::SHADOW`.
+    /// `VIZ`'s main-loop half: the feed (the last reading's frame and tick, the run's counts and
+    /// cost) and the visualiser scenes' models, touched once a video frame. EWRAM like the other
+    /// loop ledgers; the vblank half's shadow is `viz::arm::SHADOW`.
     #[unsafe(link_section = ".ewram")]
-    static mut VIZ_REACTOR: album_player::viz::Reactor =
-        album_player::viz::Reactor::new(album_player::viz::STYLE);
+    static mut VIZ_FEED: album_player::viz::feed::Feed = album_player::viz::feed::Feed::new();
+    #[unsafe(link_section = ".ewram")]
+    static mut VIZ_LIVE: album_player::ui::scene::live::Live =
+        album_player::ui::scene::live::Live::new(album_player::viz::STYLE);
     #[unsafe(link_section = ".ewram")]
     static mut SKIPS: Skips = Skips::new();
     #[unsafe(link_section = ".ewram")]
@@ -2079,7 +2082,7 @@ mod rom {
                     .as_ref()
                     .map(|image| (image, tiles.art_bank)),
             ),
-            surface::SceneId::Meter => surface::Surface::paint_meter(writes),
+            surface::SceneId::Meter => album_player::ui::scene::meter::paint(writes),
             surface::SceneId::Blank => writes.clear(),
         }
     }
@@ -5451,16 +5454,12 @@ mod rom {
                 Ok(None)
             };
         let viz_blob = viz_data.as_ref().ok().copied().flatten();
-        let mut viz_latch = frame_latch();
-        let mut viz_tick = 0u32;
-        // The visualiser's per-frame main-loop share, in CPU cycles (the `viz:` row): worst and sum
-        // over the brackets no interrupt landed in, and how many one did.
-        let mut viz_update_worst = 0u32;
-        let mut viz_update_sum = 0u32;
-        let mut viz_update_clean = 0u32;
-        let mut viz_update_preempted = 0u32;
-        let viz_reactor: &'static mut album_player::viz::Reactor =
-            unsafe { &mut *core::ptr::addr_of_mut!(VIZ_REACTOR) };
+        // SAFETY: the main loop is these statics' only user (the vblank half reads `viz::arm::SHADOW`).
+        let viz_feed: &'static mut album_player::viz::feed::Feed =
+            unsafe { &mut *core::ptr::addr_of_mut!(VIZ_FEED) };
+        let viz_live: &'static mut album_player::ui::scene::live::Live =
+            unsafe { &mut *core::ptr::addr_of_mut!(VIZ_LIVE) };
+        viz_feed.begin(frame_latch());
         let mut paint = Paint::new(installed);
         paint.start(producer.total_samples as u32, 0);
         let mut visits: &'static mut Visits = unsafe { &mut *core::ptr::addr_of_mut!(VISITS) };
@@ -5878,65 +5877,37 @@ mod rom {
                     }
                 }
             }
-            // `VIZ` (§8): once per video frame, read the playing tick and publish the reactors'
-            // shadow. No cell, no commit: the vblank handler presents it. Paused (or any state but
-            // `Playing`) reads level 0 and no onset, so the meter falls and the pulse settles. The
-            // whole of this per-frame share is timed (`update_worst=` on the `viz:` row), so a rise in
-            // the pass is attributable to it or not, rather than a bisect.
-            if let Some(viz) = viz_blob {
+            // `VIZ` (§8): once per video frame, the feed reads the album position into one
+            // `Reading`, and `Live` hands it to the visualiser scene on screen and the cover pulse,
+            // which write the shadow the vblank handler presents. No cell, no commit. This loop
+            // supplies only what it alone knows — the frame, the transport, the position, the scene —
+            // and times the work on the audio clock (`update_worst=` on the `viz:` row): a bracket an
+            // interrupt landed in (a period boundary, or the frame latch moving) is counted, not timed.
+            if let Some(viz) = viz_blob.as_ref() {
                 let latch = frame_latch();
-                if latch != viz_latch {
-                    let viz_entry = audio_cycles_now();
-                    let frames = latch.wrapping_sub(viz_latch);
-                    viz_latch = latch;
-                    let playing = matches!(transport_state(), State::Playing);
+                if let Some(frames) = viz_feed.due(latch) {
+                    let entry = audio_cycles_now();
                     let track = album.track(producer.track as u32);
                     let in_track = position::committed_samples()
                         .saturating_sub(paint.base)
                         .min(track.n_samples.saturating_sub(1));
-                    let tick = viz.tick_at(track.start_sample.saturating_add(in_track));
-                    let (level, onset) = if playing {
-                        let onset = album_player::viz::onset_between(
-                            |t| viz.beat(t) == Some(true),
-                            viz_tick,
-                            tick,
-                        );
-                        (viz.loud(tick).unwrap_or(0), onset)
-                    } else {
-                        (0, false)
-                    };
-                    viz_tick = tick;
-                    let showing = match scene {
-                        surface::SceneId::Meter => album_player::viz::Showing::Meter,
-                        surface::SceneId::Art | surface::SceneId::TitleCard
-                            if tilesets.art_image.is_some() =>
-                        {
-                            album_player::viz::Showing::Cover
-                        }
-                        _ => album_player::viz::Showing::Other,
-                    };
-                    album_player::viz::arm::update(
-                        viz_reactor,
-                        album_player::viz::Input {
-                            level,
-                            onset,
-                            frames,
-                            showing,
-                        },
+                    let reading = viz_feed.read(
+                        viz,
+                        frames,
+                        matches!(transport_state(), State::Playing),
+                        track.start_sample.saturating_add(in_track),
                     );
-                    // The bracket is wall-clock, so an interrupt inside it would be counted as the
-                    // visualiser's: the audio period IRQ (a Timer2 boundary) or the vblank handler (the
-                    // frame latch moved). Such a bracket is counted as preempted and kept out of the
-                    // figures, which are then this code's own cost and nothing else's.
-                    let viz_exit = audio_cycles_now();
-                    if viz_exit.0.1 == viz_entry.0.1 && frame_latch() == latch {
-                        let viz_cost = audio_cycles_between(viz_entry, viz_exit);
-                        viz_update_worst = viz_update_worst.max(viz_cost);
-                        viz_update_sum = viz_update_sum.saturating_add(viz_cost);
-                        viz_update_clean += 1;
-                    } else {
-                        viz_update_preempted += 1;
-                    }
+                    let cover_shown =
+                        matches!(scene, surface::SceneId::Art | surface::SceneId::TitleCard)
+                            && tilesets.art_image.is_some();
+                    album_player::viz::arm::publish(|shadow| {
+                        viz_live.react(scene, cover_shown, &reading, shadow)
+                    });
+                    let exit = audio_cycles_now();
+                    viz_feed.cost.note(
+                        (exit.0.1 == entry.0.1 && frame_latch() == latch)
+                            .then(|| audio_cycles_between(entry, exit)),
+                    );
                 }
             }
             // **One commit site per pass** (ALBUM-UI.md §4.2, F6's `commits=`): the clock/bar reader,
@@ -6417,7 +6388,7 @@ mod rom {
             layout::SCENES.len()
         );
         // `VIZ` (§8): stop presenting before anything else takes the screen, then say what ran. The
-        // reactor's counts are the main loop's; `presents`/`kicks` are the vblank half's. AP-6's gate
+        // feed's counts and cost are the main loop's; `presents`/`kicks` are the vblank half's. AP-6's gate
         // reads this row beside the feed ledger and the handler's worst bracket.
         let (viz_presents, viz_kicks) = album_player::viz::arm::stop();
         match &viz_data {
@@ -6427,14 +6398,14 @@ mod rom {
                 blob.n_ticks(),
                 blob.has_loud(),
                 blob.has_beat(),
-                viz_reactor.updates,
-                viz_reactor.onsets,
+                viz_feed.updates,
+                viz_feed.onsets,
                 viz_kicks,
                 viz_presents,
-                viz_reactor.max_level,
-                viz_update_worst,
-                viz_update_sum / viz_update_clean.max(1),
-                viz_update_preempted,
+                viz_feed.max_level,
+                viz_feed.cost.worst,
+                viz_feed.cost.mean(),
+                viz_feed.cost.preempted,
                 PERIOD_CYCLES
             ),
             Ok(None) => agb::println!("[album-rom] viz: off (the album has no [viz])"),

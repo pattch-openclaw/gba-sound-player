@@ -512,7 +512,7 @@ pub enum SceneId {
     List,
     /// A12: the album's title card, with the cover's centre crop when `[art]` exists.
     TitleCard,
-    /// `VIZ` (§8): the palette meter. Drawn once; a level is a palette write (`viz.rs`). In the ring
+    /// `VIZ` (§8): the palette meter. Drawn once; a level is a palette write (`ui/scene/meter.rs`). In the ring
     /// only when the album has `[viz]` data.
     Meter,
     /// 2a's flat region fill — the boot scene under option (c).
@@ -1217,29 +1217,6 @@ impl Surface {
         );
     }
 
-    /// `VIZ`: the meter scene's **content** batch — the fifteen segments each side of the centre, in
-    /// [`viz::METER_ROWS`] rows, every cell in the `viz` bank (§8). Drawn once on entry; the level is
-    /// the palette's business from then on, so this batch is the scene's whole map cost (180 cells).
-    pub fn paint_meter(writes: &mut Writes) {
-        writes.clear();
-        let mut row = 0;
-        while row < crate::viz::METER_ROWS {
-            let mut col = 0;
-            while col < layout::REGION.cols {
-                let n = crate::viz::segment_at(col);
-                writes.push(Write {
-                    x: col as u8,
-                    y: (REGION_ROW + crate::viz::METER_ROW0 + row) as u8,
-                    tile: crate::viz::SEGMENT_FIRST + u16::from(n) - 1,
-                    bank: crate::viz::BANK_METER,
-                    source: Source::Viz,
-                });
-                col += 1;
-            }
-            row += 1;
-        }
-    }
-
     /// 2b PR-(3): paint the title card into the scene region.
     ///
     /// Every cell the card names is written with an **opaque** tile — the region fill,
@@ -1868,15 +1845,12 @@ mod arm {
             apply_to(&mut foreground, writes, tiles);
 
             // `VIZ` (§8.1): the meter's bank starts at its unlit colours, so its first entry shows
-            // the meter's shape before the reactor's first present.
+            // the meter's shape before the scene's first present.
             if crate::viz::ENABLED {
-                let mut meter = [0u16; 16];
-                let mut n = 1u8;
-                while n as usize <= crate::viz::SEGMENTS {
-                    meter[n as usize] = crate::viz::dim(n);
-                    n += 1;
-                }
-                gfx.set_background_palette(crate::viz::BANK_METER, &chrome::vram::palette(&meter));
+                gfx.set_background_palette(
+                    crate::ui::scene::meter::BANK,
+                    &chrome::vram::palette(&crate::ui::scene::meter::idle_colours()),
+                );
             }
 
             Self {
@@ -2036,7 +2010,7 @@ mod arm {
         pub art_image: Option<gba_art::art1::Art1<'static>>,
         /// The first `[palette] role = "art"` bank (variant B: 3).
         pub art_bank: u8,
-        /// The visualiser's authored tiles (`viz.rs`, `Source::Viz`): uploaded only when a cell uses them.
+        /// The visualiser's authored tiles (`ui/scene/meter.rs`, `Source::Viz`): uploaded only when a cell uses them.
         pub viz: TileSet,
     }
 
@@ -2070,7 +2044,7 @@ mod arm {
                 art,
                 art_image,
                 art_bank,
-                viz: crate::viz::arm::tile_set(),
+                viz: crate::ui::scene::meter::tile_set(),
             }
         }
 

@@ -1,4 +1,4 @@
-//! `ui/scene/` — the scene **pane**, and one file per scene *kind* that has interaction.
+//! `ui/scene/` — the scene **pane**, and one file per scene *kind* with state of its own.
 //!
 //! `mod.rs` is the pane: which kind is up, and §3's pane-level contract (`enter`, `leave`, `handle`).
 //! It holds no cursor of its own — §5.1 is explicit that **the scene owns its own cursor/scroll** — so
@@ -7,16 +7,21 @@
 //!
 //! ## One file per kind, and only the kinds that need one
 //!
-//! `list.rs` is the first, because the list is the only scene `layout_spec.toml` declares with
-//! `focus = "items"`. A kind with interaction owns **both halves** of itself in its file: the model
-//! (rows, cursor, edge) and the drawing of what its state means (the list draws its own window, its
-//! own columns, its own marks). The kinds that declare `focus = "none"` — `art`, `title_card`,
-//! `blank` today, `boot` when `BOOT` lands — have **no interaction state and no file**: they can never
-//! take the focus (§1.2: "a declared decision, not an error"), they need no `handle`, and what they
-//! paint is a picture, not a view of their own state, so it stays `surface::paint_*`. A file per
-//! item-less kind would be four copies of `Ignored`. When one of them gains interaction (a credits
-//! page with a page-down, a card whose `A` returns to the list) it gets `ui/scene/<kind>.rs` — model
-//! **and** drawing — and the leg that exercises it.
+//! A kind gets a file when it has **state of its own**, and the file owns **both halves** of it: the
+//! model and the drawing of what that state means. Two kinds have one today:
+//!
+//! - **`list.rs`**, the only scene `layout_spec.toml` declares with `focus = "items"`: its state is
+//!   interaction (rows, cursor, edge), and it draws its own window, columns and marks.
+//! - **`meter.rs`**, the `VIZ` level meter: its state is a live view of the visualiser feed (level,
+//!   peak, flash), and it draws its own tiles, cells and colours. It declares `focus = "none"`, so it
+//!   is no pane kind below: it holds no cursor and answers no action. `live.rs` routes the feed's
+//!   reading to it (and to any later visualiser scene).
+//!
+//! The other `focus = "none"` kinds — `art`, `title_card`, `blank`, `boot` — have **no state and no
+//! file**: they can never take the focus (§1.2: "a declared decision, not an error"), and what they
+//! paint is a picture, not a view of their own state, so it stays `surface::paint_*`. When one gains
+//! interaction (a credits page with a page-down, a card whose `A` returns to the list) or a live view,
+//! it gets `ui/scene/<kind>.rs` — model **and** drawing — and the leg that exercises it.
 //!
 //! That is the split ALBUM-UI.md §5.2 draws: `surface.rs` stays a **drawer** (cells, glyphs, banks,
 //! what a *mark* looks like) and never decides what a scene means; a scene file decides what it shows
@@ -29,6 +34,8 @@ use super::{Action, Context, Handled, scene_has_items};
 use crate::surface::SceneId;
 
 pub mod list;
+pub mod live;
+pub mod meter;
 
 use list::List;
 

@@ -167,7 +167,10 @@ examples/album_player/
   src/transport.rs         ring states: play / fade-out / silence / re-prime / fade-in / pause / end
   src/position.rs          the 32-bit session clock the UI reads (§4.4, §10.4)
   src/keys.rs              edge detect, repeat, the replay source (`input-replay`)
-  src/ui/                  the focus model, the action map, scenes (ALBUM-UI.md §5)
+  src/ui/                  the focus model, the action map, scenes (ALBUM-UI.md §5): `ui/scene/list.rs`,
+                           `meter.rs` (the VIZ meter) and `live.rs` (routes the VIZ reading to them)
+  src/viz/                 VIZ's shared plumbing (§8): `feed.rs` (ALVZ1 → one reading a frame), `pulse.rs`,
+                           `shadow.rs` and `arm.rs` (the vblank present and the post-commit republish)
   src/surface.rs           the one surface: band stack, scene slot, element-addressed redraw (§5.2)
   src/chrome.rs            the always-shown bands: title line, bar + clock, control art
   src/text.rs, glyphs.rs   text layout and the GENERATED glyph atlas (§5.5a)
@@ -180,7 +183,7 @@ examples/album_player/
   assets/                  GENERATED: per-track GAFP or one ULA2 stream, ALBM1, ART1
 ```
 
-Not yet written: `src/viz.rs`, the visualiser scenes over `crates/gba-viz`'s `ALVZ1` reader (§8, `VIZ`). The verdict screen (`PASSED` /
+The verdict screen (`PASSED` /
 `FAILED <term>` / `DATA ERROR`) is drawn by `album_play_main.rs`.
 
 ### 4.2 The seam is `PcmSource`
@@ -976,8 +979,24 @@ picture, so a reactor that needs one waits for authored artwork.
 - **With `[viz]`, the ring gains the meter** between `title_card` and `blank`, so the replay scripts'
   walks are unchanged. The cover pulse is a separate choice, and off unless the album names a level.
 - **Playback state.** Paused reads level 0 and no onset: the meter falls, the pulse settles with no
-  floor, nothing kicks. A seek or a skip reads only the new tick (`viz::onset_between`), so it never
-  fires a burst of stale beats.
+  floor, nothing kicks. A seek or a skip reads only the new tick (`viz::feed::onset_between`), so it
+  never fires a burst of stale beats.
+- **Where the code lives (2026-12-08).** A visualiser *scene* is a file in `ui/scene/` beside the list,
+  owning its model and its drawing: the meter is `ui/scene/meter.rs`. `crate::viz` is only what every
+  visualiser shares:
+  - `viz/feed.rs` turns the album position into one `Reading` a video frame (level, onset, frames)
+    and holds the pause and seek rules;
+  - `viz/pulse.rs` is the cover pulse, an overlay rather than a scene;
+  - `viz/shadow.rs` is one palette run for whichever visualiser scene is up, plus the pulse's
+    registers;
+  - `viz/arm.rs` has the two hooks.
+
+  `ui/scene/live.rs` is the one dispatch from the scene on screen to the scene that reacts. Only the
+  meter runs while it is up, and it starts fresh on each entry. The ROM main supplies only what it
+  alone knows: the frame, the transport, the position, the scene and the clock. A new visualiser scene
+  is a file with `react(&mut self, &Reading, &mut PaletteRun)` plus one arm in `live.rs`. Dispatch is
+  static (`match`, no `dyn`). After the move, `update_worst` read 4,602 / 3,072 c on ULI2 and
+  4,582 / 3,295 c on FLAC, unchanged within noise; `.iwram` stayed at 26,120 B.
 - **The verdict takeover** stops the presentation and clears the colour-effect unit first.
 - **Memory.** The `viz` kind's tiles are a pool term (`layout::POOL_VIZ` = 15, the meter's lamps), so
   variant B's audited sum is 476 / 512.
@@ -997,7 +1016,7 @@ level 15. The FLAC arm (`BACKEND=flac`) passes too:
 - **The pulse still decays smoothly**, because the handler steps it every frame (21,419 presents).
 
 **The main loop's share, printed (`update_worst=`, added 2026-12-08).** The `viz:` row prints the
-per-frame main-loop work — the blob reads, the onset scan and `Reactor::update` — as
+per-frame main-loop work — the feed's reading (blob reads, onset scan) and the scenes' `react` — as
 `update_worst=… update_mean=… preempted=… period=…`, so a rise in the pass is attributable to the
 visualiser or ruled out, not bisected. The bracket is read to the CPU cycle (the audio clock plus
 timer0's position in its sample; no new timer). It is wall-clock, so a bracket an interrupt lands in
@@ -1009,7 +1028,7 @@ the margin there is ~11 %) and `preempted` ≤ 5 % of updates. The handler's sha
 the vblank bracket the `input:` row gates.
 
 **Accepted: on FLAC the meter moves at the main loop's rate (ruled 2026-12-08).** The meter's colours
-are computed in `Reactor::update`, in the main loop, so on FLAC, where a decode frame holds the loop
+are computed in `Meter::react`, in the main loop, so on FLAC, where a decode frame holds the loop
 for up to 5 video frames, the meter updates at roughly 13,400 of 21,400 frames and can step by more
 than one level at once. Moving its fall into the vblank handler would make it 60 Hz on both codecs, at
 the cost of palette maths inside the interrupt, which is the handler budget the audio shares. The cover

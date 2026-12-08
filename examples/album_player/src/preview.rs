@@ -245,7 +245,7 @@ fn tile_pixel(source: Source, tile: u16, tx: u32, ty: u32) -> u8 {
         // The preview's ART1 compositor is PR-(4b)'s; no art write exists yet.
         Source::Art => 0,
         Source::Viz => {
-            let byte = crate::viz::TILES[tile as usize][(ty * 4 + tx / 2) as usize];
+            let byte = crate::ui::scene::meter::TILES[tile as usize][(ty * 4 + tx / 2) as usize];
             if tx % 2 == 0 { byte & 0x0F } else { byte >> 4 }
         }
     }
@@ -261,8 +261,8 @@ pub fn palette_rgb(bank: u8, value: u8) -> [u8; 3] {
         &chrome::PALETTE_TEXT
     };
     // The meter at rest: each segment's unlit colour (the ROM animates the bank from there).
-    let raw = if bank == crate::viz::BANK_METER {
-        crate::viz::dim(value & 0x0F)
+    let raw = if bank == crate::ui::scene::meter::BANK {
+        crate::ui::scene::meter::dim(value & 0x0F)
     } else {
         table[value as usize & 0x0F]
     };

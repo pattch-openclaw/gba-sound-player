@@ -143,20 +143,40 @@ fn a_doctored_byte_is_a_checksum_refusal() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// `VIZ`: the reactors that read the blob (`src/viz.rs`). Platform-free, so the rules a viewer sees —
-// instant rise, a fixed fall, the peak's hold, the beat's pulse at the album's level, pause — are
-// asserted here, and the ROM's `viz:` row and AP-6's gate are the runtime half.
+// `VIZ`: what reads the blob. Platform-free, so the rules a viewer sees are asserted here, by owner:
+// the feed (`viz/feed.rs`: pause, seek, frames), the meter scene (`ui/scene/meter.rs`: rise, fall,
+// peak, drawing), the cover pulse (`viz/pulse.rs`) and the dispatch between them
+// (`ui/scene/live.rs`). The ROM's `viz:` row and AP-6's gate are the runtime half.
 // ---------------------------------------------------------------------------------------------
 
 use album_player::surface::{self, SceneId};
-use album_player::{chrome, layout, viz};
+use album_player::ui::scene::{live::Live, meter};
+use album_player::viz::{self, Reading, feed, pulse, shadow::Shadow};
+use album_player::{chrome, layout};
 
-fn input(level: u8, onset: bool, showing: viz::Showing) -> viz::Input {
-    viz::Input {
+/// A hand-made timeline: one tick per sample, `loud` and `beat` as given.
+struct Timeline {
+    loud: Vec<u8>,
+    beats: Vec<u32>,
+}
+
+impl feed::Timeline for Timeline {
+    fn tick_at(&self, album_sample: u32) -> u32 {
+        album_sample.min(self.loud.len() as u32 - 1)
+    }
+    fn loud(&self, tick: u32) -> Option<u8> {
+        self.loud.get(tick as usize).copied()
+    }
+    fn beat(&self, tick: u32) -> Option<bool> {
+        Some(self.beats.contains(&tick))
+    }
+}
+
+fn reading(level: u8, onset: bool) -> Reading {
+    Reading {
         level,
         onset,
         frames: 1,
-        showing,
     }
 }
 
@@ -164,77 +184,222 @@ fn style(cover_pulse: viz::Pulse) -> viz::Style {
     viz::Style { cover_pulse }
 }
 
+/// One reading through the dispatch, with the shadow live as the ROM's `publish` leaves it.
+fn react(live: &mut Live, s: &mut Shadow, scene: SceneId, cover: bool, r: Reading) {
+    s.active = true;
+    live.react(scene, cover, &r, s);
+}
+
+// --- the feed ----------------------------------------------------------------------------------
+
+#[test]
+fn the_feed_reads_once_a_video_frame_and_spans_the_frames_a_pass_held() {
+    let mut f = feed::Feed::new();
+    f.begin(10);
+    assert_eq!(f.due(10), None, "no new frame, no reading");
+    assert_eq!(f.due(11), Some(1));
+    assert_eq!(
+        f.due(16),
+        Some(5),
+        "a pass that held the loop spans its frames"
+    );
+    let t = Timeline {
+        loud: vec![9; 4],
+        beats: vec![],
+    };
+    assert_eq!(
+        f.read(&t, 0, true, 0).frames,
+        1,
+        "a reading spans at least one frame"
+    );
+    let mut c = feed::Cost::new();
+    c.note(Some(100));
+    c.note(Some(300));
+    c.note(None);
+    assert_eq!((c.worst, c.mean(), c.preempted), (300, 200, 1));
+}
+
+#[test]
+fn paused_reads_silence_and_the_cover_settles() {
+    let t = Timeline {
+        loud: vec![15; 8],
+        beats: vec![1, 2, 3],
+    };
+    let mut f = feed::Feed::new();
+    let playing = f.read(&t, 1, true, 1);
+    assert_eq!((playing.level, playing.onset), (15, true));
+    let paused = f.read(&t, 1, false, 2);
+    assert_eq!(
+        (paused.level, paused.onset),
+        (0, false),
+        "paused reads level 0 and no beat, even on a beat tick"
+    );
+    assert_eq!((f.updates, f.onsets, f.max_level), (2, 1, 15));
+
+    let mut live = Live::new(style(viz::Pulse::Strong));
+    let mut s = Shadow::new();
+    react(&mut live, &mut s, SceneId::Art, true, reading(15, false));
+    s.step();
+    assert!(
+        s.registers().1 > 0,
+        "a strong pulse keeps a floor while it is loud"
+    );
+    react(&mut live, &mut s, SceneId::Art, true, paused);
+    s.step();
+    assert_eq!(s.registers(), (0, 0), "paused: no floor, no beat");
+}
+
+#[test]
+fn a_seek_never_fires_a_burst_of_stale_beats() {
+    let beats = |t: u32| t == 3 || t == 100;
+    assert!(
+        feed::onset_between(beats, 0, 4),
+        "a beat inside the ticks played"
+    );
+    assert!(
+        !feed::onset_between(beats, 3, 5),
+        "the last reading's own tick is not re-read"
+    );
+    assert!(
+        !feed::onset_between(beats, 50, 2),
+        "a rewind reads only the new tick"
+    );
+    assert!(
+        !feed::onset_between(beats, 0, 99),
+        "a jump past the scan bound reads only the new tick, not the ninety-nine skipped"
+    );
+    // Through the feed itself: a skip from tick 0 to 99 past a beat at 3 fires nothing.
+    let t = Timeline {
+        loud: vec![4; 128],
+        beats: vec![3],
+    };
+    let mut f = feed::Feed::new();
+    f.read(&t, 1, true, 0);
+    assert!(!f.read(&t, 1, true, 99).onset);
+    assert_eq!(f.onsets, 0);
+}
+
+// --- the meter scene ---------------------------------------------------------------------------
+
 #[test]
 fn the_meter_rises_at_once_and_falls_a_level_every_four_frames() {
-    let mut r = viz::Reactor::new(viz::Style::OFF);
-    let mut s = viz::Shadow::new();
-    r.update(input(12, false, viz::Showing::Meter), &mut s);
-    assert_eq!(r.shown(), 12, "attack is instant");
-    assert!(s.meter_dirty);
-    assert_eq!(s.meter[12], viz::lit(12));
-    assert_eq!(s.meter[13], viz::dim(13));
+    let mut m = meter::Meter::new();
+    let mut run = viz::shadow::PaletteRun::new();
+    m.react(&reading(12, false), &mut run);
+    assert_eq!(m.shown(), 12, "attack is instant");
+    assert!(run.dirty);
+    assert_eq!(run.bank, meter::BANK);
+    assert_eq!(run.words[12], meter::lit(12));
+    assert_eq!(run.words[13], meter::dim(13));
     for _ in 0..4 {
-        r.update(input(0, false, viz::Showing::Meter), &mut s);
+        m.react(&reading(0, false), &mut run);
     }
     assert_eq!(
-        r.shown(),
+        m.shown(),
         11,
         "the fall is FALL_Q4 sixteenths a frame: one level per four frames"
     );
-    assert_eq!(r.peak(), 12, "the peak holds while the level falls");
+    assert_eq!(m.peak(), 12, "the peak holds while the level falls");
     assert_eq!(
-        s.meter[12],
-        viz::PEAK,
+        run.words[12],
+        meter::PEAK,
         "the held peak is lit in the peak colour"
     );
 }
 
 #[test]
 fn the_peak_holds_then_falls_toward_the_level() {
-    let mut r = viz::Reactor::new(viz::Style::OFF);
-    let mut s = viz::Shadow::new();
-    r.update(input(15, false, viz::Showing::Meter), &mut s);
-    let hold = viz::PEAK_HOLD_FRAMES as usize;
-    for _ in 0..hold - 1 {
-        r.update(input(0, false, viz::Showing::Meter), &mut s);
+    let mut m = meter::Meter::new();
+    let mut run = viz::shadow::PaletteRun::new();
+    m.react(&reading(15, false), &mut run);
+    for _ in 0..meter::PEAK_HOLD_FRAMES as usize - 1 {
+        m.react(&reading(0, false), &mut run);
     }
-    assert_eq!(r.peak(), 15, "still held");
-    for _ in 0..(2 * viz::PEAK_FALL_FRAMES as usize + 1) {
-        r.update(input(0, false, viz::Showing::Meter), &mut s);
+    assert_eq!(m.peak(), 15, "still held");
+    for _ in 0..(2 * meter::PEAK_FALL_FRAMES as usize + 1) {
+        m.react(&reading(0, false), &mut run);
     }
-    assert!(r.peak() < 15, "the peak falls once the hold is over");
+    assert!(m.peak() < 15, "the peak falls once the hold is over");
 }
 
 #[test]
 fn an_unchanged_frame_writes_no_palette() {
-    let mut r = viz::Reactor::new(viz::Style::OFF);
-    let mut s = viz::Shadow::new();
-    r.update(input(0, false, viz::Showing::Other), &mut s);
-    s.meter_dirty = false;
-    r.update(input(0, false, viz::Showing::Other), &mut s);
+    let mut m = meter::Meter::new();
+    let mut run = viz::shadow::PaletteRun::new();
+    m.react(&reading(0, false), &mut run);
+    assert!(run.dirty, "a fresh meter always publishes its first frame");
+    run.dirty = false;
+    m.react(&reading(0, false), &mut run);
     assert!(
-        !s.meter_dirty,
+        !run.dirty,
         "a still meter costs the vblank handler no palette write"
     );
+    assert_eq!(meter::idle_colours(), meter::colours(0, 0, 0));
 }
 
 #[test]
+fn the_meter_is_drawn_once_in_the_region_in_its_bank() {
+    let mut writes = surface::Writes::new();
+    meter::paint(&mut writes);
+    let cells = writes.as_slice();
+    assert_eq!(cells.len(), (layout::REGION.cols * meter::ROWS) as usize);
+    assert!(
+        cells.len() <= 256,
+        "the content batch fits one scene entry's second batch"
+    );
+    for w in cells {
+        assert_eq!(w.source, surface::Source::Viz);
+        assert_eq!(w.bank, meter::BANK);
+        assert!((w.tile as usize) < meter::SEGMENTS);
+        assert!(u32::from(w.x) < layout::REGION.cols);
+        assert!(u32::from(w.y) < surface::REGION_ROW + layout::REGION.rows);
+        assert_eq!(
+            w.tile + 1,
+            u16::from(meter::segment_at(u32::from(w.x))),
+            "segment n is tile n − 1"
+        );
+    }
+    // Symmetric about the centre, 1 at the middle, 15 at the edges.
+    assert_eq!(meter::segment_at(14), 1);
+    assert_eq!(meter::segment_at(15), 1);
+    assert_eq!(meter::segment_at(0), 15);
+    assert_eq!(meter::segment_at(29), 15);
+}
+
+#[test]
+fn the_viz_tiles_are_what_the_pool_audit_counts_and_segment_n_is_entry_n() {
+    assert_eq!(meter::TILE_COUNT, layout::POOL_VIZ as usize);
+    assert_eq!(
+        meter::TILE_COUNT,
+        meter::SEGMENTS,
+        "the meter's lamps are the only viz tiles"
+    );
+    for n in 1..=meter::SEGMENTS {
+        let tile = &meter::TILES[n - 1];
+        // Pixel (0, 0) is entry n; column 7 is the transparent gap.
+        assert_eq!(tile[0] & 0x0F, n as u8);
+        assert_eq!(tile[3] >> 4, 0);
+    }
+}
+
+// --- the cover pulse ---------------------------------------------------------------------------
+
+#[test]
 fn an_onset_pulses_only_the_cover_at_the_albums_level() {
-    let mut r = viz::Reactor::new(style(viz::Pulse::Medium));
-    let mut s = viz::Shadow::new();
-    s.active = true;
-    r.update(input(8, true, viz::Showing::Cover), &mut s);
-    assert!(s.kick && s.pulse_on);
+    let mut live = Live::new(style(viz::Pulse::Medium));
+    let mut s = Shadow::new();
+    react(&mut live, &mut s, SceneId::Art, true, reading(8, true));
+    assert!(s.pulse.kick && s.pulse.on);
     let (bldcnt, bldy) = s.step();
-    assert!(!s.kick, "the handler consumes the kick");
+    assert!(!s.pulse.kick, "the handler consumes the kick");
     assert_eq!(s.kicks, 1);
-    assert_eq!(bldcnt, viz::BLDCNT_BRIGHTEN_BG1);
+    assert_eq!(bldcnt, pulse::BLDCNT_BRIGHTEN_BG1);
     assert_eq!(
         bldy,
         u16::from(viz::Pulse::Medium.peak()),
         "a kick is the level's full flash"
     );
-    for _ in 0..viz::FLASH_MAX {
+    for _ in 0..pulse::FLASH_MAX {
         s.step();
     }
     assert_eq!(
@@ -243,7 +408,7 @@ fn an_onset_pulses_only_the_cover_at_the_albums_level() {
         "the flash decays, and at a quiet level it leaves no floor"
     );
 
-    r.update(input(8, true, viz::Showing::Meter), &mut s);
+    react(&mut live, &mut s, SceneId::Meter, false, reading(8, true));
     s.step();
     assert_eq!(
         s.registers(),
@@ -255,7 +420,7 @@ fn an_onset_pulses_only_the_cover_at_the_albums_level() {
 #[test]
 fn the_cover_pulse_levels_are_ordered_and_off_never_touches_the_blend_unit() {
     // The album's choice, at a beat and at a loud floor: off < subtle < medium < strong.
-    let peak = |p: viz::Pulse, level: u8| p.bldy(viz::FLASH_MAX, level);
+    let peak = |p: viz::Pulse, level: u8| p.bldy(pulse::FLASH_MAX, level);
     for level in [0u8, 15] {
         let ladder: Vec<u16> = viz::Pulse::ALL.iter().map(|&p| peak(p, level)).collect();
         assert_eq!(ladder[0], 0, "off is no pulse at level {level}");
@@ -276,10 +441,9 @@ fn the_cover_pulse_levels_are_ordered_and_off_never_touches_the_blend_unit() {
     );
 
     // `off` is not a weak pulse: a kick on the cover leaves BLDCNT alone.
-    let mut r = viz::Reactor::new(viz::Style::OFF);
-    let mut s = viz::Shadow::new();
-    s.active = true;
-    r.update(input(15, true, viz::Showing::Cover), &mut s);
+    let mut live = Live::new(viz::Style::OFF);
+    let mut s = Shadow::new();
+    react(&mut live, &mut s, SceneId::Art, true, reading(15, true));
     assert_eq!(s.step(), (0, 0));
     assert_eq!(s.kicks, 1, "the beat is still counted");
     let names: Vec<&str> = viz::Pulse::ALL.iter().map(|p| p.name()).collect();
@@ -290,92 +454,35 @@ fn the_cover_pulse_levels_are_ordered_and_off_never_touches_the_blend_unit() {
     );
 }
 
-#[test]
-fn paused_reads_silence_and_the_cover_settles() {
-    let mut r = viz::Reactor::new(style(viz::Pulse::Strong));
-    let mut s = viz::Shadow::new();
-    s.active = true;
-    r.update(input(15, false, viz::Showing::Cover), &mut s);
-    s.step();
-    let loud = s.registers().1;
-    assert!(loud > 0, "a strong pulse keeps a floor while it is loud");
-    r.update(input(0, false, viz::Showing::Cover), &mut s);
-    s.step();
-    assert_eq!(
-        s.registers(),
-        (0, 0),
-        "paused reads level 0: no floor, no beat"
-    );
-    assert_eq!(r.shown(), 14, "and the meter starts to fall");
-}
+// --- the dispatch ------------------------------------------------------------------------------
 
 #[test]
-fn a_seek_never_fires_a_burst_of_stale_beats() {
-    let beats = |t: u32| t == 3 || t == 100;
+fn only_the_visualiser_scene_on_screen_reacts_and_entering_it_starts_fresh() {
+    let mut live = Live::new(viz::Style::OFF);
+    let mut s = Shadow::new();
+    react(&mut live, &mut s, SceneId::Art, false, reading(12, false));
     assert!(
-        viz::onset_between(beats, 0, 4),
-        "a beat inside the ticks played"
+        !s.palette.dirty,
+        "a scene off screen writes no palette and costs nothing"
     );
-    assert!(
-        !viz::onset_between(beats, 3, 5),
-        "the last reading's own tick is not re-read"
-    );
-    assert!(
-        !viz::onset_between(beats, 50, 2),
-        "a rewind reads only the new tick"
-    );
-    assert!(
-        !viz::onset_between(beats, 0, 99),
-        "a jump past the scan bound reads only the new tick, not the ninety-nine skipped"
-    );
-}
-
-#[test]
-fn the_meter_is_drawn_once_in_the_region_in_the_viz_bank() {
-    let mut writes = surface::Writes::new();
-    surface::Surface::paint_meter(&mut writes);
-    let cells = writes.as_slice();
+    react(&mut live, &mut s, SceneId::Meter, false, reading(12, false));
+    assert!(s.palette.dirty && s.palette.bank == meter::BANK);
+    assert_eq!(live.meter.shown(), 12);
+    react(&mut live, &mut s, SceneId::Meter, false, reading(0, false));
     assert_eq!(
-        cells.len(),
-        (layout::REGION.cols * viz::METER_ROWS) as usize
+        live.meter.peak(),
+        12,
+        "while it stays up the meter keeps its peak"
     );
-    assert!(
-        cells.len() <= 256,
-        "the content batch fits one scene entry's second batch"
-    );
-    for w in cells {
-        assert_eq!(w.source, surface::Source::Viz);
-        assert_eq!(w.bank, viz::BANK_METER);
-        assert!((w.tile as usize) < viz::SEGMENTS);
-        assert!(u32::from(w.x) < layout::REGION.cols);
-        assert!(u32::from(w.y) < surface::REGION_ROW + layout::REGION.rows);
-        assert_eq!(
-            w.tile + 1,
-            u16::from(viz::segment_at(u32::from(w.x))),
-            "segment n is tile n − 1"
-        );
-    }
-    // Symmetric about the centre, 1 at the middle, 15 at the edges.
-    assert_eq!(viz::segment_at(14), 1);
-    assert_eq!(viz::segment_at(15), 1);
-    assert_eq!(viz::segment_at(0), 15);
-    assert_eq!(viz::segment_at(29), 15);
-}
-
-#[test]
-fn the_viz_tiles_are_what_the_pool_audit_counts_and_segment_n_is_entry_n() {
-    assert_eq!(viz::TILE_COUNT, layout::POOL_VIZ as usize);
+    react(&mut live, &mut s, SceneId::List, false, reading(0, false));
+    s.palette.dirty = false;
+    react(&mut live, &mut s, SceneId::Meter, false, reading(3, false));
     assert_eq!(
-        viz::TILE_COUNT,
-        viz::SEGMENTS,
-        "the meter's lamps are the only viz tiles"
+        (live.meter.shown(), live.meter.peak()),
+        (3, 3),
+        "re-entry starts from the music, not the last visit's peak"
     );
-    for n in 1..=viz::SEGMENTS {
-        let tile = &viz::TILES[n - 1];
-        // Pixel (0, 0) is entry n; column 7 is the transparent gap.
-        assert_eq!(tile[0] & 0x0F, n as u8);
-        assert_eq!(tile[3] >> 4, 0);
-    }
+    assert!(s.palette.dirty, "and its first reading always publishes");
 }
 
 #[test]

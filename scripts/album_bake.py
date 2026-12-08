@@ -2675,7 +2675,7 @@ ELEMENT_KINDS = ("text", "art", "bar")
 #:   * `viz`       — the meter's segment tiles (`VIZ_TILES`, ALBUM-PLAYER.md §8.1). Counted
 #:                   once however many viz scenes a variant declares, because they share one set.
 SCENE_KINDS = ("fill", "text", "art", "composite", "viz")
-#: `examples/album_player/src/viz.rs`'s `TILE_COUNT`: the meter's 15 segments.
+#: `examples/album_player/src/ui/scene/meter.rs`'s `TILE_COUNT`: the meter's 15 segments.
 #: The ROM asserts `viz::TILE_COUNT == layout::POOL_VIZ`, so the two cannot drift.
 VIZ_TILES = 15
 #: ALBUM-UI.md §1.2's closed activation vocabulary. An item's `activate` is one of
