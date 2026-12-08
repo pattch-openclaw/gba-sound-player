@@ -16,7 +16,7 @@
         uli-player-cross uli-player-cross-rom \
         uli-overlay-test uli-kernel-twin \
         album-probe-art album-probe-test album-probe-rom album-probe \
-        album-bake album-flac-bake album-clean album-pack-check album-seam-test album-geometry-test album-layout-test album-glyphs-test album-rom album-rom-test album-player-rom album-test album-card-test album-paint-test album-list-test album-art-check album-sprites-check \
+        album-bake album-flac-bake album-clean album-pack-check album-seam-test album-geometry-test album-layout-test album-glyphs-test album-rom album-rom-test album-player-rom album-print-rom album-test album-card-test album-paint-test album-list-test album-art-check album-sprites-check \
         album-refusal-test album-uli2-bake album-uli2-pack-check album-uli2-seam-test album-uli2-rom-test album-uli2-test \
         album-preview album-snapshots album-preview-check album-diff-rom \
         clean clean-cache check help toolchain-check target-spec-check
@@ -2738,6 +2738,12 @@ album-player-rom: album-bake
 	@size -A $(ALBUM_ROM_BIN) | grep -E '^(File|\.text|\.iwram|\.bss)'
 	@echo "  run: timeout -k 5 600 $(GBA_TEST_RUNNER) $(ALBUM_FAST_ROM) 2>&1 | grep '^\[album-rom\]'"
 	@echo "  this build does not verify decoded content: pcm/fifo/assets are SKIPPED, by design."
+
+# Which file the two album images are written to, for a caller that copies one (the album generator,
+# RB-1.4): `make -s album-print-rom [AUDITED=1] [BACKEND=…]` prints `album-rom`'s name under AUDITED=1
+# and `album-player-rom`'s otherwise. It builds nothing; it exists so the names live only here.
+album-print-rom:
+	@echo $(if $(filter 1,$(AUDITED)),$(ALBUM_BACKEND_ROM),$(ALBUM_FAST_ROM))
 
 # The hardware differential pair for the page-fill hypothesis (ALBUM-PLAYER.md §5.2's note; §13 AP-7a).
 # `album-player-fill.gba` is the fast player with the explicit transparent page fill over every visible

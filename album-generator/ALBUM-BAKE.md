@@ -1,8 +1,9 @@
 # Baking an album you bring
 
-**Status (2026-12-08): draft — RB-1 is in progress.** `./generate.sh` reads your album file,
-writes the derived config and runs every pre-encode check on it (RB-1.3), printing each decision
-it made. It does not build a ROM yet: after the checks it exits 2 and names RB-1.4. The plan, its steps and its
+**Status (2026-12-08): RB-1 is in progress; the generator builds ROMs.** `./generate.sh` reads
+your album file, derives and checks the config (RB-1.3), then bakes and builds the ROM into
+`build/<slug>.gba` (RB-1.4). `--clean` and `--clean-all` work. What is still missing is the
+generator's own self-test and its make targets (RB-1.5). The plan, its steps and its
 rulings are in [`../ALBUM-PLAYER.md`](../ALBUM-PLAYER.md) §9.2. This page is the one a person reads
 first. Each limit it lists names the tool that enforces it, so this page is never the only copy of a
 rule.
@@ -14,7 +15,7 @@ and neither is the ROM it builds. That is the difference between a *generated al
 *test albums* in `examples/album_player/`, which exist to validate the tool and whose sources are
 tracked so anyone can re-run its gates. Only test albums are held to that rule.
 
-## What the generator will do
+## What the generator does
 
 ```
 album-generator/assets/   album.toml (title, cover, tracks in order), your cover, your audio
@@ -27,8 +28,26 @@ examples/album_player/album-generated.toml     derived and gitignored
 album-generator/build/my-album.gba             gitignored; printed with what it does not verify
 ```
 
+**The ROM's name** is the album title folded to ASCII and lowercased, with each run of other
+characters turned into `-`: "Tide Pool — Live" becomes `tide-pool-live.gba`. The FLAC arm adds
+`-flac` and the audited image adds `-audited`, so the builds never overwrite each other. A title
+with no ASCII letter or digit is refused (`title-slug-empty`), because the GBA shows the same
+ASCII fold and would show it blank.
+
+**Which image.** By default you get the *player image*: it opens on the first track, and it does
+not check the decoded audio on the device (its log prints those checks as `SKIPPED`). `--audited`
+builds the image the test runs use instead. It checks every decoded sample against the bake's
+reference while it plays, and prints `verdict PASSED` when played to the end in mGBA. It boots
+more slowly, it opens on the **second** track, and so it needs at least two
+(`audited-one-track`).
+
+**How long.** The ULI2 encode is the slow part, about 0.7 s per second of audio on this project's
+reference host (an arm64 board), so a 40-minute album takes about half an hour. A repeat build of
+the same audio reads the encode cache and takes under a minute. FLAC encodes much faster.
+
 When you are done: `./generate.sh --clean` removes the intermediates and keeps `build/`.
-`./generate.sh --clean-all` also removes `build/`.
+`./generate.sh --clean-all` also removes `build/`. Neither touches the encode cache, which
+`make clean-deep` drops.
 
 The generator is glue. It derives a config and calls the existing make targets; it packs nothing
 and emits no geometry. There is exactly one implementation of "make a ROM" (`ALBUM-PLAYER.md` §12.1).
@@ -87,6 +106,8 @@ title = "First"       # optional: else the file's tag, else its file name
 | without `[art] cover`, exactly one `cover.png`/`.jpg`/`.jpeg` in `assets/` | `scripts/album_generate.py` | `cover-fallback` |
 | without `[[track]]`, at least one audio file in `assets/` (by extension: `.wav`, `.flac`, `.mp3`, `.ogg`, `.opus`, `.m4a`, `.aiff`, …) | `scripts/album_generate.py` | `no-audio` |
 | `--variant` names a variant with a glyph atlas (today only `B`) | `scripts/album_bake.py` (`check_only`, via `album_glyphs.py`) | `glyphs` |
+| the title has at least one ASCII letter or digit (it names the ROM) | `scripts/album_generate.py` (`checked_slug`) | `title-slug-empty` |
+| `--audited` needs at least two tracks (the audited image opens on the second) | `scripts/album_generate.py` (`derive`) | `audited-one-track` |
 | every audio file exists and ffmpeg can decode it | `scripts/album_bake.py` (`check_source`) | `source` |
 | a clip gives both `start_sample` and `end_sample`, end after start, inside the file | `scripts/album_bake.py` (`TrackConfig`, `check_source`) | `config`, `clip window` |
 | a clip's file is `.wav` or `.flac` (its rate and length come from its header) | `scripts/album_prep.py` (`probe`) | `unreadable source` |

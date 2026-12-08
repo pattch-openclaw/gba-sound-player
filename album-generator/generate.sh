@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # album-generator/generate.sh — bake an album you bring into a GBA ROM.
 #
-# Status: PARTIAL (RB-1.0, ALBUM-PLAYER.md §9.2; interface per the RB-1.1 rulings of 2026-12-07).
-# The arguments are parsed and checked, the config is derived and checked, and then every run
-# exits 2 naming the step that is missing. Nothing is baked, built or cleaned yet. The steps:
+# Status: builds (RB-1.0, ALBUM-PLAYER.md §9.2; interface per the RB-1.1 rulings of 2026-12-07).
+# It derives the config, checks it, bakes and builds the ROM with one make call and copies it to
+# build/<slug>.gba; --clean and --clean-all work. Only --self-test is still missing. The steps:
 #   RB-1.2  the bake changes this script depends on (fixture-only cover rule, --check-only) — LANDED
 #   RB-1.3  derive examples/album_player/album-generated.toml and run album_bake.py --check-only  — LANDED
-#   RB-1.4  one make call for the codec, the copy to build/<slug>.gba, --clean / --clean-all
+#   RB-1.4  one make call for the codec, the copy to build/<slug>.gba, --clean / --clean-all  — LANDED
 #   RB-1.5  the make targets and --self-test
 #
 # This script is glue: it will derive a config and call the existing make targets. It must never
@@ -41,7 +41,7 @@ housekeeping:
   --self-test         run the generator's own checks (RB-1.5)
   -h, --help          show this help
 
-status: derives and checks the config; every run exits 2 until RB-1.4 (the build) lands.
+Run one album build at a time: the bake writes one set of generated files in the crate.
 EOF
 }
 
@@ -72,9 +72,21 @@ while [ $# -gt 0 ]; do
 	esac
 done
 
+repo="$(cd "$here/.." && pwd)"
+build="$here/build"
+
 if [ -n "$clean" ]; then
-	echo "generate.sh: $clean is RB-1.4 and has not landed (ALBUM-PLAYER.md §9.2)" >&2
-	exit 2
+	# The intermediates are one list, `make album-clean`: the bake's generated files, the derived
+	# config and the Makefile-named album ROMs. It keeps the ULI2 encode cache, which is keyed by
+	# content and shared with the test albums. --clean keeps build/, the run's product.
+	make --no-print-directory -C "$repo" album-clean
+	if [ "$clean" = "--clean-all" ]; then
+		rm -rf "$build"
+		echo "generate.sh: removed ${build#"$repo"/}"
+	else
+		echo "generate.sh: kept ${build#"$repo"/}"
+	fi
+	exit 0
 fi
 if [ "$self_test" -eq 1 ]; then
 	echo "generate.sh: --self-test is RB-1.5 and has not landed (ALBUM-PLAYER.md §9.2)" >&2
@@ -90,7 +102,6 @@ uli2 | flac) ;;
 esac
 [ -d "$assets" ] || { echo "generate.sh: $assets is not a directory" >&2; exit 2; }
 assets="$(cd "$assets" && pwd)"
-repo="$(cd "$here/.." && pwd)"
 derived="$repo/examples/album_player/album-generated.toml"
 
 # The environment (review item 6): every make target needs the pinned toolchain and the venv
@@ -115,12 +126,41 @@ export PYTHONUNBUFFERED=1
 
 # Derive the config (RB-1.3). The helper reads the album file, applies the fallbacks, copies
 # [art]/[out]/[layout] from the tracked album.toml and prints every decision it made.
+if [ "$audited" -eq 1 ]; then audited_flag="--audited"; else audited_flag=""; fi
 python3 scripts/album_generate.py derive --assets "$assets" --backend "$backend" \
-	${variant:+--variant "$variant"} --out "$derived"
+	${variant:+--variant "$variant"} ${audited_flag:+"$audited_flag"} --out "$derived"
 
 # Every limit the bake can check before encoding, on the derived config, writing nothing.
 python3 scripts/album_bake.py "$derived" --backend "$backend" --check-only
 
-echo "generate.sh: the album checks out. Building the ROM ($rom_target, build/<slug>.gba) is RB-1.4" \
-	"and has not landed (ALBUM-PLAYER.md §9.2)." >&2
-exit 2
+# The names: the file make writes (asked of the Makefile, never restated here) and the one in build/.
+if [ "$audited" -eq 1 ]; then
+	made="$repo/$(make -s --no-print-directory album-print-rom BACKEND="$backend" AUDITED=1)"
+	name="$(python3 scripts/album_generate.py rom-name --config "$derived" --audited)"
+else
+	made="$repo/$(make -s --no-print-directory album-print-rom BACKEND="$backend")"
+	name="$(python3 scripts/album_generate.py rom-name --config "$derived")"
+fi
+
+# One make call bakes and builds (both targets depend on album-bake). There is one implementation
+# of "make a ROM" (ALBUM-PLAYER.md §12.1); this script only chooses which.
+echo "generate.sh: make $rom_target BACKEND=$backend ALBUM=${derived#"$repo"/}"
+rm -f "$made"
+make --no-print-directory "$rom_target" ALBUM="$derived" BACKEND="$backend"
+[ -f "$made" ] || { echo "generate.sh: make $rom_target finished but $made is missing" >&2; exit 1; }
+
+mkdir -p "$build"
+cp "$made" "$build/$name"
+
+echo
+echo "generate.sh: built ${build#"$repo"/}/$name ($(wc -c < "$build/$name") bytes, $backend)"
+if [ "$audited" -eq 1 ]; then
+	echo "  This is the audited image. It checks the decoded audio against the bake's reference only"
+	echo "  while it plays: run it to the end in mGBA and read the log for 'verdict PASSED'. It opens"
+	echo "  on the album's second track, as the test runs do. Build without --audited to get the ROM to play."
+else
+	echo "  This is the player image. It opens on the first track and does not check the decoded audio"
+	echo "  on the device (its pcm/fifo/assets checks print SKIPPED, by design); the bake checked every"
+	echo "  limit before encoding. --audited builds the image that proves the decode."
+fi
+echo "  Remove the intermediates with: album-generator/generate.sh --clean (keeps build/)"

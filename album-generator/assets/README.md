@@ -4,10 +4,9 @@ This folder is where an album you bring goes: **bring your own assets**. Nothing
 except this README (`.gitignore` keeps it that way), so your audio and cover never enter the
 repository by accident, and they never need to.
 
-**Status (2026-12-08):** `../generate.sh` reads this folder, derives the bake's config from
-`album.toml` and checks it (RB-1.3, `ALBUM-PLAYER.md` §9.2). It stops before building the ROM
-until RB-1.4 lands. The complete example below is tested: `scripts/album_generate.py --self-test`
-derives it and runs the bake's own checks on it.
+**Status (2026-12-08):** `../generate.sh` reads this folder, checks it, and builds the ROM into
+`../build/<slug>.gba` (RB-1.3 and RB-1.4, `ALBUM-PLAYER.md` §9.2). The complete example below is
+tested: `scripts/album_generate.py --self-test` derives it and runs the bake's own checks on it.
 
 ## What goes here
 

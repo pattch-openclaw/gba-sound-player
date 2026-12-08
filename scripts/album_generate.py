@@ -19,9 +19,14 @@ so there is one copy of each rule. The refusals here are the album file's own:
   album-file-value     a missing or empty title, or a value of the wrong type
   cover-fallback       no [art] cover, and not exactly one cover.png/.jpg/.jpeg in the folder
   no-audio             no [[track]], and no audio file in the folder to fall back to
+  title-slug-empty     the title has no ASCII letter or digit, so it names no ROM (and the
+                       GBA, which shows the ASCII fold, would show it blank)
+  audited-one-track    --audited on a one-track album: the audited image opens on the second
+                       track (the test runs' start), so it does not compile for one track
 
 Usage:
-  python3 scripts/album_generate.py derive --assets DIR [--backend uli2|flac] [--variant ID] [--out PATH]
+  python3 scripts/album_generate.py derive --assets DIR [--backend uli2|flac] [--variant ID] [--audited] [--out PATH]
+  python3 scripts/album_generate.py rom-name [--config PATH] [--audited]
   python3 scripts/album_generate.py --self-test
 """
 from __future__ import annotations
@@ -39,6 +44,8 @@ import wave
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO / "scripts"))
+from album_prep import fold  # noqa: E402  (the one ASCII fold in the tree; review item 4)
 TEST_ALBUM = REPO / "examples" / "album_player" / "album.toml"
 DERIVED = REPO / "examples" / "album_player" / "album-generated.toml"
 ALBUM_FILE = "album.toml"
@@ -190,7 +197,36 @@ def resolve_tracks(assets: Path, doc: dict) -> tuple[list[dict], list[str]]:
 # --- the derived config -----------------------------------------------------------------
 
 
-def derive(assets: Path, backend: str = "uli2", variant: str = "") -> tuple[dict, list[str]]:
+def slug(title: str) -> str:
+    """The ROM's file-name stem (RB-1.4, review item 4): the bake's own ASCII fold of the title,
+    lowercased, each run of characters outside [a-z0-9] turned into one `-`, trimmed."""
+    return re.sub(r"[^a-z0-9]+", "-", fold(title).lower()).strip("-")
+
+
+def checked_slug(title: str) -> str:
+    stem = slug(title)
+    if not stem:
+        raise Refusal(
+            "title-slug-empty",
+            f"[album] title {title!r} has no ASCII letter or digit, so it names no ROM file. The "
+            "GBA shows titles in their ASCII fold (ALBUM-PLAYER.md §5.5), so it would also show this "
+            "one blank. Give a title with at least one ASCII letter or digit.",
+        )
+    return stem
+
+
+def rom_name(config: dict, audited: bool) -> str:
+    """`<slug>[-flac][-audited].gba` — ULI2 is the default codec and has no suffix."""
+    name = checked_slug(config["album"]["title"])
+    if config["out"]["backend"] == "flac":
+        name += "-flac"
+    if audited:
+        name += "-audited"
+    return name + ".gba"
+
+
+def derive(assets: Path, backend: str = "uli2", variant: str = "",
+           audited: bool = False) -> tuple[dict, list[str]]:
     """The full config for the bake, and the decisions to print."""
     if backend not in BACKENDS:
         raise Refusal("backend", f"--backend {backend!r}; this tree builds {', '.join(BACKENDS)}")
@@ -200,6 +236,7 @@ def derive(assets: Path, backend: str = "uli2", variant: str = "") -> tuple[dict
 
     album = doc["album"]
     meta = {"title": album["title"], "artist": album.get("artist", DEFAULT_ARTIST)}
+    checked_slug(meta["title"])  # refused here, before any check or build, not after the encode
     if "year" in album:
         meta["year"] = album["year"]
     # Copied, never written: the art style and the codec settings are the test album's, with
@@ -210,6 +247,16 @@ def derive(assets: Path, backend: str = "uli2", variant: str = "") -> tuple[dict
     out = {k: v for k, v in test["out"].items() if k != "rom"}
     out["backend"] = backend
     tracks, track_notes = resolve_tracks(assets, doc)
+    if audited and len(tracks) < 2:
+        # `make album-rom` builds without `product-start`, so its image opens on track index 1
+        # (`START_TRACK` in album_play_main.rs) and a one-track album fails to compile after the
+        # encode, as an index out of bounds. Refused here instead, by name and before any work.
+        raise Refusal(
+            "audited-one-track",
+            "--audited builds the test runs' image, which opens on the album's second track, so it "
+            "needs at least two tracks. Build this album without --audited (the player image opens "
+            "on the first track).",
+        )
 
     config = {"album": meta, "art": art, "out": out}
     layout = dict(test.get("layout", {}))
@@ -272,11 +319,11 @@ def write_config(config: dict, path: Path, source: Path) -> None:
     tmp.replace(path)
 
 
-def run_derive(assets: Path, backend: str, variant: str, out: Path) -> int:
+def run_derive(assets: Path, backend: str, variant: str, out: Path, audited: bool = False) -> int:
     assets = Path(os.path.abspath(assets))
     if not assets.is_dir():
         raise Refusal("album-file-missing", f"{assets} is not a directory")
-    config, notes = derive(assets, backend, variant)
+    config, notes = derive(assets, backend, variant, audited)
     write_config(config, out, assets / ALBUM_FILE)
     print(f"album_generate: {assets / ALBUM_FILE}")
     for note in notes:
@@ -382,6 +429,16 @@ def self_test() -> int:
             config, _ = derive(assets, "flac", "A")
             assert config["out"]["backend"] == "flac"
             assert config["layout"] == {"variant": "A"}
+            # RB-1.4: the audited image opens on track index 1, so one track is refused by name
+            # (measured: it otherwise fails to compile after the encode), and two are accepted.
+            try:
+                derive(assets, audited=True)
+            except Refusal as exc:
+                assert exc.rule == "audited-one-track", exc.rule
+            else:
+                raise AssertionError("--audited accepted a one-track album")
+            _wav(assets / "b.wav", 4800)
+            assert len(derive(assets, audited=True)[0]["track"]) == 2
 
         def defaults_and_fallbacks() -> None:
             # A title-only file: artist "unknown", no year, the one cover.* in the folder, and
@@ -469,6 +526,45 @@ def self_test() -> int:
         check("quotes, backslashes and non-ASCII text survive the TOML round trip", text_survives_the_round_trip)
         check("each album-file refusal fires by name", refusals_by_name)
 
+        def rom_names() -> None:
+            # RB-1.4: the slug is the bake's fold, lowercased, runs of anything else -> one `-`.
+            cases = {
+                "Night Swim": "night-swim",
+                "Tide Pool — Live": "tide-pool-live",
+                "Ünïcødé  (Deluxe!)": "unicde-deluxe",
+                '  Say "Hi" \\ 2026  ': "say-hi-2026",
+                "日本の夜 Vol. 2": "vol-2",
+            }
+            for title, stem in cases.items():
+                assert slug(title) == stem, f"{title!r} -> {slug(title)!r}, expected {stem!r}"
+            base = {"album": {"title": "Night Swim"}, "out": {"backend": "uli2"}}
+            flac = {"album": {"title": "Night Swim"}, "out": {"backend": "flac"}}
+            assert rom_name(base, False) == "night-swim.gba"
+            assert rom_name(base, True) == "night-swim-audited.gba"
+            assert rom_name(flac, False) == "night-swim-flac.gba"
+            assert rom_name(flac, True) == "night-swim-flac-audited.gba"
+            for title in ("日本の夜", "—", "!!!"):
+                try:
+                    slug_config = {"album": {"title": title}, "out": {"backend": "uli2"}}
+                    rom_name(slug_config, False)
+                except Refusal as exc:
+                    assert exc.rule == "title-slug-empty", exc.rule
+                else:
+                    raise AssertionError(f"{title!r} was given a ROM name")
+            # ... and `derive` refuses it before anything else runs.
+            assets = root / "slug"
+            assets.mkdir()
+            (assets / ALBUM_FILE).write_text('[album]\ntitle = "日本の夜"\n', encoding="utf-8")
+            try:
+                derive(assets)
+            except Refusal as exc:
+                assert exc.rule == "title-slug-empty", exc.rule
+            else:
+                raise AssertionError("derive accepted a title with no slug")
+            print("  e.g. 'Tide Pool — Live' -> tide-pool-live.gba; '日本の夜' is refused (title-slug-empty)")
+
+        check("the ROM's name is the title's slug, with the codec and audited suffixes", rom_names)
+
     print(f"legs: {legs}, failures: {failures}")
     return 1 if failures else 0
 
@@ -481,13 +577,21 @@ def main(argv: list[str] | None = None) -> int:
     d.add_argument("--assets", type=Path, required=True)
     d.add_argument("--backend", default="uli2", choices=BACKENDS)
     d.add_argument("--variant", default="")
+    d.add_argument("--audited", action="store_true", help="the audited image will be built (needs two tracks)")
     d.add_argument("--out", type=Path, default=DERIVED)
+    r = sub.add_parser("rom-name", help="print the ROM's file name in build/ for the derived config")
+    r.add_argument("--config", type=Path, default=DERIVED)
+    r.add_argument("--audited", action="store_true")
     args = parser.parse_args(argv)
     try:
         if args.self_test:
             return self_test()
         if args.command == "derive":
-            return run_derive(args.assets, args.backend, args.variant, args.out.resolve())
+            return run_derive(args.assets, args.backend, args.variant, args.out.resolve(), args.audited)
+        if args.command == "rom-name":
+            config = tomllib.loads(args.config.read_text(encoding="utf-8"))
+            print(rom_name(config, args.audited))
+            return 0
         parser.print_help()
         return 2
     except Refusal as exc:
