@@ -4818,10 +4818,46 @@ of `preview.rs` with the surface legs. It cannot be split: the moment the chrome
 map, the preview canvas and every tracked snapshot in `album-preview-check` are wrong in the same commit,
 so "plumbing first, chrome later" ships a green whose picture lies. Its green is the numbers moving the
 right way — a chrome-only pass takes **no** commit and therefore no VBlank wait, `commits=` on the
-`focus:` row falls, and the `producer frame worst` / pass bounds hold or improve — with `obj:` carrying
-presents, entries, bytes and `deferred=`. *(c)* **AP-7a's legs**, which are the hardware half of two
-claims this tree can otherwise only assert: the bus contention named in §5.7's cost list, and that row's
-(5) placement witness re-baselined with whichever icon set is on the band.
+`focus:` row falls, the `producer frame worst` / pass bounds hold or improve, and a fixture album
+made only of short tracks books `underflows=0` — with `obj:` carrying presents, entries, bytes and
+`deferred=`.
+
+**Two terms joined (b) on 2026-12-08, and the caller ruled they ride inside it rather than as a
+separate PR.** The first is the progress bar's cadence cap, `ALBUM-UI.md` §9.3: derive the cell
+from the **displayed second** rather than from the sample position, so a bar move can only land on
+a pass where a clock digit already changed and the bar adds no present of its own. The cap is a
+derivation, not a mechanism: no latch, no new state, `paint.last` and the §4.4/§4.5 monotonicity
+witnesses stay exact, and §9.3's "paused means no moves" comes free, because a paused position
+does not advance. The second is the thing that makes the cap checkable and that this tree has
+never had — **a tracked fixture album made only of short tracks** (2 s, 1 s, 0.5 s, 0.25 s, 10
+ms), played straight through with no input at the ULI2 product triple, which must book
+`underflows=0` and `PASSED`. Every tracked album's tracks are ≥ 30 s today, and that is the whole
+reason §9.3's failure reached a generated album instead of a gate (§9.3's own bisect: 23
+underflows on a 1 s track, 0 with the bar frozen). Two of its pieces already exist, which is worth
+saying before anyone scopes it: **the leg is `replay-script-a`** — since `BOOT` that script presses
+`Start` and nothing else (a run with no presses ends at the prompt, so §9.3's "no input" means none
+after the run begins) — and **no audio is needed**, because `start_sample` / `end_sample` over the
+tracked master is exactly how the 30 s clips are made today. What is new is one more tracked config
+beside `examples/album_player/album_uli2.toml` (a second tracked album with its own bake target is an
+arrangement this tree already has) and one gate target: **name owed**, `album-short-test` is a
+suggestion, not a decision. It stays in the gate set afterwards as the presentation path's
+short-track stress, which (b) needs regardless. And `bar:` joins the ledger with `moves=` and the largest moves-per-second observed,
+because §9.3's clause 3 makes `obj: deferred=` a number that must not become
+track-length-dependent and nothing prints either today.
+
+**Cap first, presentation second.** Not for attribution — the caller does not ask for it, and one
+PR that fixes the failure is progress — but as a bisect point: a red short-track fixture inside a
+PR that both quieted the bar and replaced the primitive that was halting is otherwise a rebuild
+rather than a `git bisect`. It also keeps (b)'s own claim honest: with the cap in, no album can
+make the bar a per-frame element, so the case for VBlank-driven presentation is the icons, the
+clock and the title at their own cadences plus the main loop never halting to present at all — not
+a 60 Hz bar.
+
+*(c)* **AP-7a's legs**, which are the hardware half of two claims this tree can otherwise only
+assert: the bus contention named in §5.7's cost list, and that row's (5) placement witness
+re-baselined with whichever icon set is on the band. One question joins those, cheap while the
+cart is already in hand and answerable by no headless run: whether a bar that moves at most once
+per displayed second still *reads* as playing.
 
 **(5a) `CHROME-ART` — the chrome's *art* is not that PR's, and it does not wait for it** *(named by the
 caller, 2026-12-07, who wants the region's backdrop and the three item drawings improved; **the bullets
