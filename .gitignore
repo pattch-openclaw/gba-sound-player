@@ -213,6 +213,16 @@ __pycache__/
 # on disk against a fresh generation, and the module's own `const _: ()` asserts refuse to
 # compile if it disagrees with the `layout` module generated beside it.
 /examples/album_player/src/glyphs.rs
+# RB-1 (ALBUM-PLAYER.md §9.2): `album-generator/assets/` is where an album you bring goes. Its
+# README is the only tracked member, so a person's audio and cover never enter the tree by
+# accident (§9.1's amended note, Q23). The page and the script beside it are tracked.
+/album-generator/assets/*
+!/album-generator/assets/README.md
+# The generator's ROMs (RB-γ, ruled 2026-12-07): production output, never tracked.
+/album-generator/build/
+# The generator's derived config (OQ-4): an intermediate beside the test albums, removed by
+# `generate.sh --clean`, never tracked.
+/examples/album_player/album-generated.toml
 # `make album-glyphs-test`'s log (2a PR-2): the atlas tool's legs and the sources they
 # name, rewritten every run — the per-run rule as above.
 /album-glyphs-test.log

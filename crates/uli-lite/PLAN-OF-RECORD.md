@@ -812,10 +812,28 @@ and `make check`.
    cycle tax until it fails). The caller ruled that sweep not a precondition, and with clean hardware
    runs on two units nothing calls for it. It stays written up (OPEN item, Step 2) as the instrument
    to use if a UI item needs more than the 4.8 points.
-3. **The "one artifact, one rule" target cleanup: the next planned item.** The plan is
-   "After the switchover", below.
+3. **The "one artifact, one rule" target cleanup: done 2026-12-07 (#249).** See "After the
+   switchover", below.
 4. **W4: nothing on it is needed for v1.** What it holds is optional optimization and the
    publish questions (see its row).
+5. **Robust album baking (RB-1): actively pursued since 2026-12-07.** This is the next effort,
+   chosen by the caller after #249. It is an album-tooling item, not a codec one: a generator that
+   takes a folder of audio and a cover and runs the existing bake and ROM targets, so that §17's
+   first clause ("a ROM that a person can build from a folder of WAVs and a cover image with one
+   command") becomes true. The plan, its steps (RB-1.0 … RB-1.4) and its open questions live in
+   `ALBUM-PLAYER.md` §9.2, refreshed on 2026-12-07 for ULI2 as the default codec; Q23 is §15's.
+   RB-1.0 (the refresh and the `album-generator/` skeleton) is the first PR (#250). **RB-1.1 was
+   ruled on 2026-12-07 and is recorded in §9.2 (and Q23):** test albums versus generated albums;
+   production assets and built ROMs are never tracked; the tracked-cover rule applies to test
+   fixtures only (`[album] fixture = true`); `[out] rom` is deleted and refused by name; ROMs go to a
+   gitignored `album-generator/build/<slug>.gba` named from the album's title; ULI2 is the
+   default codec; `--check-only`/`--dry-run`; `album-generated.toml`; and a `--clean` operation.
+   **OQ-5 was ruled on 2026-12-08:** the title comes from a user-written album file
+   (`album-generator/assets/album.toml`), where `title` is required, `artist` defaults to
+   `"unknown"` and `year` to none. Widened the same day to carry `[art] cover` and `[[track]]`
+   entries in play order (dropping the planned `tracks.tsv`), with a worked example in
+   `album-generator/assets/README.md`. It is the file later steps widen with the reconfigurable
+   options. The next step is RB-1.2, the bake changes.
 
 #### W3.5 landed: what is still open, besides the cleanup
 
