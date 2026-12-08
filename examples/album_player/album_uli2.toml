@@ -41,9 +41,11 @@ dither      = "bayer2"
 title  = "Bioluminescent"
 artist = "unknown"
 year   = 2026
+# A test album: tracked sources, and an untracked cover is refused (`art-source`; RB-β).
+fixture = true
 
+# No `rom` key: the bake refuses it (`out-rom-key`); the ROM's name is the build's.
 [out]
-rom        = "album-player.gba"
 # The W3.2 selector: it picks the encoder (`crates/uli-enc`, driven through
 # `scripts/uli_prep.py` — not `scripts/gafp_pack.py`) and the shape of the asset region — one
 # continuous `ULA2` album addressed by sample range, not one blob per track — and it is the

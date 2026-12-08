@@ -833,7 +833,10 @@ and `make check`.
    `"unknown"` and `year` to none. Widened the same day to carry `[art] cover` and `[[track]]`
    entries in play order (dropping the planned `tracks.tsv`), with a worked example in
    `album-generator/assets/README.md`. It is the file later steps widen with the reconfigurable
-   options. The next step is RB-1.2, the bake changes.
+   options. **RB-1.2 landed on 2026-12-08** (`ALBUM-PLAYER.md` §9.2, "RB-1.2 as landed"):
+   fixture-only cover tracking, `out-rom-key`, `--check-only`/`--dry-run`, `--print-variant` and
+   the variant-following glyph step, and `make album-clean`. Next is RB-1.3, the generator deriving
+   its config.
 
 #### W3.5 landed: what is still open, besides the cleanup
 

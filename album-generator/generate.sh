@@ -4,7 +4,7 @@
 # Status: SKELETON (RB-1.0, ALBUM-PLAYER.md §9.2; interface per the RB-1.1 rulings of 2026-12-07).
 # The arguments are parsed and checked, and then every run exits 2 naming the step that is
 # missing. Nothing is derived, baked, built or cleaned yet. The steps that fill this in:
-#   RB-1.2  the bake changes this script depends on (fixture-only cover rule, --check-only)
+#   RB-1.2  the bake changes this script depends on (fixture-only cover rule, --check-only) — LANDED
 #   RB-1.3  derive examples/album_player/album-generated.toml and run album_bake.py --check-only
 #   RB-1.4  one make call for the codec, the copy to build/<slug>.gba, --clean / --clean-all
 #   RB-1.5  the make targets and --self-test
@@ -41,7 +41,7 @@ housekeeping:
   --self-test         run the generator's own checks (RB-1.5)
   -h, --help          show this help
 
-status: skeleton. Every run exits 2 until RB-1.2 to RB-1.4 land.
+status: skeleton. Every run exits 2 until RB-1.3 and RB-1.4 land.
 EOF
 }
 

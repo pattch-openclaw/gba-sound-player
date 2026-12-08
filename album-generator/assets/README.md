@@ -13,7 +13,7 @@ repository by accident, and they never need to.
 |---|---|---|
 | `album.toml` | yes | your album file: the title, the cover, and the tracks in play order |
 | a cover image | yes | `.png`, `.jpg`/`.jpeg`, or anything ffmpeg decodes; named in `album.toml` |
-| audio files | yes, 1..32 tracks | `.wav`, `.flac`, or anything ffmpeg decodes; named in `album.toml` |
+| audio files | yes, 1..32 tracks | `.wav`, `.flac`, or anything ffmpeg decodes; named in `album.toml`. A file you take a clip from must be `.wav` or `.flac` |
 
 See [`../ALBUM-BAKE.md`](../ALBUM-BAKE.md) for the limits and what is refused.
 
@@ -61,7 +61,8 @@ artist = "Harbour Lights feat. Mara"
 
 # A clip: play only part of a file. Give both `start_sample` and `end_sample`, counted in the
 # file's OWN sample rate: for a 48,000 Hz file, 480000 is 10 s and 2400000 is 50 s, so this
-# track is the 40 s between them. `end_sample` must be after `start_sample` and inside the file.
+# track is the 40 s between them. `end_sample` must be after `start_sample` and inside the file,
+# and the file must be .wav or .flac (its rate and length are read from its header).
 [[track]]
 file         = "live-session.wav"
 title        = "Undertow (Live, excerpt)"

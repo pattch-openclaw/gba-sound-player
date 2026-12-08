@@ -3149,6 +3149,8 @@ quoting a message.
 | `rate-bridge` / `frames-out-of-profile` / `n-samples-mismatch` | Q14's rate rule; frames outside the encode profile; `ALBM1`'s totals ≠ the packed container's | `album_bake.py` / `album_prep.py` / `gafp_pack.py` | **Phase 1, shipped** | bake log (AP-1, AP-5) |
 | `clock-missing` / `clock-unknown` / `clock-not-admissible` / `clock-rate-key` / `rate-not-this-build-profile` / `track-backend` / `ula2-agreement` | The manifest half of the **second backend** (W3.2, §"W3.2 decision" above), re-ruled by **Q22** (2026-12-01): the clock is **declared by profile name** — `[out] clock = "c16384" \| "c32768"`, the table in `clock_profiles.rs` on the ROM side and `CLOCK_PROFILES` in the bake — and a backend selector is never asked what rate it implies. Four bake-side refusals cover the declaration: no `[out] clock` at all (`clock-missing`, and the bake defaults nothing), a name no profile declares (`clock-unknown`), a declared profile the chosen chain has never been measured at (`clock-not-admissible`, the pairing rule the build also refuses at compile time), and a `[out] rate_hz` number where a name belongs (`clock-rate-key`). Reader-side there is exactly one clock rule, **a manifest at a clock this binary does not play** (`RateNotThisBuildProfile { rate_hz, build_rate_hz, profile }`), naming the profile and both repairs — re-bake for this profile, or build for that one — and a backend byte changing alone is asserted not to fire it; a per-entry selector byte (offset 28) naming a codec other than the header's, `TrackBackendMismatch` — §4.2b's one-codec-per-ROM, checked where the bytes are read, with a non-zero `max_fixed_order` (offset 29) under `BACKEND_ULI2` the reserved-byte half of the same row; and the **three-way boundary agreement** between what the config asked for, what the prepared sources are, and what the `ULA2` container's own track table says, since one shared stream makes drift *easier* to hide than N per-track blobs ever did. The bake-side tool ids beside them: `container` (a malformed `ULA2` header), `uli2-tool` (the encoder or pin tool was not passed), `uli2-encode` (the encoder failed) | `meta.rs` at parse time — so on hardware — and `album_bake.py` (`check_ula2_agreement`, `audit_blob`) | **W3.2, landed 2026-11-28** | `make album-refusal-test` (arm-independent: every variant says which rule fired, no selector or arm supplies a clock, the profile table and the chain-shape sets are each one declaration and every chain names only clocks it is measured at, an undeclared profile name refuses rather than defaulting, and the clock refusal names the profile and both *different* repairs); `make album-uli2-pack-check` (host legs under `--features shape-uli2,clock-c32768`, incl. the container's own header/table vs the manifest and a generated-module leg that requires `assets::CLOCK_PROFILE` to be the profile the suite declares); the bake's `--self-test` (four clock legs); and `album-pack-check` keeps the FLAC chain green at `c16384` with the mirror-image stale-blob leg |
 | `art-palette-count` / `art-off-palette-source` / `art-image-tiles-exceed` | an actual image needs more palettes than §5.4 allocates, carries an off-palette source colour, or exceeds the variant's image term | `album_art.py` — the only tool that reads an image | **2b** (AP-4) | bake log |
+| `art-source` | the `[art] cover` does not exist; or, **for a test album only** (`[album] fixture = true`), it is not tracked in git. A generated album brings its own cover, which is never tracked (RB-β, §9.2) | `album_bake.py` (`prepare_art`) | **2b** (AP-4); relaxed to test albums by **RB-1.2** (2026-12-08) | bake log; `--check-only` |
+| `out-rom-key` | the config names `[out] rom`: one config writes a different ROM per codec and the ROM's name is the build's, so the key is refused rather than read and dropped (RB-γ, §9.2) | `album_bake.py` (`Config`) | **RB-1.2** (2026-12-08) | bake log; `--check-only` |
 | `over-budget` / `over-track-count` / `unused-viz-streams` / `audit-ceiling` | cart budget (album + art + viz + code reserve), the track ceiling, `ALVZ1` streams the chosen animation never reads, §10.4's 16-bit period ceiling (37.4 min at 16,384 Hz) | `album_bake.py` | **Phase 3** (A3b) for `unused-viz-streams` / `audit-ceiling`; **2b PR-(1)** for `over-budget` / `over-track-count`, re-homed 2026-11-25 (§11's 2b note: a generator that cannot say "this album does not fit" is not a budget tool, and the two `[viz]` rows keep their Phase-3 home because they read `[viz]`). `over-track-count` was claimed by both 2a and Phase 3 until the 2026-11-20 review. **Landed 2026-11-25:** `over-budget` is `code reserve + ALBM1 + art` refused before any byte is written, and `over-track-count` is the Phase-1 `track-count` refusal under its register name; both fire by id in `--layout-self-test` (`budget rows fired: 2 of 2`) | bake log (AP-5) |
 
 Four refusals are Phase 1's and already fire (AP-5's row counts the same four — that count is
@@ -3472,7 +3474,8 @@ need them; everything else is glue.
   already `scripts/album_art.py`), and audio as `*.wav`, `*.flac` or anything ffmpeg decodes,
   prepared to the selected codec's declared clock exactly as it is today (`album_prep.normalise()` on
   the FLAC arm, `uli_prep.py` on the ULI2 arm). A clip's `start_sample`/`end_sample` are in the
-  source's own rate, as §9 says. *(The 2026-12-06 plan's `tracks.tsv` is dropped: `[[track]]` in the
+  source's own rate, as §9 says, and **a clip's source must be `.wav` or `.flac`**, because that rate
+  and length are read from the file's header (found when RB-1.2 landed). *(The 2026-12-06 plan's `tracks.tsv` is dropped: `[[track]]` in the
   album file says the same thing with the bake's own names. Dropping it also avoids a clash with
   the ULI2 encoder's internal `tracks.tsv`, an unrelated file.)*
 - **The codec is a flag defaulting to ULI2, and the clock is copied, never written.** ULI2 is the
@@ -3582,10 +3585,32 @@ skeleton first, so the shape can be reviewed before any glue exists:
 |---|---|---|
 | **RB-1.0** | This refresh, plus the skeleton: `album-generator/ALBUM-BAKE.md` (the page, with the limits and refusals it already knows, citing the tool for each), `album-generator/generate.sh` (argument parsing and `--help`; every run exits 2 naming the step that is missing), `album-generator/assets/README.md` (the placeholder), and the `.gitignore` rule that keeps `assets/` empty in git apart from its README | **landed with this refresh** |
 | **RB-1.1** | Rulings on RB-α, RB-β, RB-γ (Q23) and OQ-1…OQ-4, plus the `build/` output and the clean operation | **ruled 2026-12-07** — recorded above and below |
-| **RB-1.2** | **The three bake changes**, in `scripts/album_bake.py` and the fixtures, each with self-test legs: (a) `[album] fixture = true` gates the tracked-cover rule, declared by `album.toml` and `album_uli2.toml`, with a pack-gate leg that the fixtures declare it; (b) `[out] rom` is refused as `out-rom-key`, and the fixtures drop it; (c) `--check-only` / `--dry-run`: parse and validate the config, resolve the layout, run the art refusals into a temporary directory, `ffprobe` every source, and exit before any audio work or any write to the crate; it names `over-budget` as the one limit it cannot check (review item 5); (d) the glyph atlas follows the config's variant: `--print-variant`, passed by `album-bake` to `album_glyphs.py`, with a pack-gate leg on the non-default variant (review item 1). Plus `make album-clean`, split out of `clean-outputs` | open — next |
+| **RB-1.2** | **The bake changes**, in `scripts/album_bake.py` and the fixtures, each with self-test legs: (a) `[album] fixture = true` gates the tracked-cover rule, declared by `album.toml` and `album_uli2.toml`, with a pack-gate leg that the fixtures declare it; (b) `[out] rom` is refused as `out-rom-key`, and the fixtures drop it; (c) `--check-only` / `--dry-run`: parse and validate the config, resolve the layout, run the art refusals into a temporary directory, `ffprobe` every source, and exit before any audio work or any write to the crate; it names `over-budget` as the one limit it cannot check (review item 5); (d) the glyph atlas follows the config's variant: `--print-variant`, passed by `album-bake` to `album_glyphs.py`, with a pack-gate leg on the non-default variant (review item 1). Plus `make album-clean`, split out of `clean-outputs` | **landed 2026-12-08** — see "RB-1.2 as landed" below |
 | **RB-1.3** | `generate.sh` derives the config through a Python helper (review items 2–3): the environment check (item 6), the album file (`[album]` with `title` required, `artist` default `"unknown"`, `year` default none; `[art] cover` or the `cover.*` fallback; `[[track]]` entries or the file-name-order fallback, both fallbacks printed; anything else `album-file-key`; every path made absolute), the flags, `[art]`, `[out]` and `[layout]` copied from `album.toml` without `fixture`, `--variant`, then `album_bake.py --check-only` on the result | open |
 | **RB-1.4** | `generate.sh` builds: one make call for `--backend` (and `--audited`), the copy to `build/<slug>.gba` with the slug from `album_prep.fold` (item 4), the printed path and what the ROM does not verify; `--clean` and `--clean-all` | open |
 | **RB-1.5** | `make album-generate` / `album-generate-clean` / `album-generate-check` and the generator's `--self-test`: the ULI2 byte-identical leg against the tracked `album.toml` (`ALBM1`, `assets.rs`, `art1.bin` and `album.uli`), the `build/` and `--clean` legs, the defaults leg, and the five named negatives through `--check-only` (item 7); `ALBUM-BAKE.md` and `make help` final | open |
+
+**RB-1.2 as landed (2026-12-08).** All of (a)–(d) and `make album-clean` landed as planned. What
+the bake now offers the generator: `[album] fixture`, refusals `out-rom-key` and the
+fixture-only `art-source` (both in §9.0's register), `album_bake.py --check-only` (alias
+`--dry-run`; under half a second on the test album, and it writes nothing), `--print-variant`, the
+Makefile's `album_glyph_step` (one recipe text for both bakes and the gate leg), and
+`make album-clean` (which `make clean` now calls). Two findings change the plan:
+
+1. **Only variant B can be baked today, and it is the spec's default.** Review item 1 below assumed
+   the default was A. It is B, and variant A has no derivable glyph atlas (`pitch-not-tileable`: its
+   face's line box is not a whole number of tile rows) and a smaller art ceiling (120 px). So the
+   mismatch item 1 describes happens the other way round. Before this step, a config naming A, with a
+   box A allows, baked A's layout beside **B's** atlas and nothing refused it. Now the glyph step
+   refuses it by name. The gate leg is therefore print-mode and needs no bake: the step must refuse a
+   config naming A with `pitch-not-tileable`, while the old flag-less command printed B's atlas for
+   it. For the generator, `--variant` stays, but `B` is the only value that bakes until a variant is
+   made derivable.
+2. **A clip's source must be WAV or FLAC.** A whole-file track goes straight to ffmpeg, so any format
+   it decodes works. A clip is cut at sample indices read from the source's own header
+   (`album_prep.probe`/`frames`), which reads only `.wav` and `.flac`, so a clip of anything else is
+   refused (`unreadable source`). This was true before RB-1 and was not written down. `--check-only`
+   now refuses it before any work, and the album file's docs state it.
 
 **The open questions, as ruled 2026-12-07:**
 
@@ -3609,11 +3634,13 @@ calls. Each finding below is already folded into the step table above.
    `python3 scripts/album_glyphs.py` with no `--variant`, and `atlas_for("")` resolves the **spec's
    default** variant, not the one the bake selected from the config (`Config.layout_variant`,
    `scripts/album_bake.py:313`, used at `:1886`). The spec declares two variants, `A` and `B`. The
-   fixture names neither, so both tools agree on the default today; `--variant B` would bake B's layout
-   beside A's atlas, whose text boxes are per-variant. Fix: an `album_bake.py --print-variant` (the
+   fixture names neither, so both tools agree on the default today; a config naming the other variant
+   would bake its layout beside the default's atlas, whose text boxes are per-variant. *(Corrected
+   when RB-1.2 landed: the default is B, not A, and A cannot be baked at all; see "RB-1.2 as landed"
+   above.)* Fix: an `album_bake.py --print-variant` (the
    `--print-clock` shape), and `album-bake` passes `--variant` to `album_glyphs.py` from it. A
-   pack-gate leg bakes a config naming the non-default variant and requires the atlas's
-   `--check` to pass for that variant.
+   pack-gate leg on a config naming the non-default variant (as landed: print-mode, requiring the
+   step to refuse A by name).
 2. **The album file is read and the derived config written by Python, not shell** (RB-1.3). Titles
    and file names can hold quotes, backslashes, spaces and non-ASCII text; parsing or hand-escaping
    TOML in bash is a defect source.

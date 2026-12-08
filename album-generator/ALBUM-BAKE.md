@@ -1,7 +1,8 @@
 # Baking an album you bring
 
-**Status (2026-12-07): draft — RB-1 is in progress.** The generator does not run yet: every
-`./generate.sh` invocation exits 2 and names the step that is missing. The plan, its steps and its
+**Status (2026-12-08): draft — RB-1 is in progress.** The bake changes the generator needs have
+landed (RB-1.2), but the generator itself does not run yet: every `./generate.sh` invocation exits 2
+and names the step that is missing. The plan, its steps and its
 rulings are in [`../ALBUM-PLAYER.md`](../ALBUM-PLAYER.md) §9.2. This page is the one a person reads
 first. Each limit it lists names the tool that enforces it, so this page is never the only copy of a
 rule.
@@ -84,7 +85,9 @@ title = "First"       # optional: else the file's tag, else its file name
 | `assets/album.toml` exists and gives `[album] title` | `generate.sh` (RB-1.3) | — |
 | the album file holds only `[album]` `title`/`artist`/`year`, `[art]` `cover`, and `[[track]]` `file`/`title`/`artist`/`start_sample`/`end_sample` | `generate.sh` (RB-1.3) | `album-file-key` |
 | without `[art] cover`, exactly one `cover.png`/`.jpg`/`.jpeg` in `assets/` | `generate.sh` (RB-1.3) | — |
-| a clip gives both `start_sample` and `end_sample`, end after start, inside the file | `scripts/album_bake.py` (`TrackConfig`), `scripts/album_prep.py` | `config` |
+| every audio file exists and ffmpeg can decode it | `scripts/album_bake.py` (`check_source`) | `source` |
+| a clip gives both `start_sample` and `end_sample`, end after start, inside the file | `scripts/album_bake.py` (`TrackConfig`, `check_source`) | `config`, `clip window` |
+| a clip's file is `.wav` or `.flac` (its rate and length come from its header) | `scripts/album_prep.py` (`probe`) | `unreadable source` |
 | 1..32 tracks | `scripts/album_bake.py` (`MAX_TRACKS`) | `over-track-count` |
 | the art box is a square multiple of 8 that the layout variant derives | `scripts/album_bake.py` (`prepare_art`) | `art-box-not-derived` |
 | art is 4 bpp, ≤ 15 colours, dither `bayer2` or `bayer4` | `scripts/album_bake.py` (`[art]` parsing) | `config` |
@@ -94,8 +97,13 @@ title = "First"       # optional: else the file's tag, else its file name
 Titles that do not fit, and the ASCII fold of titles, are **printed, not refused**
 (`ALBUM-PLAYER.md` §5.5).
 
-**Today the bake still refuses an untracked cover** (`art-source`). RB-1.2 limits that rule to test
-fixtures (`[album] fixture = true`); the generator will not run before that lands.
+Every row above except `over-budget` is checked **before any encoding** by
+`python3 scripts/album_bake.py <config> --check-only` (alias `--dry-run`), which the generator runs
+first. It takes under a second and writes nothing.
+
+**Your cover does not need to be tracked in git.** Only the test albums declare
+`[album] fixture = true`, and only they are refused an untracked cover (`art-source`). The
+generator never writes that key.
 
 ## One run at a time
 

@@ -46,13 +46,19 @@ title  = "Bioluminescent"
 # `unknown` rather than invented — an album artist is metadata a listener would read as fact.
 artist = "unknown"
 year   = 2026
+# This is a **test album**: its sources are tracked so a clone can re-run every gate, and the bake
+# refuses an untracked cover for it (`art-source`). A generated album (`album-generator/`) leaves
+# this out and may use any cover that exists (ALBUM-PLAYER.md §9.2, RB-β).
+fixture = true
 
 # One backend per ROM, chosen at build time (§4.2b). `backend` names the album's default codec:
 # `uli2` is the product codec (one `ULA2` stream, W3.5), and `album_bake.py --backend flac` bakes
 # the packed `GAFP` A/B arm from this same file. `stub` is the silent backend the layout tests use
 # and has nothing to bake. The backend names a **codec** and nothing else.
+#
+# There is no `rom` key: the ROM's name is the build's (`make album-rom` writes `album-player.gba`,
+# or `album-player-flac.gba` for the FLAC arm), and the bake refuses the key (`out-rom-key`).
 [out]
-rom        = "album-player.gba"
 backend    = "uli2"
 # The stream clock, **declared by name, per codec** (Q22, `SAMPLE-RATE.md` §5). It is not derived
 # from the backend and the bake has no default for it: a codec this table does not name is refused

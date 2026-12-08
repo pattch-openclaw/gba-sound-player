@@ -368,8 +368,26 @@ class Config:
             raise Refusal("config", f"{path}: [album] title is required")
         if not 0 <= self.year <= 0xFFFF:
             raise Refusal("config", f"{path}: [album] year {self.year} does not fit ALBM1's u16")
+        # RB-1.2(a), ruled 2026-12-07 (ALBUM-PLAYER.md §9.2 RB-β, Q23): a **test album** declares
+        # `fixture = true`, and only a test album must have tracked sources — its provenance is what
+        # lets a clone re-run the gates. A generated album brings its own assets, which are never
+        # tracked, so the default is false and `prepare_art` accepts any cover that exists.
+        fixture = album.get("fixture", False)
+        if not isinstance(fixture, bool):
+            raise Refusal("config", f"{path}: [album] fixture is true or false, not {fixture!r}")
+        self.fixture = fixture
 
-        self.rom = str(out.get("rom", ""))
+        # RB-1.2(b), RB-γ: `[out] rom` was read and then dropped, and since W3.5 one config writes a
+        # different ROM per codec, so no single string could be true. The artifact's name is the
+        # build's (the Makefile's, or the generator's `build/<slug>.gba`). The key is refused by name
+        # rather than ignored, because an ignored key is a config that lies about its artifact.
+        if "rom" in out:
+            raise Refusal(
+                "out-rom-key",
+                f"{path}: [out] rom is not a config key. The ROM's name is the build's: the "
+                "Makefile's for the test albums, album-generator/build/<slug>.gba for a generated "
+                "album. Delete the line (ALBUM-PLAYER.md §9.2, RB-γ).",
+            )
         declared_backend = str(out.get("backend", "flac"))
         self.backend = backend or declared_backend
         clock_decl = out.get("clock", "")
@@ -1781,11 +1799,15 @@ def prepare_art(config: Config, facts: "VariantFacts", assets_dir: Path) -> dict
         cover = REPO / cover
     if not cover.exists():
         raise Refusal("art-source", f"[art] cover {cover} does not exist")
-    if not git_tracked(cover):
+    # Only a test album (`[album] fixture = true`) must track its cover: AP-4's reproduction claim
+    # is about the gates, which a clone must be able to re-run. A generated album brings its own
+    # assets and never tracks them (RB-β, ALBUM-PLAYER.md §9.2).
+    if config.fixture and not git_tracked(cover):
         raise Refusal(
             "art-source",
-            f"[art] cover {cover} is not tracked in git — AP-4's reproduction claim is about a "
-            "source anyone who clones the tree can re-run, exactly as §5.5's face rule is",
+            f"[art] cover {cover} is not tracked in git, and this config is a test album "
+            "([album] fixture = true) — AP-4's reproduction claim is about a source anyone who "
+            "clones the tree can re-run, exactly as §5.5's face rule is",
         )
     if art["bleed"]:
         width, height = 240, 160
@@ -1862,6 +1884,71 @@ def prepare_track(
             extract(source, start, end, wav, rate_hz)
         cache[key] = (wav, album_prep.frames(wav))
     return cache[key]
+
+
+def check_source(track: TrackConfig) -> str:
+    """The pre-encode checks on one track's source, by the rules the bake itself applies.
+
+    A whole-file track goes straight to ffmpeg (`album_prep.normalise`), so the check is that
+    ffprobe finds an audio stream in it. A clip is cut at sample indices in the source's own
+    rate, which `album_prep.extract` reads from the header (`probe`, `frames`): those accept
+    `.wav` and `.flac` only, so a clip of anything else is refused here exactly as it would be
+    mid-bake, and the window is checked against the source's own length.
+    """
+    source = track.source()
+    if not source.exists():
+        raise Refusal("source", f"track {track.index}: {source} does not exist")
+    start, end = track.window()
+    if start is not None:
+        album_prep.probe(source)
+        available = album_prep.frames(source)
+        if end > available:
+            raise Refusal(
+                "clip window",
+                f"track {track.index}: {source.name}: end_sample {end} is past the source's {available} samples",
+            )
+        return f"clip {start}..{end} of {available} samples"
+    proc = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=codec_name",
+         "-of", "csv=p=0", str(source)],
+        capture_output=True, text=True,
+    )
+    codec = proc.stdout.strip()
+    if proc.returncode != 0 or not codec:
+        raise Refusal(
+            "source",
+            f"track {track.index}: {source} has no audio stream ffmpeg can decode"
+            + (f" ({proc.stderr.strip()})" if proc.stderr.strip() else ""),
+        )
+    return f"whole file, {codec}"
+
+
+def check_only(config_path: Path, backend: str | None = None) -> int:
+    """RB-1.2(c), `--check-only` / `--dry-run`: every refusal that needs no encoded audio.
+
+    The config (track count, clock, `[art]` keys, `[out] rom`), the layout and the variant it
+    selects, the art — generated into a temporary directory, so the box, palette and cover rules
+    run for real — and each track's source. Nothing is written to the crate, so a run that is
+    refused here costs seconds rather than an encode (ALBUM-PLAYER.md §9.2, item 6). The one
+    limit left is `over-budget`, because the cart total depends on the encoded size.
+    """
+    config = Config(config_path, backend)
+    _spec, variant, facts = layout_for(config.layout_variant)
+    with tempfile.TemporaryDirectory() as tmp:
+        art_meta = prepare_art(config, facts, Path(tmp))
+    shown = config_path.relative_to(REPO) if config_path.is_relative_to(REPO) else config_path
+    print(f"album_bake --check-only: {shown}")
+    print(f"  {len(config.tracks)} tracks, {config.backend} backend at clock {config.clock}, "
+          f"layout variant {variant.id}, fixture={str(config.fixture).lower()}")
+    if art_meta is None:
+        print("  art: none")
+    else:
+        print(f"  art: {art_meta['w']}x{art_meta['h']} = {art_meta['tiles']} tiles")
+    for track in config.tracks:
+        print(f"  track {track.index}: {check_source(track)} — {track.source()}")
+    print("album_bake --check-only: PASS. Not checked: over-budget (the cart total needs the encoded "
+          "size; the bake refuses it after the encode).")
+    return 0
 
 
 def bake(config_path: Path, backend: str | None = None) -> int:
@@ -6873,7 +6960,8 @@ def layout_self_test() -> int:
 
 def _write_config(
     path: Path, *, clock: str | None = "c16384", year: str = "2026", sections: str = "",
-    out_extra: str = "",
+    out_extra: str = "", album_extra: str = "", track_extra: str = "",
+    track_file: str = "assets/sound/bioluminescent.wav",
 ) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     clock_line = f'clock      = "{clock}"\n' if clock is not None else ""
@@ -6883,16 +6971,15 @@ def _write_config(
 title  = "Self Test"
 artist = "album_bake"
 year   = {year}
-
+{album_extra}
 [out]
-rom        = "album-player.gba"
 backend    = "flac"
 {clock_line}{out_extra}cart_bytes = 33554432
 
 [[track]]
-file  = "assets/sound/bioluminescent.wav"
+file  = "{track_file}"
 title = "Self Test 1"
-""",
+{track_extra}""",
         encoding="utf-8",
     )
     return path
@@ -7030,6 +7117,98 @@ def self_test() -> int:
                 print(f"  refused — {exc.rule}: {exc.detail}")
             else:
                 raise AssertionError("[out] rate_hz was accepted as a clock declaration")
+
+        def out_rom_key_refused() -> None:
+            # RB-1.2(b), RB-γ: one config writes a different ROM per codec, so `[out] rom` cannot be
+            # true; it is refused by name rather than read and dropped.
+            album = _write_config(root / "romkey" / "album.toml", out_extra='rom        = "x.gba"\n')
+            try:
+                Config(album)
+            except Refusal as exc:
+                assert exc.rule == "out-rom-key", f"expected 'out-rom-key', got {exc.rule!r}"
+                print(f"  refused — {exc.rule}: {exc.detail}")
+            else:
+                raise AssertionError("[out] rom was accepted")
+
+        def cover_tracking_is_a_fixture_rule() -> None:
+            # RB-1.2(a), RB-β: an untracked cover is refused for a test album and accepted for any
+            # other. The cover here is a copy of the tracked one in a temporary directory, so it
+            # is a real image that git does not track.
+            cover = root / "cover" / "cover.jpeg"
+            cover.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(REPO / "assets" / "images" / "bioluminescent.jpeg", cover)
+            assert not git_tracked(cover), "the scratch cover must be untracked for this leg to mean anything"
+            art = (
+                f'[art]\ncover = "{cover}"\nmode = "cover"\nbox = "128x128"\npalette_max = 15\n'
+                'bit_depth = 4\nbleed = false\ndither = "bayer2"\n'
+            )
+            fixture = _write_config(root / "cover" / "fixture" / "album.toml", sections=art,
+                                    album_extra="fixture = true\n")
+            try:
+                check_only(fixture)
+            except Refusal as exc:
+                assert exc.rule == "art-source", f"expected 'art-source', got {exc.rule!r}"
+                print(f"  refused for a test album — {exc.rule}: {exc.detail}")
+            else:
+                raise AssertionError("a test album's untracked cover was accepted")
+            generated = _write_config(root / "cover" / "generated" / "album.toml", sections=art)
+            assert check_only(generated) == 0, "a generated album's untracked cover was refused"
+            assert not Config(generated).fixture, "fixture defaults to false"
+            print("  accepted for a generated album (no `fixture`): bring your own assets")
+            bad = _write_config(root / "cover" / "bad" / "album.toml", album_extra='fixture = "yes"\n')
+            try:
+                Config(bad)
+            except Refusal as exc:
+                assert exc.rule == "config", exc.rule
+                print(f"  refused — {exc.rule}: {exc.detail}")
+            else:
+                raise AssertionError('[album] fixture = "yes" was accepted')
+
+        def check_only_writes_nothing_and_checks_sources() -> None:
+            # RB-1.2(c): every pre-encode refusal, with nothing written beside the config.
+            base = root / "check"
+            good = _write_config(base / "good" / "album.toml")
+            assert check_only(good) == 0, "the tracked source should pass --check-only"
+            for leftover in ("assets", "src", "layout_report.txt"):
+                assert not (base / "good" / leftover).exists(), f"--check-only wrote {leftover}"
+            garbage = base / "garbage.mp3"
+            garbage.write_text("not audio\n", encoding="utf-8")
+            clip = 'start_sample = 0\nend_sample   = 48000\n'
+            cases = [
+                # (track file, track lines, rule)
+                (str(base / "missing.wav"), "", "source"),
+                (str(garbage), "", "source"),
+                (str(garbage), clip, "unreadable source"),
+                ("assets/sound/bioluminescent.wav", 'start_sample = 0\nend_sample   = 999999999\n', "clip window"),
+            ]
+            for index, (track_file, extra, rule) in enumerate(cases):
+                album = _write_config(base / f"{index}" / "album.toml", track_file=track_file, track_extra=extra)
+                try:
+                    check_only(album)
+                except Refusal as exc:
+                    assert exc.rule == rule, f"case {index}: expected {rule!r}, got {exc.rule!r}"
+                    print(f"  refused — {exc.rule}: {exc.detail}")
+                else:
+                    raise AssertionError(f"case {index} ({rule}) was accepted by --check-only")
+
+        def print_variant_follows_the_config() -> None:
+            # RB-1.2(d): `--print-variant` is what the bake's glyph step reads, so it must name the
+            # config's variant when there is one and the spec's default when there is not.
+            default_id = layout_for("")[1].id
+            others = [v for v in ("A", "B") if v != default_id]
+            plain = _write_config(root / "variant" / "plain" / "album.toml")
+            named = _write_config(root / "variant" / "named" / "album.toml",
+                                  sections=f'[layout]\nvariant = "{others[0]}"\n')
+            for album, expected in ((plain, default_id), (named, others[0])):
+                buffer = io.StringIO()
+                previous, sys.stdout = sys.stdout, buffer
+                try:
+                    status = main([str(album), "--print-variant"])
+                finally:
+                    sys.stdout = previous
+                printed = buffer.getvalue().strip()
+                assert status == 0 and printed == expected, f"{album}: printed {printed!r}, expected {expected!r}"
+            print(f"  default {default_id}; a config naming {others[0]} prints {others[0]}")
 
         def unknown_section_refused() -> None:
             album = _write_config(root / "section" / "album.toml", sections="[viz]\nstreams = []")
@@ -7250,6 +7429,12 @@ def self_test() -> int:
         check("(a) a declared clock the chain is not measured at refused", clock_not_admissible_refused)
         check("(a) [out] rate_hz refused: the clock is a name, not a number", rate_hz_key_refused)
         check("(a) one album, a clock per codec: --backend selects, an unnamed codec is refused", per_codec_clock_table)
+        check("RB-1.2(b) [out] rom refused by name", out_rom_key_refused)
+        check("RB-1.2(a) an untracked cover: refused for a test album, accepted otherwise",
+              cover_tracking_is_a_fixture_rule)
+        check("RB-1.2(c) --check-only checks every source and writes nothing",
+              check_only_writes_nothing_and_checks_sources)
+        check("RB-1.2(d) --print-variant names the config's variant", print_variant_follows_the_config)
         check("D2 unknown section refused by name", unknown_section_refused)
         check("(b) LPC blob refused by the real gafp_pack.py", lpc_refused_by_the_child)
         check("(c) container total_samples -2,048 refused", sample_disagreement_refused)
@@ -7300,11 +7485,25 @@ def main(argv: list[str] | None = None) -> int:
                         help="print the clock profile name the album declares for --backend (or [out] backend) "
                              "after the same checks a bake makes, and write nothing; the Makefile builds "
                              "`clock-<name>` from it so the ROM's clock is read from the config, not restated")
+    parser.add_argument("--print-variant", action="store_true",
+                        help="print the layout variant the album selects ([layout] variant, or the spec's "
+                             "default) after resolving it, and write nothing; `make album-bake` passes it "
+                             "to album_glyphs.py so the atlas is generated for the variant the bake used")
+    parser.add_argument("--check-only", "--dry-run", dest="check_only", action="store_true",
+                        help="run every refusal that does not need encoded audio — the config, the "
+                             "layout, the art (into a temporary directory), and each source — then exit "
+                             "without writing anything; over-budget is the one limit it cannot check")
     args = parser.parse_args(argv)
     try:
         if args.print_clock:
             print(Config(Path(args.album).resolve(), args.backend or None).clock)
             return 0
+        if args.print_variant:
+            config = Config(Path(args.album).resolve(), args.backend or None)
+            print(layout_for(config.layout_variant)[1].id)
+            return 0
+        if args.check_only:
+            return check_only(Path(args.album).resolve(), args.backend or None)
         if args.self_test:
             return self_test()
         if args.layout_self_test:
