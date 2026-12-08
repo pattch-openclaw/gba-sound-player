@@ -144,8 +144,8 @@ fn a_doctored_byte_is_a_checksum_refusal() {
 
 // ---------------------------------------------------------------------------------------------
 // `VIZ`: the reactors that read the blob (`src/viz.rs`). Platform-free, so the rules a viewer sees —
-// instant rise, a fixed fall, the peak's hold, the beat's kick, pause — are asserted here, and the
-// ROM's `viz:` row and AP-6's gate are the runtime half.
+// instant rise, a fixed fall, the peak's hold, the beat's pulse at the album's level, pause — are
+// asserted here, and the ROM's `viz:` row and AP-6's gate are the runtime half.
 // ---------------------------------------------------------------------------------------------
 
 use album_player::surface::{self, SceneId};
@@ -160,9 +160,13 @@ fn input(level: u8, onset: bool, showing: viz::Showing) -> viz::Input {
     }
 }
 
+fn style(cover_pulse: viz::Pulse) -> viz::Style {
+    viz::Style { cover_pulse }
+}
+
 #[test]
 fn the_meter_rises_at_once_and_falls_a_level_every_four_frames() {
-    let mut r = viz::Reactor::new();
+    let mut r = viz::Reactor::new(viz::Style::OFF);
     let mut s = viz::Shadow::new();
     r.update(input(12, false, viz::Showing::Meter), &mut s);
     assert_eq!(r.shown(), 12, "attack is instant");
@@ -187,7 +191,7 @@ fn the_meter_rises_at_once_and_falls_a_level_every_four_frames() {
 
 #[test]
 fn the_peak_holds_then_falls_toward_the_level() {
-    let mut r = viz::Reactor::new();
+    let mut r = viz::Reactor::new(viz::Style::OFF);
     let mut s = viz::Shadow::new();
     r.update(input(15, false, viz::Showing::Meter), &mut s);
     let hold = viz::PEAK_HOLD_FRAMES as usize;
@@ -203,57 +207,106 @@ fn the_peak_holds_then_falls_toward_the_level() {
 
 #[test]
 fn an_unchanged_frame_writes_no_palette() {
-    let mut r = viz::Reactor::new();
+    let mut r = viz::Reactor::new(viz::Style::OFF);
     let mut s = viz::Shadow::new();
     r.update(input(0, false, viz::Showing::Other), &mut s);
     s.meter_dirty = false;
-    s.star_dirty = false;
     r.update(input(0, false, viz::Showing::Other), &mut s);
     assert!(
-        !s.meter_dirty && !s.star_dirty,
+        !s.meter_dirty,
         "a still meter costs the vblank handler no palette write"
     );
 }
 
 #[test]
-fn an_onset_kicks_the_backdrop_and_pulses_only_the_cover() {
-    let mut r = viz::Reactor::new();
+fn an_onset_pulses_only_the_cover_at_the_albums_level() {
+    let mut r = viz::Reactor::new(style(viz::Pulse::Medium));
     let mut s = viz::Shadow::new();
     s.active = true;
     r.update(input(8, true, viz::Showing::Cover), &mut s);
     assert!(s.kick && s.pulse_on);
-    let before = s.scroll_q8;
-    let (_, bldcnt, bldy) = s.step();
+    let (bldcnt, bldy) = s.step();
     assert!(!s.kick, "the handler consumes the kick");
+    assert_eq!(s.kicks, 1);
     assert_eq!(bldcnt, viz::BLDCNT_BRIGHTEN_BG1);
-    assert_eq!(bldy, u16::from(viz::FLASH_MAX), "a kick is a full flash");
     assert_eq!(
-        s.scroll_q8 - before,
-        u32::from(s.velocity) + viz::JOLT_Q8,
-        "one frame of drift plus the jolt"
+        bldy,
+        u16::from(viz::Pulse::Medium.peak()),
+        "a kick is the level's full flash"
     );
     for _ in 0..viz::FLASH_MAX {
         s.step();
     }
-    assert_eq!(s.registers().2, 0, "the flash decays to the level's floor");
+    assert_eq!(
+        s.registers(),
+        (0, 0),
+        "the flash decays, and at a quiet level it leaves no floor"
+    );
 
     r.update(input(8, true, viz::Showing::Meter), &mut s);
+    s.step();
     assert_eq!(
-        s.registers().1,
-        0,
+        s.registers(),
+        (0, 0),
         "off the cover the colour-effect unit is left alone"
     );
 }
 
 #[test]
-fn paused_reads_silence_and_the_drift_slows_to_its_floor() {
-    let mut r = viz::Reactor::new();
+fn the_cover_pulse_levels_are_ordered_and_off_never_touches_the_blend_unit() {
+    // The album's choice, at a beat and at a loud floor: off < subtle < medium < strong.
+    let peak = |p: viz::Pulse, level: u8| p.bldy(viz::FLASH_MAX, level);
+    for level in [0u8, 15] {
+        let ladder: Vec<u16> = viz::Pulse::ALL.iter().map(|&p| peak(p, level)).collect();
+        assert_eq!(ladder[0], 0, "off is no pulse at level {level}");
+        assert!(
+            ladder.windows(2).all(|w| w[0] < w[1]),
+            "each level brightens more than the last at level {level}: {ladder:?}"
+        );
+        assert!(ladder.iter().all(|&y| y <= 16), "BLDY is 0..=16");
+    }
+    assert_eq!(
+        viz::Pulse::Subtle.bldy(0, 15),
+        0,
+        "subtle has no loud floor: between beats the cover is the cover"
+    );
+    assert!(
+        viz::Pulse::Subtle.bldy(1, 0) > 0,
+        "a subtle pulse is still visible for its whole decay"
+    );
+
+    // `off` is not a weak pulse: a kick on the cover leaves BLDCNT alone.
+    let mut r = viz::Reactor::new(viz::Style::OFF);
     let mut s = viz::Shadow::new();
-    r.update(input(15, false, viz::Showing::Other), &mut s);
-    let loud = s.velocity;
-    r.update(input(0, false, viz::Showing::Other), &mut s);
-    assert_eq!(s.velocity, viz::DRIFT_BASE_Q8);
-    assert!(loud > s.velocity, "loudness speeds the drift");
+    s.active = true;
+    r.update(input(15, true, viz::Showing::Cover), &mut s);
+    assert_eq!(s.step(), (0, 0));
+    assert_eq!(s.kicks, 1, "the beat is still counted");
+    let names: Vec<&str> = viz::Pulse::ALL.iter().map(|p| p.name()).collect();
+    assert_eq!(
+        names,
+        ["off", "subtle", "medium", "strong"],
+        "the album file's vocabulary"
+    );
+}
+
+#[test]
+fn paused_reads_silence_and_the_cover_settles() {
+    let mut r = viz::Reactor::new(style(viz::Pulse::Strong));
+    let mut s = viz::Shadow::new();
+    s.active = true;
+    r.update(input(15, false, viz::Showing::Cover), &mut s);
+    s.step();
+    let loud = s.registers().1;
+    assert!(loud > 0, "a strong pulse keeps a floor while it is loud");
+    r.update(input(0, false, viz::Showing::Cover), &mut s);
+    s.step();
+    assert_eq!(
+        s.registers(),
+        (0, 0),
+        "paused reads level 0: no floor, no beat"
+    );
+    assert_eq!(r.shown(), 14, "and the meter starts to fall");
 }
 
 #[test]
@@ -312,6 +365,11 @@ fn the_meter_is_drawn_once_in_the_region_in_the_viz_bank() {
 #[test]
 fn the_viz_tiles_are_what_the_pool_audit_counts_and_segment_n_is_entry_n() {
     assert_eq!(viz::TILE_COUNT, layout::POOL_VIZ as usize);
+    assert_eq!(
+        viz::TILE_COUNT,
+        viz::SEGMENTS,
+        "the meter's lamps are the only viz tiles"
+    );
     for n in 1..=viz::SEGMENTS {
         let tile = &viz::TILES[n - 1];
         // Pixel (0, 0) is entry n; column 7 is the transparent gap.
@@ -340,22 +398,17 @@ fn the_meter_is_in_the_ring_exactly_when_the_album_has_viz() {
 }
 
 #[test]
-fn with_viz_the_region_backing_gives_way_to_the_backdrop() {
+fn the_baked_style_is_the_albums_and_no_backdrop_is_drawn() {
+    // The album's `[viz] cover_pulse`, as baked; an album without `[viz]` can only be `off`.
+    assert_eq!(viz::STYLE, assets::VIZ_STYLE);
+    if !assets::HAS_VIZ {
+        assert_eq!(viz::STYLE, viz::Style::OFF);
+    }
+    // §8.1 R3 is withdrawn until it has authored artwork: the region keeps its opaque backing
+    // whatever the album says, so nothing behind the scenes is ever drawn by the visualiser.
     let backing = &chrome::TILES[chrome::FILL_SCENE as usize];
-    let transparent = backing.iter().all(|b| *b == 0);
-    assert_eq!(
-        transparent,
-        viz::BACKDROP,
-        "the backing is transparent exactly when BG3 carries the backdrop"
-    );
-    // The field is in the region rows only, and the same picture every time.
-    let stars = (0..layout::MAP_COLS)
-        .flat_map(|x| (0..layout::REGION.rows).map(move |y| (x, y)))
-        .filter(|&(x, y)| viz::star_at(x, y).is_some())
-        .count();
-    let cells = (layout::MAP_COLS * layout::REGION.rows) as usize;
     assert!(
-        stars > cells / 4 && stars < cells * 3 / 4,
-        "a field, not a fill or a void: {stars} of {cells}"
+        backing.iter().any(|b| *b != 0),
+        "the region's backing is opaque: there is no backdrop to show through it"
     );
 }

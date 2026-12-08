@@ -48,11 +48,15 @@ cover = "night-swim-cover.jpg"
 
 # Optional: the visualiser's data. The bake analyses the album once (a loudness level and
 # beat onsets) into a small table the ROM can read: about 32 KB per 45 minutes. The player then
-# shows a level-meter screen, a drifting starfield behind every screen, and a cover that pulses on
-# the beat. Leave the section out and the bake runs no analysis, adds no bytes, and the player looks
-# as it did before. `bands` is not built yet and is refused.
+# has a level-meter screen (reached with L/R). Leave the section out and the bake runs no analysis,
+# adds no bytes, and the player looks as it did before. `bands` is not built yet and is refused.
+#
+# `cover_pulse` brightens the cover on each beat: "off", "subtle", "medium" or "strong". It is off
+# unless you name it, and it needs the "beat" stream. A scrolling background is planned but not
+# built yet (it waits for hand-drawn artwork), so `backdrop` and its settings are refused for now.
 [viz]
 streams = ["loud", "beat"]
+cover_pulse = "subtle"
 
 # The tracks, in play order: the first [[track]] plays first. 1..32 of them.
 # Every `file` is relative to this folder.

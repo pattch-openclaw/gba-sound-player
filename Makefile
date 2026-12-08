@@ -2221,7 +2221,7 @@ album-layout-test: toolchain-check
 	  cmp -s $$first/report-1.txt $$first/report-2.txt \
 	    || { echo "album-layout-test: the layout report differs between two emits — the spec -> report pipeline is not deterministic"; rm -rf $$first; exit 1; }; \
 	  for key in 'schema=album-layout-report/1' 'scene_art_kind=art' 'scene_blank_resident=true' \
-	             'pool_scene_resident=0' 'pool_scene_projection=275' 'scene_meter_kind=viz' 'cycles_bar_cell_tag=measured' \
+	             'pool_scene_resident=0' 'pool_scene_projection=271' 'scene_meter_kind=viz' 'cycles_bar_cell_tag=measured' \
 	             'cycles_scene_switch_tag=measured' 'render_probe_at=2b PR-(2)' \
 	             'render_l4_max_refs=45' 'scene_title_card_shares_image=art' \
 	             'rom_verdict=not computed'; do \
@@ -2595,7 +2595,7 @@ album-card-test: toolchain-check album-bake
 
 # `VIZ`'s runtime witness (AP-6, ALBUM-PLAYER.md §8): the card arm's walk plus one more `R`, onto the
 # meter scene, so the rest of the gate script — the focus walk, the skips, the second pause — runs with
-# the meter drawn, the BG3 backdrop drifting and the vblank handler presenting the visualiser's shadow
+# the meter drawn, the cover pulse armed and the vblank handler presenting the visualiser's shadow
 # every frame. The terms are AP-6's: the audio ledger clean (`underflows=0`, `coalesced=0 late=0`), the
 # vblank handler inside its grace with the present in its bracket, the steady pass inside its bound,
 # and on ULI2 the producer frame inside 95 % of the period this run prints (never a typed number; the
@@ -2808,8 +2808,8 @@ album-viz-check: toolchain-check album-bake
 	  [ $$status -eq 0 ] && grep -q '^test result: ok\.' $(abspath $(ALBUM_VIZ_LOG)) \
 	    || { tail -n 30 $(abspath $(ALBUM_VIZ_LOG)); echo "album-viz-check: the ALVZ1 host legs did not pass — see $(ALBUM_VIZ_LOG)"; exit 1; }; \
 	  n=$$(sed -n 's/^test result: ok\. \([0-9][0-9]*\) passed.*/\1/p' $(abspath $(ALBUM_VIZ_LOG)) | tail -1); \
-	  [ -n "$$n" ] && [ "$$n" -ge 16 ] \
-	    || { echo "album-viz-check: collected '$$n' ALVZ1 tests, needs >= 16 (6 ALVZ1 legs + 10 VIZ reactor, meter and ring legs)"; exit 1; }
+	  [ -n "$$n" ] && [ "$$n" -ge 17 ] \
+	    || { echo "album-viz-check: collected '$$n' ALVZ1 tests, needs >= 17 (6 ALVZ1 legs + 11 VIZ reactor, pulse, meter, ring and style legs)"; exit 1; }
 	@echo "album-viz-check passed: the tool self-tests, the reader's unit tests pass, two bakes agree, and the generated blob re-reads through gba-viz and agrees with ALBM1, and the VIZ reactors, meter and ring legs pass"
 
 # --- sprites: the `include_aseprite!` audit (Path A's safety net) -------------
@@ -3441,7 +3441,7 @@ help:
 	@echo "      album-viz-check (ALVZ1: the viz tool's self-test, the gba-viz reader's unit tests, two"
 	@echo "      byte-identical bakes, and the generated blob re-read and held to ALBM1 — §8's data half — plus the VIZ reactor, meter and ring legs),"
 	@echo "      album-viz-test (AP-6: the card walk plus one R onto the meter scene; the gate script then"
-	@echo "      runs with the cover pulse, meter and BG3 backdrop live; audio ledger, handler grace, 95 %),"
+	@echo "      runs with the meter and the reactors live; audio ledger, handler grace, 95 %),"
 	@echo "      album-sprites-check (Path A's safety net: every .aseprite an include_aseprite! names,"
 	@echo "      unpacked and checked against agb's own refusals — sizes, the 15+transparent bank limit,"
 	@echo "      5-bit truncation, partial alpha, tag identity/range — plus the OBJ tile/bank sum),"

@@ -1757,10 +1757,6 @@ mod arm {
         scene: RegularBackground,
         /// BG2: the glyphs, the control drawings and the bar, drawn over BG0.
         foreground: RegularBackground,
-        /// BG3: the visualiser's backdrop (`VIZ`, §5.1's reserved layer), only in an album with
-        /// `[viz]`. A starfield in the region rows, drawn once and scrolled by `BG3HOFS` from the
-        /// vblank handler; shown fourth, so agb numbers it BG3 and keeps it in DISPCNT's mask.
-        backdrop: Option<RegularBackground>,
         /// The focus indicator: one 16x16 OBJ (ALBUM-UI.md §4.2 option C, UI-4).
         ///
         /// Shown only when a pane holds the focus (R8's zero state draws no indicator), and
@@ -1826,11 +1822,9 @@ mod arm {
             s.paint_icons(writes);
             apply_to(&mut foreground, writes, tiles);
 
-            let backdrop = crate::viz::ENABLED.then(|| {
-                gfx.set_background_palette(
-                    crate::viz::BANK_BACKDROP,
-                    &chrome::vram::palette(&crate::viz::backdrop_palette()),
-                );
+            // `VIZ` (§8.1): the meter's bank starts at its unlit colours, so its first entry shows
+            // the meter's shape before the reactor's first present.
+            if crate::viz::ENABLED {
                 let mut meter = [0u16; 16];
                 let mut n = 1u8;
                 while n as usize <= crate::viz::SEGMENTS {
@@ -1838,36 +1832,12 @@ mod arm {
                     n += 1;
                 }
                 gfx.set_background_palette(crate::viz::BANK_METER, &chrome::vram::palette(&meter));
-                let mut bg = RegularBackground::new(
-                    Priority::P3,
-                    RegularBackgroundSize::Background32x32,
-                    TileFormat::FourBpp,
-                );
-                // Every column of the 32-wide map, because a horizontal scroll shows the two the
-                // screen does not; the region rows get stars, every other visible row the
-                // transparent page, so the bands above and below never show the field.
-                for y in 0..layout::SCREEN_ROWS {
-                    for x in 0..layout::MAP_COLS {
-                        let in_region = y >= REGION_ROW && y < REGION_ROW + layout::REGION.rows;
-                        let (set, tile, bank) = match crate::viz::star_at(x, y) {
-                            Some(t) if in_region => (&tiles.viz, t, crate::viz::BANK_BACKDROP),
-                            _ => (&tiles.chrome, chrome::FILL_PAGE, chrome::BANK_TEXT),
-                        };
-                        bg.set_tile(
-                            (x as i32, y as i32),
-                            set,
-                            TileSetting::new(tile, TileEffect::new(false, false, bank)),
-                        );
-                    }
-                }
-                bg
-            });
+            }
 
             Self {
                 background,
                 scene,
                 foreground,
-                backdrop,
                 ring: {
                     let mut ring = crate::focus_ring::vram::object();
                     // Over the chrome's BG row, under nothing: the ring is the only OBJ.
@@ -1969,13 +1939,9 @@ mod arm {
                 self.ring.set_pos(focus_sprite_xy(slot));
                 self.ring.show(&mut frame);
             }
-            // Fourth, so agb numbers it BG3; a background not shown into a frame is disabled.
-            if let Some(backdrop) = &mut self.backdrop {
-                backdrop.show(&mut frame);
-            }
             frame.commit();
-            // agb's commit has just written BG3's scroll and the blend registers from its own
-            // frame: put the visualiser's back inside the same VBlank (`viz::arm::republish`).
+            // agb's commit has just written the blend registers from its own frame: put the cover
+            // pulse's back inside the same VBlank (`viz::arm::republish`).
             crate::viz::arm::republish();
         }
     }

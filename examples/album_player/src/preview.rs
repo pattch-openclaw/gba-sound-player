@@ -144,17 +144,6 @@ impl Canvas {
                 return (value, w.bank);
             }
         }
-        // `VIZ`'s backdrop: BG3, under every layer above, in the region rows only — drawn here at
-        // scroll 0, the picture the ROM boots with (the drift is the vblank handler's, §8).
-        let region = crate::surface::REGION_ROW..crate::surface::REGION_ROW + layout::REGION.rows;
-        if crate::viz::BACKDROP && region.contains(&(cell_y as u32)) {
-            if let Some(tile) = crate::viz::star_at(cell_x as u32, cell_y as u32) {
-                let value = tile_pixel(Source::Viz, tile, tx, ty);
-                if value != 0 {
-                    return (value, crate::viz::BANK_BACKDROP);
-                }
-            }
-        }
         (0, chrome::BANK_TEXT)
     }
 
@@ -191,7 +180,7 @@ pub fn cell_char(cell: Option<&Write>) -> char {
     match w.source {
         Source::Glyph => glyph_char(w.tile),
         Source::Art => 'A',
-        // A meter segment; the backdrop is BG3, which the preview does not composite.
+        // A meter segment.
         Source::Viz => 'v',
         Source::Chrome => match w.tile {
             chrome::FILL_PAGE => ' ',
@@ -274,8 +263,6 @@ pub fn palette_rgb(bank: u8, value: u8) -> [u8; 3] {
     // The meter at rest: each segment's unlit colour (the ROM animates the bank from there).
     let raw = if bank == crate::viz::BANK_METER {
         crate::viz::dim(value & 0x0F)
-    } else if bank == crate::viz::BANK_BACKDROP {
-        crate::viz::backdrop_palette()[value as usize & 0x0F]
     } else {
         table[value as usize & 0x0F]
     };

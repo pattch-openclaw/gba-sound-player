@@ -621,7 +621,8 @@ mod rom {
     /// `VIZ`'s main-loop half: a few words of smoothing state, read once a video frame. EWRAM like
     /// the other loop ledgers; the vblank half's shadow lives with it in `viz::arm::SHADOW`.
     #[unsafe(link_section = ".ewram")]
-    static mut VIZ_REACTOR: album_player::viz::Reactor = album_player::viz::Reactor::new();
+    static mut VIZ_REACTOR: album_player::viz::Reactor =
+        album_player::viz::Reactor::new(album_player::viz::STYLE);
     #[unsafe(link_section = ".ewram")]
     static mut SKIPS: Skips = Skips::new();
     #[unsafe(link_section = ".ewram")]
@@ -687,7 +688,7 @@ mod rom {
     ///
     /// It draws no cell, logs nothing, allocates nothing, divides nothing, and touches no DISPCNT and
     /// no tile or map VRAM. Since `VIZ` it does present one thing: the visualiser's shadow
-    /// (`viz::arm::present`) — up to sixteen palette words of the `viz` banks, `BG3HOFS`, `BLDCNT`
+    /// (`viz::arm::present`) — up to fifteen palette words of the meter's bank, `BLDCNT`
     /// and `BLDY` — which is the VBlank-presentation shape §5.7 rules for anything that moves every
     /// frame, and it sits inside the bracket below so the grace term prices it.
     fn vblank(cs: critical_section::CriticalSection<'_>) {
@@ -2130,7 +2131,7 @@ mod rom {
     /// **`VIZ`'s replay arm (AP-6)**: the card arm's three edges and a **fourth**, which steps from
     /// the title card to the meter (`meter` sits after `title_card` in the registry). Everything the
     /// gate script does after it — the focus walk, the skips, the second pause — then happens with
-    /// the meter on screen and the backdrop and pulse live, which is the run AP-6's terms are read
+    /// the meter on screen and the reactors live, which is the run AP-6's terms are read
     /// from. `replay-script-viz` implies `replay-script-card`, so the script selection is the card's.
     #[cfg(feature = "replay-script-viz")]
     const CARD_REPLAY_INSET: [(u32, u16); 8] = [
@@ -6203,7 +6204,8 @@ mod rom {
         let (viz_presents, viz_kicks) = album_player::viz::arm::stop();
         match &viz_data {
             Ok(Some(blob)) => agb::println!(
-                "[album-rom] viz: on ticks={} loud={} beat={} updates={} onsets={} kicks={} presents={} max_level={}",
+                "[album-rom] viz: on cover_pulse={} ticks={} loud={} beat={} updates={} onsets={} kicks={} presents={} max_level={}",
+                album_player::viz::STYLE.cover_pulse.name(),
                 blob.n_ticks(),
                 blob.has_loud(),
                 blob.has_beat(),

@@ -485,7 +485,7 @@ preview composites BG cells only and cannot draw sprites, so focused screens are
 | BG0 | the chrome and title bands' art (backdrop, band fills) | never hidden, which keeps DISPCNT's enable mask non-empty |
 | BG1 | the scene region (art, list, title card, blank, boot) | one scene's map |
 | BG2 | the foreground: glyphs, control icons, the bar | transparent where empty, so band art shows through |
-| BG3 | the visualiser's backdrop (§8.1 R3), only in an album with `[viz]`: drawn once, scrolled from VBlank | otherwise reserved (a second resident scene) |
+| BG3 | reserved (viz, or a second resident scene) | §8.1 R3's scrolling backdrop was built here, then withdrawn until it has authored art |
 | OBJ | the focus ring (UI-4, 1 entry / 4 tiles); later the chrome (`CHROME-OBJ`), the `PAUSED` badge, viz sprites | its own 32 KiB pool (below) |
 | palettes | 16 BG banks × 15 colours, 16 OBJ banks | §5.4 |
 
@@ -781,7 +781,7 @@ placed at `x*8, y*8`.
 - **The list, title card and art stay BG.** The list draws on the scene layer, so the foreground BG is
   freed outright; it stays allocated and shown for AP-6's "viz paired with art" leg.
 
-**Memory today.** The BG pool is the tight one: variant B's `POOL_DISTINCT` is 480 / 512 on the product album (`VIZ` added the 19-tile `viz` term, §8.1) at its
+**Memory today.** The BG pool is the tight one: variant B's `POOL_DISTINCT` is 476 / 512 on the product album (`VIZ` added the 15-tile `viz` term, the meter's lamps, §8.1) at its
 declared ceiling, and AP-3b's stand-up read 460 live slots with one glyph slot carrying 45
 references. OBJ: the focus ring only. After `CHROME-OBJ`, about 72 OAM entries and ~25 KiB of OBJ
 VRAM remain for a visualiser; **the scarce shared resource is the OAM / per-line budget**, which AP-6
@@ -879,8 +879,10 @@ an art decoder.
 
 **Both halves have a first cut.** `ALVZ1` is baked when an album asks for `[viz] streams`
 (`scripts/album_viz.py`), read by `crates/gba-viz`, and gated by `make album-viz-check`. The first
-`VIZ` PR draws it three ways (§8.1's R1–R3: the cover pulse, the palette meter scene, the BG3
-backdrop), and `make album-viz-test` is AP-6's runtime witness for them. R4–R6 are scoped and not built.
+`VIZ` PR draws it two ways: §8.1's R1, the cover pulse, which the album sets with
+`[viz] cover_pulse`, and R2, the palette meter scene. `make album-viz-test` is AP-6's runtime
+witness for both. R3, a scrolling backdrop, was built and measured, then **withdrawn until it has
+authored artwork**. R4–R6 are scoped and not built.
 
 **The budget it has to fit.** On ULI2 the image's worst producer frame is 90.2 % of the period, so a
 visualiser's per-period work fits inside the **4.8 points** under the 95 % rule (§10.2c). A
@@ -934,43 +936,112 @@ is priced.
 `GraphicsFrame::commit`, which waits for VBlank first, and §5.7 forbids a per-frame commit during
 playback. So the main loop runs a platform-free reactor once per video frame and publishes a small
 shadow. The vblank handler presents it inside its audio-clock bracket, so the grace term prices it
-(`REARM_GRACE_SAMPLES`). The handler integrates the scroll and the pulse decay, so motion stays smooth
-when a decode frame spans several video frames. agb's commit rewrites every shown background's scroll
-and the blend registers from its own frame, so the surface **re-publishes the shadow right after each
+(`REARM_GRACE_SAMPLES`). The handler integrates the pulse decay, so it stays smooth when a decode
+frame spans several video frames. agb's commit rewrites the blend registers (and every shown
+background's scroll) from its own frame, so the surface **re-publishes the shadow right after each
 commit**, inside the same VBlank. This is `CHROME-OBJ`'s ruling 1, applied to registers (§11 note (5)).
 Palette RAM is written directly; agb rewrites palettes at a commit only when the frame owns a copy,
 and this app's frames never do.
 
+**Ruling: no generated artwork (2026-12-08).** This project bakes the art an album brings and the
+art the repo tracks as authored sources (`.aseprite`, the cover); it does not ship pictures drawn in
+code. Lamp shapes and fills are not pictures: the meter's segments are solid 7 × 8 blocks, the same
+kind of tile as `chrome.rs`'s fills and bar patterns. A backdrop, a pattern or a character is a
+picture, so a reactor that needs one waits for authored artwork.
+
 | | reactor | streams | what moves | per-frame cost | memory | status |
 |---|---|---|---|---|---|---|
-| R1 | **cover pulse**: the `art`/`title_card` scene layer (BG1) brightens on each onset and decays over 5 frames; loud passages raise a floor | beat, loud | `BLDCNT`, `BLDY` | 2 register writes | none | **built** |
+| R1 | **cover pulse**: the `art`/`title_card` scene layer (BG1) brightens on each onset and decays over 5 frames. `[viz] cover_pulse` = `off` (the default) / `subtle` / `medium` / `strong` sets the peak `BLDY` (0 / 2 / 5 / 9 of 16) and whether loud passages raise a floor (`medium` and `strong` only) | beat (and loud, for the floor) | `BLDCNT`, `BLDY` | 2 register writes | none | **built, configurable** |
 | R2 | **palette meter**: the `meter` scene (kind `viz`), fifteen segments each side of the centre in one 4bpp tile each; segment *n* is entry *n* of the `viz` bank, so a level is a colour write, with a peak-hold lamp and a beat flash | loud, beat | 15 palette entries, only when the level/peak/flash moved | ≤ 15 palette writes | 15 BG tiles, one bank, 180 cells drawn on entry (one content batch) | **built** |
-| R3 | **backdrop**: a starfield on BG3 (§5.1's reserved layer), in the region rows only, drifting horizontally at a speed `loud` sets, jolting 2 px on each onset; the brightest stars twinkle on the beat. With `[viz]`, the region's backing tile (`FILL_SCENE`) is transparent, so the backdrop *is* the backing behind every scene | loud, beat | `BG3HOFS`, 1 palette entry | 2 writes | 4 BG tiles, one bank, one screenblock, 640 cells at boot | **built** |
-| R4 | **colour-cycle field**: a full-region plasma/tunnel pattern made at bake time, its 15 colours rotated at a speed `loud` sets, flashed on a beat | loud, beat | 15 palette entries | 15 writes | a pattern built from few distinct tiles, or a full-region image in the affine spill like full-bleed art (needs a residency ruling, R14) | scoped |
-| R5 | **beat critter**: a sprite that bobs, hops on onsets, sleeps while paused | beat, loud | a few OAM entries | 8 B per entry | a sprite sheet in OBJ VRAM (~25 KiB free after `CHROME-OBJ`) | scoped; after `CHROME-OBJ` |
-| R6 | **scrolling history**: a strip of recent loudness, one new 16-cell column per 16 Hz level, scrolled smoothly between | loud | one column per 4 frames + a scroll | ~2,000 c a period, estimated | one screenblock, ~16 level tiles | scoped; the one tile-writing reactor |
+| R3 | **scrolling backdrop**: a picture on BG3 behind every scene, drifting at a speed `loud` sets and moved on the beat | loud, beat | `BG3HOFS`, a few palette entries | 2–10 writes | the picture's tiles, one bank, one screenblock | **withdrawn**: built and measured, waits for authored artwork (below) |
+| R4 | **colour-cycle field**: an authored indexed picture whose colours are rotated at a speed `loud` sets and flashed on a beat | loud, beat | up to 15 palette entries | 15 writes | the picture's tiles; a full-region image needs a residency ruling (R14) | scoped; needs authored artwork |
+| R5 | **beat critter**: a sprite that bobs, hops on onsets, sleeps while paused | beat, loud | a few OAM entries | 8 B per entry | a sprite sheet in OBJ VRAM (~25 KiB free after `CHROME-OBJ`) | scoped; after `CHROME-OBJ`, from an authored `.aseprite` |
+| R6 | **scrolling history**: a strip of recent loudness, one new 16-cell column per 16 Hz level, scrolled smoothly between | loud | one column per 4 frames + a scroll | ~2,000 c a period, estimated | one screenblock, ~16 level tiles (lamp shapes, like the meter's) | scoped; the one tile-writing reactor |
 
 `skyline` (twelve bands, PV-8) is R4–R6's sibling and waits for the `bands` stream.
 
-**How the built three fit together.**
-- **Without `[viz]` nothing changes.** The meter is out of the `L`/`R` ring (`SceneId::cycles`), BG3
-  is not built, the backing stays opaque, and the vblank handler presents nothing.
+**How R1 and R2 fit together.**
+- **Without `[viz]` nothing changes.** The meter is out of the `L`/`R` ring (`SceneId::cycles`), and
+  the vblank handler presents nothing. `cover_pulse` without `streams` is refused
+  (`viz-style-without-streams`), and so is a pulse without the `beat` stream (`viz-style-needs-beat`).
 - **With `[viz]`, the ring gains the meter** between `title_card` and `blank`, so the replay scripts'
-  walks are unchanged.
-- **Playback state.** Paused reads level 0 and no onset: the meter falls, the drift slows to its
+  walks are unchanged. The cover pulse is a separate choice, and off unless the album names a level.
+- **Playback state.** Paused reads level 0 and no onset: the meter falls, the pulse settles with no
   floor, nothing kicks. A seek or a skip reads only the new tick (`viz::onset_between`), so it never
   fires a burst of stale beats.
 - **The verdict takeover** stops the presentation and clears the colour-effect unit first.
-- **Memory.** The `viz` kind's tiles are a pool term (`layout::POOL_VIZ` = 19), so variant B's audited
-  sum is 480 / 512.
+- **Memory.** The `viz` kind's tiles are a pool term (`layout::POOL_VIZ` = 15, the meter's lamps), so
+  variant B's audited sum is 476 / 512.
+- **The test album** names `cover_pulse = "medium"` so every product ROM gate runs the pulse.
 
 **Measured (2026-12-08, mGBA, product album, `make album-viz-test`: the gate script with the meter on
-screen from frame ~200 to the end).** `underflows=0`, `coalesced=0 late=0`. The vblank handler's
-worst bracket is 2 samples of its 16-sample grace. The producer frame's worst is **235,520 c**, the
-same figure W3.5 recorded before the visualiser existed. The reactor read every video frame
-(21,397 updates of 21,402 frames), with 2,413 onsets kicked and the meter reaching level 15. The
-FLAC arm (`BACKEND=flac`) passes too, with its producer frame unchanged at 1,155,072 c (the no-viz `album-paint-test` FLAC leg reads the same), the handler presenting 21,418 of 21,422 frames and a worst bracket of 1 sample. A FLAC decode frame holds the loop for up to 5 video frames, so the reactor reads less often (13,266 readings), and onsets that land inside one reading collapse into one kick (1,883 against ULI2's 2,413). The presented motion does not stall, because the handler integrates it every frame. Hardware has not run it yet; AP-7a's hardware leg is where the VBlank
-writes' bus cost would show.
+screen from frame ~200 to the end and the test album's `medium` pulse).** On ULI2: `underflows=0`,
+`coalesced=0 late=0`. The vblank handler's worst bracket is 2 samples of its 16-sample grace. The
+producer frame's worst is **235,520 c**, the same figure W3.5 recorded before the visualiser existed.
+The reactor read 21,395 of 21,401 presented frames, kicking 2,415 onsets, and the meter reached
+level 15. The FLAC arm (`BACKEND=flac`) passes too:
+- **Cost:** its producer frame is 1,149,952 c, against 1,155,072 c with no visualiser on
+  `album-paint-test`'s FLAC leg, which is run-to-run noise. The handler's worst bracket is 1 sample.
+- **Reading rate:** a FLAC decode frame holds the loop for up to 5 video frames, so the reactor
+  reads less often (13,401 readings).
+- **Onsets:** onsets inside one reading collapse into one kick (1,903, against ULI2's 2,415).
+- **The pulse still decays smoothly**, because the handler steps it every frame (21,419 presents).
+
+Not yet run on a GBA. AP-7a's hardware leg is where the VBlank writes' bus cost would show.
+
+#### R3, the scrolling backdrop: built, measured, withdrawn
+
+**What we want.** A picture behind every scene that moves with the music: it drifts sideways faster
+when the music is loud, slows to a crawl when paused, and moves or brightens on the beat. Checked by hand
+(2026-12-08, the PR #269 ROM) it read as alive without costing the audio anything. What it lacked was
+authored art: the only picture it had was a starfield drawn in code. It comes back when there are
+hand-drawn pictures for it (a forest, a sky and landscape, a subtle pattern were the first asks), and
+with the album choosing it.
+
+**How it was built** (commit `6e975e2` on `feat/viz-reactors`; `viz.rs`, `surface.rs`, `chrome.rs`):
+- **The layer.** BG3, §5.1's reserved background, at priority P3 under the art (BG0), the scene
+  (BG1) and the foreground (BG2). `Painted::new` built it once at boot as a 32 × 32 regular
+  background and showed it fourth, so agb numbered it BG3 and kept it in DISPCNT's mask.
+- **The map.** All 32 map columns (a horizontal scroll shows the two the screen does not), in the
+  region rows only; every other visible row got the transparent page fill, so the bands above and
+  below never showed the picture. Stars sat on a fixed hash of `(x, y)` so the picture was the same
+  on every boot and in the host preview. Drawing it at boot cost 640 cells, once.
+- **Seeing it.** With a backdrop, the region's backing tile (`chrome::FILL_SCENE`) became transparent,
+  so the backdrop *was* the backing behind every scene: the art, the list text, the card and the
+  meter drew over it.
+- **The motion.** The reactor set a velocity in 1/256 px a frame, a floor of 1/4 px plus 0.1 px per
+  `loud` level (1.75 px at 15); the vblank handler integrated it into `BG3HOFS` every frame and added
+  a 2 px jolt on each onset, so the drift stayed smooth when a FLAC frame held the loop for 5 frames.
+  The post-commit re-publish put `BG3HOFS` back after agb's commit.
+- **The beat.** The stars' brightest entry eased toward white on an onset: one palette word.
+- **Its tiles** (4 then) were part of the `viz` pool term, so the BG pool read 480 / 512.
+
+**What it measured.** With the backdrop, the meter and the pulse all live, mGBA's `album-viz-test`
+booked `underflows=0`, `coalesced=0 late=0`, the handler's worst bracket 2 samples of 16, and the
+ULI2 producer frame unchanged at 235,520 c; the FLAC arm the same at 1,155,072 c. Checked by hand it
+sounded clean.
+
+**How it comes back.**
+1. **The art.** Pictures authored as indexed tile sheets (an `.aseprite` or an indexed PNG): at most
+   15 colours on one bank, wrapping at 256 px horizontally (the 32-column map), at most 128 px tall
+   (the region), and few distinct tiles, because every tile is a term in the 512-tile BG pool
+   (476 used today; the image term is the large one).
+2. **The bake.** `[viz] backdrop = "<name>"` selects one; the bake converts it like the cover
+   (`album_art.py`'s path), refuses one over its tile or colour budget by name, and adds an
+   album-scoped `POOL_BACKDROP` term beside `POOL_IMAGE` in `assets.rs`.
+3. **The album's other choices**, each a named level as `cover_pulse` is: `backdrop_speed`
+   (`still` / `slow` / `normal` / `fast`, scaling the drift and the jolt) and `backdrop_pulse`
+   (`off` / `subtle` / `medium` / `strong`, easing the picture's bank toward white on a beat, which
+   is independent of the cover pulse because that one uses `BLDY`). `backdrop = "none"` keeps the
+   opaque backing.
+4. **The ROM.** Restore the BG3 build, the transparent backing and the `BG3HOFS` term from `6e975e2`,
+   reading the selected tiles instead of the hash.
+5. **The gates.** `album-viz-test` again with the backdrop live, the preview compositing BG3, and the
+   snapshot re-taken.
+
+Until then the bake refuses `backdrop` (any value but `"none"`), `backdrop_speed` and
+`backdrop_pulse` by name (`viz-backdrop-not-built`), so an album cannot ask for it and silently get
+nothing.
 
 ---
 
@@ -1029,6 +1100,7 @@ print which ids they fired and which they name without firing, with the reason.
 | `title-slug-empty` / `audited-one-track` | the title has no ASCII letter or digit; `--audited` asked of a one-track album (removed by PV-1) | `album_generate.py` |
 | `over-budget` / `over-track-count` | cart budget (album + art + viz + code reserve) exceeded; more than 32 tracks | `album_bake.py` |
 | `viz-stream-unknown` / `viz-stream-not-built` / `viz-tick-not-shift` / `viz-source` | `[viz] streams` names an unknown stream, names one twice, or names `bands` (PV-8); the clock has no power-of-two tick of 1/32 s; a prepared track is not the album profile or is longer than `ALBM1` says | `album_viz.py`, through `album_bake.py` (`Config`, `prepare_viz`) |
+| `viz-style-unknown` / `viz-style-without-streams` / `viz-style-needs-beat` / `viz-backdrop-not-built` | `[viz] cover_pulse` is not `off`/`subtle`/`medium`/`strong`; a pulse with no streams, or without the `beat` stream; `backdrop` (any value but `"none"`), `backdrop_speed` or `backdrop_pulse` while §8.1 R3 waits for authored art | `album_bake.py` (`Config`); `album_generate.py` passes the keys through so these are the refusals a user sees |
 | `unused-viz-streams` / `audit-ceiling` | `ALVZ1` streams the chosen viz never reads; the album longer than the 16-bit period counter can audit (§10.4) | not built (`VIZ`) |
 
 Known input gaps: a source that decodes to zero samples passes `--check-only` and crashes in the
@@ -1228,7 +1300,7 @@ late/underrun ledger stays at zero.** The claim that must survive is `underflows
 | whole-region rewrite, 600 cells | 550,437 c, 2.1 ULI2 periods | measured; never during playback |
 | art upload, 225 tiles | 346,057 c whole, worst tile 6,998 c | measured; first show only, sliced |
 | main-loop `commit` | §5.7's figures | measured (AP-3c) |
-| viz reactors (R1–R3) | a reading a video frame in the pass, the present in the vblank handler | measured: producer frame unchanged (235,520 c), handler worst 2 samples of 16 (§8.1, `album-viz-test`) |
+| viz reactors (R1, R2) | a reading a video frame in the pass, the present in the vblank handler | measured: producer frame unchanged (235,520 c), handler worst 2 samples of 16 (§8.1, `album-viz-test`) |
 | content fold on the push path | 553 underflows in 1,430 periods | measured once: never on the push path |
 | post-audio proof + asset audit (`deep-audit`) | ~75 s of CPU on the FLAC fixture | measured; after the audio, audited image only |
 
@@ -1484,9 +1556,9 @@ waits for the other.
   a whole band is **1 slot and 0 cycles**, whatever its colour count. As OBJ the same band is 60 entries
   (or eight `32×16`; there is no `64×16` or 24 × 24 object) and ≈ 13.5 k c a present, because a present
   pays for every entry it shows. The OBJ pool is `VIZ`'s.
-- **The BG pool is the constraint.** The product variant prints `pool_distinct = 480` of 512 (256 image,
-  188 glyph, 8 chrome, 9 bar, 19 viz since `VIZ`): 32 free. With 16 × 16 item drawings as BG tiles the chrome term goes
-  8 → 20 and the pool to **492, 20 free**. If the icons move to OBJ under `CHROME-OBJ` (the ruled
+- **The BG pool is the constraint.** The product variant prints `pool_distinct = 476` of 512 (256 image,
+  188 glyph, 8 chrome, 9 bar, 15 viz since `VIZ`): 36 free. With 16 × 16 item drawings as BG tiles the chrome term goes
+  8 → 20 and the pool to **488, 24 free**. If the icons move to OBJ under `CHROME-OBJ` (the ruled
   destination), the chrome term falls instead. `chrome.rs` asserts the declared term against the tiles,
   so art and budget cannot drift.
 - **Legibility is the real limit.** 21 of the chrome band's 30 columns carry glyphs, and §5.6's rule is
@@ -1606,7 +1678,7 @@ authorities on decode, and an app change never re-decides them.
 | **AP-3c** | While audio plays, the main loop does not block on a display `commit` (§5.7) | `present_probe` arms A/B/C/D/D2 | **measured**; the product half is `CHROME-OBJ` (§11 note (5)): a chrome-only pass must show no commit on the `focus:`/`paint:` rows. `album-probe-present.gba` is the ROM to put on a cart for R3 |
 | **AP-4** | `ART1` is reproducible byte-for-byte, re-reads through the shipping parser, stays inside its tile and palette allocation, and refuses an off-palette source; control art: every icon slot has authored art and play/pause differ by shape with colour removed; the full-bleed occlusion report | `make album-art-check` | **passing** for the fixture cover; re-baselines with `CHROME-ART-3` |
 | **AP-5** | Config + audio → ROM end to end; two runs give identical bytes; every §9.0 refusal fires with its message | `make album-generate-check`, `album-refusal-test`, `album-layout-test`'s register, `album-bake-check` | **passing**; the generator witness extends it to an album file |
-| **AP-6** | Each viz, alone and paired with art, holds `underflows = 0`, stays inside its §10.2 line, and leaves the audio cost breakdown unchanged against the `none` arm. The OBJ pool (1,024 4bpp tiles, 128 entries) is declared and audited: a sprite is invisible to every BG-side `tile_budget` refusal | `make album-viz-test` (R1–R3, both arms); `make album-sprites-check` (the sprite sources against the declared OBJ ceilings, landed #227) | **partial**: R1–R3 pass `album-viz-test` in mGBA on both codecs, producer frame unchanged (235,520 c on ULI2, §8.1). Owed: the `none`-arm A/B as one run pair rather than against W3.5's recorded figure, the hardware leg, and R4–R6. The OBJ chrome term is still typed by hand (§11 note (5), ruling 4) |
+| **AP-6** | Each viz, alone and paired with art, holds `underflows = 0`, stays inside its §10.2 line, and leaves the audio cost breakdown unchanged against the `none` arm. The OBJ pool (1,024 4bpp tiles, 128 entries) is declared and audited: a sprite is invisible to every BG-side `tile_budget` refusal | `make album-viz-test` (R1, R2, both arms); `make album-sprites-check` (the sprite sources against the declared OBJ ceilings, landed #227) | **partial**: R1 and R2 pass `album-viz-test` in mGBA on both codecs, producer frame unchanged (§8.1), and were checked by hand with R3 live (2026-12-08). Owed: the `none`-arm A/B as one run pair rather than against W3.5's recorded figure, the hardware leg (a written record), R3 (waits for authored art) and R4–R6. The OBJ chrome term is still typed by hand (§11 note (5), ruling 4) |
 | **AP-7** | Hardware: GBA 001 + GBA SP, two runs each, `none` / `bar` / `skyline` / `game`, with the memory report attached; the verdict legible without colour vision (§5.6) | two units and a written record | **partial**: both units, both codecs, `PASSED` and clean by ear (W3.5, 2026-12-07); the viz and game arms do not exist |
 | **AP-7a** | Hardware legs witnessed by a person, informal but named | the caller's notes | witnessed: clean audio, the `PASSED` screen, keys live (skip, pause, restart), the hard-cycling session that closed R13, and the zero state drawing no indicator. **Owed:** the ring's placement re-baselined with the 16 × 16 icons, §5.7's bus contention, and the bar cadence's readability (§11 note (5), step (c)) |
 | **AP-8** | Reach: the web config produces an album file the CLI bakes unchanged; the game never admits an underrun | `make album-web-check` + AP-6's arms with the game on | **not built** |
@@ -1738,7 +1810,7 @@ table only records where they stand.
 | V1-U3 | Track title, elapsed/total time and a progress bar that agree | ✅ | 2a's chrome; confirmed working 2026-12-08 |
 | V1-U4 | A track list that plays any track | ✅ | `LIST`, `album-list-test`; confirmed working 2026-12-08. #237's cursor lag is not a blocker |
 | V1-U5 | The chrome never moves on a scene change | ❌ | `CHROME-OBJ`, in progress |
-| V1-U6 | Something animates in time with the music | ⚠️ | `VIZ` R1–R3 (§8.1): the cover pulse, the palette meter scene and the BG3 backdrop, `make album-viz-test` in mGBA. Caveat: not yet seen on hardware (AP-7) |
+| V1-U6 | Something animates in time with the music | ⚠️ | `VIZ` R1–R2 (§8.1): the palette meter scene and the cover pulse (`[viz] cover_pulse`), `make album-viz-test` in mGBA; checked by hand 2026-12-08 (the meter "very accurate", the pulse in time, playback clean). Caveat: a GBA run, if that check was an emulator (AP-7). R3's backdrop waits for authored art and is not a v1 item |
 | V1-U7 | Retarget while paused | ❌ | `PAUSED-SEEK` |
 | V1-U8 | The `PAUSED` badge | ❌ | `BADGE` |
 | V1-U9 | Chrome art from the tracked `.aseprite` sources | ❌ | `CHROME-ART` |

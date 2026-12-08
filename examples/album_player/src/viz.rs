@@ -7,31 +7,115 @@
 //!
 //! - **the palette meter** (`meter` scene): fifteen segments drawn once, each in its own palette
 //!   entry of the `viz` bank; a level is a colour write per segment, never a tile;
-//! - **the backdrop** (BG3, behind every scene): a starfield drawn once in the region rows, drifting
-//!   by `BG3HOFS` at a speed set by `loud` and jolted on each `beat`. An album with `[viz]` makes the
-//!   region's backing transparent ([`BACKDROP`]), so the backdrop *is* the backing;
 //! - **the cover pulse** (the `art` and `title_card` scenes): the colour-effect unit brightens the
-//!   scene layer (BG1) on each onset and decays over a few frames — two registers.
+//!   scene layer (BG1) on each onset and decays over a few frames — two registers. The album
+//!   chooses it: `[viz] cover_pulse`, baked into [`STYLE`], is off unless the album names a level.
+//!
+//! **No backdrop.** A BG3 backdrop (a scrolling picture behind every scene) was built and measured
+//! as R3 and then withdrawn: its pictures were generated in code, and this project ships no
+//! generated artwork. It returns when there are authored pictures for it; ALBUM-PLAYER.md §8.1 R3
+//! records how it was built and what it measured. The bake refuses the backdrop keys by name
+//! (`viz-backdrop-not-built`).
 //!
 //! **Who writes what.** The main loop runs the platform-free [`Reactor`] once a video frame, from
 //! the album position and the transport, and publishes a [`Shadow`]. The vblank handler presents the
-//! shadow (a few palette words and four registers, inside the handler's measured audio-clock
-//! bracket), and integrates the two per-frame quantities — the scroll and the pulse decay — so motion
-//! is smooth even when a decode frame spans several video frames. agb's `GraphicsFrame::commit`
-//! rewrites every shown background's scroll and the blend registers from its own frame, so the
-//! surface re-applies the shadow right after each commit, inside the same VBlank — the same
+//! shadow (a few palette words and two registers, inside the handler's measured audio-clock
+//! bracket), and integrates the pulse's decay, so it is smooth even when a decode frame spans several
+//! video frames. agb's `GraphicsFrame::commit` rewrites the blend registers from its own frame, so
+//! the surface re-applies the shadow right after each commit, inside the same VBlank — the same
 //! "re-publish after any commit" rule `CHROME-OBJ` keeps for OAM (§11 note (5), ruling 1).
 
 use crate::chrome::{TILE_BYTES, rgb15};
 use crate::layout;
 
-/// Whether this album opted into the visualiser (`[viz] streams`). Without it the scene is out of the
-/// ring, the backdrop is not built and the region keeps its opaque backing.
+// ---------------------------------------------------------------------------------------------
+// The album's choices (`[viz]` in the album file, baked into `assets::VIZ_STYLE`).
+// ---------------------------------------------------------------------------------------------
+
+/// `[viz] cover_pulse`: how far a beat brightens the cover.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Pulse {
+    Off,
+    Subtle,
+    Medium,
+    Strong,
+}
+
+impl Pulse {
+    /// Every value, in the album file's order.
+    pub const ALL: [Pulse; 4] = [Pulse::Off, Pulse::Subtle, Pulse::Medium, Pulse::Strong];
+
+    /// The name the album file uses.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Pulse::Off => "off",
+            Pulse::Subtle => "subtle",
+            Pulse::Medium => "medium",
+            Pulse::Strong => "strong",
+        }
+    }
+
+    /// The peak `BLDY` (of 16) a beat adds. `medium` is what R1 first shipped with.
+    #[must_use]
+    pub const fn peak(self) -> u8 {
+        match self {
+            Pulse::Off => 0,
+            Pulse::Subtle => 2,
+            Pulse::Medium => 5,
+            Pulse::Strong => 9,
+        }
+    }
+
+    /// The floor `loud` holds under the pulse: levels above 11 keep the cover a little brighter.
+    /// `subtle` has none, so between beats its cover is the cover.
+    #[must_use]
+    pub const fn floor(self, level: u8) -> u8 {
+        let over = level.saturating_sub(11);
+        match self {
+            Pulse::Off | Pulse::Subtle => 0,
+            Pulse::Medium => over / 2,
+            Pulse::Strong => over,
+        }
+    }
+
+    /// `BLDY` for a pulse `flash` frames from its end (`0..=FLASH_MAX`) over `level`.
+    #[must_use]
+    pub const fn bldy(self, flash: u8, level: u8) -> u16 {
+        if matches!(self, Pulse::Off) {
+            return 0;
+        }
+        // Rounded up, so a subtle pulse still lasts more than one frame.
+        let lift = (self.peak() as u16 * flash as u16).div_ceil(FLASH_MAX as u16);
+        let y = self.floor(level) as u16 + lift;
+        if y > 16 { 16 } else { y }
+    }
+}
+
+/// The album's visualiser, as baked.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Style {
+    pub cover_pulse: Pulse,
+}
+
+impl Style {
+    /// What an album file that names no style key gets.
+    pub const OFF: Style = Style {
+        cover_pulse: Pulse::Off,
+    };
+}
+
+/// Whether this album opted into the visualiser (`[viz] streams`). Without it the meter is out of the
+/// ring, nothing is presented, and the bake refuses every style key.
 pub const ENABLED: bool = crate::assets::HAS_VIZ;
 
-/// Whether the region's backing gives way to the backdrop. The same fact as [`ENABLED`], named for
-/// what it changes (`chrome::TILES[FILL_SCENE]`).
-pub const BACKDROP: bool = ENABLED;
+/// This album's choices.
+pub const STYLE: Style = crate::assets::VIZ_STYLE;
+
+const _: () = assert!(
+    ENABLED || matches!(STYLE.cover_pulse, Pulse::Off),
+    "a cover pulse without [viz] streams: the bake refuses this (`viz-style-without-streams`)"
+);
 
 // ---------------------------------------------------------------------------------------------
 // Palette banks: §5.4's `viz` role, read from the generated allocation, never typed here.
@@ -66,23 +150,19 @@ const fn viz_bank(k: usize) -> u8 {
 
 /// The meter's bank: entry `n` (1..=15) is segment `n`'s colour this frame.
 pub const BANK_METER: u8 = viz_bank(0);
-/// The backdrop's bank: entries 1..=3 are the stars' three brightnesses; 3 twinkles on a beat.
-pub const BANK_BACKDROP: u8 = viz_bank(1);
 
 // ---------------------------------------------------------------------------------------------
-// The authored tiles (`gba_scene::Source::Viz`).
+// The meter's tiles (`gba_scene::Source::Viz`).
 // ---------------------------------------------------------------------------------------------
 
 /// Meter segments: tile `SEGMENT_FIRST + n - 1` is segment `n`, every pixel palette entry `n`
 /// except the rightmost column, which is transparent so adjacent segments read as separate lamps.
+/// These are lamp shapes, the meter's equivalent of `chrome.rs`'s solid fills — not artwork.
 pub const SEGMENTS: usize = 15;
 pub const SEGMENT_FIRST: u16 = 0;
-/// Backdrop stars: four sparse drawings in entries 1..=3.
-pub const STARS: usize = 4;
-pub const STAR_FIRST: u16 = SEGMENTS as u16;
-/// Every tile this module authors, which is the `viz` kind's term in the pool audit
+/// Every tile this module draws, which is the `viz` kind's term in the pool audit
 /// (`layout::POOL_VIZ`, asserted below).
-pub const TILE_COUNT: usize = SEGMENTS + STARS;
+pub const TILE_COUNT: usize = SEGMENTS;
 
 const fn put(out: &mut [u8; TILE_BYTES], x: usize, y: usize, v: u8) {
     let at = y * 4 + x / 2;
@@ -107,26 +187,6 @@ const fn segment(n: u8) -> [u8; TILE_BYTES] {
     out
 }
 
-const fn star(kind: usize) -> [u8; TILE_BYTES] {
-    let mut out = [0u8; TILE_BYTES];
-    match kind {
-        0 => put(&mut out, 2, 3, 3),
-        1 => {
-            put(&mut out, 5, 1, 2);
-            put(&mut out, 1, 6, 1);
-        }
-        2 => put(&mut out, 6, 5, 1),
-        _ => {
-            put(&mut out, 4, 3, 2);
-            put(&mut out, 3, 4, 2);
-            put(&mut out, 5, 4, 2);
-            put(&mut out, 4, 5, 2);
-            put(&mut out, 4, 4, 3);
-        }
-    }
-    out
-}
-
 const fn tiles() -> [[u8; TILE_BYTES]; TILE_COUNT] {
     let mut out = [[0u8; TILE_BYTES]; TILE_COUNT];
     let mut n = 0;
@@ -134,15 +194,10 @@ const fn tiles() -> [[u8; TILE_BYTES]; TILE_COUNT] {
         out[n] = segment(n as u8 + 1);
         n += 1;
     }
-    let mut s = 0;
-    while s < STARS {
-        out[SEGMENTS + s] = star(s);
-        s += 1;
-    }
     out
 }
 
-/// The authored set, in tileset order.
+/// The meter's set, in tileset order.
 pub const TILES: [[u8; TILE_BYTES]; TILE_COUNT] = tiles();
 
 const TILE_WORDS: usize = TILE_COUNT * 8;
@@ -172,15 +227,11 @@ pub static VIZ_WORDS: [u32; TILE_WORDS] = words();
 
 const _: () = assert!(
     TILE_COUNT == layout::POOL_VIZ as usize,
-    "the authored viz tiles and the spec's `viz` scene term disagree"
-);
-const _: () = assert!(
-    BANK_METER != BANK_BACKDROP,
-    "the meter and the backdrop share a bank"
+    "the meter's tiles and the spec's `viz` scene term disagree"
 );
 
 // ---------------------------------------------------------------------------------------------
-// Where things are drawn.
+// Where the meter is drawn.
 // ---------------------------------------------------------------------------------------------
 
 /// The meter's rows, relative to the region: a 48 px band across the middle of a 128 px region.
@@ -208,22 +259,6 @@ const _: () = assert!(
     "the meter does not fit the region"
 );
 
-/// The backdrop's tile at map cell `(x, y)`: a star drawing or `None` (the transparent page). A fixed
-/// hash, so the field is the same picture on every boot and in the host's preview.
-#[must_use]
-pub const fn star_at(x: u32, y: u32) -> Option<u16> {
-    let mut h = x.wrapping_mul(0x9E37_79B1) ^ y.wrapping_mul(0x85EB_CA77);
-    h ^= h >> 15;
-    h = h.wrapping_mul(0x2C1B_3C6D);
-    h ^= h >> 12;
-    let pick = h % 8;
-    if pick < STARS as u32 {
-        Some(STAR_FIRST + pick as u16)
-    } else {
-        None
-    }
-}
-
 // ---------------------------------------------------------------------------------------------
 // Colours.
 // ---------------------------------------------------------------------------------------------
@@ -249,10 +284,6 @@ pub const fn dim(n: u8) -> u16 {
 
 /// The peak-hold lamp.
 pub const PEAK: u16 = rgb15(248, 248, 248);
-/// The stars' three brightnesses.
-pub const STAR_DIM: u16 = rgb15(48, 56, 96);
-pub const STAR_MID: u16 = rgb15(104, 120, 168);
-pub const STAR_BRIGHT: u16 = rgb15(200, 208, 240);
 
 const fn channel(c: u16, shift: u16) -> u16 {
     (c >> shift) & 0x1F
@@ -285,16 +316,6 @@ pub const fn toward_white(c: u16, k: u16) -> u16 {
 
 const fn lift(v: u16, k: u16) -> u16 {
     v + (31 - v) * k / 8
-}
-
-/// The backdrop bank's static entries (0 is transparent and never shown).
-#[must_use]
-pub const fn backdrop_palette() -> [u16; 16] {
-    let mut out = [0u16; 16];
-    out[1] = STAR_DIM;
-    out[2] = STAR_MID;
-    out[3] = STAR_BRIGHT;
-    out
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -333,19 +354,14 @@ pub struct Shadow {
     /// The meter bank's 16 entries, and whether they changed since the last present.
     pub meter: [u16; 16],
     pub meter_dirty: bool,
-    /// The backdrop's twinkling entry (3).
-    pub star: u16,
-    pub star_dirty: bool,
-    /// Scroll velocity, 1/256 px per video frame; the handler integrates it.
-    pub velocity: u16,
-    /// Set by the reactor on an onset; the handler consumes it (a jolt and a pulse).
+    /// Set by the reactor on an onset; the handler consumes it (restarts the pulse).
     pub kick: bool,
-    /// Whether the pulse targets the scene layer (the cover is showing).
+    /// The pulse the album chose, and whether its target (the cover) is on screen.
+    pub pulse: Pulse,
     pub pulse_on: bool,
-    /// The pulse's floor, 0..=16, from `loud`.
-    pub pulse_base: u8,
-    /// Handler-owned: the scroll position (1/256 px) and the pulse's decaying flash.
-    pub scroll_q8: u32,
+    /// `loud` this frame, for the pulse's floor.
+    pub level: u8,
+    /// Handler-owned: the pulse's decaying flash, `0..=FLASH_MAX`.
     pub flash: u8,
     /// Handler-owned counters, read after the run.
     pub presents: u32,
@@ -359,27 +375,22 @@ impl Shadow {
             active: false,
             meter: [0; 16],
             meter_dirty: false,
-            star: STAR_BRIGHT,
-            star_dirty: false,
-            velocity: 0,
             kick: false,
+            pulse: Pulse::Off,
             pulse_on: false,
-            pulse_base: 0,
-            scroll_q8: 0,
+            level: 0,
             flash: 0,
             presents: 0,
             kicks: 0,
         }
     }
 
-    /// One vblank's integration: advance the scroll, consume a kick, decay the pulse. Returns the
-    /// registers to write: `(BG3HOFS, BLDCNT, BLDY)`.
-    pub fn step(&mut self) -> (u16, u16, u16) {
-        self.scroll_q8 = self.scroll_q8.wrapping_add(u32::from(self.velocity));
+    /// One vblank's integration: consume a kick and decay the pulse. Returns the registers to
+    /// write: `(BLDCNT, BLDY)`.
+    pub fn step(&mut self) -> (u16, u16) {
         if self.kick {
             self.kick = false;
             self.kicks = self.kicks.wrapping_add(1);
-            self.scroll_q8 = self.scroll_q8.wrapping_add(JOLT_Q8);
             self.flash = FLASH_MAX;
         } else if self.flash > 0 {
             self.flash -= 1;
@@ -389,14 +400,19 @@ impl Shadow {
     }
 
     /// The registers this shadow stands for, without stepping (the post-commit re-publish).
+    /// `(0, 0)` whenever the pulse is off, the cover is not showing or nothing is presented, so
+    /// the colour-effect unit is back to agb's own state.
     #[must_use]
-    pub fn registers(&self) -> (u16, u16, u16) {
-        let hofs = ((self.scroll_q8 >> 8) & 0x1FF) as u16;
-        if self.active && self.pulse_on {
-            let y = (u16::from(self.pulse_base) + u16::from(self.flash)).min(16);
-            (hofs, BLDCNT_BRIGHTEN_BG1, y)
+    pub fn registers(&self) -> (u16, u16) {
+        let y = if self.active && self.pulse_on {
+            self.pulse.bldy(self.flash, self.level)
         } else {
-            (hofs, 0, 0)
+            0
+        };
+        if y == 0 {
+            (0, 0)
+        } else {
+            (BLDCNT_BRIGHTEN_BG1, y)
         }
     }
 }
@@ -409,13 +425,8 @@ impl Default for Shadow {
 
 /// `BLDCNT`: first target BG1 (bit 1), effect "brightness increase" (bits 6–7 = 2).
 pub const BLDCNT_BRIGHTEN_BG1: u16 = (1 << 1) | (2 << 6);
-/// The pulse's peak (of 16) and its decay: one step a frame, so a beat is a ~5-frame flash.
+/// The pulse's length: it decays one step a frame, so a beat is a ~5-frame flash.
 pub const FLASH_MAX: u8 = 5;
-/// The backdrop's jolt on an onset: 2 px forward.
-pub const JOLT_Q8: u32 = 2 << 8;
-/// The drift: a floor of 1/4 px a frame, plus 0.1 px per level (1.75 px a frame at 15).
-pub const DRIFT_BASE_Q8: u16 = 64;
-pub const DRIFT_PER_LEVEL_Q8: u16 = 26;
 /// The meter's fall, in sixteenths of a level per frame (a full meter empties in one second).
 pub const FALL_Q4: u16 = 4;
 /// Peak hold, in frames, before the peak lamp starts falling one level per [`PEAK_FALL_FRAMES`].
@@ -428,6 +439,7 @@ pub const METER_FLASH_MAX: u8 = 3;
 /// The main loop's half: smoothing and colour, once a video frame.
 #[derive(Clone, Copy, Debug)]
 pub struct Reactor {
+    style: Style,
     /// Displayed level in sixteenths.
     shown_q4: u16,
     peak: u8,
@@ -443,8 +455,9 @@ pub struct Reactor {
 
 impl Reactor {
     #[must_use]
-    pub const fn new() -> Self {
+    pub const fn new(style: Style) -> Self {
         Self {
+            style,
             shown_q4: 0,
             peak: 0,
             peak_hold: 0,
@@ -522,19 +535,11 @@ impl Reactor {
                 n += 1;
             }
             shadow.meter_dirty = true;
-            shadow.star = toward_white(STAR_BRIGHT, u16::from(flash) * 2);
-            shadow.star_dirty = true;
         }
 
-        shadow.velocity = DRIFT_BASE_Q8 + DRIFT_PER_LEVEL_Q8 * u16::from(level);
+        shadow.pulse = self.style.cover_pulse;
         shadow.pulse_on = matches!(input.showing, Showing::Cover);
-        shadow.pulse_base = level.saturating_sub(11) / 2;
-    }
-}
-
-impl Default for Reactor {
-    fn default() -> Self {
-        Self::new()
+        shadow.level = level;
     }
 }
 
@@ -559,7 +564,7 @@ pub fn onset_between(beat: impl Fn(u32) -> bool, from: u32, to: u32) -> bool {
 pub const ONSET_SCAN_MAX: u32 = 8;
 
 // ---------------------------------------------------------------------------------------------
-// The ARM half: the blob, the shared shadow, and the present.
+// The ARM half: the shared shadow and the present.
 // ---------------------------------------------------------------------------------------------
 
 #[cfg(target_arch = "arm")]
@@ -573,7 +578,6 @@ pub mod arm {
     pub static SHADOW: Mutex<RefCell<Shadow>> = Mutex::new(RefCell::new(Shadow::new()));
 
     const PALETTE_BG: usize = 0x0500_0000;
-    const REG_BG3HOFS: usize = 0x0400_001C;
     const REG_BLDCNT: usize = 0x0400_0050;
     const REG_BLDY: usize = 0x0400_0054;
 
@@ -583,8 +587,7 @@ pub mod arm {
         unsafe { core::ptr::write_volatile(addr as *mut u16, value) }
     }
 
-    fn write_registers((hofs, bldcnt, bldy): (u16, u16, u16)) {
-        write16(REG_BG3HOFS, hofs);
+    fn write_registers((bldcnt, bldy): (u16, u16)) {
         write16(REG_BLDCNT, bldcnt);
         write16(REG_BLDY, bldy);
     }
@@ -605,16 +608,12 @@ pub mod arm {
                 n += 1;
             }
         }
-        if s.star_dirty {
-            s.star_dirty = false;
-            write16(PALETTE_BG + usize::from(BANK_BACKDROP) * 32 + 3 * 2, s.star);
-        }
         let regs = s.step();
         write_registers(regs);
     }
 
-    /// The post-commit half: agb's commit has just rewritten BG3's scroll and the blend registers
-    /// from its own frame, so put the shadow's back, inside the same VBlank, without stepping.
+    /// The post-commit half: agb's commit has just rewritten the blend registers from its own
+    /// frame, so put the shadow's back, inside the same VBlank, without stepping.
     pub fn republish() {
         critical_section::with(|cs| {
             let s = SHADOW.borrow_ref(cs);
@@ -639,13 +638,12 @@ pub mod arm {
         critical_section::with(|cs| {
             let mut s = SHADOW.borrow_ref_mut(cs);
             s.active = false;
-            write16(REG_BLDCNT, 0);
-            write16(REG_BLDY, 0);
+            write_registers((0, 0));
             (s.presents, s.kicks)
         })
     }
 
-    /// The authored tiles as an agb tileset.
+    /// The meter's tiles as an agb tileset.
     #[must_use]
     pub fn tile_set() -> TileSet {
         // SAFETY: `VIZ_WORDS` is a `static [u32; N]` (4-byte aligned) and `N` is a whole number of
