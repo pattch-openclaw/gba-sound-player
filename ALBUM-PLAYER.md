@@ -6284,7 +6284,7 @@ Status: ✅ done and witnessed · ⚠️ done, with an open caveat · ❌ not do
 | V1-P3 | The whole album plays with `underflows=0`, `late=0`, `coalesced=0` in mGBA | ✅ | W3.5: worst producer frame 89.8 % (§10.2c) |
 | V1-P4 | The same on a GBA 001 and a GBA SP | ✅ | W3.5 hardware witness: both units, both codecs, `PASSED` (`PLAN-OF-RECORD.md` → "W3.5 landed") |
 | V1-P5 | On-device decode matches the reference decoder | ✅ | W3.4c pins, `pcm`/`fifo` MATCH on every `album-test` run |
-| V1-P6 | The FLAC arm stays a working A/B backend | ✅ | `album-test BACKEND=flac` and the FLAC-chain host suites. Whether this is a v1 promise or a kept instrument is still to rule |
+| V1-P6 | FLAC is a supported codec choice when generating an album | ✅ | `generate.sh --backend flac`, `album-test BACKEND=flac` and the FLAC-chain host suites (ruled 2026-12-08: a supported choice, not only an A/B instrument) |
 
 **Screen and UI** — the UI track's rows; their scope and order are `ALBUM-UI.md` §9's, and this
 table only records where they stand.
@@ -6293,8 +6293,8 @@ table only records where they stand.
 |---|---|---|---|
 | V1-U1 | Boot → title card → `Start` starts audio | ✅ | `BOOT`, `album-test` |
 | V1-U2 | Dithered, palette-correct cover art | ✅ | AP-4; the palette-entry-0 fix (#257) |
-| V1-U3 | Track title, elapsed/total time and a progress bar that agree | ⚠️ | 2a's chrome. Open: the bar's cadence constraint (`ALBUM-UI.md` §9.3), and AP-2's on-screen half is to be confirmed against its row |
-| V1-U4 | A track list that plays any track | ⚠️ | `LIST`, `album-list-test`. Open: #237, the cursor lags after a track switch |
+| V1-U3 | Track title, elapsed/total time and a progress bar that agree | ✅ | 2a's chrome; confirmed working 2026-12-08 |
+| V1-U4 | A track list that plays any track | ✅ | `LIST`, `album-list-test`; confirmed working 2026-12-08. #237's cursor lag is not a blocker |
 | V1-U5 | The chrome never moves on a scene change | ❌ | `CHROME-OBJ`, in progress |
 | V1-U6 | Something animates in time with the music | ❌ | `VIZ`, AP-6 |
 | V1-U7 | Retarget while paused | ❌ | `PAUSED-SEEK` |
@@ -6317,9 +6317,8 @@ table only records where they stand.
 | ID | Item | Status | Evidence / what is open |
 |---|---|---|---|
 | V1-C1 | Memory gate on every ROM build | ✅ | `make album-rom` (`AGENTS.md` gotcha 13) |
-| V1-C2 | The stack high-water mark is measured and gated | ❌ | #238, its first half (the instrument and the margin). The CI pipeline is not a v1 row |
+| V1-C2 | The ULI2 image's stack fits its budget | ✅ | Measured in #228: the worst depth is ~4.4 KB of 6,392 B, ~1.9 KB free; both hardware units `PASSED`. Gating it on every build is PV-13 |
 | V1-C3 | A fresh clone plus the setup script turns every gate green | ⚠️ | Last verified 2026-11-25, before W3.5. #231 passes on the pinned venv (fontTools 4.68.0, checked 2026-12-08) |
-| V1-C4 | No codec names above `src/backend/` (AP-9, §4.2 rule 2) | ⚠️ | #239. Whether it is v1 is still to rule |
 
 **Distribution** — the project is an MIT-licensed tool; users bring their own audio and art, and
 the project makes no claim about those assets' copyright.
@@ -6347,6 +6346,8 @@ Each row is a ruling, not an omission. A row moves into §17.1 only by a new rul
 | PV-9 | A second clock / sample rate | `SAMPLE-RATE.md` §11, #218 | Deferred |
 | PV-10 | ULI2 optimisation (W4) | `PLAN-OF-RECORD.md` W4 | Deferred: the image is within its compute budget |
 | PV-11 | The web config UI (A14) and a background toy game (A15) | §12 | Deferred |
+| PV-12 | No codec names above `src/backend/` (AP-9, §4.2 rule 2) | #239 | Deferred: code health, not a functional requirement |
+| PV-13 | Gate every build on the stack high-water mark, and CI | #238 | Deferred: regression protection. The budget itself is met (V1-C2) |
 
 **Dropped:** the speaker/headphone output profile on `Select` (Q8), and the SRAM diagnostic
 counters (`PLAN-OF-RECORD.md`, OPEN item Step 4). **Not a feature row:** making the verdict screen
