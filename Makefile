@@ -16,7 +16,7 @@
         uli-player-cross uli-player-cross-rom \
         uli-overlay-test uli-kernel-twin \
         album-probe-art album-probe-test album-probe-rom album-probe \
-        album-bake album-flac-bake album-pack-check album-seam-test album-geometry-test album-layout-test album-glyphs-test album-rom album-rom-test album-player-rom album-test album-card-test album-paint-test album-list-test album-art-check album-sprites-check \
+        album-bake album-flac-bake album-clean album-pack-check album-seam-test album-geometry-test album-layout-test album-glyphs-test album-rom album-rom-test album-player-rom album-test album-card-test album-paint-test album-list-test album-art-check album-sprites-check \
         album-refusal-test album-uli2-bake album-uli2-pack-check album-uli2-seam-test album-uli2-rom-test album-uli2-test \
         album-preview album-snapshots album-preview-check album-diff-rom \
         clean clean-cache check help toolchain-check target-spec-check
@@ -282,6 +282,14 @@ BACKEND ?= uli2
 # and its asset together. A config the bake refuses stops `make` with the reason.
 album_clock = $(or $(shell python3 scripts/album_bake.py "$(1)" --backend $(2) --print-clock 2>/dev/null),$(error album_clock: $(1) declares no admissible clock for $(2); run `python3 scripts/album_bake.py $(1) --backend $(2) --print-clock` for the refusal))
 album_uli2_features = --no-default-features --features backend-uli2,shape-uli2,clock-$(call album_clock,$(1),uli2),state-word
+# The glyph step of a bake (RB-1.2(d)): the atlas for the layout variant **the config selects**,
+# read back from the bake (`--print-variant`) rather than left to `album_glyphs.py`'s own default,
+# which matches only a config that names no variant. `$(1)` is the config, `$(2)` the bake's
+# backend flags, `$(3)` the glyph tool's mode (empty = emit). One recipe text, used by both bakes
+# and by `album-pack-check`'s leg, so the leg witnesses the command the bakes run. It fails
+# closed: a `--print-variant` refusal stops the step instead of handing the tool an empty name.
+album_glyph_step = variant=$$(python3 scripts/album_bake.py "$(1)" $(2) --print-variant) \
+	  && python3 scripts/album_glyphs.py --variant "$$variant" $(3)
 ALBUM_ULI2_BACKEND_FEATURES = $(call album_uli2_features,$(ALBUM))
 # The FLAC arm, named explicitly since the crate's default set became the ULI2 triple (W3.5): the
 # codec, the stub (the host suites use it), its ARM Rice kernel and the debug chrome — the old default
@@ -1621,7 +1629,7 @@ album-probe: album-probe-rom
 album-bake: toolchain-check format $(if $(filter uli2,$(BACKEND)),uli-enc-build uli-pin-tool)
 	@test -f "$(ALBUM)" || { echo "album-bake: $(ALBUM) does not exist — pass ALBUM=<config> or check the tracked fixture is present"; exit 1; }
 	$(if $(filter uli2,$(BACKEND)),$(ALBUM_ULI2_TOOL_ENV)) python3 scripts/album_bake.py "$(ALBUM)" --backend $(BACKEND)
-	python3 scripts/album_glyphs.py
+	$(call album_glyph_step,$(ALBUM),--backend $(BACKEND),)
 
 # The FLAC-arm bake, for targets whose host suites are FLAC-chain-only whatever `BACKEND` says
 # (`album-seam-test`, `album-layout-test`). Not a target: a recipe line.
@@ -1697,6 +1705,28 @@ album-pack-check: toolchain-check album-refusal-test
 	@test ! -f $(ALBUM_ULI2_BLOB) \
 	  || { echo "album-pack-check: a flac bake left the other arm's ULA2 stream behind — one manifest names one asset shape, and a blob no entry addresses is R11's stale-blob defect one layer down"; exit 1; }
 	@echo "  arm leg: no ULA2 stream survives a flac bake (the bake deletes the other arm's blob)"
+	@# RB-1.2(d)'s leg: the bake's glyph step reaches the glyph tool with the variant the CONFIG
+	@# names. Variant A has no derivable atlas today (pitch-not-tileable), so a config naming A must
+	@# be refused by the step; the old flag-less command printed the default variant's atlas for it
+	@# and passed, which is the silent mismatch the step exists to prevent. Print mode: nothing is
+	@# written. The tracked test albums must also declare `fixture = true` (RB-1.2(a)).
+	@probe=$$(mktemp -d)/album.toml; \
+	  cp $(ALBUM) $$probe && printf '\n[layout]\nvariant = "A"\n' >> $$probe; \
+	  out=$$( $(call album_glyph_step,$$probe,--backend flac,--print) 2>&1 ) \
+	    && { echo "album-pack-check: the glyph step accepted a config naming variant A — the atlas is not following the config's variant"; rm -rf $$(dirname $$probe); exit 1; }; \
+	  echo "$$out" | grep -q 'pitch-not-tileable' \
+	    || { echo "album-pack-check: the glyph step refused variant A for an unexpected reason: $$out"; rm -rf $$(dirname $$probe); exit 1; }; \
+	  python3 scripts/album_glyphs.py --print >/dev/null 2>&1 \
+	    || { echo "album-pack-check: the flag-less glyph command fails on the default variant, so the control below says nothing"; rm -rf $$(dirname $$probe); exit 1; }; \
+	  $(call album_glyph_step,$(ALBUM),--backend flac,--print) >/dev/null \
+	    || { echo "album-pack-check: the glyph step refused the tracked album's own variant"; rm -rf $$(dirname $$probe); exit 1; }; \
+	  rm -rf $$(dirname $$probe)
+	@echo "  variant leg: the glyph step follows [layout] variant (A is refused by name; the flag-less command would have printed B's atlas)"
+	@for f in $(ALBUM) $(ALBUM_ULI2); do \
+	  python3 -c 'import sys, tomllib; d = tomllib.load(open(sys.argv[1], "rb")); sys.exit(0 if d.get("album", {}).get("fixture") is True else 1)' $$f \
+	    || { echo "album-pack-check: $$f is a test album and must declare [album] fixture = true (RB-1.2(a)), or its untracked cover would be accepted"; exit 1; }; \
+	done
+	@echo "  fixture leg: both tracked test albums declare [album] fixture = true"
 	python3 scripts/album_bake.py --self-test
 	@mkdir -p $(GATE_NEUTRAL_CWD)
 	@cd $(GATE_NEUTRAL_CWD) && \
@@ -1848,7 +1878,7 @@ album-refusal-test: toolchain-check
 album-uli2-bake: toolchain-check format uli-enc-build uli-pin-tool
 	@test -f "$(ALBUM_ULI2)" || { echo "album-uli2-bake: $(ALBUM_ULI2) does not exist — check the tracked ULI2 fixture is present"; exit 1; }
 	$(ALBUM_ULI2_TOOL_ENV) python3 scripts/album_bake.py "$(ALBUM_ULI2)"
-	python3 scripts/album_glyphs.py
+	$(call album_glyph_step,$(ALBUM_ULI2),,)
 
 # W3.2's ULI2 pack gate, the sibling of `album-pack-check`. Same five legs, with two
 # differences that are the whole point of the target:
@@ -3089,16 +3119,29 @@ clean: clean-outputs
 # (regenerate with `make master-pack INPUT=…`), the archived 10,512 Hz rate flow's
 # staged clips and modules, the ULI2 harness's per-run log (`make uli-bench` rewrites
 # it; the numbers that matter live in ULI2.md), and python's bytecode caches.
-clean-outputs:
+clean-outputs: album-clean
 	rm -f *.gba *.sav
 	@rm -f $(MASTER_ASSET) $(MASTER_PIN)
 	@rm -f $(SPIKE_CRATE_DIR)/src/rate_assets.rs $(SPIKE_CRATE_DIR)/src/rate_pcm.rs
 	@rm -f $(SPIKE_CRATE_DIR)/assets/rate_*.bin
 	@rm -f uli-bench*.log uli-attrib*.log
 	@rm -f album-probe*.log album-art-test.log
-	@rm -f $(ALBUM_BLOB) $(ALBUM_ULI2_BLOB) $(ALBUM_ASSETS_DIR)/art1.bin $(ALBUM_ASSETS_DIR)/*.gfp $(ALBUM_ASSETS_RS) $(ALBUM_LAYOUT_RS) $(ALBUM_LAYOUT_REPORT) $(ALBUM_GLYPHS_RS) $(ALBUM_GATE_LOG) $(ALBUM_SEAM_GATE_LOG) $(ALBUM_LAYOUT_GATE_LOG) $(ALBUM_GLYPHS_GATE_LOG) $(ALBUM_ULI2_GATE_LOG) $(ALBUM_REFUSAL_GATE_LOG) $(ALBUM_ROM_RUN_LOG) $(ALBUM_TEST_LOG) $(ALBUM_CARD_LOG) $(ALBUM_ART_LOG)
+	@rm -f $(ALBUM_GATE_LOG) $(ALBUM_SEAM_GATE_LOG) $(ALBUM_LAYOUT_GATE_LOG) $(ALBUM_GLYPHS_GATE_LOG) $(ALBUM_ULI2_GATE_LOG) $(ALBUM_REFUSAL_GATE_LOG) $(ALBUM_ROM_RUN_LOG) $(ALBUM_TEST_LOG) $(ALBUM_CARD_LOG) $(ALBUM_ART_LOG)
 	@rm -f $(ALBUM_PREVIEW)-*.png $(ALBUM_PREVIEW)-*.png.txt
 	@find . -name __pycache__ -type d -not -path './.git/*' -prune -exec rm -rf {} + 2>/dev/null || true
+
+# What an album bake and build leave behind, and nothing else (RB-1.2, ALBUM-PLAYER.md §9.2): the
+# bake's generated assets and modules, the album generator's derived config, and the album ROMs.
+# `make clean` runs it; `album-generator/generate.sh --clean` will call it so the list of generated
+# paths lives in one place. It keeps the ULI2 encode cache, which is keyed by content and shared
+# with the test albums (`make clean-deep` drops it), and it never touches `album-generator/build/`.
+# After it, the crate does not compile until the next bake, exactly as after `make clean`.
+album-clean:
+	@rm -f $(ALBUM_BLOB) $(ALBUM_ULI2_BLOB) $(ALBUM_ASSETS_DIR)/art1.bin $(ALBUM_ASSETS_DIR)/*.gfp
+	@rm -f $(ALBUM_ASSETS_RS) $(ALBUM_LAYOUT_RS) $(ALBUM_LAYOUT_REPORT) $(ALBUM_GLYPHS_RS)
+	@rm -f $(ALBUM_CRATE_DIR)/album-generated.toml
+	@rm -f album-*.gba
+	@echo "album-clean: the album bake's generated files, the derived config and the album ROMs are removed"
 
 # The caches: the fifteen workspaces' `target/` dirs, discovered from the tree.
 clean-caches:
@@ -3296,6 +3339,7 @@ help:
 	@echo "  Tests/format:  test (test-rom + flac-test + uli-test), test-rom, check, format"
 	@echo "  Housekeeping:  clean (outputs only; caches kept), clean-deep (+ every"
 	@echo "                 workspace's target/), clean-cache (container volumes),"
+	@echo "                 album-clean (the album bake's generated files and ROMs only),"
 	@echo "                 toolchain-check, help"
 	@echo ""
 	@echo "  Any target above also runs as podman-<target> (in the image; needs a"
