@@ -1,7 +1,8 @@
 # album-generator/assets/ — put your album here
 
-This folder is where an album you bring goes. **Nothing in it is tracked except this README**
-(`.gitignore` keeps it that way), so your audio and cover never enter the repository by accident.
+This folder is where an album you bring goes: **bring your own assets**. Nothing in it is tracked
+except this README (`.gitignore` keeps it that way), so your audio and cover never enter the
+repository by accident, and they never need to.
 
 What goes here (see [`../ALBUM-BAKE.md`](../ALBUM-BAKE.md) for the limits and what is refused):
 
@@ -14,5 +15,7 @@ What goes here (see [`../ALBUM-BAKE.md`](../ALBUM-BAKE.md) for the limits and wh
 With no `tracks.tsv`, play order is filename order and each title is the filename's stem. The
 generator prints that decision rather than inventing metadata silently.
 
-**Status (2026-12-07):** placeholder. `../generate.sh` does not read this folder yet (RB-1.2,
+The album's title is not a file here: pass it as `--title`, which also names the ROM in `../build/`.
+
+**Status:** placeholder. `../generate.sh` does not read this folder yet (RB-1.3,
 `ALBUM-PLAYER.md` §9.2).

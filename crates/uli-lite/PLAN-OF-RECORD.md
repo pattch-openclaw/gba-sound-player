@@ -822,8 +822,13 @@ and `make check`.
    first clause ("a ROM that a person can build from a folder of WAVs and a cover image with one
    command") becomes true. The plan, its steps (RB-1.0 … RB-1.4) and its open questions live in
    `ALBUM-PLAYER.md` §9.2, refreshed on 2026-12-07 for ULI2 as the default codec; Q23 is §15's.
-   RB-1.0 (the refresh and the `album-generator/` skeleton) is the first PR. The next step is the
-   caller's rulings on RB-α/β/γ and OQ-1…4.
+   RB-1.0 (the refresh and the `album-generator/` skeleton) is the first PR (#250). **RB-1.1 was
+   ruled on 2026-12-07 and is recorded in §9.2 (and Q23):** test albums versus generated albums;
+   production assets and built ROMs are never tracked; the tracked-cover rule applies to test
+   fixtures only (`[album] fixture = true`); `[out] rom` is deleted and refused by name; ROMs go to a
+   gitignored `album-generator/build/<slug>.gba` named from a required `--title`; ULI2 is the
+   default codec; `--check-only`/`--dry-run`; `album-generated.toml`; and a `--clean` operation.
+   The next step is RB-1.2, the three bake changes.
 
 #### W3.5 landed: what is still open, besides the cleanup
 
