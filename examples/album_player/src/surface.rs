@@ -64,7 +64,8 @@
 //! by cell**. That quantisation is the whole of §5.7's chrome-OBJ argument as a storage question: an
 //! OAM shadow write is 8 B for the one sprite that moved, and the frame's OAM DMA is a fixed 1 KiB
 //! whether one sprite moved or fifty. BG wins when many cells move together or when the layer is
-//! static (the art, the region, the icons — all BG today and all BG in 2b's plan); OBJ wins when a
+//! static (the art and the region are BG today and stay BG); the item icons are BG today and go with
+//! the chrome's OBJ hot set once `CHROME-OBJ` lands (§11's note (5)); OBJ wins when a
 //! *few* cells move *often*, which is exactly the clock-digit and bar-boundary case above.
 //!
 //! **And the axis that actually bites is not storage.** `Painted::commit` is a rendezvous with the
@@ -74,8 +75,8 @@
 //! (`object/unmanaged/object.rs:48-66`). So a frequently updated chrome is an argument for
 //! VBlank-driven presentation **first**, and for OBJ only because OBJ is the renderer that makes that
 //! presentation easy: a shadow to write, a DMA to start, no map to invalidate. §5.7 keeps the two
-//! axes separate because the 2a answer is "BG, and spaced so the wait is not taken", and the 2b answer
-//! is "either renderer, presented from VBlank" — two different questions that one sentence about
+//! axes separate because the shipped answer is "BG, and spaced so the wait is not taken", and the ruled
+//! OBJ answer is "either renderer, presented from VBlank" — two different questions that one sentence about
 //! "OBJ vs BG" would have blurred.
 //!
 //! ## Two halves, and the reason for the split
@@ -119,8 +120,9 @@ use crate::glyphs;
 use crate::layout;
 use crate::nodiv;
 
-/// The most cells a single-line text element can hold. 2a's largest is the title's 20×2 = 40; the
-/// bound leaves headroom for a clock or label box. A multi-row text window (2b's `list`, 30×16) is
+/// The most cells a single-line text element can hold. The largest declared line is the title's
+/// 20×2 = 40; the bound leaves headroom for a clock or label box. A multi-row text window (the
+/// `LIST` pane's, 30×16) is
 /// not a line and is not drawn through [`draw_text`], which addresses one line box at a time.
 pub const MAX_CELLS: usize = 60;
 
@@ -168,8 +170,10 @@ const _: () = assert!(
 /// A distinct type because the painted position it is derived from is **samples**, and the two are
 /// both `u32`. Handing a sample count to [`View::bar_cell`] was 2a PR-(3)'s progress-bar bug: a
 /// 4.2-million-sample position passed as if it were 0..80 filled every column on the first frame.
-/// The only constructors are [`BarCell::new`] for a cell a caller already has (a test, a fixture)
-/// and [`BarCell::from_samples`], which applies the track's §6 reciprocal. There is deliberately no
+/// The only constructors are [`BarCell::new`] for a cell a caller already has (a test, a fixture),
+/// [`BarCell::from_samples`], which applies the track's §6 reciprocal, and
+/// [`BarCell::from_displayed_second`] — §9.3's cap, and the one the shell publishes. There is
+/// deliberately no
 /// `From<u32>`: the compiler, not a reader, should have to be convinced a cell is a cell.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Default)]
 pub struct BarCell(u32);
@@ -192,6 +196,45 @@ impl BarCell {
         // `new` clamps: a stale or corrupt reciprocal must not index a bar column that is not
         // declared, and the draw path treats a cell as a position rather than a bound.
         Self::new(nodiv::bar_cell(pos_in_track, recip))
+    }
+
+    /// **ALBUM-UI.md §9.3: the cell of the *displayed second*, not of the sample position.** This
+    /// is the one the shell publishes; [`BarCell::from_samples`] stays the raw conversion.
+    ///
+    /// What the bar owes the listener is the song's progression: it follows the position, never runs
+    /// ahead of it, and stands at the end of its grid when the track ends. The cap is what keeps that
+    /// progress *clock*-paced rather than *content*-paced, and it is a derivation, not a mechanism: no
+    /// latch, no timer, no state between passes.
+    ///
+    /// The bar's own change rate is `BAR_CELLS / length` columns per second — 320 Hz for a
+    /// 0.25 s clip, five columns per audio period — and each column was a map write and a present,
+    /// which is the mechanism §9.3 bisected a short-track underflow to. Quantizing here rather
+    /// than latching in the caller is what makes clause 2 true by construction: a cell can only
+    /// change on a pass where the displayed second changed, and that is the pass where a clock
+    /// digit changed too, so the bar adds no present of its own. It costs no state and no clock,
+    /// and `Paint`'s monotonicity witness stays about the position it is about.
+    ///
+    /// Two edges, both §9.3's own:
+    /// - **a track shorter than a second keeps an empty bar for its whole visit** (clause 4 says
+    ///   that is acceptable, and its clock reads `0:00` for the same reason, so the two agree). Filling
+    ///   it at its end instead would be a 0→full flip per frame across an album of them — a sub-second
+    ///   album has more track changes than it has seconds;
+    /// - **a track of a second or more reaches the end of its grid**: at its end the cell is the
+    ///   maximum §6's conversion can produce, which is what the uncapped path produced at the same
+    ///   position — the reciprocal is a floor, so that is the last cell of the grid (`BAR_CELLS - 1`),
+    ///   the fourth of `bar_cell_has_the_four_properties_on_the_baked_reciprocals`. The cap does not
+    ///   move that number. It is one boundary event per visit rather than the bar's rate, and the
+    ///   ROM's `bar:` ledger counts it as a `fill`, not a `move`, so clause 1's "at most one per
+    ///   displayed second" stays a statement about time passing.
+    #[must_use]
+    pub const fn from_displayed_second(pos_in_track: u32, total_samples: u32, recip: u32) -> Self {
+        let rate = geometry::RATE_HZ;
+        let quantized = if total_samples >= rate && pos_in_track >= total_samples {
+            total_samples
+        } else {
+            pos_in_track - pos_in_track % rate
+        };
+        Self::from_samples(quantized, recip)
     }
 
     #[must_use]
@@ -645,7 +688,7 @@ const _: () = assert!(
     "a declared text element's face advances more than one 8 px cell per glyph: a one-glyph-per-cell drawing would overlap glyphs and clip the line, so the atlas's cell model is not this face's model"
 );
 
-/// Whether every single-line text element fits [`MAX_CELLS`]. A multi-row window (2b's list) is not
+/// Whether every single-line text element fits [`MAX_CELLS`]. A multi-row window (`LIST`'s pane) is not
 /// drawn by [`draw_text`] and is deliberately exempt.
 const fn text_elements_fit_max_cells() -> bool {
     let mut i = 0;
@@ -901,8 +944,10 @@ pub struct View<'a> {
     pub elapsed_samples: u32,
     /// This track's length in samples.
     pub total_samples: u32,
-    /// §6's progress cell, `0..=BAR_CELLS`, from [`BarCell::from_samples`] and the track's §6
-    /// reciprocal. **Never a sample count**; the type exists so that mistake cannot compile.
+    /// §6's progress cell, `0..=BAR_CELLS`, from [`BarCell::from_displayed_second`] — the shell's
+    /// path, §9.3's cap and then the track's §6 reciprocal — or [`BarCell::from_samples`], for a
+    /// fixture that already knows the cell it wants drawn. **Never a sample count**; the type exists
+    /// so that mistake cannot compile.
     pub bar_cell: BarCell,
     /// Whether the `start` slot shows the **play triangle** rather than the pause bars — the one bit that
     /// drawing needs (§5.3, ruled 2026-11-27). Named for the drawing, not for a transport state: the rule
@@ -1855,7 +1900,7 @@ mod arm {
         /// this one to return without halting. One commit per video frame therefore halts every time,
         /// for up to `VIDEO_PERIOD_CYCLES` = 280,896 c, which is AP-0's measured number and
         /// 0.49 of the 573,440-cycle feeder period: exactly the shape a per-frame chrome would be,
-        /// and the reason that is 2b's VBlank-presentation work rather than a rate this call site
+        /// and the reason that is `CHROME-OBJ`'s VBlank-presentation work rather than a rate this call site
         /// can raise. Commits seconds apart — 2a's cadence — take the fast path as a matter of
         /// arithmetic.
         ///

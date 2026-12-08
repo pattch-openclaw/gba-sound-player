@@ -17,7 +17,7 @@
         uli-overlay-test uli-kernel-twin \
         album-probe-art album-probe-test album-probe-rom album-probe \
         album-bake album-flac-bake album-clean album-pack-check album-seam-test album-geometry-test album-layout-test album-glyphs-test album-rom album-rom-test album-player-rom album-print-rom album-generate album-generate-clean album-generate-check album-test album-card-test album-paint-test album-list-test album-art-check album-viz-check album-sprites-check \
-        album-refusal-test album-uli2-bake album-uli2-pack-check album-uli2-seam-test album-uli2-rom-test album-uli2-test \
+        album-refusal-test album-uli2-bake album-uli2-pack-check album-uli2-seam-test album-uli2-rom-test album-uli2-test album-short-bake album-short-test \
         album-preview album-snapshots album-preview-check album-diff-rom \
         clean clean-cache check help toolchain-check target-spec-check
 
@@ -337,6 +337,11 @@ ALBUM_PAINT_ROM := album-paint.gba
 ALBUM_PAINT_LOG := album-paint-test.log
 ALBUM_LIST_ROM := album-list.gba
 ALBUM_LIST_LOG := album-list-test.log
+# ALBUM-UI.md §9.3's fixture: the album of sub-second tracks, run on the shipped arm. Its own ROM
+# and log names, so no other target's evidence moves.
+ALBUM_SHORT := examples/album_player/album_short.toml
+ALBUM_SHORT_ROM := album-short.gba
+ALBUM_SHORT_LOG := album-short-test.log
 ALBUM_ART_LOG := album-art-test.log
 ALBUM_VIZ_LOG := album-viz-test.log
 
@@ -2260,7 +2265,7 @@ album-layout-test: toolchain-check
 	  [ $$status -eq 0 ] \
 	    || { tail -n 60 $(abspath $(ALBUM_LAYOUT_GATE_LOG)); echo "album-layout-test: the surface's host legs did not pass — see $(ALBUM_LAYOUT_GATE_LOG)"; exit 1; }; \
 	  s=$$(sed -n 's/^test result: ok\. \([0-9][0-9]*\) passed.*/\1/p' $(abspath $(ALBUM_LAYOUT_GATE_LOG)) | tail -1); \
-	  [ -n "$$s" ] && [ "$$s" -ge 34 ] || { echo "album-layout-test: collected '$$s' surface tests, needs >= 34 — the boot frame, the redraw rule, the clock, the bar, the line cut, the tile indices, the tiles, the palettes, the two rectangles, the bar-cell conversion, the icon packing, the source-aware composite, the batch's overflow count, the page fill, the layered fall-through, the focus ring's placement leg (ALBUM-UI.md §4.2 option C, UI-4: a 16x16 OBJ centred on the item's cell, with no map cells for the indicator), the list scene drawing its own window through the generic text row with marks placed by kind (ALBUM-UI.md §5.2), the boot screen painting the card composition plus a prompt that fits its declared box (§6.1, §7.2), and the boot prompt drawing the play triangle with no pause bar anywhere on the frame (§7.2's inert chrome) are the whole of what 2a draws"; exit 1; }
+	  [ -n "$$s" ] && [ "$$s" -ge 37 ] || { echo "album-layout-test: collected '$$s' surface tests, needs >= 37 — the boot frame, the redraw rule, the clock, the bar, the line cut, the tile indices, the tiles, the palettes, the two rectangles, the bar-cell conversion, the bar's three §9.3 legs — follows the song and is full at the end of its track, at most one move per displayed second at every stride and length, and the uncapped control that names the defect the cap exists to stop (ALBUM-UI.md §9.3), the icon packing, the source-aware composite, the batch's overflow count, the page fill, the layered fall-through, the focus ring's placement leg (ALBUM-UI.md §4.2 option C, UI-4: a 16x16 OBJ centred on the item's cell, with no map cells for the indicator), the list scene drawing its own window through the generic text row with marks placed by kind (ALBUM-UI.md §5.2), the boot screen painting the card composition plus a prompt that fits its declared box (§6.1, §7.2), and the boot prompt drawing the play triangle with no pause bar anywhere on the frame (§7.2's inert chrome) are the whole of what 2a draws"; exit 1; }
 	@echo "album-layout-test passed: §9.0's nine fireable 2a refusals each fired by id on a spec written"
 	@echo "  to be wrong about it, the measured face/interaction geometry reproduces from the tracked files"
 	@echo "  with every expected number labelled by its source, the declared bar grid reaches the ALBM1 header"
@@ -2552,6 +2557,82 @@ album-uli2-test: album-uli2-bake toolchain-check
 	@echo "album-uli2-test passed: the ULI2 image, through the app's own seam in its planar form, books zero"
 	@echo "  underflows, a clean period audit and 'verdict PASSED' on the gate and card scripts, with its"
 	@echo "  producer frame inside $(ALBUM_FRAME_LIMIT_PCT) % of the run's own period (read from its log)."
+
+# The bake of §9.3's short-track fixture. The same ULI2 arm as `album-uli2-bake`, six windows that
+# add up to under seven seconds of audio, so the encode is seconds rather than minutes and the
+# encode cache makes a re-run free. It writes the SAME generated paths as the other two configs
+# (one crate, one ROM, one set of `src/{assets,layout,glyphs}.rs`), so every other album target
+# bakes its own arm first — gotcha 14.
+album-short-bake: toolchain-check format uli-enc-build uli-pin-tool
+	@test -f "$(ALBUM_SHORT)" || { echo "album-short-bake: $(ALBUM_SHORT) does not exist — the tracked short-track fixture is part of this tree"; exit 1; }
+	$(ALBUM_ULI2_TOOL_ENV) python3 scripts/album_bake.py "$(ALBUM_SHORT)"
+	$(call album_glyph_step,$(ALBUM_SHORT),,)
+
+# **§9.3's gate: the short album, played straight through, on the shipped arm.** The target did not
+# exist when the defect was found, and its absence *is* the finding: every track in every other
+# tracked album is ≥ 8 s, and a bar's change rate is `BAR_CELLS / length` — inversely proportional
+# to the thing no fixture varied. A fixture of long tracks cannot produce the load at all.
+#
+# The leg is `replay-script-a`, whose only press is the `Start` that begins the run (since `BOOT` an
+# unpressed run ends at the prompt, so "no input" means no input *after* the run begins). It also
+# names `product-start`, which no other gate arm does: the arms start at track 1 because track 0 of
+# the product album is the 4.3-minute master, and a scripted traversal should not pay for it. This
+# fixture's track 0 is its three-second control, and an album whose first track is never played is
+# not a fixture — so the target starts where the product starts. Three claims, each naming its own
+# failure:
+#   * the album completes — `verdict PASSED`, `end=ALBUM_END`;
+#   * the ring never starves — `underflows=0`. Before the cap this is where the fixture fails, and
+#     §9.3's bisect says exactly how often per track length;
+#   * the bar follows the song and is **full at the end of its track** — `ends_short=0` and `fills=3`,
+#     read from the ROM's `bar:` row. Three of the fixture's six visits are of a track with a second in
+#     them (3 s, 2 s, 1 s) and none of them is the closing track, so three completions is the fixture's
+#     own count; the other three are §9.3 clause 4's accepted empty bar, whose clock reads 0:00 for the
+#     same reason. (An album's **closing** track publishes no end frame at all — the drain ends with the
+#     ring — which is why the ≥ 1 s tracks are ordered away from the end. Recorded in ALBUM-UI.md §9.3.)
+#   * the published bar cell never moved more than **once per displayed second** — `max_per_second` ≤ 1,
+#     again from the ROM's own row, because on target the cap is a rate and a rate is what gets checked.
+#     `moves=3` exactly is the anti-freeze companion: one move per *interior* second of the tracks that
+#     have them (3 s → 2, 2 s → 1, 1 s → 0), so a bar that froze at zero is a red gate too.
+#     `final_cell=` is printed and not bounded — with the fixture closing on a 2 s track it is the end of
+#     the grid, but the completion claim above is the one the target holds.
+album-short-test: album-short-bake toolchain-check
+	cd $(ALBUM_CRATE_DIR) && $(CARGO) build --release --target $(TARGET_SPEC) --bin album-play \
+	  $(call album_uli2_features,$(ALBUM_SHORT)),replay-script-a,product-start
+	agb-gbafix $(ALBUM_ROM_BIN) -o $(ALBUM_SHORT_ROM)
+	@status=0; \
+	  timeout -k 5 240 $(GBA_TEST_RUNNER) $(ALBUM_SHORT_ROM) > $(ALBUM_SHORT_LOG) 2>&1 || status=$$?; \
+	  [ $$status -eq 124 ] \
+	    && echo "album-short-test: the runner ended at the leash (exit 124), which is the pass path" \
+	    || echo "album-short-test: the runner exited $$status; the log is still the verdict"; \
+	  grep -q '^\[album-rom\] verdict PASSED' $(ALBUM_SHORT_LOG) \
+	    || { echo "album-short-test: no 'verdict PASSED' line — see $(ALBUM_SHORT_LOG)"; exit 1; }; \
+	  grep -q '^\[album-rom\] traversal: .* end=ALBUM_END' $(ALBUM_SHORT_LOG) \
+	    || { echo "album-short-test: the short album did not reach end=ALBUM_END"; exit 1; }; \
+	  grep -q 'feed: .*underflows=0' $(ALBUM_SHORT_LOG) \
+	    || { echo "album-short-test: the ring underflowed on the short album — §9.3's defect is still live, see $(ALBUM_SHORT_LOG)"; exit 1; }; \
+	  sed -n 's/^.*\(feed: .*\)/  \1/p' $(ALBUM_SHORT_LOG) | head -1; \
+	  grep -q '^\[album-rom\] bar: ' $(ALBUM_SHORT_LOG) \
+	    || { echo "album-short-test: no 'bar:' row — §9.3's witness did not run"; exit 1; }; \
+	  sed -n 's/^\[album-rom\] bar: /  bar: /p' $(ALBUM_SHORT_LOG); \
+	  mps=$$(sed -n 's/^\[album-rom\] bar: .* max_per_second=\([0-9][0-9]*\).*/\1/p' $(ALBUM_SHORT_LOG)); \
+	  [ -n "$$mps" ] || { echo "album-short-test: the 'bar:' row carries no max_per_second — see $(ALBUM_SHORT_LOG)"; exit 1; }; \
+	  [ "$$mps" -le 1 ] \
+	    || { echo "album-short-test: one displayed second carried $$mps bar moves — ALBUM-UI.md §9.3 caps the published cell at one per second"; exit 1; }; \
+	  es=$$(sed -n 's/^\[album-rom\] bar: .* ends_short=\([0-9][0-9]*\).*/\1/p' $(ALBUM_SHORT_LOG)); \
+	  [ -n "$$es" ] || { echo "album-short-test: the 'bar:' row carries no ends_short — the 'full at the end' witness did not run"; exit 1; }; \
+	  [ "$$es" -eq 0 ] \
+	    || { echo "album-short-test: $$es visits of a track of a second or more ended short of the end of the bar — the bar tracks the song and is full when the track ends (§9.3)"; exit 1; }; \
+	  fills=$$(sed -n 's/^\[album-rom\] bar: .* fills=\([0-9][0-9]*\).*/\1/p' $(ALBUM_SHORT_LOG)); \
+	  [ "$$fills" = 3 ] \
+	    || { echo "album-short-test: fills='$$fills', needs exactly 3 — the fixture has three non-final visits of a track with a second in it (3 s, 2 s, 1 s) and each must end with the bar at its end cell"; exit 1; }; \
+	  moves=$$(sed -n 's/^\[album-rom\] bar: moves=\([0-9][0-9]*\).*/\1/p' $(ALBUM_SHORT_LOG)); \
+	  [ "$$moves" = 3 ] \
+	    || { echo "album-short-test: moves='$$moves', needs exactly 3 — one move per interior displayed second (3 s → 2, 2 s → 1, 1 s → 0); a bar that never moves has not met §9.3 clause 1's other half"; exit 1; }; \
+	  grep -q '^\[album-rom\] traversal: visits=6 ' $(ALBUM_SHORT_LOG) \
+	    || { echo "album-short-test: the run did not visit all six tracks of the fixture — check 'product-start', which is what makes track 0 playable"; exit 1; }
+	@echo "album-short-test passed: six tracks of three seconds or less played to the album's end with zero"
+	@echo "  underflows; the bar followed the song and ended full on each of the three visits long enough"
+	@echo "  to have a displayed second, and moved at most once per second doing it (§9.3, both claims)."
 
 # 2b PR-(3)'s card arm: the gate script plus three `R` edges that walk
 # blank -> art -> list -> title_card (`LIST` put the list into the cycle), so the card's paint
@@ -3200,7 +3281,7 @@ clean-outputs: album-clean
 	@rm -f $(SPIKE_CRATE_DIR)/assets/rate_*.bin
 	@rm -f uli-bench*.log uli-attrib*.log
 	@rm -f album-probe*.log album-art-test.log album-viz-test.log
-	@rm -f $(ALBUM_GATE_LOG) $(ALBUM_SEAM_GATE_LOG) $(ALBUM_LAYOUT_GATE_LOG) $(ALBUM_GLYPHS_GATE_LOG) $(ALBUM_ULI2_GATE_LOG) $(ALBUM_REFUSAL_GATE_LOG) $(ALBUM_ROM_RUN_LOG) $(ALBUM_TEST_LOG) $(ALBUM_CARD_LOG) $(ALBUM_ART_LOG)
+	@rm -f $(ALBUM_GATE_LOG) $(ALBUM_SEAM_GATE_LOG) $(ALBUM_LAYOUT_GATE_LOG) $(ALBUM_GLYPHS_GATE_LOG) $(ALBUM_ULI2_GATE_LOG) $(ALBUM_REFUSAL_GATE_LOG) $(ALBUM_ROM_RUN_LOG) $(ALBUM_TEST_LOG) $(ALBUM_CARD_LOG) $(ALBUM_ART_LOG) $(ALBUM_SHORT_LOG)
 	@rm -f $(ALBUM_PREVIEW)-*.png $(ALBUM_PREVIEW)-*.png.txt
 	@find . -name __pycache__ -type d -not -path './.git/*' -prune -exec rm -rf {} + 2>/dev/null || true
 
