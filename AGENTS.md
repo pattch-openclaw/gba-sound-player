@@ -256,7 +256,7 @@ on a bare checkout.
     `OBJ_CHROME_*` (derived) beside `OBJ_CHROME_*_CEILING` (declared) with `const` asserts. Lowering
     `obj_chrome_tiles` / `obj_chrome_entries` / `obj_per_line` below what the geometry implies is a **bake
     refusal** (`obj-term-over-ceiling`, `obj-line-over-ceiling`), not a smaller number; both refusals have
-    legs in `--layout-self-test`, and `album-layout-test` pins `register rows fired: 24 of 24`. Measured on
+    legs in `--layout-self-test`, and `album-layout-test` pins `register rows fired: 26 of 26`. Measured on
     the shipped variants: variant B 54 entries / 201 tiles / 30 on a line, variant A 33 / 195 / 24, against
     ceilings of 56 / 206 / 64 — and `make album-test`'s `obj:` row prints the derived term. BG and OBJ tile
     ranges are separate address spaces, so no BG figure (`POOL_*`, `tile_budget`, `POOL_VIZ`) says anything
@@ -277,6 +277,10 @@ on a bare checkout.
   them into `layout.rs` as `CHROME_PALETTE`/`CHROME_ROLE_*`. Never hard-code a chrome colour in Rust:
   draw a role. The bake refuses a palette whose ink misses the contrast floor
   (`palette-contrast-below-floor`). A colour change re-baselines the previews (`make album-snapshots`).
+  The band **fills** are patterns in roles too (`CHROME-ART-2`): the `[[chrome_pattern]]` menu and each
+  variant's `[[variant.chrome.skin]]` in the same spec, `scripts/chrome_patterns.py` remaps and emits
+  them, and an album picks a skin with `[layout] chrome`. The first skin is the pre-skin look byte for
+  byte; never draw a fill in `chrome.rs` by hand.
 - The ULI2 codec's plan, S8 sub-steps, divergence inventory: `crates/uli-lite/PLAN-OF-RECORD.md` — **W3 closed on 2026-12-07** ("W3.5 landed": ULI2 is the product codec); ULI2 v1 is finalized. The "one artifact, one rule" target cleanup ("After the switchover") landed 2026-12-07; removing its two aliases is the follow-up. W4 is optional. **Robust album baking (RB-1) is complete since 2026-12-08**: `make album-generate` bakes an album you bring (`album-generator/ALBUM-BAKE.md`), and `make album-generate-check` is its witness (16 s on a warm encode cache; it re-bakes the test album last). Its plan is `ALBUM-PLAYER.md` §9.2, where RB-2's first item, a configurable boot scene, is ruled.
 - Measurement ledger: `crates/uli-lite/RECORD.md`
 - FLAC path: `FLAC.md`, `flac-docs/`

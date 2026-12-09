@@ -771,7 +771,9 @@ being an unaudited tile.
 place they belong). **UI-0 implemented ten of the eleven as register rows** (`album-layout-test` fires
 them by id, 19 of 19 with 2a's nine); the eleventh, `scene-boot-and-cycled`, joined the register with
 **`BOOT`** (2026-12-07) and the two OBJ-reservation rows (`obj-term-over-ceiling`,
-`obj-line-over-ceiling`) with **note (5) ruling 4** (2026-12-09), so the gate fires **24 of 24**. Note
+`obj-line-over-ceiling`) with **note (5) ruling 4** (2026-12-09), and `CHROME-ART-2`'s two
+(`chrome-skin-unknown`, `chrome-pattern-unmapped`, `ALBUM-PLAYER.md` §11 note (5a)), so the gate fires
+**26 of 26**. Note
 that this
 table is ten *rows* and eleven *ids* — `item-outside-band` and `item-overlaps-item` share one row and
 are two register entries.
@@ -1038,7 +1040,7 @@ Proposed for §13 (none of its legs exist):
 | AP-4/AP-6 | the indicator's tiles/OBJ entries are new pool terms | §6's own refusal + AP-6's OBJ ceiling. **The BG side is pool-neutral** (§4.2: 9 tiles / 462 distinct after U4+G2+option A), so this leg is a declaration check, not a headroom check |
 | `album_surface_host.rs`'s boot-frame composite | pins `writes.len() == 5` (one icon per slot) and the chrome row's exact cells `"SB><R"` — the **drawn order G1 is about**, in one string — plus a second-row assertion that the icon columns are band fill, which is exactly the cell the indicator caret wants | re-baseline with UI-0's re-layout: the string becomes the new three-item row and the second row gains one non-fill cell. `src/preview.rs`'s `ICON_*`→character map needs a caret arm or `the_composite_is_printable_for_a_human` breaks |
 | `chrome.rs`'s const asserts | `ICON_TILES == CONTROL_SLOTS.len() + 1`, `FILL_TILES + ICON_TILES == POOL_CHROME_DECLARED`, `every_slot_has_icon()` over the declared slots, and `a_pause_swaps_the_start_slot…`, which *finds* `start` by scanning `CONTROL_SLOTS` and is therefore order-sensitive | both asserts follow the generator once `focus_art_tiles` exists; the slot-scanning test follows the re-layout |
-| `album-layout-test`'s pinned counts | the Makefile greps `register rows fired: 24 of 24`, `budget rows fired: 2 of 2`, `scene schema legs fired: 4 of 4`, and `grep -c '  ok   <-' ≥ 126`; the Python side hardcodes `schema_fired != 4` | each new *layout* refusal row moves `24 of 24` (it went 9 → 19 → 22 → 24 as UI-0, `BOOT` and note (5) ruling 4 added rows); the three scene rules move `4 of 4` in **both** the Python and the Makefile; `FIXTURE_BASE` grows by the item table and the three scene fields, and every existing leg mutates that base, so its lines must stay stable |
+| `album-layout-test`'s pinned counts | the Makefile greps `register rows fired: 26 of 26`, `budget rows fired: 2 of 2`, `scene schema legs fired: 4 of 4`, and `grep -c '  ok   <-' ≥ 126`; the Python side hardcodes `schema_fired != 4` | each new *layout* refusal row moves `26 of 26` (it went 9 → 19 → 22 → 24 → 26 as UI-0, `BOOT`, note (5) ruling 4 and `CHROME-ART-2` added rows); the three scene rules move `4 of 4` in **both** the Python and the Makefile; `FIXTURE_BASE` grows by the item table and the three scene fields, and every existing leg mutates that base, so its lines must stay stable |
 | the boot scene (`boot`, `cycle = false`) | the declared scene count goes 4 → 5; `SceneId::IMPLEMENTED` must stay the *cycle* set (`art`/`title_card`/`blank`) so the host leg `the_scene_registry_is_the_spec_order…` gains a second assertion ("the boot scene is not in the cycle"); the ROM's boot line prints `scenes=N of M declared`, and `M` moves; `scene=` in every log gains a fourth value | one new `SceneId` arm in `paint_scene`, the `cycle` field + its refusal, five duplicated element blocks, and the boot composite as its own AP‑3 snapshot (the card's four-span composite is unchanged, which is the point of the split) |
 
 ---

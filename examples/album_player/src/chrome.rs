@@ -110,15 +110,17 @@ pub const TILE_COUNT: usize = FILL_TILES + ICON_TILES + FOCUS_TILES + BAR_TILES;
 /// The page fill: the transparent role, i.e. the screen backdrop. Drawn under everything else once,
 /// so a band fill only has to cover its own rows.
 pub const FILL_PAGE: u16 = 0;
-/// The scene region's opaque backing: the `chrome_light` role, flat. §5.2's `blank` row is "a flat
-/// fill of the region at a declared palette entry", and this is that entry — chosen so the region
-/// rectangle is visible against the page without competing with the text on it.
+/// The scene region's opaque backing: the selected skin's `scene` pattern (`CHROME-ART-2`). §5.2's
+/// `blank` row is "a flat fill of the region at a declared palette entry"; every shipped skin keeps
+/// it flat `chrome_light`, so the region rectangle is visible against the page without competing
+/// with the text on it.
 pub const FILL_SCENE: u16 = 1;
-/// The chrome band's fill: a 50 % dither of `chrome_mid` on `chrome_dark`, so the band reads as a
-/// distinct dark strip under the icons.
+/// The chrome band's fill: the selected skin's `chrome` pattern. The default skin's is a 50 % dither
+/// of `chrome_mid` on `chrome_dark`, so the band reads as a distinct dark strip under the icons.
 pub const FILL_CHROME: u16 = 2;
-/// The title band's fill: `chrome_light` at one pixel in four on `chrome_dark` — a different texture
-/// from the chrome band at the same darkness, so a line of white text over it keeps its contrast.
+/// The title band's fill: the selected skin's `title` pattern. The default skin's is `chrome_light`
+/// at one pixel in four on `chrome_dark`: a different texture from the chrome band at the same
+/// darkness, so a line of white text over it keeps its contrast.
 pub const FILL_TITLE: u16 = 3;
 
 /// The `play_pause` item while the transport is **paused**: a play triangle. The drawing says what the
@@ -173,9 +175,8 @@ pub const PALETTE_CHROME: [u16; 16] = crate::layout::CHROME_PALETTE;
 // The roles this module's tiles draw with, as the spec names them: a role renamed or removed in
 // `layout_spec.toml` is a compile error here, not a tile that silently draws another role's colour.
 use crate::layout::{
-    CHROME_ROLE_BAR_TRACK as BAR_TRACK, CHROME_ROLE_CHROME_DARK as CHROME_DARK,
-    CHROME_ROLE_CHROME_LIGHT as CHROME_LIGHT, CHROME_ROLE_CHROME_MID as CHROME_MID,
-    CHROME_ROLE_INK as INK, CHROME_ROLE_TRANSPARENT as TRANSPARENT,
+    CHROME_ROLE_BAR_TRACK as BAR_TRACK, CHROME_ROLE_INK as INK,
+    CHROME_ROLE_TRANSPARENT as TRANSPARENT,
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -239,53 +240,23 @@ const fn pack(bits: [u8; 8]) -> [u8; TILE_BYTES] {
     out
 }
 
-/// A solid tile: every pixel the same palette value. Used for the page (0) and the region's
-/// backing (2).
+/// A solid tile: every pixel the same palette value. Used for the page fill (the transparent role).
 const fn solid(value: u8) -> [u8; TILE_BYTES] {
     [(value << 4) | value; TILE_BYTES]
 }
 
-/// A 2×2 checker between two values — a 50 % dither, which reads as one tone between them. The
-/// chrome band's fill: distinct from both the page and the region at the values it uses.
-const fn checker(a: u8, b: u8) -> [u8; TILE_BYTES] {
-    let mut out = [0u8; TILE_BYTES];
-    let mut y = 0usize;
-    while y < 8 {
-        let mut x = 0usize;
-        while x < 8 {
-            let v = if (x + y) % 2 == 0 { a } else { b };
-            // Left pixel of the pair is the low nibble.
-            if x % 2 == 0 {
-                out[y * 4 + x / 2] |= v;
-            } else {
-                out[y * 4 + x / 2] |= v << 4;
-            }
-            x += 1;
+/// The selected skin's fill for one declared band id (`layout::CHROME_FILLS`: `chrome`, `title`,
+/// `scene`). The tiles are generated (`CHROME-ART-2`, `scripts/chrome_patterns.py`): each pixel is a
+/// palette role, so the palette re-themes a pattern and the skin chooses which pattern a band draws.
+const fn skin_fill(band: &str) -> [u8; TILE_BYTES] {
+    let mut i = 0;
+    while i < crate::layout::CHROME_FILLS.len() {
+        if streq(crate::layout::CHROME_FILLS[i], band) {
+            return crate::layout::CHROME_FILL_TILES[i];
         }
-        y += 1;
+        i += 1;
     }
-    out
-}
-
-/// One pixel in four, on the diagonal — a sparse tone that tints a band without lowering the
-/// contrast of text drawn over it.
-const fn sparse(a: u8, b: u8) -> [u8; TILE_BYTES] {
-    let mut out = [0u8; TILE_BYTES];
-    let mut y = 0usize;
-    while y < 8 {
-        let mut x = 0usize;
-        while x < 8 {
-            let v = if x % 4 == y % 4 { a } else { b };
-            if x % 2 == 0 {
-                out[y * 4 + x / 2] |= v;
-            } else {
-                out[y * 4 + x / 2] |= v << 4;
-            }
-            x += 1;
-        }
-        y += 1;
-    }
-    out
+    panic!("the generated skin has no fill for a band this module draws")
 }
 
 /// One bar pattern: the leftmost `filled` pixels in the `ink` role, the rest in `bar_track`. `filled`
@@ -312,15 +283,15 @@ const fn bar(filled: usize) -> [u8; TILE_BYTES] {
 /// Every tile this module authors, in tileset order: the four fills, the four drawings, and the
 /// nine bar patterns (§5.1's declared terms, in the order the constants above name).
 pub const TILES: [[u8; TILE_BYTES]; TILE_COUNT] = [
-    solid(TRANSPARENT),                // FILL_PAGE
-    solid(CHROME_LIGHT),               // FILL_SCENE
-    checker(CHROME_MID, CHROME_DARK),  // FILL_CHROME
-    sparse(CHROME_LIGHT, CHROME_DARK), // FILL_TITLE
-    pack(PLAY_BITS),                   // ICON_PLAY
-    pack(PAUSE_BITS),                  // ICON_PAUSE
-    pack(PREV_BITS),                   // ICON_PREV
-    pack(NEXT_BITS),                   // ICON_NEXT
-    bar(0),                            // BAR_FIRST + 0
+    solid(TRANSPARENT),  // FILL_PAGE: the backdrop, never a skin's choice
+    skin_fill("scene"),  // FILL_SCENE
+    skin_fill("chrome"), // FILL_CHROME
+    skin_fill("title"),  // FILL_TITLE
+    pack(PLAY_BITS),     // ICON_PLAY
+    pack(PAUSE_BITS),    // ICON_PAUSE
+    pack(PREV_BITS),     // ICON_PREV
+    pack(NEXT_BITS),     // ICON_NEXT
+    bar(0),              // BAR_FIRST + 0
     bar(1),
     bar(2),
     bar(3),
@@ -431,6 +402,10 @@ pub const fn bar_tile(filled_px: u32) -> u16 {
 const _: () = assert!(
     FILL_TILES + ICON_TILES + FOCUS_TILES == crate::layout::POOL_CHROME_DECLARED as usize,
     "the authored chrome tiles and §5.1's declared chrome term disagree"
+);
+const _: () = assert!(
+    FILL_TILES == crate::layout::CHROME_FILLS.len() + 1,
+    "the skin names one pattern per fill, and the page fill (the backdrop) is the one it cannot name"
 );
 const _: () = assert!(
     BAR_TILES == crate::layout::BAR_PATTERN_TILES as usize,
