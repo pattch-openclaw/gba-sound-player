@@ -1661,8 +1661,9 @@ it. W3.3's decision (the ULI2 arm is an adapter) is in §4.2b.
 The ladder's specification is [`ALBUM-UI.md`](ALBUM-UI.md) §9. Landed: UI-0…UI-4 (the focus model
 and the ring), UI-5 (the paint budget, §10.6), `LIST`, `BOOT`. Remaining, and each is a v1 row in
 §17.1: **`CHROME-OBJ`** (note (5) below), **`CHROME-ART`** (note (5a)), **`PAUSED-SEEK`** and
-**`BADGE`**. `VIZ` closed for v1 on 2026-12-09 (§8). `PRODUCTION` (V1-U10) was delivered by RB-1. `CHROME-ART-1` and `-2` and `CHROME-OBJ` may land in either
-order; both derive their pool terms (ruling 4), so whichever lands second moves a computed number.
+**`BADGE`**. `VIZ` closed for v1 on 2026-12-09 (§8). `PRODUCTION` (V1-U10) was delivered by RB-1. `CHROME-ART-1` (the palette) landed on
+2026-12-09. `CHROME-ART-2` and `CHROME-OBJ` may land in either order; both derive their pool terms
+(ruling 4), so whichever lands second moves a computed number.
 `CHROME-ART-3` (the item drawings) follows `CHROME-OBJ`'s presentation module: the drawings are the
 icons that module moves to OBJ, and their box size is an input to its derived reservation (note (5a)).
 
@@ -1781,6 +1782,16 @@ more than 128 OAM entries).
 waits for the other, except at one step: `CHROME-ART-3`'s drawings are the icons `CHROME-OBJ` moves to OBJ
 (see "The steps").
 
+**Status, and where to pick up (2026-12-09).** Step 1 (the palette) is **done**. Its PR is
+`feat/chrome-art-1`. The chrome's colours are a role table: `[chrome_palette]` in `layout_spec.toml`,
+values in `assets/palettes/chrome.aseprite` (see `assets/palettes/README.md`), emitted by
+`scripts/chrome_palette.py` into `layout.rs`. **Next is step 2** (the fill patterns and the skins).
+Nothing in it is open for a ruling, and it does not wait for `CHROME-OBJ`; its owed list is under step 2
+below. **Step 3** (the 16 × 16 icons) waits for `CHROME-OBJ`'s presentation module (note (5), step (b)).
+Gates for any step: `album-layout-test`, `album-preview-check` (re-baseline with `make album-snapshots`),
+`album-pack-check`, `album-sprites-check`, and `album-geometry-test` for a change that reaches the ROM's
+bin.
+
 **The facts the scope rests on.**
 
 - **The backdrop stays BG.** A BG tile is 32 bytes of palette indices, so one 8 × 8 picture tiled across
@@ -1793,8 +1804,9 @@ waits for the other, except at one step: `CHROME-ART-3`'s drawings are the icons
   destination), the chrome term falls instead. `chrome.rs` asserts the declared term against the tiles,
   so art and budget cannot drift.
 - **Legibility is the real limit.** 21 of the chrome band's 30 columns carry glyphs, and §5.6's rule is
-  about luminance. That is why today's fills are a 25 % `sparse` and a 50 % checker of the dim value. A
-  bright or dense picture is legal and can still be refused by that leg, so the leg comes before the art.
+  about luminance. That is why today's fills are dark: a 50 % checker of `chrome_mid` on `chrome_dark`
+  (the chrome band) and `chrome_light` at one pixel in four on `chrome_dark` (the title band). Since
+  step 1 the leg is the bake's contrast floor: a pattern is drawn only in roles the floor covers.
 - **Animation is priced, not free**: 489 c a changed cell; sixteen animated cells a period is 3.0 % of a
   ULI2 period, over §10.2's UI row on its own. Affordable forms are event-scoped, bar-rate, or OBJ.
 - **The free 72 × 16 px `keylabels` box** draws the debug word only under `state-word`; it belongs to
@@ -1802,15 +1814,15 @@ waits for the other, except at one step: `CHROME-ART-3`'s drawings are the icons
 
 **The intent (the caller, 2026-12-07).** The chrome background is **one authored 8 × 8 picture tiled
 across the band, or two for variability** (a 2 × 1 or 2 × 2 rule, or one picture per band): 1–2 BG slots,
-0 cycles. Per-album means selecting which one or two declared pictures, and optionally the four colours,
-never generating pictures per album. Not authorised without a new ruling: a unique tile per cell, a
+0 cycles. Per-album means selecting which one or two declared pictures, and optionally the palette's
+values, never generating pictures per album. Not authorised without a new ruling: a unique tile per cell, a
 sprite backdrop, or animation.
 
 **The axes and their prices.**
 
 | what | BG slots | OAM | per present | verdict |
 |---|---:|---:|---:|---|
-| a new palette (4 values × 2 banks) | 0 | 0 | 0 | fits; do this first |
+| a new palette (the role table: 8 of 16 slots, banks 0–2) | 0 | 0 | 0 | fits; **landed** (step 1) |
 | one or two authored 8 × 8 pictures, tiled | 1–2 | 0 | 0 | fits: the first cut |
 | a menu of ≤ 12 patterns across all skins | ≤ 12 | 0 | 0 | fits |
 | a repeating motif ≤ 4 × 2 tiles, or an ≤ 8-step gradient | ≤ 8 | 0 | 0 | fits |
@@ -1820,11 +1832,12 @@ sprite backdrop, or animation.
 | a unique tile per band cell | 60 | 0 | 0 | fails |
 
 **Per-album selection.** Definitions stay in the spec: named chrome skins (`[[variant.chrome.skin]]`),
-each naming a pattern per band and the region backing, four palette values and an icon set. An album
-selects one with `[layout] chrome = "<skin-id>"` (default: today's look, so existing configs bake
-byte-identically), refused as `chrome-skin-unknown`. Or `palette = "derive"` takes the colours from the
-album's own cover; its guard is a bake-time luminance refusal, `palette-contrast-below-floor`, mirroring
-`album_surface_host`'s palette leg.
+each naming a pattern per band and the region backing, optionally a palette source with the same roles,
+and an icon set. An album selects one with `[layout] chrome = "<skin-id>"` (default: today's look, so
+existing configs bake byte-identically), refused as `chrome-skin-unknown`. Or `palette = "derive"` takes
+the colours from the album's own cover. Its guard, `palette-contrast-below-floor`, exists since step 1
+and already refuses any palette whose ink misses the floor; `album_surface_host`'s palette leg
+re-checks it in Rust. Neither the skins nor `derive` is built yet.
 
 **The steps.** No per-frame cost in any of them. Steps 1 and 2 can land before `CHROME-OBJ`; step 3 follows
 its presentation module (ruled 2026-12-09), because its drawings are the icons that module moves to
@@ -1864,8 +1877,8 @@ OBJ, and each item's box size feeds the derived OBJ reservation (§11 note (5), 
    surface. Measured contrast, ink on: `chrome_dark` 17.76, `chrome_mid` 14.55, `chrome_light`
    10.05, `bar_track` 6.90 (the report's `chrome_palette_contrast_*` lines). `boot-1x.png` is
    re-baselined. **Not yet in it:** emitting chrome *tiles* from the `.aseprite` sources and the index
-   remap. Both have their first consumer in step 2 (the fills) and
-   step 3 (the drawings), so they land there, and the tiles stay `chrome.rs`'s tables until then.
+   remap. Both have their first consumer in step 2 (the fills) and step 3 (the drawings), so they land
+   there, and the tiles stay `chrome.rs`'s tables until then.
 2. **`CHROME-ART-2`: the pattern table and the skins.** The tracked 8 × 8 fills
    `assets/sprites/maze.aseprite` and `rounded-tile.aseprite` are its first sources. The menu is capped
    and audited; `album-preview-check` grows one snapshot per skin.
@@ -1875,13 +1888,38 @@ OBJ, and each item's box size feeds the derived OBJ reservation (§11 note (5), 
    re-authoring. The bake emits the 4bpp tile and the index remap it applied (source colour → role), and
    a leg asserts the drawing survived it (same number of distinct inks, same ink bounding box). A pattern
    whose distinct colours outnumber the roles it maps onto is refused, not merged silently.
+
+   **Owed (the next session's work list).** The proposed shape is below; only the first bullet still
+   needs a ruling.
+   - **Ask the caller first: the four-colour pattern.** `maze.aseprite` has 2 distinct colours and
+     `rounded-tile.aseprite` has 4 (all from the tinted 32-colour palette). The theme has 3 chrome greys,
+     so `rounded-tile` cannot map one-to-one. The options are a fourth grey role in a free slot (8–15),
+     mapping it onto `bar_track` as well, or a ruled many-to-one merge.
+   - **The remap rule** (proposed): sort the source's distinct colours by luminance and map them, in
+     order, onto the roles the skin names for that pattern (dark to light). Keep the order of the source's
+     own lightness, so the drawing keeps its relief.
+   - **Emission**: beside `scripts/chrome_palette.py` (same reader, `sprite_audit.read_aseprite` +
+     `frame_rgba`), emit each pattern's 4bpp tile and its remap into `layout.rs`. Give `sprite_audit.py` a
+     role per source (`bg`/`obj`), because it prices `maze`/`rounded-tile` as OBJ today; step 3 needs the
+     same field.
+   - **The spec and the config**: `[[variant.chrome.skin]]` (a new `VariantSpec` key) names a pattern
+     per band and the region backing. A built-in default skin reproduces today's checker/sparse fills
+     byte-identically. The album config gets `[layout] chrome = "<skin-id>"`, refused as
+     `chrome-skin-unknown`, a new register row. `album-layout-test` greps the register count
+     (`register rows fired: N of N`), so move that number with it.
+   - **The pool term**: only the selected skin's patterns are baked into a ROM, so the chrome term is that
+     skin's distinct tiles (1–2 per the intent above). `chrome.rs`'s `FILL_*` tiles come from the
+     generated table, and the `POOL_CHROME_DECLARED` assert still ties them to `chrome_art_tiles`.
+   - **Snapshots**: one 1× image + character grid per declared skin (`SNAPSHOT_STATES` in the `Makefile`),
+     re-baselined with `make album-snapshots`.
 3. **`CHROME-ART-3`: the item drawings.** The 16 × 16 drawings are authored and tracked
    (`assets/sprites/{play,pause,prev,next}-icon.aseprite`, plus the redrawn `focus-ring.aseprite`). The
    ring coincides with the item box: its 10 × 10 centre is clear and every drawing's ink sits inside it.
    The pitch is adjacent (`x0 = 21/23/25`; 21/24/27 is the one wider step that fits `keyart`). Owed:
    - each `[[variant.item]]` box becomes 2 × 2 tiles;
-   - remove the one-tile-per-item refusal (`album_bake.py:3067`), and count the declared area instead of
-     one tile an item (`:3946`);
+   - remove the one-tile-per-item refusal (`ItemSpec.__init__` in `album_bake.py`, "an item's drawn
+     cell is one tile"), and count the declared area instead of one tile an item (`chrome_derived` in
+     `VariantFacts`);
    - `ICON_TILES` 4 → 16, `TILE_COUNT` 17 → 29, four-cell `paint_icons`/`draw_transport_icon`, and
      `focus_sprite_xy` at the box's own origin;
    - re-baseline `album_surface_host`'s one-drawing-per-item legs, AP-4's control-art leg and AP-7a (5);

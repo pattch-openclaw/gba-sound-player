@@ -270,6 +270,13 @@ on a bare checkout.
   not own a clock, the inventory of sites that do today, and the four questions to ask first
 - **The album player's v1 checklist and deferred list: `ALBUM-PLAYER.md` §17.1/§17.2.** Album player
   work is tracked in that file; GitHub issues hold only one-offs that fit no thread.
+- **The chrome's look (`CHROME-ART`): `ALBUM-PLAYER.md` §11 note (5a)**, whose "Status, and where to
+  pick up" paragraph says which step is next. The chrome's colours are a **role table**, not constants:
+  the roles are `[chrome_palette]` in `examples/album_player/layout_spec.toml`, the values are
+  `assets/palettes/chrome.aseprite` (`assets/palettes/README.md`), and `scripts/chrome_palette.py` emits
+  them into `layout.rs` as `CHROME_PALETTE`/`CHROME_ROLE_*`. Never hard-code a chrome colour in Rust:
+  draw a role. The bake refuses a palette whose ink misses the contrast floor
+  (`palette-contrast-below-floor`). A colour change re-baselines the previews (`make album-snapshots`).
 - The ULI2 codec's plan, S8 sub-steps, divergence inventory: `crates/uli-lite/PLAN-OF-RECORD.md` — **W3 closed on 2026-12-07** ("W3.5 landed": ULI2 is the product codec); ULI2 v1 is finalized. The "one artifact, one rule" target cleanup ("After the switchover") landed 2026-12-07; removing its two aliases is the follow-up. W4 is optional. **Robust album baking (RB-1) is complete since 2026-12-08**: `make album-generate` bakes an album you bring (`album-generator/ALBUM-BAKE.md`), and `make album-generate-check` is its witness (16 s on a warm encode cache; it re-bakes the test album last). Its plan is `ALBUM-PLAYER.md` §9.2, where RB-2's first item, a configurable boot scene, is ruled.
 - Measurement ledger: `crates/uli-lite/RECORD.md`
 - FLAC path: `FLAC.md`, `flac-docs/`
