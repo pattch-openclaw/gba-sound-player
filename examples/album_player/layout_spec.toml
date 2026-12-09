@@ -152,8 +152,18 @@ focus_art_tiles = 0
 # pool is 1,024 4bpp tiles, 128 OAM entries, 16 VPAL banks, at most 64 entries on a
 # scanline. These are this variant's *budget* against that pool: a term above the pool
 # is refused at bake (`obj-pool-over-run`) and so is the resident + projected sum above
-# the budget (`obj-over-budget`). The chrome's §5.7 reservation is a projection until
-# `CHROME-OBJ` lands; the focus ring is resident from UI-4.
+# the budget (`obj-over-budget`). The three `obj_chrome_*` values below are a
+# **ceiling**, not the reservation: the reservation is derived from the declared boxes and
+# art (`ALBUM-PLAYER.md` §11's note (5), ruling 4 — entries from every element and item in
+# an always-shown band at the object shape its declared pitch implies, tiles as the chrome's
+# glyph atlas + item drawings + bar patterns, and the worst scanline those objects put up).
+# A derived term above the ceiling is a bake refusal (`obj-term-over-ceiling`), as is a
+# chrome that needs more objects on one scanline than `obj_per_line`
+# (`obj-line-over-ceiling`). The generated module carries the derived numbers as
+# `OBJ_CHROME_*` and these as `OBJ_CHROME_*_CEILING`; the bank term stays declared,
+# because merging the chrome's two named palettes into one VPAL bank is a palette decision
+# rather than arithmetic — the bake prints `OBJ_CHROME_BANKS_NAMED` beside it and does not
+# decide it. The focus ring is resident from UI-4.
 obj_tiles = 1024
 obj_entries = 128
 obj_vpal_banks = 16
@@ -457,8 +467,18 @@ focus_art_tiles = 0
 # pool is 1,024 4bpp tiles, 128 OAM entries, 16 VPAL banks, at most 64 entries on a
 # scanline. These are this variant's *budget* against that pool: a term above the pool
 # is refused at bake (`obj-pool-over-run`) and so is the resident + projected sum above
-# the budget (`obj-over-budget`). The chrome's §5.7 reservation is a projection until
-# `CHROME-OBJ` lands; the focus ring is resident from UI-4.
+# the budget (`obj-over-budget`). The three `obj_chrome_*` values below are a
+# **ceiling**, not the reservation: the reservation is derived from the declared boxes and
+# art (`ALBUM-PLAYER.md` §11's note (5), ruling 4 — entries from every element and item in
+# an always-shown band at the object shape its declared pitch implies, tiles as the chrome's
+# glyph atlas + item drawings + bar patterns, and the worst scanline those objects put up).
+# A derived term above the ceiling is a bake refusal (`obj-term-over-ceiling`), as is a
+# chrome that needs more objects on one scanline than `obj_per_line`
+# (`obj-line-over-ceiling`). The generated module carries the derived numbers as
+# `OBJ_CHROME_*` and these as `OBJ_CHROME_*_CEILING`; the bank term stays declared,
+# because merging the chrome's two named palettes into one VPAL bank is a palette decision
+# rather than arithmetic — the bake prints `OBJ_CHROME_BANKS_NAMED` beside it and does not
+# decide it. The focus ring is resident from UI-4.
 obj_tiles = 1024
 obj_entries = 128
 obj_vpal_banks = 16
