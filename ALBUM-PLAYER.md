@@ -1889,15 +1889,22 @@ OBJ, and each item's box size feeds the derived OBJ reservation (§11 note (5), 
    a leg asserts the drawing survived it (same number of distinct inks, same ink bounding box). A pattern
    whose distinct colours outnumber the roles it maps onto is refused, not merged silently.
 
-   **Owed (the next session's work list).** The proposed shape is below; only the first bullet still
-   needs a ruling.
-   - **Ask the caller first: the four-colour pattern.** `maze.aseprite` has 2 distinct colours and
-     `rounded-tile.aseprite` has 4 (all from the tinted 32-colour palette). The theme has 3 chrome greys,
-     so `rounded-tile` cannot map one-to-one. The options are a fourth grey role in a free slot (8–15),
-     mapping it onto `bar_track` as well, or a ruled many-to-one merge.
-   - **The remap rule** (proposed): sort the source's distinct colours by luminance and map them, in
-     order, onto the roles the skin names for that pattern (dark to light). Keep the order of the source's
-     own lightness, so the drawing keeps its relief.
+   **Owed (the next session's work list).** Nothing in it waits for a ruling.
+   - **The four-colour pattern (ruled 2026-12-09).** `maze.aseprite` has 2 distinct colours and
+     `rounded-tile.aseprite` has 4, against 3 chrome greys. `rounded-tile`'s darkest colour, the navy
+     (34, 32, 52), is only its four corner pixels and is darker than everything else in the tile. It may
+     map to the **darkest grey**, `chrome_dark`, merging with the shadow. It may instead map to any
+     available dark role that is not a grey (slot 0, the backdrop, is the one there is today). Mapping by
+     luminance, `rounded-tile` is: corners (34, 32, 52) and shadow (69, 40, 60) → `chrome_dark`, body
+     (50, 60, 57) → `chrome_mid`, highlight (89, 86, 82) → `chrome_light`. `maze` is (34, 32, 52) →
+     `chrome_dark` and (69, 40, 60) → `chrome_mid`. **So a merge is legal when the skin declares it**
+     (the same role named for two source colours). A pattern with more colours than roles and *no*
+     declared mapping is still refused (`chrome-pattern-unmapped`), never merged silently. The survival
+     leg then compares *distinct roles* against the declared mapping's distinct roles, not against the
+     source's count.
+   - **The remap rule**: sort the source's distinct colours by luminance and map them, in order, onto
+     the roles the skin names for that pattern (dark to light, a role repeated for a merge). Keep the order
+     of the source's own lightness, so the drawing keeps its relief.
    - **Emission**: beside `scripts/chrome_palette.py` (same reader, `sprite_audit.read_aseprite` +
      `frame_rgba`), emit each pattern's 4bpp tile and its remap into `layout.rs`. Give `sprite_audit.py` a
      role per source (`bg`/`obj`), because it prices `maze`/`rounded-tile` as OBJ today; step 3 needs the
