@@ -52,11 +52,17 @@ cover = "night-swim-cover.jpg"
 # adds no bytes, and the player looks as it did before. `bands` is not built yet and is refused.
 #
 # `cover_pulse` brightens the cover on each beat: "off", "subtle", "medium" or "strong". It is off
-# unless you name it, and it needs the "beat" stream. A scrolling background is planned but not
-# built yet (it waits for hand-drawn artwork), so `backdrop` and its settings are refused for now.
+# unless you name it, and it needs the "beat" stream.
+#
+# `backdrop` puts a scrolling picture behind every screen: the name of one in assets/backgrounds/
+# (e.g. "pirate-bg"), or "none", the default. `backdrop_speed` is "still", "slow", "normal" (the
+# default) or "fast"; `backdrop_pulse` ("off" by default) brightens it on a beat and needs "beat".
+# Its tiles share the screen's tile pool with the cover, and an album they do not fit is refused
+# (`backdrop-tiles-over-budget`). On the cart, Select hides it and shows it again.
 [viz]
 streams = ["loud", "beat"]
 cover_pulse = "subtle"
+# backdrop = "pirate-bg"
 
 # The tracks, in play order: the first [[track]] plays first. 1..32 of them.
 # Every `file` is relative to this folder.

@@ -606,6 +606,7 @@ fn the_boot_screen_answers_nothing_but_start_and_counts_every_refusal() {
         Action::Back,
         Action::ScenePrev,
         Action::SceneNext,
+        Action::BackdropToggle,
     ];
     let ctx = Context::for_scene(SceneId::Boot, 0);
     for (i, action) in refused.iter().enumerate() {
@@ -689,7 +690,11 @@ fn the_map_is_the_tables_and_precedence_is_its_order() {
     assert_eq!(action_for(BTN_RIGHT), Some(Action::Nav(Nav::Right)));
     assert_eq!(action_for(BTN_A), Some(Action::Activate));
     assert_eq!(action_for(BTN_B), Some(Action::Back));
-    assert_eq!(action_for(BTN_SELECT), None, "Select is unbound (U5)");
+    assert_eq!(
+        action_for(BTN_SELECT),
+        Some(Action::BackdropToggle),
+        "Select is the backdrop toggle (R3)"
+    );
     assert_eq!(action_for(0), None);
 
     // Precedence, in §2.2's order: Start > L/R > the pane-local rows.
@@ -702,6 +707,12 @@ fn the_map_is_the_tables_and_precedence_is_its_order() {
     assert_eq!(action_for(BTN_R | BTN_A), Some(Action::SceneNext));
     assert_eq!(action_for(BTN_A | BTN_RIGHT), Some(Action::Nav(Nav::Right)));
     assert_eq!(action_for(BTN_B | BTN_DOWN), Some(Action::Nav(Nav::Down)));
+    // `Select` is last: it never outranks a press that was mapped before it.
+    assert_eq!(action_for(BTN_SELECT | BTN_B), Some(Action::Back));
+    assert_eq!(
+        action_for(BTN_SELECT | BTN_START),
+        Some(Action::TransportToggle)
+    );
     // The map's rows are all inside the button bits the seam can report.
     for row in album_player::ui::MAP {
         assert_ne!(row.buttons, 0);
@@ -1101,4 +1112,31 @@ fn a_scene_change_away_from_an_item_less_scene_returns_the_focus_to_the_chrome()
     ui.show_scene(SceneState::List(List::with_rows(4)));
     ui.dispatch(Action::Nav(Nav::Up), &list);
     assert_eq!(ui.scene_item(), 0);
+}
+
+/// **`Select`, the backdrop toggle (§8.1 R3).** Global like `Start`: it answers the same from either
+/// pane and from the zero state, moves no focus, and is answered only in an album with a backdrop —
+/// the product album names one, and an album without asks nothing of the shell.
+#[test]
+fn select_toggles_the_backdrop_from_anywhere_and_moves_no_focus() {
+    let expect = if album_player::viz::BACKDROP {
+        Command::Backdrop
+    } else {
+        Command::None
+    };
+    let c = Context::for_scene(SceneId::Art, 0);
+    let mut ui = Ui::new();
+    // The zero state.
+    assert_eq!(ui.dispatch(Action::BackdropToggle, &c), expect);
+    assert_eq!(ui.focus(), None, "Select moved the focus");
+    // The chrome, on its second item: the focus stays where it was.
+    ui.dispatch(Action::Nav(Nav::Right), &c);
+    ui.dispatch(Action::Nav(Nav::Right), &c);
+    let focus = ui.focus();
+    assert_eq!(ui.dispatch(Action::BackdropToggle, &c), expect);
+    assert_eq!(ui.focus(), focus, "Select moved the chrome's focus");
+    // Through the posted-event path, as the ROM calls it.
+    let d = ui.dispatch_event(BTN_SELECT, 0, &c);
+    assert_eq!(d.commands[0], expect);
+    assert_eq!(d.moves, 0);
 }

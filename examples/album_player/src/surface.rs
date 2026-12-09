@@ -745,6 +745,26 @@ const fn band_row(band: &str) -> u32 {
 /// assumed.
 pub const REGION_ROW: u32 = band_row(layout::REGION.band);
 
+/// The backdrop's map entry at BG3 cell `(x, y)` (§8.1 R3): the baked tile and its flips
+/// (`assets::BACKDROP_MAP`, tile in bits 0–9, H flip bit 10, V flip bit 11) inside the region's rows,
+/// `None` outside them or in an album without a backdrop. One rule for the ROM's map and the preview.
+#[must_use]
+pub const fn backdrop_entry(x: u32, y: u32) -> Option<u16> {
+    if !crate::viz::BACKDROP || x >= layout::MAP_COLS || y < REGION_ROW {
+        return None;
+    }
+    let row = y - REGION_ROW;
+    if row >= crate::assets::BACKDROP_ROWS {
+        return None;
+    }
+    Some(crate::assets::BACKDROP_MAP[(row * layout::MAP_COLS + x) as usize])
+}
+
+const _: () = assert!(
+    !crate::viz::BACKDROP || crate::assets::BACKDROP_ROWS == layout::REGION.rows,
+    "the baked backdrop is not the region's height: the bake refuses this (`viz-backdrop-invalid`)"
+);
+
 /// Rows occupied by the always-shown bands below the region, derived from the generated table.
 const fn always_band_rows() -> u32 {
     let mut total = 0;
@@ -1904,6 +1924,10 @@ mod arm {
         scene: RegularBackground,
         /// BG2: the glyphs, the control drawings and the bar, drawn over BG0.
         foreground: RegularBackground,
+        /// BG3: the album's backdrop (`[viz] backdrop`, ALBUM-PLAYER.md §8.1 R3), only when it has
+        /// one. The authored picture in the region rows, drawn once and scrolled by `BG3HOFS` from the
+        /// vblank handler; shown fourth, so agb numbers it BG3 and keeps it in DISPCNT's mask.
+        backdrop: Option<RegularBackground>,
         /// The focus indicator: one 16x16 OBJ (ALBUM-UI.md §4.2 option C, UI-4).
         ///
         /// Shown only when a pane holds the focus (R8's zero state draws no indicator), and
@@ -1978,10 +2002,47 @@ mod arm {
                 );
             }
 
+            // The backdrop (§8.1 R3): every column of the 32-wide map, because a horizontal scroll
+            // shows the two the screen does not; the region rows get the picture, every other row
+            // the transparent page, so the bands above and below never show it.
+            let backdrop = crate::viz::BACKDROP.then(|| {
+                gfx.set_background_palette(
+                    crate::viz::backdrop::BANK,
+                    &chrome::vram::palette(&crate::assets::BACKDROP_PALETTE),
+                );
+                let mut bg = RegularBackground::new(
+                    Priority::P3,
+                    RegularBackgroundSize::Background32x32,
+                    TileFormat::FourBpp,
+                );
+                for y in 0..layout::SCREEN_ROWS {
+                    for x in 0..layout::MAP_COLS {
+                        let (set, entry, bank) = match backdrop_entry(x, y) {
+                            Some(e) => (&tiles.backdrop, e, crate::viz::backdrop::BANK),
+                            None => (&tiles.chrome, chrome::FILL_PAGE, chrome::BANK_TEXT),
+                        };
+                        bg.set_tile(
+                            (x as i32, y as i32),
+                            set,
+                            TileSetting::new(
+                                entry & 0x3FF,
+                                TileEffect::new(
+                                    entry & (1 << 10) != 0,
+                                    entry & (1 << 11) != 0,
+                                    bank,
+                                ),
+                            ),
+                        );
+                    }
+                }
+                bg
+            });
+
             Self {
                 background,
                 scene,
                 foreground,
+                backdrop,
                 ring: {
                     let mut ring = crate::focus_ring::vram::object();
                     // Over the chrome's BG row, under nothing: the ring is the only OBJ.
@@ -2073,6 +2134,10 @@ mod arm {
             self.background.show(&mut frame);
             self.scene.show(&mut frame);
             self.foreground.show(&mut frame);
+            // Fourth, so agb numbers it BG3; a background not shown into a frame is disabled.
+            if let Some(backdrop) = &mut self.backdrop {
+                backdrop.show(&mut frame);
+            }
             // The indicator (ALBUM-UI.md §4.2 option C). `focus` is the chrome's item index
             // (R8's zero state is `None`, and draws nothing); the placement is the
             // platform-free rule a host leg reads. An OAM frame is rebuilt by every
@@ -2084,8 +2149,9 @@ mod arm {
                 self.ring.show(&mut frame);
             }
             frame.commit();
-            // agb's commit has just written the blend registers from its own frame: put the cover
-            // pulse's back inside the same VBlank (`viz::arm::republish`).
+            // agb's commit has just written the blend registers and BG3's scroll from its own frame:
+            // put the cover pulse's and the backdrop's back inside the same VBlank
+            // (`viz::arm::republish`).
             crate::viz::arm::republish();
         }
     }
@@ -2137,6 +2203,8 @@ mod arm {
         pub art_bank: u8,
         /// The visualiser's authored tiles (`ui/scene/meter.rs`, `Source::Viz`): uploaded only when a cell uses them.
         pub viz: TileSet,
+        /// The album's backdrop tiles (`assets::BACKDROP_WORDS`, §8.1 R3): one blank tile without one.
+        pub backdrop: TileSet,
     }
 
     impl Tilesets {
@@ -2170,6 +2238,18 @@ mod arm {
                 art_image,
                 art_bank,
                 viz: crate::ui::scene::meter::tile_set(),
+                // SAFETY: `BACKDROP_WORDS` is a `static [u32; N]` (4-byte aligned) whose length the
+                // bake writes as 8 words a tile (one blank tile without a backdrop) — `TileSet::new`'s
+                // two preconditions, as `chrome::vram::tile_set`.
+                backdrop: unsafe {
+                    TileSet::new(
+                        core::slice::from_raw_parts(
+                            crate::assets::BACKDROP_WORDS.as_ptr().cast::<u8>(),
+                            crate::assets::BACKDROP_WORDS.len() * 4,
+                        ),
+                        TileFormat::FourBpp,
+                    )
+                },
             }
         }
 

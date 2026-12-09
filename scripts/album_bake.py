@@ -61,6 +61,7 @@ import tokenize
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import album_backdrop  # §8.1 R3: an authored picture into BG3 tiles, a map and a bank
 import album_prep
 import album_viz  # numpy is imported inside its functions, so an album without [viz] never loads it
 import chrome_palette  # CHROME-ART-1: the spec's [chrome_palette] roles + the tracked .aseprite values
@@ -273,9 +274,11 @@ def config_int(path: Path, field: str, value) -> int:
 #: `[viz]`'s fields (ALBUM-PLAYER.md §8.1). `cover_pulse` is `viz::Pulse` in the ROM, by name.
 VIZ_KEYS = ("streams", "cover_pulse")
 VIZ_PULSES = ("off", "subtle", "medium", "strong")
-#: The scrolling backdrop's fields (§8.1 R3), refused by name (`viz-backdrop-not-built`) until there
-#: is authored artwork for it; `album_generate.py` passes them through so the refusal is this one.
+#: The scrolling backdrop's fields (§8.1 R3). `backdrop` names a picture in `assets/backgrounds/`
+#: (`"none"`, the default, is no backdrop); the other two are named levels, `viz::Speed` and
+#: `viz::Pulse` in the ROM, and only mean something with a backdrop.
 VIZ_BACKDROP_KEYS = ("backdrop", "backdrop_speed", "backdrop_pulse")
+VIZ_SPEEDS = ("still", "slow", "normal", "fast")
 
 
 def check_viz_streams(streams: list[str]) -> list[str]:
@@ -415,21 +418,44 @@ class Config:
         viz = doc.get("viz") or {}
         for key in sorted(set(viz) - set(VIZ_KEYS) - set(VIZ_BACKDROP_KEYS)):
             raise Refusal("config", f"{path}: [viz] {key} is not a field of that section; "
-                                    f"the fields are {', '.join(VIZ_KEYS)}")
+                                    f"the fields are {', '.join(VIZ_KEYS + VIZ_BACKDROP_KEYS)}")
         streams = viz.get("streams", [])
         if not isinstance(streams, list) or not all(isinstance(s, str) for s in streams):
             raise Refusal("config", f"{path}: [viz] streams is a list of names, e.g. [\"loud\", \"beat\"]")
         self.viz_streams = check_viz_streams(streams)
-        # §8.1 R3: the backdrop is withdrawn until it has authored artwork, so its keys are refused by
-        # name rather than ignored — an album that asks for a backdrop learns it does not exist yet.
-        # `backdrop = "none"` is the one value that asks for nothing, so it is accepted.
-        for key in VIZ_BACKDROP_KEYS:
-            if key in viz and not (key == "backdrop" and viz[key] == "none"):
-                raise Refusal(
-                    "viz-backdrop-not-built",
-                    f"{path}: [viz] {key} — the scrolling backdrop is not built: it waits for authored "
-                    "artwork, and this project bakes no generated art (ALBUM-PLAYER.md §8.1 R3)",
-                )
+        # §8.1 R3: the scrolling backdrop, the album's choice and off unless named. The picture is
+        # read and checked by `prepare_backdrop` (it needs the variant's region); here only the
+        # names: a level the ROM has no name for, or a level for a backdrop the album did not ask
+        # for, is refused rather than ignored.
+        backdrop = viz.get("backdrop", "none")
+        if not isinstance(backdrop, str) or not backdrop:
+            raise Refusal("viz-backdrop-unknown", f"{path}: [viz] backdrop is a picture's name, or \"none\"")
+        speed = viz.get("backdrop_speed", "normal")
+        backdrop_pulse = viz.get("backdrop_pulse", "off")
+        if speed not in VIZ_SPEEDS:
+            raise Refusal("viz-backdrop-unknown",
+                          f"{path}: [viz] backdrop_speed {speed!r} is not one of {', '.join(VIZ_SPEEDS)}")
+        if backdrop_pulse not in VIZ_PULSES:
+            raise Refusal("viz-backdrop-unknown",
+                          f"{path}: [viz] backdrop_pulse {backdrop_pulse!r} is not one of {', '.join(VIZ_PULSES)}")
+        if backdrop == "none":
+            for key in ("backdrop_speed", "backdrop_pulse"):
+                if key in viz:
+                    raise Refusal("viz-backdrop-unknown",
+                                  f"{path}: [viz] {key} with no backdrop: name one with backdrop = \"<name>\" "
+                                  "(a picture in assets/backgrounds/), or leave the key out")
+        else:
+            if not self.viz_streams:
+                raise Refusal("viz-style-without-streams",
+                              f"{path}: [viz] backdrop = {backdrop!r} with no streams: its drift follows "
+                              "\"loud\". Add streams = [\"loud\", \"beat\"], or leave backdrop out")
+            if backdrop_pulse != "off" and "beat" not in self.viz_streams:
+                raise Refusal("viz-style-needs-beat",
+                              f"{path}: [viz] backdrop_pulse = {backdrop_pulse!r} pulses on each beat, and "
+                              f"streams {self.viz_streams} has no \"beat\"")
+        self.viz_backdrop = None if backdrop == "none" else backdrop
+        self.viz_backdrop_speed = speed
+        self.viz_backdrop_pulse = backdrop_pulse
         # §8.1 R1: the cover pulse, the album's choice. Off unless named.
         cover_pulse = viz.get("cover_pulse", "off")
         if cover_pulse not in VIZ_PULSES:
@@ -1515,7 +1541,7 @@ def read_pin_module(path: Path) -> dict:
 
 def assets_rs(config: Config, tracks: list[dict], album_samples: int,
               facts: "VariantFacts", longest_title: tuple[float, str],
-              art: dict | None = None, viz: dict | None = None) -> str:
+              art: dict | None = None, viz: dict | None = None, backdrop: dict | None = None) -> str:
     """The generated pin module. Deterministic text: no timestamp, no abs path.
 
     It carries the album-side half of §5.5's fit verdict — the box lives on the
@@ -1635,13 +1661,17 @@ pub const ALVZ1: &[u8] = include_bytes!("../assets/alvz1.bin");
 pub const VIZ_STREAMS: &[&str] = &[{viz_streams}];
 pub const VIZ_TICKS: u32 = {dec(viz_ticks)};
 pub const VIZ_TICK_SHIFT: u32 = {viz_shift};
-/// `[viz] cover_pulse`, the album's choice (ALBUM-PLAYER.md §8.1 R1); `off` unless named.
+/// `[viz] cover_pulse`, `backdrop_speed` and `backdrop_pulse`, the album's choices (ALBUM-PLAYER.md
+/// §8.1 R1, R3); the pulses are `off` unless named, and the speed means nothing without a backdrop.
 pub const VIZ_STYLE: crate::viz::Style = crate::viz::Style {{
     cover_pulse: crate::viz::Pulse::{config.viz_cover_pulse.capitalize()},
+    backdrop_speed: crate::viz::Speed::{config.viz_backdrop_speed.capitalize()},
+    backdrop_pulse: crate::viz::Pulse::{config.viz_backdrop_pulse.capitalize()},
 }};
 pub const ALVZ1_BYTES: usize = {dec(viz_bytes)};
 pub const ALVZ1_SHA256: &str = "{viz_sha}";
 '''
+    viz_consts += backdrop_rs(backdrop)
     if art is None:
         art_consts = f'''/// 2b PR-(4): no art in this album (`[art]` absent or `mode = "none"`). The art
 /// scene draws nothing and the card has no picture; the variant's ceiling still bounds
@@ -1662,7 +1692,8 @@ const _: () = assert!(
             + crate::layout::POOL_TEXT_DISTINCT
             + crate::layout::POOL_CHROME_DECLARED
             + crate::layout::POOL_VIZ
-            + crate::layout::BAR_PATTERN_TILES,
+            + crate::layout::BAR_PATTERN_TILES
+            + POOL_BACKDROP,
     "the album pool audit does not add up"
 );
 const _: () = assert!(
@@ -1695,7 +1726,8 @@ const _: () = assert!(
             + crate::layout::POOL_TEXT_DISTINCT
             + crate::layout::POOL_CHROME_DECLARED
             + crate::layout::POOL_VIZ
-            + crate::layout::BAR_PATTERN_TILES,
+            + crate::layout::BAR_PATTERN_TILES
+            + POOL_BACKDROP,
     "the album pool audit does not add up"
 );
 const _: () = assert!(
@@ -1891,6 +1923,63 @@ def write_atomic(path: Path, data: bytes) -> None:
     os.replace(tmp, path)
 
 
+def backdrop_rs(backdrop: dict | None) -> str:
+    """`assets.rs`'s backdrop half (§8.1 R3): the tiles, the map over the region's rows and the bank.
+
+    Always emitted, so the ROM's code has one shape: an album without a backdrop gets
+    `HAS_BACKDROP = false`, one blank tile and an empty map, and draws nothing on BG3.
+    """
+    if backdrop is None:
+        tiles, words, entries, palette, rows, name = 0, [0] * 8, [], [0] * 16, 0, ""
+    else:
+        tiles, words, entries = backdrop["tiles"], backdrop["words"], backdrop["map"]
+        palette, rows, name = backdrop["palette"], backdrop["rows"], backdrop["name"]
+    def array(items: list[str], per_line: int) -> str:
+        # rustfmt's own layout for a long array of short literals: as many to a 100-column line
+        # as fit, so the generated module is fmt-clean (`make check`) without running rustfmt.
+        if not items:
+            return "[]"
+        lines = ("    " + ", ".join(items[i:i + per_line]) + "," for i in range(0, len(items), per_line))
+        return "[\n" + "\n".join(lines) + "\n]"
+
+    words_rs = array([f"0x{w:08x}" for w in words], 8)
+    map_rs = array([f"0x{e:04x}" for e in entries], 12)
+    palette_rs = array([f"0x{c:04x}" for c in palette], 12)
+    return f'''/// `[viz] backdrop` (ALBUM-PLAYER.md §8.1 R3): the authored picture behind every scene, generated by
+/// `scripts/album_backdrop.py` from `assets/backgrounds/{name or "<name>"}.aseprite`. Tiles are flip-folded
+/// 4bpp (low nibble the left pixel); a map entry is a tile index in bits 0–9, then H and V flip.
+pub const HAS_BACKDROP: bool = {str(backdrop is not None).lower()};
+pub const BACKDROP_NAME: &str = "{name}";
+/// Distinct tiles, which is this album's backdrop term in the pool audit.
+pub const POOL_BACKDROP: u32 = {tiles};
+/// The map's rows: the region's, or 0 without a backdrop. Its columns are always the map's 32.
+pub const BACKDROP_ROWS: u32 = {rows};
+pub static BACKDROP_WORDS: [u32; {len(words)}] = {words_rs};
+pub const BACKDROP_MAP: [u16; {len(entries)}] = {map_rs};
+pub const BACKDROP_PALETTE: [u16; 16] = {palette_rs};
+'''
+
+
+def prepare_backdrop(config: Config, facts: "VariantFacts") -> dict | None:
+    """The album's backdrop (`[viz] backdrop`), checked and in the pool sum; `None` when it has none.
+
+    Runs after `prepare_art`, so the cover's term is already selected and the budget question is
+    asked of the album as it will ship.
+    """
+    if config.viz_backdrop is None:
+        return None
+    try:
+        backdrop = album_backdrop.load(config.viz_backdrop, facts.region[1])
+    except album_backdrop.Refusal as exc:
+        raise Refusal(exc.rule, exc.detail) from exc
+    if config.fixture and not git_tracked(backdrop["path"]):
+        raise Refusal("viz-backdrop-unknown",
+                      f"[viz] backdrop {backdrop['path']} is not tracked in git, and this config is a test album "
+                      "([album] fixture = true)")
+    facts.select_backdrop(config.viz_backdrop, backdrop["tiles"])
+    return backdrop
+
+
 def prepare_art(config: Config, facts: "VariantFacts", assets_dir: Path) -> dict | None:
     """Generate the album's ART1 from `[art]`, and move the image term to the selection.
 
@@ -2054,6 +2143,7 @@ def check_only(config_path: Path, backend: str | None = None) -> int:
         raise Refusal("glyphs", f"layout variant {variant.id} has no glyph atlas: {reason[0]}")
     with tempfile.TemporaryDirectory() as tmp:
         art_meta = prepare_art(config, facts, Path(tmp))
+    backdrop_meta = prepare_backdrop(config, facts)
     shown = config_path.relative_to(REPO) if config_path.is_relative_to(REPO) else config_path
     print(f"album_bake --check-only: {shown}")
     print(f"  {len(config.tracks)} tracks, {config.backend} backend at clock {config.clock}, "
@@ -2071,6 +2161,12 @@ def check_only(config_path: Path, backend: str | None = None) -> int:
               f"cover pulse {config.viz_cover_pulse}")
     else:
         print("  viz: none ([viz] absent or empty: no analysis, no ALVZ1 bytes)")
+    if backdrop_meta is None:
+        print("  backdrop: none")
+    else:
+        print(f"  backdrop: {backdrop_meta['name']} = {backdrop_meta['tiles']} tiles, speed "
+              f"{config.viz_backdrop_speed}, pulse {config.viz_backdrop_pulse}; BG pool "
+              f"{facts.pool_distinct} of {facts.variant.tile_budget}")
     for track in config.tracks:
         print(f"  track {track.index}: {check_source(track)} — {track.source()}")
     print("album_bake --check-only: PASS. Not checked: over-budget (the cart total needs the encoded "
@@ -2107,6 +2203,9 @@ def bake(config_path: Path, backend: str | None = None) -> int:
         # length 0), so a no-art album gets an empty one rather than a conditional include.
         assets_dir.mkdir(parents=True, exist_ok=True)
         write_atomic(assets_dir / "art1.bin", b"")
+    # §8.1 R3: after the cover, so the budget is asked of the album as it ships; before the encode,
+    # so an album whose backdrop does not fit is refused in a second rather than after minutes.
+    backdrop_meta = prepare_backdrop(config, facts)
     longest_title: tuple[float, str] = (0.0, "")
 
     print(f"album_bake: {config_path.relative_to(REPO) if config_path.is_relative_to(REPO) else config_path}")
@@ -2419,7 +2518,8 @@ def bake(config_path: Path, backend: str | None = None) -> int:
                 f"{facts.variant.id!r} — the module that would compile is not the one this manifest was "
                 "written for (§5.0)",
             )
-        write_atomic(assets_rs_path, assets_rs(config, tracks, cursor, facts, longest_title, art_meta, viz_meta).encode("utf-8"))
+        write_atomic(assets_rs_path, assets_rs(config, tracks, cursor, facts, longest_title, art_meta, viz_meta,
+                                               backdrop_meta).encode("utf-8"))
         write_atomic(report_path, report_text(spec, [facts], budget=budget,
                                               budget_variant=facts.id).encode("utf-8"))
         # A track that left the config leaves its blob behind otherwise, and the
@@ -3694,6 +3794,8 @@ class VariantFacts:
         self.atlas_tiles = 0
         self.chrome_derived = 0
         self.pool_image = 0
+        # §8.1 R3: the album's backdrop tiles, 0 unless `[viz] backdrop` names one (`select_backdrop`).
+        self.pool_backdrop = 0
         self.pool_distinct = 0
         self.pool_upper = 0
         self.scene_terms: list[SceneTerm] = []
@@ -4194,7 +4296,31 @@ class VariantFacts:
         self.audited_own = self.resident_own + self.projection_own
         self.pool_distinct = (
             self.audited_own + self.text_distinct + self.variant.chrome_art_tiles + self.bar_pattern_tiles
+            + self.pool_backdrop
         )
+
+    def select_backdrop(self, name: str, tiles: int) -> None:
+        """Add the album's backdrop to the pool sum, or refuse the album (§8.1 R3).
+
+        A backdrop is the most expensive thing an album can ask the BG pool for, and it is
+        album-scoped like the cover, so it is checked against the same `tile_budget` with
+        everything else the album selected already in the sum. Over it, the album does not bake:
+        the remedy is a smaller cover box, a simpler picture (`scripts/tile_merge.py`) or no
+        backdrop, and which of those is the album's choice, not the bake's.
+        """
+        before = self.pool_distinct - self.pool_backdrop
+        if before + tiles > self.variant.tile_budget:
+            raise Refusal(
+                "backdrop-tiles-over-budget",
+                f"[viz] backdrop {name!r} needs {tiles} BG tiles, and the album's pool already holds "
+                f"{before} of the variant's tile_budget {self.variant.tile_budget} (cover {self.pool_image}, "
+                f"text {self.text_distinct}, chrome {self.variant.chrome_art_tiles}, bar "
+                f"{self.bar_pattern_tiles}, scenes' own {self.audited_own - self.pool_image}): "
+                f"{before + tiles} > {self.variant.tile_budget}. Use a smaller [art] box, a simpler picture "
+                "(scripts/tile_merge.py), or no backdrop",
+            )
+        self.pool_backdrop = tiles
+        self.pool_distinct = before + tiles
 
     def _pool(self) -> None:
         variant = self.variant
@@ -7874,6 +8000,34 @@ def layout_self_test() -> int:
         "the selected `POOL_IMAGE`/`POOL_DISTINCT` while `layout.rs` keeps the variant's ceiling "
         "(`POOL_UPPER`), so a variant module stays album-independent")
 
+    # --- §8.1 R3: the backdrop is a term in the same album pool, and past the budget it refuses ---
+    print()
+    print("  §8.1 R3: the backdrop joins the album pool sum, and an album it does not fit is refused")
+    product = next(v for v in spec.variants if v.product)
+    fits = derive_variant(spec, product)
+    fits.select_image(fits.art_ceiling.tiles if fits.art_ceiling else 0)
+    base = fits.pool_distinct
+    pirate = album_backdrop.load("pirate-bg", fits.region[1])
+    fits.select_backdrop("pirate-bg", pirate["tiles"])
+    leg("pirate-bg at the largest cover box fits the product variant's pool",
+        f"<={product.tile_budget}", f"{fits.pool_distinct} = {base} + {pirate['tiles']}",
+        fits.pool_distinct == base + pirate["tiles"] <= product.tile_budget,
+        "the test album's own sum: cover 256 + text 188 + chrome 8 + meter 15 + bar 9 + backdrop 34; "
+        "the margin is the 2 slots left, which is why the refusal below exists")
+    over = derive_variant(spec, product)
+    over.select_image(over.art_ceiling.tiles if over.art_ceiling else 0)
+    spare = product.tile_budget - over.pool_distinct
+    try:
+        over.select_backdrop("one-too-many", spare + 1)
+        refused = ""
+    except Refusal as exc:
+        refused = exc.rule
+    leg("a backdrop one tile past the budget is refused by name",
+        "backdrop-tiles-over-budget", refused or "accepted",
+        refused == "backdrop-tiles-over-budget" and over.pool_backdrop == 0,
+        "the album does not bake; the remedy (a smaller box, a simpler picture, no backdrop) is the "
+        "album's choice")
+
     print()
     if failures:
         print(f"SELF-TEST FAILED: {len(failures)} leg(s)")
@@ -8178,9 +8332,15 @@ def self_test() -> int:
                 chosen = Config(_write_config(root / f"viz-pulse-{level}" / "album.toml",
                                               sections=f'[viz]\nstreams = ["loud", "beat"]\ncover_pulse = "{level}"'))
                 assert chosen.viz_cover_pulse == level, (level, chosen.viz_cover_pulse)
-            # §8.1 R3: `backdrop = "none"` asks for nothing and is accepted.
-            Config(_write_config(root / "viz-backdrop-none" / "album.toml",
-                                 sections='[viz]\nstreams = ["loud", "beat"]\nbackdrop = "none"'))
+            # §8.1 R3: `backdrop = "none"` asks for nothing and is accepted; a named one is read with its
+            # levels, and the levels default to `normal` / `off`.
+            none = Config(_write_config(root / "viz-backdrop-none" / "album.toml",
+                                        sections='[viz]\nstreams = ["loud", "beat"]\nbackdrop = "none"'))
+            assert none.viz_backdrop is None, none.viz_backdrop
+            named = Config(_write_config(root / "viz-backdrop-named" / "album.toml",
+                                         sections='[viz]\nstreams = ["loud", "beat"]\nbackdrop = "pirate-bg"'))
+            assert (named.viz_backdrop, named.viz_backdrop_speed, named.viz_backdrop_pulse) == (
+                "pirate-bg", "normal", "off"), named.viz_backdrop
             for name, sections, rule in (
                 ("reserved", '[viz]\nstreams = ["bands"]', "viz-stream-not-built"),
                 ("unknown", '[viz]\nstreams = ["sparkle"]', "viz-stream-unknown"),
@@ -8189,11 +8349,17 @@ def self_test() -> int:
                 ("pulse level", '[viz]\nstreams = ["loud", "beat"]\ncover_pulse = "loud"', "viz-style-unknown"),
                 ("pulse alone", '[viz]\ncover_pulse = "subtle"', "viz-style-without-streams"),
                 ("pulse no beat", '[viz]\nstreams = ["loud"]\ncover_pulse = "subtle"', "viz-style-needs-beat"),
-                ("backdrop", '[viz]\nstreams = ["loud", "beat"]\nbackdrop = "stars"', "viz-backdrop-not-built"),
-                ("backdrop speed", '[viz]\nstreams = ["loud", "beat"]\nbackdrop_speed = "slow"',
-                 "viz-backdrop-not-built"),
-                ("backdrop pulse", '[viz]\nstreams = ["loud", "beat"]\nbackdrop_pulse = "subtle"',
-                 "viz-backdrop-not-built"),
+                ("backdrop speed alone", '[viz]\nstreams = ["loud", "beat"]\nbackdrop_speed = "slow"',
+                 "viz-backdrop-unknown"),
+                ("backdrop pulse alone", '[viz]\nstreams = ["loud", "beat"]\nbackdrop_pulse = "subtle"',
+                 "viz-backdrop-unknown"),
+                ("backdrop speed level", '[viz]\nstreams = ["loud", "beat"]\nbackdrop = "pirate-bg"\n'
+                 'backdrop_speed = "warp"', "viz-backdrop-unknown"),
+                ("backdrop pulse level", '[viz]\nstreams = ["loud", "beat"]\nbackdrop = "pirate-bg"\n'
+                 'backdrop_pulse = "loud"', "viz-backdrop-unknown"),
+                ("backdrop no streams", '[viz]\nbackdrop = "pirate-bg"', "viz-style-without-streams"),
+                ("backdrop pulse no beat", '[viz]\nstreams = ["loud"]\nbackdrop = "pirate-bg"\n'
+                 'backdrop_pulse = "subtle"', "viz-style-needs-beat"),
             ):
                 try:
                     Config(_write_config(root / f"viz-{name.replace(' ', '-')}" / "album.toml", sections=sections))

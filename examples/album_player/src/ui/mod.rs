@@ -31,7 +31,7 @@
 //! | Up/Down/Left/Right | [`Action::Nav`] | focused pane; `Up` is the transfer axis |
 //! | A | [`Action::Activate`] | the focused item; ignored in the zero state |
 //! | B | [`Action::Back`] | scene → chrome; no-op in the chrome |
-//! | Select | *unbound* | reserved (§11 U5) |
+//! | Select | [`Action::BackdropToggle`] | global; answered only in an album with a `[viz] backdrop` (R3) |
 //!
 //! Three properties of that table are *rules*, not conveniences:
 //!
@@ -47,7 +47,9 @@
 //! subset of it), and the host gate pins the rows' order rather than only their results — the order
 //! *is* the precedence rule.
 
-use crate::keys::{BTN_A, BTN_B, BTN_DOWN, BTN_L, BTN_LEFT, BTN_R, BTN_RIGHT, BTN_START, BTN_UP};
+use crate::keys::{
+    BTN_A, BTN_B, BTN_DOWN, BTN_L, BTN_LEFT, BTN_R, BTN_RIGHT, BTN_SELECT, BTN_START, BTN_UP,
+};
 
 // The two panes. **One file per pane, and one file per scene kind when scenes gain behaviour**
 // (`LIST`): this module is the router and the vocabulary the panes share, so a new scene adds a file
@@ -106,6 +108,10 @@ pub enum Action {
     ScenePrev,
     /// R: the next implemented scene.
     SceneNext,
+    /// Select: hide or show the album's scrolling backdrop (§8.1 R3), **global** like `Start`. In an
+    /// album without a backdrop it does nothing ([`Ui::dispatch`] answers [`Command::None`]), so
+    /// `Select` stays the unbound button there it has always been.
+    BackdropToggle,
 }
 
 /// One row of [`MAP`].
@@ -122,9 +128,9 @@ pub struct MapRow {
 /// reading order. A frame carrying two edges resolves to the earlier row, which is what makes a thumb
 /// rolling across two buttons deterministic instead of a race.
 ///
-/// `Select` has no row: §2.1 leaves it unbound and reserved (U5), and an unbound button is a promise
-/// rather than an oversight.
-pub const MAP: [MapRow; 9] = [
+/// `Select` is the last row (2026-12-09): the backdrop toggle, the first use of the button §2.1 kept
+/// reserved (U5). It is last so that it never outranks a press that was already mapped.
+pub const MAP: [MapRow; 10] = [
     MapRow {
         buttons: BTN_START,
         action: Action::TransportToggle,
@@ -160,6 +166,10 @@ pub const MAP: [MapRow; 9] = [
     MapRow {
         buttons: BTN_B,
         action: Action::Back,
+    },
+    MapRow {
+        buttons: BTN_SELECT,
+        action: Action::BackdropToggle,
     },
 ];
 
@@ -395,6 +405,9 @@ pub enum Command {
     Track(usize),
     /// The scene the cycle moved to. The shell paints it (and UI-5 decides *when*).
     Scene(SceneId),
+    /// Hide the scrolling backdrop if it shows, show it if it is hidden (`Select`, §8.1 R3). The shell
+    /// flips one bit in the vblank half's shadow; nothing is painted and the transport is untouched.
+    Backdrop,
 }
 
 /// What one pane does with a **pane-local** action — §3's contract, as the shell sees it.
@@ -644,6 +657,15 @@ impl Ui {
             // Global, and it does not touch either pane's remembered item (§1.5).
             Action::SceneNext => Command::Scene(ctx.scene.next()),
             Action::ScenePrev => Command::Scene(ctx.scene.prev()),
+            // Global, and it touches neither pane: the backdrop is behind every scene. An album
+            // without one answers nothing, so the button is as unbound as it was before R3.
+            Action::BackdropToggle => {
+                if crate::viz::BACKDROP {
+                    Command::Backdrop
+                } else {
+                    Command::None
+                }
+            }
             Action::Nav(nav) => {
                 self.nav(nav, ctx);
                 Command::None

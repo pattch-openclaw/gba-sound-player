@@ -109,9 +109,16 @@ title = "First"       # optional: else the file's tag, else its file name
   before (`ALBUM-PLAYER.md` §8.1).
 - `[viz] cover_pulse` brightens the cover on each beat: `"off"` (the default), `"subtle"`,
   `"medium"` or `"strong"`. It needs the `beat` stream.
-- A scrolling background behind the screens is planned but not built: it waits for hand-drawn
-  artwork, because this project ships no generated art. `backdrop`, `backdrop_speed` and
-  `backdrop_pulse` are refused for now (`viz-backdrop-not-built`).
+- `[viz] backdrop` puts a scrolling picture behind every screen: the name of a hand-drawn picture in
+  `assets/backgrounds/` (without `.aseprite`), e.g. `backdrop = "pirate-bg"`, or `"none"` (the
+  default). It drifts with the music and jolts on each beat. `backdrop_speed` is `"still"`,
+  `"slow"`, `"normal"` (the default) or `"fast"`; `backdrop_pulse` brightens it on each beat:
+  `"off"` (the default), `"subtle"`, `"medium"` or `"strong"`, and needs the `beat` stream. Either
+  level without a `backdrop` is refused. **A backdrop is expensive:** its tiles share the screen's
+  tile pool with the cover, and an album they do not fit is refused (`backdrop-tiles-over-budget`);
+  use a smaller `[art] box`, a simpler picture (`assets/backgrounds/README.md`) or no backdrop.
+  On the cart, `Select` hides the picture (the region turns one solid colour from the theme) and a
+  second `Select` brings it back where it stopped, scrolling again. Hidden, it does not move.
 - The generator prints both of those decisions.
 - A missing file or a missing `title` is refused, and so is any other section or key
   (`album-file-key`): the file never holds an option the build would ignore.
@@ -147,7 +154,8 @@ title = "First"       # optional: else the file's tag, else its file name
 | the art box is a square multiple of 8 that the layout variant derives | `scripts/album_bake.py` (`prepare_art`) | `art-box-not-derived` |
 | art is 4 bpp, ≤ 15 colours, dither `bayer2` or `bayer4` | `scripts/album_bake.py` (`[art]` parsing) | `config` |
 | `[viz] streams` names only `loud` and `beat`, each once (`bands` is not built) | `scripts/album_viz.py`, via `album_bake.py` | `viz-stream-unknown`, `viz-stream-not-built` |
-| `[viz] cover_pulse` is `off`/`subtle`/`medium`/`strong`, and a pulse needs `streams` with `beat`; the backdrop keys are not built yet | `album_bake.py` | `viz-style-unknown`, `viz-style-without-streams`, `viz-style-needs-beat`, `viz-backdrop-not-built` |
+| `[viz] cover_pulse` is `off`/`subtle`/`medium`/`strong`, and a pulse needs `streams` with `beat` | `album_bake.py` | `viz-style-unknown`, `viz-style-without-streams`, `viz-style-needs-beat` |
+| `[viz] backdrop` names a picture in `assets/backgrounds/` of the right size, layers and colours; its levels are known names and need a backdrop; a backdrop needs `streams` (and `beat` for its pulse); its tiles fit the album's tile pool | `album_bake.py`, `album_backdrop.py` | `viz-backdrop-unknown`, `viz-backdrop-invalid`, `viz-style-without-streams`, `viz-style-needs-beat`, `backdrop-tiles-over-budget` |
 | the selected codec has a declared clock that it admits | `scripts/album_bake.py` (`CLOCK_PROFILES`) | `clock-missing`, `clock-unknown`, `clock-not-admissible` |
 | the whole ROM fits the 32 MiB cart — **checked only after the encode**, because it depends on the encoded size | `scripts/album_bake.py` (`rom_budget`) | `over-budget` |
 
