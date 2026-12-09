@@ -70,12 +70,15 @@
 //!
 //! ## Palette
 //!
-//! §5.4 assigns bank 0 to text and banks 1–2 to the chrome and the bar. Two banks is all this
-//! phase draws with, and the *values* the tiles use are what pick a colour out of the bank the map
-//! entry names: the fills and the bar use values 0–3, so one set of tiles serves both banks.
-//! Colours ride the blue/yellow axis §5.6's verifier keeps: navy, white, slate, amber — and the bar's
-//! fill differs from its track in luminance as well as hue, so a proportion is readable without
-//! telling two hues apart.
+//! §5.4 assigns bank 0 to text and banks 1–2 to the chrome and the bar. Both banks are loaded with
+//! the same generated table, `layout::CHROME_PALETTE` (`CHROME-ART-1`, `ALBUM-PLAYER.md` §11 note
+//! (5a)): the layout spec's `[chrome_palette]` declares the **roles** and the tracked
+//! `assets/palettes/chrome.aseprite` holds their **values**, so this module names roles
+//! (`layout::CHROME_ROLE_*`) and never a colour. A tile pixel's value is its role's slot, which is why
+//! one set of tiles serves both banks. The theme ruled on 2026-12-09 is dark neutral greys under
+//! white ink, and the bake refuses a palette whose ink does not reach the declared contrast floor on
+//! every surface role (`palette-contrast-below-floor`): the bar's fill (ink) and its track differ in
+//! luminance, so a proportion is readable without telling two hues apart (§5.6).
 
 /// The hardware tile: 8×8 pixels, 4bpp, 32 bytes (§5.0's `tile_px`).
 pub const TILE_PX: u32 = 8;
@@ -104,17 +107,18 @@ pub const FOCUS_TILES: usize = 0;
 /// Every tile this module authors, in tileset order.
 pub const TILE_COUNT: usize = FILL_TILES + ICON_TILES + FOCUS_TILES + BAR_TILES;
 
-/// The page fill: palette value 0, i.e. the backdrop. Drawn under everything else once, so a band
-/// fill only has to cover its own rows.
+/// The page fill: the transparent role, i.e. the screen backdrop. Drawn under everything else once,
+/// so a band fill only has to cover its own rows.
 pub const FILL_PAGE: u16 = 0;
-/// The scene region's opaque backing: palette value 2, the dim slate. §5.2's `blank` row is "a flat
+/// The scene region's opaque backing: the `chrome_light` role, flat. §5.2's `blank` row is "a flat
 /// fill of the region at a declared palette entry", and this is that entry — chosen so the region
 /// rectangle is visible against the page without competing with the text on it.
 pub const FILL_SCENE: u16 = 1;
-/// The chrome band's fill: a 50 % dither of value 2 on 0, so the band reads as a distinct strip.
+/// The chrome band's fill: a 50 % dither of `chrome_mid` on `chrome_dark`, so the band reads as a
+/// distinct dark strip under the icons.
 pub const FILL_CHROME: u16 = 2;
-/// The title band's fill: value 3 (amber) at one pixel in four, sparse enough to sit under a line of
-/// text without lowering its contrast.
+/// The title band's fill: `chrome_light` at one pixel in four on `chrome_dark` — a different texture
+/// from the chrome band at the same darkness, so a line of white text over it keeps its contrast.
 pub const FILL_TITLE: u16 = 3;
 
 /// The `play_pause` item while the transport is **paused**: a play triangle. The drawing says what the
@@ -150,41 +154,29 @@ pub const BANK_TEXT: u8 = 0;
 /// The palette bank §5.4 gives the chrome and the bar.
 pub const BANK_CHROME: u8 = 1;
 
-/// One `Rgb15` from 8-bit components, as agb packs it: 5 bits per channel, red low.
-///
-/// Platform-free on purpose — it is arithmetic on a `u16`, and `agb::display::Rgb15` is a tuple
-/// struct over exactly this value. The ARM half converts with `Rgb15::new`, so the colours can be
-/// host-tested (and are: `tests/album_surface_host.rs` reads them for contrast and distinctness).
+/// One `Rgb15` from 8-bit components, as agb packs it: 5 bits per channel, red low (truncating; the
+/// chrome palette's own rounding is the bake's, `scripts/chrome_palette.py`). Platform-free on purpose:
+/// the `meter` scene builds its bank with it and the host legs read the values.
 pub const fn rgb15(r: u8, g: u8, b: u8) -> u16 {
     ((r as u16 >> 3) | ((g as u16 >> 3) << 5) | ((b as u16 >> 3) << 10)) & 0x7FFF
 }
 
-/// The backdrop: a very dark navy. Entry 0 of every bank is the transparent colour, so it is also
-/// what a cell with a blank tile shows.
-pub const NAVY: u16 = rgb15(8, 8, 24);
-/// The glyph and icon colour.
-pub const WHITE: u16 = rgb15(240, 240, 240);
-/// The dim tone: the region's backing, the bar's track, and the chrome band's dither.
-pub const SLATE: u16 = rgb15(40, 48, 80);
-/// §5.4's accent, used sparingly: the title band's sparse fill.
-pub const AMBER: u16 = rgb15(200, 168, 64);
+/// §5.4's bank 0: the generated chrome palette. The glyph atlas draws in value 1, the `ink` role, so
+/// the convention `text.rs` shipped with (0 transparent, 1 glyph) still holds; slot 0's value is
+/// the screen backdrop.
+pub const PALETTE_TEXT: [u16; 16] = crate::layout::CHROME_PALETTE;
+/// §5.4's banks 1–2: the same generated table. Two banks with identical contents is deliberate: a
+/// tile's pixel values are roles, so one set of tiles reads the same in either bank, and there is one
+/// table to judge and one source to change (`CHROME-ART-1`).
+pub const PALETTE_CHROME: [u16; 16] = crate::layout::CHROME_PALETTE;
 
-/// §5.4's bank 0: 0 backdrop, 1 glyph, 2 dim, 3 accent — the same convention `text.rs` shipped with
-/// entries 0 and 1, so a screen drawn by either renderer agrees about what entry 0 means.
-pub const PALETTE_TEXT: [u16; 16] = palette(NAVY, WHITE, SLATE, AMBER);
-/// §5.4's banks 1–2, same four values in the same slots. Two banks with identical contents is
-/// deliberate for 2a: the bar's fill and its track are the same two colours as the glyph and the
-/// dim tone, so there is one thing to look at when the palette is judged and one thing to change.
-pub const PALETTE_CHROME: [u16; 16] = palette(NAVY, WHITE, SLATE, AMBER);
-
-/// A 16-entry bank: the four declared roles, the rest the backdrop.
-const fn palette(e0: u16, e1: u16, e2: u16, e3: u16) -> [u16; 16] {
-    let mut out = [e0; 16];
-    out[1] = e1;
-    out[2] = e2;
-    out[3] = e3;
-    out
-}
+// The roles this module's tiles draw with, as the spec names them: a role renamed or removed in
+// `layout_spec.toml` is a compile error here, not a tile that silently draws another role's colour.
+use crate::layout::{
+    CHROME_ROLE_BAR_TRACK as BAR_TRACK, CHROME_ROLE_CHROME_DARK as CHROME_DARK,
+    CHROME_ROLE_CHROME_LIGHT as CHROME_LIGHT, CHROME_ROLE_CHROME_MID as CHROME_MID,
+    CHROME_ROLE_INK as INK, CHROME_ROLE_TRANSPARENT as TRANSPARENT,
+};
 
 // ---------------------------------------------------------------------------------------------
 // The authored drawings — one `u8` per row, one bit per pixel, so a diff shows the picture.
@@ -296,7 +288,7 @@ const fn sparse(a: u8, b: u8) -> [u8; TILE_BYTES] {
     out
 }
 
-/// One bar pattern: the leftmost `filled` pixels at value 1, the rest at value 2 (the track). `filled`
+/// One bar pattern: the leftmost `filled` pixels in the `ink` role, the rest in `bar_track`. `filled`
 /// is clamped to 0..=8, and the nine distinct values are exactly [`BAR_TILES`].
 const fn bar(filled: usize) -> [u8; TILE_BYTES] {
     let mut out = [0u8; TILE_BYTES];
@@ -304,7 +296,7 @@ const fn bar(filled: usize) -> [u8; TILE_BYTES] {
     while y < 8 {
         let mut x = 0usize;
         while x < 8 {
-            let v = if x < filled { 1 } else { 2 };
+            let v = if x < filled { INK } else { BAR_TRACK };
             if x % 2 == 0 {
                 out[y * 4 + x / 2] |= v;
             } else {
@@ -320,15 +312,15 @@ const fn bar(filled: usize) -> [u8; TILE_BYTES] {
 /// Every tile this module authors, in tileset order: the four fills, the four drawings, and the
 /// nine bar patterns (§5.1's declared terms, in the order the constants above name).
 pub const TILES: [[u8; TILE_BYTES]; TILE_COUNT] = [
-    solid(0),         // FILL_PAGE
-    solid(2),         // FILL_SCENE
-    checker(2, 0),    // FILL_CHROME
-    sparse(3, 0),     // FILL_TITLE
-    pack(PLAY_BITS),  // ICON_PLAY
-    pack(PAUSE_BITS), // ICON_PAUSE
-    pack(PREV_BITS),  // ICON_PREV
-    pack(NEXT_BITS),  // ICON_NEXT
-    bar(0),           // BAR_FIRST + 0
+    solid(TRANSPARENT),                // FILL_PAGE
+    solid(CHROME_LIGHT),               // FILL_SCENE
+    checker(CHROME_MID, CHROME_DARK),  // FILL_CHROME
+    sparse(CHROME_LIGHT, CHROME_DARK), // FILL_TITLE
+    pack(PLAY_BITS),                   // ICON_PLAY
+    pack(PAUSE_BITS),                  // ICON_PAUSE
+    pack(PREV_BITS),                   // ICON_PREV
+    pack(NEXT_BITS),                   // ICON_NEXT
+    bar(0),                            // BAR_FIRST + 0
     bar(1),
     bar(2),
     bar(3),
@@ -463,6 +455,10 @@ const _: () = assert!(
     "the authored tileset's runs are not where the OBJ tile plan offsets from"
 );
 const _: () = assert!(every_slot_has_icon(), "a declared item has no drawing");
+const _: () = assert!(
+    INK == 1 && TRANSPARENT == 0,
+    "the icons (`pack`) and the glyph atlas draw in value 1 on value 0: the spec's ink role must be slot 1"
+);
 const _: () = assert!(
     TILE_COUNT * TILE_BYTES == TILE_WORDS * 4,
     "the tileset is not a whole number of 4bpp tiles"

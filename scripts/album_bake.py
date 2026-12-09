@@ -63,6 +63,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import album_prep
 import album_viz  # numpy is imported inside its functions, so an album without [viz] never loads it
+import chrome_palette  # CHROME-ART-1: the spec's [chrome_palette] roles + the tracked .aseprite values
 from album_prep import (
     PRODUCT_CLOCK_HZ,
     Refusal,
@@ -3474,7 +3475,7 @@ class VariantSpec:
 class LayoutSpec:
     """The tracked spec, parsed and self-consistent (§5.0)."""
 
-    KEYS = ("meta", "face", "variant")
+    KEYS = ("meta", "face", "variant", "chrome_palette")
     META_KEYS = ("screen_tiles", "map_tiles", "tile_px", "pool_slots", "resident_scene_max")
 
     def __init__(self, path: Path) -> None:
@@ -3508,6 +3509,10 @@ class LayoutSpec:
             # smaller claim, not a wrong one; `album-layout-test` asks this guard at
             # 512, 256 and 1,024 because a refusal nothing fires is not a guard.
             raise Refusal("spec", f"{path}: [meta] pool_slots {self.pool_slots} is not a pool agb 0.25 hands out (§5.1: 512 regular, 510 affine, two pools — 1,024 is those two read as one, which is the mistake this row refuses)")
+        # CHROME-ART-1 (ALBUM-PLAYER.md §11 note (5a)): the chrome's palette roles, and the tracked
+        # .aseprite whose palette gives each role its value. Application-wide, like the faces: a
+        # per-variant or per-album choice of palette is CHROME-ART-2's skin, not this table.
+        self.chrome_palette = chrome_palette.load(doc.get("chrome_palette"), str(path))
         self.faces = [FaceSpec(item, index) for index, item in enumerate(doc.get("face") or [])]
         self.variants = [VariantSpec(item, index) for index, item in enumerate(doc.get("variant") or [])]
         if not self.variants:
@@ -4729,6 +4734,9 @@ def layout_for(config_variant: str,
     the clock never disagree.
     """
     spec = LayoutSpec(spec_path)
+    # CHROME-ART-1's one warning: a palette value off the 5-bit grid is rounded, never refused.
+    for warning in spec.chrome_palette.warnings:
+        print(f"warning: {warning}", file=sys.stderr)
     if config_variant:
         variant = spec.variant(config_variant)
     else:
@@ -5179,6 +5187,9 @@ def report_text(spec: LayoutSpec, facts_list: list[VariantFacts],
         f"layout_code_reserve_bytes={CODE_RESERVE_BYTES}",
         "layout_source=ALBUM-PLAYER.md §10.1 (the code reserve is 256 KiB); §5.1/R14 for the pool terms",
     ]
+    lines.append("")
+    lines.append("[chrome palette]")
+    lines.extend(spec.chrome_palette.report_lines())
     lines.append("")
     lines.append("[measurement render]")
     lines.extend(measurement_block())
@@ -5985,6 +5996,7 @@ def layout_rs_text(facts: VariantFacts) -> str:
     add("    total")
     add("}")
     add("const _: () = assert!(palette_banks_total() <= 16, \"§5.4's allocation exceeds 16 banks\");")
+    out.extend(spec.chrome_palette.rust_lines())
     add("")
     return "\n".join(out) + "\n"
 
@@ -5995,6 +6007,17 @@ def layout_rs_text(facts: VariantFacts) -> str:
 #: file would fire `face-not-resolvable` for every leg and prove nothing.
 FIXTURE_FACE_FILE = "assets/fonts/fusion-pixel-8px-proportional-latin-ascii.ttf"
 
+#: The product's palette table, for every fixture spec: `[chrome_palette]` is required, and the
+#: tracked source is the one real palette the legs below have to read.
+FIXTURE_CHROME_PALETTE = """
+[chrome_palette]
+source = "assets/palettes/chrome.aseprite"
+roles = ["transparent", "ink", "ink_dim", "accent", "chrome_dark", "chrome_mid", "chrome_light", "bar_track"]
+contrast_ink = "ink"
+contrast_surfaces = ["chrome_dark", "chrome_mid", "chrome_light", "bar_track"]
+contrast_floor = 4.5
+"""
+
 FIXTURE_BASE = """
 [meta]
 screen_tiles = [30, 20]
@@ -6002,7 +6025,7 @@ map_tiles = [32, 32]
 tile_px = 8
 pool_slots = 512
 resident_scene_max = 3
-
+""" + FIXTURE_CHROME_PALETTE + """
 [[face]]
 id = "fixture"
 file = "assets/fonts/fusion-pixel-8px-proportional-latin-ascii.ttf"
@@ -6345,7 +6368,7 @@ map_tiles = [32, 32]
 tile_px = 8
 pool_slots = 512
 resident_scene_max = 3
-
+{FIXTURE_CHROME_PALETTE}
 [[face]]
 id = "probe"
 file = "{face.file}"
@@ -6736,6 +6759,64 @@ def layout_self_test() -> int:
     print(f"  scene schema legs fired: {schema_fired} of 4")
     if schema_fired != 4:
         failures.append("scene schema: a required field or the closed kind vocabulary is not asserted")
+
+    # CHROME-ART-1: the chrome palette's refusals and its one warning, each by id. The live spec is
+    # the negative control again (it derives, with no warning). The off-grid source is the tracked
+    # palette with one channel byte moved off the 5-bit grid, so it differs from a passing file by
+    # exactly the thing the warning is about.
+    tracked_palette = REPO / "assets/palettes/chrome.aseprite"
+    off_grid = budget_tmp / "off-grid.aseprite"
+    raw = tracked_palette.read_bytes()
+    dark = b"\x01\x00\x18\x18\x18\xff"  # the 0x2019 entry for chrome_dark: named, (24, 24, 24, 255)
+    if raw.count(dark) != 1:
+        failures.append("chrome palette: the tracked source's chrome_dark entry is not where the off-grid leg expects it")
+    off_grid.write_bytes(raw.replace(dark, b"\x01\x00\x19\x18\x18\xff"))
+    palette_fired = 0
+    palette_legs = (
+        ("a source that does not exist", "chrome-palette-unreadable",
+         ('source = "assets/palettes/chrome.aseprite"', 'source = "assets/palettes/no-such.aseprite"')),
+        ("a role the palette has no entry for", "chrome-palette-roles",
+         ('"chrome_light", "bar_track"]', '"chrome_light", "bar_track", "badge"]')),
+        ("two roles declared in the other order", "chrome-palette-roles",
+         ('"chrome_dark", "chrome_mid", "chrome_light", "bar_track"]\ncontrast_ink',
+          '"chrome_mid", "chrome_dark", "chrome_light", "bar_track"]\ncontrast_ink')),
+        ("a floor the declared greys do not reach", "palette-contrast-below-floor",
+         ("contrast_floor = 4.5", "contrast_floor = 21")),
+        ("slot 0 given a role other than transparent", "spec",
+         ('roles = ["transparent", "ink"', 'roles = ["backdrop", "ink"')),
+    )
+    for how, rule, mutation in palette_legs:
+        try:
+            LayoutSpec(_write_spec(budget_tmp, _fixture_text(mutation), "palette.toml"))
+            note = "DID NOT FIRE"
+            failures.append(f"chrome palette: {how} — no refusal at all")
+        except Refusal as exc:
+            if exc.rule != rule:
+                note = f"WRONG REFUSAL ({exc.rule})"
+                failures.append(f"chrome palette: {how} — expected {rule}, got {exc.rule}: {exc.detail}")
+            else:
+                note = f"{rule} ✓"
+                palette_fired += 1
+        print(f"  {'chrome palette':28}  {how:58}  {note}")
+    quantised = LayoutSpec(_write_spec(
+        budget_tmp,
+        _fixture_text(('source = "assets/palettes/chrome.aseprite"', f'source = "{off_grid}"')),
+        "palette.toml",
+    )).chrome_palette
+    if len(quantised.warnings) == 1 and "chrome-palette-quantised" in quantised.warnings[0] \
+            and quantised.values[4] == chrome_palette.rgb15(3, 3, 3):
+        note = "chrome-palette-quantised ✓ (warned, not refused)"
+        palette_fired += 1
+    else:
+        note = f"WRONG ({quantised.warnings})"
+        failures.append(f"chrome palette: an off-grid value did not warn exactly once: {quantised.warnings}")
+    print(f"  {'chrome palette':28}  {'a value off the 5-bit grid':58}  {note}")
+    live_palette = LayoutSpec(DEFAULT_LAYOUT_SPEC).chrome_palette
+    if live_palette.warnings:
+        failures.append(f"chrome palette: the tracked palette warns: {live_palette.warnings}")
+    print(f"  chrome palette legs fired: {palette_fired} of {len(palette_legs) + 1}")
+    if palette_fired != len(palette_legs) + 1:
+        failures.append("chrome palette: a CHROME-ART-1 refusal or its warning did not fire by id")
     shutil.rmtree(budget_tmp, ignore_errors=True)
 
     # -- the reproduction legs: this tool must reproduce the plan's arithmetic -------
