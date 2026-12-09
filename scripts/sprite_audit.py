@@ -191,6 +191,9 @@ class Aseprite:
     layers: list[Layer] = field(default_factory=list)
     cels: dict[tuple[int, int], Cel] = field(default_factory=dict)
     palette: list[tuple[int, int, int, int]] = field(default_factory=list)
+    # The 0x2019 chunk's per-entry names (flag bit 0), parallel to `palette`; `None` where an entry has
+    # none or the palette came from an old chunk. `chrome_palette.py` reads them as role ids.
+    palette_names: list[str | None] = field(default_factory=list)
     tags: list[Tag] = field(default_factory=list)
     frame_times: list[int] = field(default_factory=list)
 
@@ -327,12 +330,14 @@ def _parse_palette(sprite: Aseprite, body: bytes) -> None:
     if last < first:
         raise Unreadable(f"palette indices first={first} last={last}")
     entries: dict[int, tuple[int, int, int, int]] = {}
+    names: dict[int, str] = {}
     for i in range(last - first + 1):
         flags = r.u16()
         entries[first + i] = (r.u8(), r.u8(), r.u8(), r.u8())
         if flags & 1:
-            r.string()
+            names[first + i] = r.string()
     sprite.palette = [entries.get(i, (0, 0, 0, 0)) for i in range(max(entries) + 1)]
+    sprite.palette_names = [names.get(i) for i in range(max(entries) + 1)]
 
 
 def _scale_6bit(value: int) -> int:

@@ -63,6 +63,34 @@ tile_px = 8
 pool_slots = 512
 resident_scene_max = 3
 
+# --- the chrome palette (CHROME-ART-1, ALBUM-PLAYER.md §11 note (5a)) --------
+# The ROLES are declared here and the VALUES live in the tracked `source`: an
+# indexed .aseprite whose palette holds one entry per role, in this order, each
+# entry named after its role (the bake refuses a missing, extra or misnamed entry
+# as `chrome-palette-roles`). A theme is a change of values in Aseprite; the code
+# names roles, never colours, through the generated `layout::CHROME_ROLE_*`.
+# Slot 0 is the hardware's transparent index: its value is only ever shown as the
+# screen backdrop (bank 0, entry 0). The roles were ruled on 2026-12-09: the
+# chrome is dark neutral greys under white ink, and ink also fills the bar. The
+# "themed sensibly" rule is the contrast floor: every surface role must reach it
+# against the ink role (WCAG 2 ratio, on the displayed colour), or the bake
+# refuses `palette-contrast-below-floor`. Slots 8-15 are free to grow into.
+[chrome_palette]
+source = "assets/palettes/chrome.aseprite"
+roles = [
+  "transparent",   # 0: transparent in a tile; bank 0's value is the screen backdrop
+  "ink",           # 1: text, icons and the bar's fill
+  "ink_dim",       # 2: secondary text
+  "accent",        # 3: used sparingly (not drawn by any tile yet)
+  "chrome_dark",   # 4: the chrome bands' base
+  "chrome_mid",    # 5: the second colour of a pattern
+  "chrome_light",  # 6: a pattern's highlight; the scene region's backing
+  "bar_track",     # 7: the bar's unfilled part
+]
+contrast_ink = "ink"
+contrast_surfaces = ["chrome_dark", "chrome_mid", "chrome_light", "bar_track"]
+contrast_floor = 4.5           # WCAG 2 AA for normal text
+
 # --- declared faces ---------------------------------------------------------
 # §5.5: the unit of a font decision is a *cut*, not a family; the ROM carries one
 # declared face compiled into one atlas. A face entry is a tracked .ttf, the raster

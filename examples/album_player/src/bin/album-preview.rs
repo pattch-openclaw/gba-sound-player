@@ -120,8 +120,11 @@ fn main() {
     );
     println!("focus: none — the ring is an OBJ; this composite draws BG cells only");
     println!(
-        "album: {} tracks, track {START_TRACK} \"{title}\" {total_samples} samples; palette: bank 0/1 = navy/white/slate/amber (§5.4's four roles), tiles = atlas 188 + chrome {}",
+        "album: {} tracks, track {START_TRACK} \"{title}\" {total_samples} samples; palette: bank 0/1 = {} ({} roles from {}), tiles = atlas 188 + chrome {}",
         album.n_tracks(),
+        album_player::layout::CHROME_PALETTE_ROLES.join("/"),
+        album_player::layout::CHROME_PALETTE_ROLES.len(),
+        album_player::layout::CHROME_PALETTE_SOURCE,
         chrome::TILE_COUNT
     );
 }
