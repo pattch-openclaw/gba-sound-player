@@ -1020,35 +1020,92 @@ fn the_focus_ring_is_centred_on_the_item_and_the_map_carries_no_indicator() {
     );
 }
 
-/// The palettes: §5.4's four declared roles, entry 0 the backdrop in every bank, and the bar's fill
-/// distinguishable from its track by luminance as well as hue (§5.6's verifier).
+/// The palettes (`CHROME-ART-1`): both banks are the generated role table, the slots past the
+/// declared roles carry slot 0's value, the tiles draw the roles the spec names, and the "themed
+/// sensibly" rule holds — every surface role reaches the declared contrast floor against the ink,
+/// re-derived here in Rust from the generated values (the bake's Python is the other path). Contrast
+/// is luminance, not hue, so the bar's fill (ink) reads against its track without telling hues apart
+/// (§5.6's verifier).
 #[test]
 fn the_palettes_are_the_declared_roles_and_the_bar_reads_without_hue() {
+    let roles = layout::CHROME_PALETTE_ROLES;
+    assert_eq!(
+        roles[0], "transparent",
+        "slot 0 is the hardware's transparent index"
+    );
     for bank in [&chrome::PALETTE_TEXT, &chrome::PALETTE_CHROME] {
-        assert_eq!(bank[0], chrome::NAVY);
-        assert_eq!(bank[1], chrome::WHITE);
-        assert_eq!(bank[2], chrome::SLATE);
-        assert_eq!(bank[3], chrome::AMBER);
-        for entry in &bank[4..] {
+        assert_eq!(*bank, layout::CHROME_PALETTE);
+        for entry in &bank[roles.len()..] {
             assert_eq!(
-                *entry,
-                chrome::NAVY,
-                "an undeclared palette entry is not the backdrop"
+                *entry, bank[0],
+                "an undeclared palette entry is not slot 0's value (the backdrop)"
             );
         }
     }
-    // Luminance, not hue: white against slate differs by a wide margin, so a deuteranope reads the
-    // proportion from brightness alone.
-    let lum = |v: u16| -> u32 {
-        let r = (v & 0x1f) as u32;
-        let g = ((v >> 5) & 0x1f) as u32;
-        let b = ((v >> 10) & 0x1f) as u32;
-        3 * r + 6 * g + b
+    for (slot, role) in roles.iter().enumerate() {
+        for other in &roles[slot + 1..] {
+            assert_ne!(role, other, "a role is declared twice");
+        }
+    }
+
+    // WCAG 2 contrast on the colour the screen shows: `preview::palette_rgb`'s 5→8-bit expansion.
+    let luminance = |v: u16| -> f64 {
+        let linear = |five: u16| -> f64 {
+            let c8 = ((five << 3) | (five >> 2)) as f64 / 255.0;
+            if c8 <= 0.04045 {
+                c8 / 12.92
+            } else {
+                ((c8 + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(v & 0x1f)
+            + 0.7152 * linear((v >> 5) & 0x1f)
+            + 0.0722 * linear((v >> 10) & 0x1f)
     };
-    assert!(
-        lum(chrome::WHITE) > lum(chrome::SLATE) * 3,
-        "the bar's fill and its track are not distinguishable by luminance"
-    );
+    let contrast = |a: u16, b: u16| -> f64 {
+        let (la, lb) = (luminance(a), luminance(b));
+        (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+    };
+    let bank = &layout::CHROME_PALETTE;
+    let ink = bank[layout::CHROME_CONTRAST_INK as usize];
+    let floor = f64::from(layout::CHROME_CONTRAST_FLOOR_CENTI) / 100.0;
+    for surface in layout::CHROME_CONTRAST_SURFACES {
+        let ratio = contrast(ink, bank[surface as usize]);
+        assert!(
+            ratio >= floor,
+            "ink on {} is {ratio:.2}:1, below the declared floor {floor}:1",
+            roles[surface as usize]
+        );
+    }
+    // The tiles draw what the spec names: every surface the chrome's fills and the bar's track use
+    // is a role the contrast rule covers, so a fill cannot reach the screen unchecked.
+    let surfaces = layout::CHROME_CONTRAST_SURFACES;
+    let mut drawn = std::collections::BTreeSet::new();
+    for tile in [
+        chrome::FILL_SCENE,
+        chrome::FILL_CHROME,
+        chrome::FILL_TITLE,
+        chrome::BAR_FIRST,
+    ] {
+        for byte in chrome::TILES[tile as usize] {
+            drawn.insert(byte & 0x0F);
+            drawn.insert(byte >> 4);
+        }
+    }
+    for value in drawn {
+        assert!(
+            surfaces.contains(&value),
+            "a chrome fill draws value {value} ({}), which the contrast rule does not cover",
+            roles[value as usize]
+        );
+    }
+    // The bar's fill is ink, and a full column is nothing but ink.
+    for byte in chrome::TILES[chrome::bar_tile(8) as usize] {
+        assert_eq!(
+            byte,
+            layout::CHROME_ROLE_INK | (layout::CHROME_ROLE_INK << 4)
+        );
+    }
 }
 
 /// §5.6's "a scene cannot invalidate a measurement": the region's fills never touch a chrome cell,
@@ -1388,11 +1445,13 @@ fn the_foreground_padding_shows_the_band_art_beneath() {
     canvas.apply_layer(album_player::preview::LAYER_TEXT, &writes);
 
     // The clock is 9 characters in a 12-cell box; its 10th cell (x = 80, y = 144) is padding. The
-    // chrome checker starts at value 2 on an even pixel, so the background must be visible there.
+    // chrome checker starts at the `chrome_mid` role on an even pixel, so the background must be
+    // visible there.
     let (value, bank) = canvas.pixel(80, 144);
     assert_eq!(bank, chrome::BANK_CHROME, "the band fill's bank was lost");
     assert_eq!(
-        value, 2,
+        value,
+        layout::CHROME_ROLE_CHROME_MID,
         "the text layer's transparent padding did not fall through to the band art"
     );
 }

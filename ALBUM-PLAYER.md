@@ -628,8 +628,8 @@ can go without new geometry. The separate `PAUSED` badge is reserved and undrawn
 
 | bank | use |
 |---|---|
-| 0 | text: 0 backdrop, 1 glyph, 2 dim, 3 accent |
-| 1–2 | progress bar + chrome |
+| 0 | text: the chrome role table (§11 note (5a)); its slot 0 is the screen backdrop |
+| 1–2 | progress bar + chrome: the same role table |
 | 3–6 | album art, up to 4 × 15 colours (§7) |
 | 7–10 | visualisation |
 | 11–15 | reserved |
@@ -639,7 +639,9 @@ and dimming rewrite palette entries, not tiles. A BG map entry selects its bank 
 tiles in bank 0 and art tiles in banks 3–6 share a layer with no blending; text over a picture is a
 composition problem (§5.6's luminance rule, the band-backing rule below), not a hardware one.
 `CHROME-ART` carries the tracked `.aseprite` palettes into the ROM (the files are the source of
-truth; quantising to the format is a bake warning).
+truth; quantising to the format is a bake warning). Since `CHROME-ART-1` (2026-12-09) banks 0–2 are
+one generated table of named roles (`transparent`, `ink`, `ink_dim`, `accent`, `chrome_dark`,
+`chrome_mid`, `chrome_light`, `bar_track`) read from `assets/palettes/chrome.aseprite`.
 
 ### 5.5 Text rules: one line, a derived fit box, and a face per element
 
@@ -1790,6 +1792,33 @@ album's own cover; its guard is a bake-time luminance refusal, `palette-contrast
    (`chrome-palette-quantised`). `PALETTE_TEXT`/`PALETTE_CHROME` become reads of the generated bank; the
    §5.6 contrast legs re-baseline to the new values in this step. Chrome art reads banks 0–3. Gates:
    `album-layout-test`, `album-pack-check`, `album-preview-check`.
+
+   **The roles and the theme (ruled 2026-12-09).** The palette is a fixed **role table**, so a later
+   palette tool swaps values and never code. The layout spec's `[chrome_palette]` declares the roles
+   (slot `i` is index `i`); the tracked `assets/palettes/chrome.aseprite` holds the values, one palette
+   entry per role, in order, each named after its role. The roles are: 0 `transparent` (the
+   hardware's transparent index; bank 0's value is the screen backdrop), 1 `ink` (text, icons **and the
+   bar's fill**, merged on purpose), 2 `ink_dim`, 3 `accent`, 4–6 `chrome_dark`/`_mid`/`_light`, and 7
+   `bar_track`. Slots 8–15 are free. The theme is dark **neutral** greys (R = G = B) under white ink,
+   chosen fresh rather than taken from the sprites' tinted 32-colour palette. "Themed sensibly" is a
+   rule, not a taste: every `contrast_surfaces` role must reach `contrast_floor` (WCAG 2 ratio, 4.5)
+   against the ink on the displayed colour, or the bake refuses `palette-contrast-below-floor`. That is
+   the id this note reserved for `derive` mode; it now guards every palette.
+
+   **Landed 2026-12-09 (palette half).** `scripts/chrome_palette.py` reads the source through
+   `sprite_audit.py`'s reader and `album_bake.py` emits `CHROME_PALETTE`, `CHROME_PALETTE_ROLES`, one
+   `CHROME_ROLE_*` per role and the contrast terms into `layout.rs`. The bake also writes a
+   `[chrome palette]` block into the layout report. `PALETTE_TEXT`/`PALETTE_CHROME` are that table, the
+   tiles draw named roles (`chrome.rs`), and `NAVY`/`WHITE`/`SLATE`/`AMBER` are gone. The refusals
+   `chrome-palette-unreadable`, `chrome-palette-roles` (count, order or name), the contrast floor, and
+   the slot-0 rule fire by id in `--layout-self-test`, beside the `chrome-palette-quantised` warning
+   (`album-layout-test`: "chrome palette legs fired: 6 of 6"). `album_surface_host`'s palette leg
+   re-derives the floor in Rust and checks that every value a fill or the bar draws is a covered
+   surface. Measured contrast, ink on: `chrome_dark` 17.76, `chrome_mid` 14.55, `chrome_light`
+   10.05, `bar_track` 6.90 (the report's `chrome_palette_contrast_*` lines). `boot-1x.png` is
+   re-baselined. **Not yet in it:** emitting chrome *tiles* from the `.aseprite` sources and the index
+   remap. Both have their first consumer in step 2 (the fills) and
+   step 3 (the drawings), so they land there, and the tiles stay `chrome.rs`'s tables until then.
 2. **`CHROME-ART-2`: the pattern table and the skins.** The tracked 8 × 8 fills
    `assets/sprites/maze.aseprite` and `rounded-tile.aseprite` are its first sources, and they need step 1
    to keep their colours. The menu is capped and audited; `album-preview-check` grows one snapshot per
@@ -1997,7 +2026,7 @@ table only records where they stand.
 | V1-U6 | Something animates in time with the music | ⚠️ | `VIZ` R1–R2 (§8.1): the palette meter scene and the cover pulse (`[viz] cover_pulse`), `make album-viz-test` in mGBA; checked by hand 2026-12-08 (the meter "very accurate", the pulse in time, playback clean). Caveat: a GBA run, if that check was an emulator (AP-7). R3's backdrop waits for authored art and is not a v1 item |
 | V1-U7 | Retarget while paused | ❌ | `PAUSED-SEEK` |
 | V1-U8 | The `PAUSED` badge | ❌ | `BADGE` |
-| V1-U9 | Chrome art from the tracked `.aseprite` sources | ❌ | `CHROME-ART` |
+| V1-U9 | Chrome art from the tracked `.aseprite` sources | ❌ | `CHROME-ART`: step 1 (the palette) landed 2026-12-09; steps 2–3 open |
 | V1-U10 | The 2b close-out | ✅ | `PRODUCTION` (2b's note (7)) asked for per-album configs, `make album-rom ALBUM=…`, an output path that does not overwrite the test album, and docs for adding an album. RB-1 delivered all of it (§9.2). The remainder, an album directory anywhere in the tree, is PV-2 |
 | V1-U11 | The verdict is readable without colour vision | ✅ | §5.6, witnessed on hardware (AP-7a) |
 
