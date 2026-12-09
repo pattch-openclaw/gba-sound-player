@@ -1724,13 +1724,14 @@ more than 128 OAM entries).
    title element's two tile rows and the bar's row are the same two scanlines, and a per-line budget is
    spent by boxes that never touch; and the duplication is **201 tiles, not ~202**, because the glyph term
    is the atlas of the faces the *chrome* names, not of every face the variant draws (they coincide here —
-   the chrome and the list share a face — which is why the old figure was nearly right). The bank term is
-   the one part that stays declared: the chrome's elements **name two** palette banks (text, and the
-   authored art of the box each item sits in) and OBJ has its own 16-bank space, so collapsing them into
-   one VPAL bank is a palette decision rather than arithmetic — the bake emits `OBJ_CHROME_BANKS_NAMED = 2`
-   beside the declared `OBJ_CHROME_BANKS = 1` and says so. `make album-test`'s `obj:` row now prints the
-   derived term, its parts, the named-bank count and the worst line, so the running artifact reports the
-   same derived numbers the bake refused on.
+   the chrome and the list share a face — which is why the old figure was nearly right). The bank term was
+   the one part left declared: it counted the palette banks the chrome's elements *name* (text, and the
+   authored art of the box each item sits in) and printed that against the declared `OBJ_CHROME_BANKS = 1`
+   as a mismatch. **Ruling 4b found that this count answers a different question** — it is the BG *map* bank
+   ids a `Write` names, and since `CHROME-ART-1` one generated table is loaded into more than one of them.
+   It is emitted as `OBJ_CHROME_BG_BANK_IDS` now, and the OBJ bank count is derived (4b, below).
+   `make album-test`'s `obj:` row prints the derived term, its parts, both bank figures under their own
+   names, and the worst line, so the running artifact reports the same derived numbers the bake refused on.
    **Re-checked against `VIZ`, which landed the same week:** the meter is a `viz` *scene* in the **scene**
    band, so it is outside the hot set by construction, and its term is BG (`POOL_VIZ`, 15 tiles) — the
    derived chrome term is 54 / 201 / 30 with the meter declared or not, which is what §8.1's "OBJ: no
@@ -1761,23 +1762,40 @@ more than 128 OAM entries).
    copy of a table that already exists, so the mapping is one add and there is no second index table:
    `surface::obj_entry`, `obj_entry_for_item` and `obj_tile_for_glyph` / `_icon` / `_bar` are the only
    places an OBJ index is named outside the generated module, and `chrome.rs` now asserts that its own
-   icon run *is* the reserved block and starts where the plan offsets from. Five `album_surface_host`
+   icon run *is* the reserved block and starts where the plan offsets from. Six `album_surface_host`
    legs hold the plan where the module will read it — totality and disjointness through the mapping, not
    the table; nothing outside a hot box owns an entry; object heights that **add up to the declared
-   pitch**; every mapped tile coming from a table that exists; and the atlas at the top of the pool, out
-   of the loader's reach. The floor moves 37 → 42. **Nothing moved:** the chrome still composites on BG,
-   the `obj:` row is unchanged, and `make album-rom`'s gate is unchanged
+   pitch**; every mapped tile coming from a table that exists; the atlas at the top of the pool, out of
+   the loader's reach; and the palette bank likewise. The floor moves 37 → 43. **Nothing moved:** the
+   chrome still composites on BG, and `make album-rom`'s gate is unchanged
    (`.iwram` 26,120 B, EWRAM 129,420 — +108 B, the wider generated tables).
-   The one thing this pre-term did **not** settle is the bank question ruling 4 left open, and
-   `CHROME-ART-1` — which landed the same day — did not settle it either: the chrome's BG side still
-   *names* two banks (`BANK_TEXT` 0, `BANK_CHROME` 1), so the bake still prints
-   `OBJ_CHROME_BANKS_NAMED = 2` beside the declared 1. What `CHROME-ART-1` changed is their contents:
-   both banks are now loaded from **one** generated table, `layout::CHROME_PALETTE` (`chrome.rs`'s
-   `PALETTE_TEXT` and `PALETTE_CHROME` are the same array), so the two-bank split carries no
-   information any more and the choice in front of the module is only whether to keep two identical
-   banks or set one. That is a decision about the art that will be drawn at OBJ — `CHROME-ART-3`'s item
-   drawings, or this module's first frame — not arithmetic, and it stays a printed mismatch until
-   someone makes it.
+   The bank question ruling 4 left open is settled **for the OBJ side** by the same walk, and what it
+   printed turns out to have been a naming error rather than an unresolved need. OBJ palette memory is a
+   separate 16-bank space, and agb allocates sprite palettes by taking the first free bank scanning
+   upward (`display/object/sprites/sprite_allocator/palette.rs:81-95`) — the focus indicator's palette,
+   derived from the ring's own `.aseprite`, is one it allocates, so the ring's bank is a **low** index
+   (bank 0 today). The plan therefore takes the chrome's bank from the **top**, `OBJ_BANK_BASE` (15 on
+   the product variant), for the same reason the tile atlas is at the top of OBJ tile memory, and
+   `OBJ_BANK_BASE >= OBJ_FOCUS_BANKS` is a compile error rather than a reading of what agb happened to
+   allocate. How many banks the chrome needs is arithmetic, not a decision: its blocks are verbatim copies
+   of BG bytes whose colour indexes are the single `[chrome_palette]` role table, one 4bpp bank holds 16
+   colours, and the palette rule refuses a table wider than that — so `OBJ_BANKS_NEEDED = 1`, the variant's
+   `obj_chrome_banks` is a **ceiling on a derived number** rather than a knob, and the bank's contents are
+   `layout::CHROME_PALETTE` copied in at boot: 32 bytes once, a third copy of one table because the two
+   address spaces are separate. The duplication this item buys is the 201 tiles, not that. `surface::
+   obj_palette_bank()` is the only place the bank is named outside the generated module, and the sixth
+   surface leg holds both the placement and the "one bank is enough" premise — including that
+   `chrome::PALETTE_TEXT` and `PALETTE_CHROME` are the same array, which is what makes one bank the right
+   answer rather than a coincidence of two tables agreeing.
+   What `CHROME-ART-1` left open is a **BG-side** question, and the bake now says so in its own names:
+   the figure printed as `OBJ_CHROME_BANKS_NAMED = 2` counts the BG *map* bank ids the hot cells name —
+   one generated table loaded into two of them — and says nothing about OBJ palette memory. Keeping two
+   identical BG banks or setting one stays a palette decision (C20); the printed figures no longer invite
+   anyone to "fix" a difference that is only a name. The one genuinely unthemed chrome colour is the focus
+   indicator's own: its palette comes from `assets/sprites/focus-ring.aseprite` through `include_aseprite!`
+   (3 colours + transparent, one bank — `make sprites-check` is the instrument), is not named by any role,
+   and is not covered by `palette-contrast-below-floor`, while the ring is drawn on the chrome's own row.
+   Whether to bring it into the theme is issue #275, deliberately outside this item.
 5. **The freed foreground BG stays, empty.** Deleting it saves one map block nothing else can use and
    costs a DISPCNT change and several legs; keeping it costs one page fill and no per-frame cycles. Its
    buyer is AP-6's "each viz alone and paired with art": a BG-shaped viz over a cover needs a second

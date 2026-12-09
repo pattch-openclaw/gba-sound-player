@@ -2497,3 +2497,56 @@ fn the_obj_atlas_is_the_top_of_the_pool_and_cannot_meet_the_loader() {
         );
     }
 }
+
+/// **The chrome's OBJ palette bank is the top of OBJ palette memory, and one bank is exactly
+/// what the chrome needs.** Palette memory is allocated the same way tile memory is — agb takes the
+/// first free bank scanning upward, and the focus indicator's palette is one it allocates from the
+/// ring's own `.aseprite` — so the app's bank is placed from the other end, and `surface::
+/// obj_palette_bank()` is the only place it may be named.
+///
+/// The second half of the leg is the reason `obj_chrome_banks` is a ceiling and not a knob: one
+/// 4bpp bank holds 16 colours, the chrome's three blocks are verbatim copies of BG bytes whose
+/// indexes are the single `[chrome_palette]` role table, and that table cannot exceed 16 roles. So
+/// the OBJ side needs one bank, and the table it copies is one table — the two BG aliases being
+/// equal is what makes that true, not a coincidence of two files agreeing.
+#[test]
+fn the_obj_plan_takes_its_palette_bank_from_the_top_of_obj_palette_memory() {
+    assert_eq!(
+        u32::from(surface::obj_palette_bank()),
+        layout::OBJ_BANK_BASE,
+        "the bank the surface names is not the bank the plan derived"
+    );
+    assert_eq!(
+        layout::OBJ_BANK_BASE + layout::OBJ_CHROME_BANKS,
+        layout::OBJ_BANKS_BUDGET,
+        "the chrome's OBJ palette bank is not the top of OBJ palette memory"
+    );
+    assert!(
+        layout::OBJ_BANK_BASE >= layout::OBJ_FOCUS_BANKS,
+        "the chrome's bank starts inside the banks the focus ring's allocator owns"
+    );
+    assert_eq!(
+        layout::OBJ_BANKS_NEEDED,
+        1,
+        "the chrome's palette no longer fits one bank — the bank count stopped being arithmetic"
+    );
+    assert!(
+        layout::OBJ_BANKS_NEEDED <= layout::OBJ_CHROME_BANKS,
+        "the chrome needs {} OBJ palette banks and the variant declares {}",
+        layout::OBJ_BANKS_NEEDED,
+        layout::OBJ_CHROME_BANKS
+    );
+    // The premise the bank count is derived from: one 4bpp bank addresses 16 colours, and the
+    // chrome's whole index space is the role table.
+    assert!(
+        layout::CHROME_PALETTE_ROLES.len() as u32 <= 16 * layout::OBJ_BANKS_NEEDED,
+        "{} chrome roles do not fit {} OBJ palette bank(s)",
+        layout::CHROME_PALETTE_ROLES.len(),
+        layout::OBJ_BANKS_NEEDED
+    );
+    // …and that table is one table: the OBJ bank would carry exactly what the BG banks already
+    // carry. If these ever differ, the chrome's objects index a different palette from its text,
+    // and `OBJ_BANKS_NEEDED` is no longer the right answer.
+    assert_eq!(chrome::PALETTE_TEXT, chrome::PALETTE_CHROME);
+    assert_eq!(chrome::PALETTE_TEXT, layout::CHROME_PALETTE);
+}

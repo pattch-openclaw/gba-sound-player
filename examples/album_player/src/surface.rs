@@ -1188,6 +1188,23 @@ pub const fn obj_tile_for_bar(tileset_tile: u16) -> Option<u16> {
     Some((layout::OBJ_BAR_BASE + offset as u32) as u16)
 }
 
+/// The OBJ palette bank every chrome object's colour index is looked up in (§11's note (5),
+/// ruling 4b). It is the last term the same walk derives, and it is the one place an OBJ palette
+/// bank may be named: the blocks above are **verbatim copies** of BG tiles, so their indexes are
+/// the chrome's own role slots (`layout::CHROME_ROLE_*`), and the bank's contents are
+/// `layout::CHROME_PALETTE` — the same table the BG path loads into [`chrome::PALETTE_TEXT`] and
+/// [`chrome::PALETTE_CHROME`] at boot, in a third 32-byte copy because OBJ palette memory is a
+/// separate address space, not a second palette.
+///
+/// The bank is the **top** of OBJ palette memory rather than a low index for the reason the tile
+/// atlas is: agb allocates sprite palettes from the first free bank scanning upward, and the focus
+/// indicator's palette is one it allocates (from the ring's own `.aseprite`). The generated
+/// `layout::obj_banks_are_out_of_the_loaders_reach` is what keeps the two owners apart.
+#[must_use]
+pub const fn obj_palette_bank() -> u8 {
+    layout::OBJ_BANK_BASE as u8
+}
+
 /// The surface's drawing state: what is on the map, and what the clock has shown.
 pub struct Surface {
     clock: Cells,

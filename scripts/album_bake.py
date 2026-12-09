@@ -2604,6 +2604,10 @@ OBJ_TILES_POOL = 1024
 OBJ_ENTRIES_POOL = 128
 OBJ_BANKS_POOL = 16
 OBJ_PER_LINE_POOL = 64
+#: Entries in one OBJ palette bank. A 4bpp object addresses a 16-entry palette, so this is the
+#: hardware's width, not a knob — and it is the reason "how many OBJ palette banks does the chrome
+#: need" is a derivation (§11's note (5), ruling 4b) and not a number the variant types.
+OBJ_PALETTE_ENTRIES = 16
 
 LAYOUT_REGISTER = (
     ("layout-variant-unknown", "`album.toml`'s `[layout] variant` names something the spec does not declare"),
@@ -3670,7 +3674,14 @@ class VariantFacts:
         self.obj_tiles = 0
         self.obj_line_max = 0
         self.obj_line_rows: list[str] = []
-        self.obj_banks_named = 0
+        # OBJ palette. Two separate numbers, and conflating them is the mistake ruling 4b fixes:
+        # the BG *bank ids* the hot cells name (a BG-map fact — one generated table has been loaded
+        # into more than one of them since CHROME-ART-1), and the OBJ palette banks the chrome's own
+        # objects need, which the index plan derives from the palette's width.
+        self.obj_bg_bank_ids = 0
+        self.obj_banks_needed = 0
+        self.obj_bank_base = 0
+        self.obj_bank_summary = ""
         self.obj_glyph_tiles = 0
         self.obj_icon_tiles = 0
         self.obj_bar_tiles = 0
@@ -4446,7 +4457,7 @@ class VariantFacts:
             target = slots.get(item.slot)
             if target is not None:
                 named.update(target.banks)
-        self.obj_banks_named = len(named)
+        self.obj_bg_bank_ids = len(named)
 
         if entries > variant.obj_chrome_entries or self.obj_tiles > variant.obj_chrome_tiles:
             raise Refusal(
@@ -4519,6 +4530,27 @@ class VariantFacts:
             f"icons {self.obj_icon_base}+{self.obj_icon_tiles} "
             f"bar {self.obj_bar_base}+{self.obj_bar_tiles} "
             f"= {self.obj_tiles} at the top of {self.variant.obj_tiles}"
+        )
+        # OBJ palette banks, placed by the same rule as the tile blocks. agb's sprite **palette**
+        # allocator scans 0..16 and takes the first free index
+        # (`display/object/sprites/sprite_allocator/palette.rs:81-95`), and the focus indicator's
+        # bank is allocated through it (`include_aseprite!` derives it from the ring's own pixels),
+        # so a bank the app writes itself has to come from the **top** of OBJ palette memory or the
+        # two owners meet exactly the way the tile blocks would have.
+        #
+        # How many banks the chrome needs is arithmetic, not a declared guess: one 4bpp bank holds
+        # `OBJ_PALETTE_ENTRIES` colours, and every block above is a verbatim copy of BG bytes whose
+        # index space is the single `[chrome_palette]` table. So the count is that table's role count
+        # over the bank width, rounded up — 1 for any palette the bake accepts, since the palette
+        # rule refuses more than 16 roles. The variant's `obj_chrome_banks` stays the ceiling this
+        # is checked against; it is not a knob.
+        roles = len(self.spec.chrome_palette.spec.roles)
+        self.obj_banks_needed = -(-roles // OBJ_PALETTE_ENTRIES)
+        self.obj_bank_base = self.variant.obj_vpal_banks - self.variant.obj_chrome_banks
+        self.obj_bank_summary = (
+            f"bank {self.obj_bank_base}+{self.variant.obj_chrome_banks} "
+            f"of {self.variant.obj_vpal_banks} (chrome needs {self.obj_banks_needed} "
+            f"for {roles} roles); bg bank ids named {self.obj_bg_bank_ids}"
         )
 
     # -- printed, and generated ---------------------------------------------
@@ -4928,9 +4960,10 @@ def numbers_block(facts: VariantFacts) -> list[str]:
         f"obj_chrome_derived={facts.obj_tiles}/{facts.obj_entries}/{facts.obj_line_max}",
         f"obj_chrome_derived_parts=glyph {facts.obj_glyph_tiles} + icons {facts.obj_icon_tiles} "
         f"+ bar {facts.obj_bar_tiles}",
-        f"obj_chrome_banks_named={facts.obj_banks_named}",
+        f"obj_chrome_bg_bank_ids={facts.obj_bg_bank_ids}",
         f"obj_entry_plan={facts.obj_entry_summary}",
         f"obj_tile_blocks={facts.obj_tile_summary}",
+        f"obj_palette_bank={facts.obj_bank_summary}",
         f"obj_focus={variant.obj_focus_tiles}/{variant.obj_focus_entries}/{variant.obj_focus_banks}",
         f"pool_upper_over_budget={'true' if facts.pool_upper > variant.tile_budget else 'false'}",
         f"resident_scenes={variant.resident_scenes}",
@@ -5358,8 +5391,10 @@ def layout_rs_text(facts: VariantFacts) -> str:
     add("/// so the gap between what a layout asks for and what the variant is willing to spend is a")
     add("/// number a reviewer can read; the bake refuses a term above it (`obj-term-over-ceiling`), and")
     add("/// these asserts are the same claim a second time, from the side a ROM build would see. The")
-    add("/// bank term stays declared — merging the chrome's two named banks into one VPAL bank is a")
-    add("/// palette decision, so `OBJ_CHROME_BANKS_NAMED` prints what the layout names.")
+    add("/// **OBJ palette bank count is derived too** (ruling 4b, below): `obj_chrome_banks` is a ceiling")
+    add("/// on a number the palette's width decides. `OBJ_CHROME_BG_BANK_IDS` is a different thing — the")
+    add("/// BG map bank ids the hot cells name, which is a BG fact and not an OBJ need: one generated")
+    add("/// table is loaded into more than one of them (CHROME-ART-1).")
     add(f"pub const OBJ_TILES_BUDGET: u32 = {_rs(variant.obj_tiles)};")
     add(f"pub const OBJ_ENTRIES_BUDGET: u32 = {_rs(variant.obj_entries)};")
     add(f"pub const OBJ_BANKS_BUDGET: u32 = {_rs(variant.obj_vpal_banks)};")
@@ -5368,7 +5403,7 @@ def layout_rs_text(facts: VariantFacts) -> str:
     add(f"pub const OBJ_CHROME_ENTRIES: u32 = {_rs(facts.obj_entries)};")
     add(f"pub const OBJ_CHROME_LINE_MAX: u32 = {_rs(facts.obj_line_max)};")
     add(f"pub const OBJ_CHROME_BANKS: u32 = {_rs(variant.obj_chrome_banks)};")
-    add(f"pub const OBJ_CHROME_BANKS_NAMED: u32 = {_rs(facts.obj_banks_named)};")
+    add(f"pub const OBJ_CHROME_BG_BANK_IDS: u32 = {_rs(facts.obj_bg_bank_ids)};")
     add(f"pub const OBJ_CHROME_TILES_CEILING: u32 = {_rs(variant.obj_chrome_tiles)};")
     add(f"pub const OBJ_CHROME_ENTRIES_CEILING: u32 = {_rs(variant.obj_chrome_entries)};")
     add(f"pub const OBJ_GLYPH_TILES: u32 = {_rs(facts.obj_glyph_tiles)};")
@@ -5397,6 +5432,13 @@ def layout_rs_text(facts: VariantFacts) -> str:
     add("/// then the item drawings, then the bar's pattern tiles — copied verbatim from bytes the BG path")
     add("/// already has (`glyphs::GLYPHS_WORDS`, `chrome::TILES`). Because a block is whole, the runtime")
     add("/// mapping from an atlas index to an OBJ index is one add: there is no second index table.")
+    add("///")
+    add("/// **Palette banks.** The blocks are verbatim copies, so their colour indexes are the chrome's own")
+    add("/// role slots (`CHROME_ROLE_*`) — which means the OBJ side does not need a palette of its own, only")
+    add("/// a bank whose contents are `CHROME_PALETTE`. `OBJ_BANKS_NEEDED` is that count and it is arithmetic:")
+    add("/// a 4bpp object addresses a 16-entry bank, and the chrome declares exactly one palette table, whose")
+    add("/// role count the palette rule caps at 16. So one bank is exactly enough for any layout the bake")
+    add("/// accepts, and `obj_chrome_banks` is the ceiling that claim is checked against, not a knob.")
     add("///")
     add("/// **Why the top of the pool.** agb's own sprite allocator is a bump allocator over OBJ tile")
     add("/// memory that allocates *upward* from `0x0601_0000`")
@@ -5446,6 +5488,29 @@ def layout_rs_text(facts: VariantFacts) -> str:
     add("const _: () = assert!(")
     add("    obj_blocks_are_the_term(),")
     add("    \"the chrome's OBJ tile blocks are not the derived term, do not fit OBJ tile memory, or meet agb's sprite allocator\"")
+    add(");")
+    add("/// The first OBJ palette bank the chrome's objects own: the top of OBJ palette memory, for the")
+    add("/// same reason the tile atlas is at the top of OBJ tile memory. agb's sprite **palette** allocator")
+    add("/// takes the first free bank scanning 0..16")
+    add("/// (`display/object/sprites/sprite_allocator/palette.rs:81-95`), and the focus indicator's palette")
+    add("/// is allocated through it (`include_aseprite!` derives it from the ring's own pixels), so the")
+    add("/// ring's bank is a low index — bank 0 today. `OBJ_BANK_BASE >= OBJ_FOCUS_BANKS` is the claim that")
+    add("/// the two owners cannot meet, and it is a compile error rather than a reading of what agb")
+    add("/// happened to allocate.")
+    add(f"pub const OBJ_BANK_BASE: u32 = {facts.obj_bank_base};")
+    add("/// Banks the chrome's objects need: the chrome palette's role count over the 16 entries a 4bpp")
+    add("/// bank holds, rounded up. 1 for every palette the bake accepts.")
+    add(f"pub const OBJ_BANKS_NEEDED: u32 = {facts.obj_banks_needed};")
+    add("const fn obj_banks_are_out_of_the_loaders_reach() -> bool {")
+    add("    OBJ_BANKS_NEEDED >= 1")
+    add("        && OBJ_BANKS_NEEDED <= OBJ_CHROME_BANKS")
+    add("        && OBJ_BANK_BASE + OBJ_CHROME_BANKS <= OBJ_BANKS_BUDGET")
+    add("        && OBJ_BANK_BASE >= OBJ_FOCUS_BANKS")
+    add("        && OBJ_BANKS_NEEDED * 16 >= CHROME_PALETTE_ROLES.len() as u32")
+    add("}")
+    add("const _: () = assert!(")
+    add("    obj_banks_are_out_of_the_loaders_reach(),")
+    add("    \"the chrome's OBJ palette bank is not placed above agb's palette allocator, or the chrome palette does not fit the banks this variant declares\"")
     add(");")
     add("")
     add("/// One band of §5.0's band table. `rows` is tile rows: the spec's unit, because agb allocates")
