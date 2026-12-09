@@ -45,6 +45,17 @@ named refusal beside the file that caused it, plus the OBJ tile/bank budget the
 set spends. It reads the pre-1.0 `0x0004` palette chunk as well as `0x2019`,
 because a current Aseprite writes the former for a small sprite.
 
+## Fill patterns are not sprites
+
+`maze.aseprite` and `rounded-tile.aseprite` are **chrome patterns**
+(`CHROME-ART-2`, `ALBUM-PLAYER.md` §11 note (5a)): the layout spec's
+`[[chrome_pattern]]` rows read them, and the bake remaps their colours onto
+chrome palette roles and emits one BG tile each. No `include_aseprite!` reads
+them. `album-sprites-check` passes `--bg-spec`, so the audit prices them as BG
+slots (no OBJ tile, no OBJ bank, no tag needed). A pattern must be 8×8 and
+fully opaque, and its distinct colours are mapped dark to light onto the roles
+the spec lists for it.
+
 ## Where the ring is drawn
 
 The ring **is** the focus indicator from UI-4: `surface::Painted` shows it on

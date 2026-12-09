@@ -777,7 +777,8 @@ palette decision, so the bake prints that count instead of deciding it. The **ra
 is the entry term × 8 B — 54 × 8 = **432 B** in `.bss` — presented by a DMA3 started in VBlank. The shadow is never written while its own DMA is in
 flight: read DMA3's enable bit, defer one vblank, count the deferral. Chrome entries are hidden and
 the DMA stopped before the verdict takeover. The cell geometry and the `Write` plan stay; a sprite is
-placed at `x*8, y*8`.
+placed at `x*8, y*8`. One follow-up adds a declared pixel offset: the bar moved 4 px up to sit centred on
+the title band's two rows (§11 note (5), ladder step (d)).
 
 - **It buys** no main-loop commit for the chrome, 8 B OAM writes per changed cell, and a 448 B DMA in
   VBlank instead of a 2 KiB screenblock copy plus the wait.
@@ -1261,6 +1262,9 @@ print which ids they fired and which they name without firing, with the reason.
 | `bar-cells-out-of-range` / `bar-reciprocal` | `bar_cells` below §6's floor or not whole pixels per cell; a track too short for its reciprocal to fit a `u32` | `album_bake.py` |
 | `bar-cells-disagree` | declared `bar_cells` ≠ the `ALBM1` reciprocals' grid ≠ `layout.rs` | `album_bake.py` (`assert_bar_grid_agrees`); on target `meta.rs` (`Refusal::BarCellsMismatch`) |
 | `title-fit` | the title box is narrower than the kept prefix plus the elision marker (an over-long title is a printed note, not a refusal) | `album_bake.py` |
+| `chrome-skin-unknown` | `[layout] chrome` names a skin the selected variant does not declare (§11 note (5a)) | `album_bake.py` (`chrome_patterns.select`) |
+| `chrome-pattern-unmapped` | a `[[chrome_pattern]]` does not name one role per distinct source colour (or per mark of its builtin): a merge is declared, never silent (§11 note (5a)) | `chrome_patterns.py` |
+| `palette-contrast-below-floor` | a palette's ink misses the contrast floor on a surface role, or a pattern draws a role the floor does not cover (§11 note (5a)) | `chrome_palette.py` / `chrome_patterns.py` |
 | `scene-boot-and-cycled` and the scene-schema refusals | the scene registry's `focus`/`enter`/`edge`/`cycle` fields (`ALBUM-UI.md` §6) | `album-layout-gen` |
 | `atlas-face-ambiguous` / `atlas-face-not-truetype` / `atlas-not-on-pixel-grid` / `atlas-glyph-outside-cell` / `atlas-ink-not-matching-outline` | the atlas's input facts (§5.5a); the last is the rasteriser's own bug path, named and not fired | `album_glyphs.py` |
 | `rate-bridge` / `frames-out-of-profile` / `n-samples-mismatch` | a declared rate that is not the build's clock; FLAC frames outside the encode profile; `ALBM1`'s totals ≠ the packed container's | `album_bake.py` / `album_prep.py` / `gafp_pack.py` |
@@ -1287,7 +1291,8 @@ ROM (AP-5), and the generated assets record no source paths.
 - **Two tracked masters, different scopes.** `layout_spec.toml` is the **variant library**
   (geometry, bands, elements, faces, art boxes, slots, banks, scenes), reusable across albums and
   gated on its own (AP-3). The **album config** is per ROM: metadata, `[[track]]`, `[out]`
-  (backend, a per-codec `clock` table, `cart_bytes`), `[layout] variant` (a name), `[art]`.
+  (backend, a per-codec `clock` table, `cart_bytes`), `[layout] variant` and `[layout] chrome` (names:
+  a variant, and one of its declared skins, since `CHROME-ART-2`), `[art]`.
 - **Scene data, geometry and code stay separate.** Data is album-scoped (`ART1`, `ALBM1`); geometry is
   spec-scoped; code is the crate. "Which scenes are included" has three meanings: declared (the spec's
   registry), implemented (the ROM's), shown (the cycle's filtered view).
@@ -1662,8 +1667,8 @@ The ladder's specification is [`ALBUM-UI.md`](ALBUM-UI.md) §9. Landed: UI-0…U
 and the ring), UI-5 (the paint budget, §10.6), `LIST`, `BOOT`. Remaining, and each is a v1 row in
 §17.1: **`CHROME-OBJ`** (note (5) below), **`CHROME-ART`** (note (5a)), **`PAUSED-SEEK`** and
 **`BADGE`**. `VIZ` closed for v1 on 2026-12-09 (§8). `PRODUCTION` (V1-U10) was delivered by RB-1. `CHROME-ART-1` (the palette) landed on
-2026-12-09. `CHROME-ART-2` and `CHROME-OBJ` may land in either order; both derive their pool terms
-(ruling 4), so whichever lands second moves a computed number.
+2026-12-09, and `CHROME-ART-2` (the patterns and skins) the same day; it left the BG chrome term at 8, so `CHROME-OBJ`, landing after it, derives its pool terms
+(ruling 4) against an unchanged BG term.
 `CHROME-ART-3` (the item drawings) follows `CHROME-OBJ`'s presentation module: the drawings are the
 icons that module moves to OBJ, and their box size is an input to its derived reservation (note (5a)).
 
@@ -1775,6 +1780,24 @@ more than 128 OAM entries).
    - *(c)* **AP-7a's legs**: the bus contention in §5.7's cost list, the ring's placement re-baselined
      with the 16 × 16 icons, and whether a bar that moves at most once a displayed second still reads as
      playing.
+   - *(d)* **Follow-up: the bar centred on the title band (asked by the caller 2026-12-09).** On B the
+     bar sits in the title band's lower tile row (pixels 136–143 of the band's 128–143). The aim is the
+     band's vertical middle: the same 8 px bar moved **4 px up**, so it straddles the band's two rows by
+     4 px each (132–139). This is a **position change only**: the bar keeps its full 8 px height and its
+     9 patterns, and a styled bar (a thinner stroke, a patterned track, rounded ends) is a separate
+     question nobody has asked. It is a follow-up to (b), not part of it: on BG the offset would cost two
+     tiles a column (18 patterns, not 9), a two-row element box and two writes per moved column, all of
+     which (b) replaces, so it is **not built on BG**. After (b) a sprite takes any pixel y, and the work
+     is:
+     - a declared per-element pixel offset in the spec (e.g. `dy_px = -4` on B's `bar`), applied where
+       the sprite's y is computed (`y*8 + dy_px`);
+     - `_obj_term()`'s worst-scanline count reading pixel spans, not tile rows, so an offset box is
+       counted on the lines it really covers (B's 30 should hold: the title's 8 × 16 objects already
+       cover both rows);
+     - a bake refusal for an offset on an element still drawn on BG, rather than ignoring it;
+     - `preview.rs`'s OBJ half placing the sprite at the same pixel y, and the snapshots re-baselined.
+     Together with `CHROME-ART-3`'s 16 × 16 item drawings, this is the polish the chrome is owed after
+     (b): small in cost, large in how finished the screen looks.
 
 #### Note (5a): `CHROME-ART`, the chrome's look (scope drawn 2026-12-07)
 
@@ -1785,9 +1808,12 @@ waits for the other, except at one step: `CHROME-ART-3`'s drawings are the icons
 **Status, and where to pick up (2026-12-09).** Step 1 (the palette) is **done**. Its PR is
 `feat/chrome-art-1`. The chrome's colours are a role table: `[chrome_palette]` in `layout_spec.toml`,
 values in `assets/palettes/chrome.aseprite` (see `assets/palettes/README.md`), emitted by
-`scripts/chrome_palette.py` into `layout.rs`. **Next is step 2** (the fill patterns and the skins).
-Nothing in it is open for a ruling, and it does not wait for `CHROME-OBJ`; its owed list is under step 2
-below. **Step 3** (the 16 × 16 icons) waits for `CHROME-OBJ`'s presentation module (note (5), step (b)).
+`scripts/chrome_palette.py` into `layout.rs`. **Step 2** (the fill patterns and the skins) landed on
+2026-12-09 on `feat/chrome-art-2`, stacked on step 1 (see "Landed" under step 2). **Step 3** (the
+16 × 16 icons) is next, and it waits for `CHROME-OBJ`'s presentation module (note (5), step (b)).
+The bar's vertical centring on the title band is not a `CHROME-ART` step, because it moves pixels
+rather than changing them, but it is the same polish and lands beside step 3: `CHROME-OBJ`'s
+follow-up, note (5) step (d).
 Gates for any step: `album-layout-test`, `album-preview-check` (re-baseline with `make album-snapshots`),
 `album-pack-check`, `album-sprites-check`, and `album-geometry-test` for a change that reaches the ROM's
 bin.
@@ -1837,7 +1863,8 @@ and an icon set. An album selects one with `[layout] chrome = "<skin-id>"` (defa
 existing configs bake byte-identically), refused as `chrome-skin-unknown`. Or `palette = "derive"` takes
 the colours from the album's own cover. Its guard, `palette-contrast-below-floor`, exists since step 1
 and already refuses any palette whose ink misses the floor; `album_surface_host`'s palette leg
-re-checks it in Rust. Neither the skins nor `derive` is built yet.
+re-checks it in Rust. The skins are built since step 2 (pattern per band, and `[layout] chrome`); a
+per-skin palette source, a per-skin icon set and `derive` are not.
 
 **The steps.** No per-frame cost in any of them. Steps 1 and 2 can land before `CHROME-OBJ`; step 3 follows
 its presentation module (ruled 2026-12-09), because its drawings are the icons that module moves to
@@ -1919,6 +1946,43 @@ OBJ, and each item's box size feeds the derived OBJ reservation (§11 note (5), 
      generated table, and the `POOL_CHROME_DECLARED` assert still ties them to `chrome_art_tiles`.
    - **Snapshots**: one 1× image + character grid per declared skin (`SNAPSHOT_STATES` in the `Makefile`),
      re-baselined with `make album-snapshots`.
+
+   **Landed 2026-12-09 (`feat/chrome-art-2`).** The work list above, with these shapes:
+   - **The menu** is the spec's top-level `[[chrome_pattern]]` (application-wide, like `[[face]]`),
+     capped at 12. A row is either `source` (a tracked 8 × 8 `.aseprite`) or `builtin`
+     (`solid`/`checker`/`sparse`, the procedural fills the chrome drew before this step), with `roles`.
+     `scripts/chrome_patterns.py` reads a source through `sprite_audit.read_aseprite` + `frame_rgba`,
+     sorts its distinct colours by WCAG relative luminance (ties broken on RGB) and maps them in order
+     onto `roles`. A wrong count is `chrome-pattern-unmapped`. A role outside `contrast_surfaces` is
+     `palette-contrast-below-floor`, because a fill is what text is drawn over. A transparent pixel in a
+     source is refused (`spec`): a band fill is opaque. The bake packs each tile, unpacks it again and
+     asserts the survival leg (same distinct-role count as the mapping, each role on exactly the pixels
+     its source colours held).
+   - **The skins** are `[[variant.chrome.skin]]`, each naming a pattern for `chrome`, `title` and
+     `scene` (the region's backing). The page fill is not a skin's to choose. The first skin is the
+     variant's default. A variant with `chrome_art_tiles > 0` must declare at least one. Both shipped
+     variants declare `dither` (the pre-skin look: `checker_mid`, `sparse_light`, `solid_light`) and
+     `tile` (`maze`, `rounded`, `solid_light`).
+   - **The config**: `[layout] chrome = "<skin-id>"`, refused as `chrome-skin-unknown`. The register is
+     **26 of 26** (`chrome-skin-unknown`, `chrome-pattern-unmapped`).
+   - **The emission**: `layout.rs` carries `CHROME_SKIN`, `CHROME_SKINS`, `CHROME_FILLS`,
+     `CHROME_FILL_PATTERNS`, `CHROME_FILL_TILES` (the selected skin's three tiles) and
+     `CHROME_FILL_DISTINCT`. The layout report gains a `[chrome patterns]` block with each remap.
+     `chrome.rs` draws `FILL_SCENE`/`FILL_CHROME`/`FILL_TITLE` from the generated table; its `checker`
+     and `sparse` builders are gone.
+   - **The pool term is unchanged**: a skin fills the same three slots, so `chrome_art_tiles` stays 8 and
+     `POOL_CHROME_DECLARED` needs no move. "Two pictures for variability" (a 2 × 1 rule per band) would
+     add slots, and is not built.
+   - **`sprite_audit.py`** gives each source a role: `--bg-spec <layout_spec.toml>` marks the
+     `[[chrome_pattern]]` sources `bg`, which spend no OBJ tile or bank and need no tag.
+     `album-sprites-check` passes it, and the summary falls from 22 to 20 OBJ tiles (`maze` and
+     `rounded-tile` were priced as sprites before).
+   - **Legs.** `--layout-self-test` adds "chrome pattern legs passed: 8 of 8": five spec refusals, each
+     variant's default skin **byte-identical** to the pre-skin fills (written out as bytes, a second
+     path), and `rounded-tile`'s ruled remap. `album_surface_host` adds
+     `the_fills_are_the_selected_skins_patterns` (floor 37 → 38). `boot-1x.png` did not move.
+     `boot-tile-1x.png` is new: `make album-snapshots` re-emits `layout.rs` per skin (`--emit-layout
+     --chrome`) and puts the album's own back afterwards.
 3. **`CHROME-ART-3`: the item drawings.** The 16 × 16 drawings are authored and tracked
    (`assets/sprites/{play,pause,prev,next}-icon.aseprite`, plus the redrawn `focus-ring.aseprite`). The
    ring coincides with the item box: its 10 × 10 centre is clear and every drawing's ink sits inside it.
@@ -2124,7 +2188,7 @@ table only records where they stand.
 | V1-U6 | Something animates in time with the music | ✅ | `VIZ` (§8.1): the meter scene and the cover pulse (`[viz] cover_pulse`), configured per album and through `make album-generate`; `make album-viz-test` on both codecs; the with/without A/B (2026-12-09) leaves the audio path unchanged; **the meter witnessed in real time on a GBA 001 and a GBA SP** (2026-12-09, AP-7a). R3–R6 are PV-14 |
 | V1-U7 | Retarget while paused | ❌ | `PAUSED-SEEK` |
 | V1-U8 | The `PAUSED` badge | ❌ | `BADGE` |
-| V1-U9 | Chrome art from the tracked `.aseprite` sources | ❌ | `CHROME-ART`: step 1 (the palette) landed 2026-12-09; steps 2–3 open |
+| V1-U9 | Chrome art from the tracked `.aseprite` sources | ❌ | `CHROME-ART`: steps 1 (the palette) and 2 (the patterns and skins) landed 2026-12-09; step 3 open |
 | V1-U10 | The 2b close-out | ✅ | `PRODUCTION` (2b's note (7)) asked for per-album configs, `make album-rom ALBUM=…`, an output path that does not overwrite the test album, and docs for adding an album. RB-1 delivered all of it (§9.2). The remainder, an album directory anywhere in the tree, is PV-2 |
 | V1-U11 | The verdict is readable without colour vision | ✅ | §5.6, witnessed on hardware (AP-7a) |
 

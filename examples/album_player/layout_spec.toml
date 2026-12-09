@@ -91,6 +91,42 @@ contrast_ink = "ink"
 contrast_surfaces = ["chrome_dark", "chrome_mid", "chrome_light", "bar_track"]
 contrast_floor = 4.5           # WCAG 2 AA for normal text
 
+# --- the chrome patterns (CHROME-ART-2, ALBUM-PLAYER.md §11 note (5a)) -------
+# The menu every variant's skins choose from: one 8x8 BG tile each, tiled across
+# a band. A pattern draws ROLES, never colours, so the palette above re-themes it.
+# `source` patterns are tracked .aseprite fills: their distinct colours, sorted
+# dark to light, map in order onto `roles`, and a role named twice is a declared
+# merge. A count that is not the source's colour count is refused as
+# `chrome-pattern-unmapped`. `builtin` patterns are the procedural fills
+# (`solid` = [role], `checker`/`sparse` = [mark, ground]). Every role must be one
+# of `contrast_surfaces`. At most 12 patterns; only the selected skin is baked.
+[[chrome_pattern]]
+id = "solid_light"
+builtin = "solid"
+roles = ["chrome_light"]
+
+[[chrome_pattern]]
+id = "checker_mid"
+builtin = "checker"
+roles = ["chrome_mid", "chrome_dark"]
+
+[[chrome_pattern]]
+id = "sparse_light"
+builtin = "sparse"
+roles = ["chrome_light", "chrome_dark"]
+
+[[chrome_pattern]]
+id = "maze"
+source = "assets/sprites/maze.aseprite"
+roles = ["chrome_dark", "chrome_mid"]                    # (34,32,52) (69,40,60)
+
+[[chrome_pattern]]
+id = "rounded"
+source = "assets/sprites/rounded-tile.aseprite"
+# corners (34,32,52) and shadow (69,40,60) merge onto the darkest grey (ruled
+# 2026-12-09); body (50,60,57) and highlight (89,86,82) keep their relief.
+roles = ["chrome_dark", "chrome_dark", "chrome_mid", "chrome_light"]
+
 # --- declared faces ---------------------------------------------------------
 # §5.5: the unit of a font decision is a *cut*, not a family; the ROM carries one
 # declared face compiled into one atlas. A face entry is a tracked .ttf, the raster
@@ -238,6 +274,22 @@ banks = [11, 12, 13, 14, 15] # reserved for the game scene; a 2a element shouldn
                              # outside the *union* of this variant's declared roles. Per-role
                              # exclusivity is a fact about a real image, and §9.0 gives the
                              # palette refusals to 2b, where `album_art.py` can see one.
+
+# The chrome skins (CHROME-ART-2, ALBUM-PLAYER.md §11 note (5a)): one pattern per
+# fill, from the [[chrome_pattern]] menu. The first is the default, the look an
+# album gets when its `[layout]` names no `chrome`; it is the pre-skin chrome, byte
+# for byte. An album selects another with `[layout] chrome = "<id>"`.
+[[variant.chrome.skin]]
+id = "dither"
+chrome = "checker_mid"
+title = "sparse_light"
+scene = "solid_light"
+
+[[variant.chrome.skin]]
+id = "tile"
+chrome = "maze"
+title = "rounded"
+scene = "solid_light"
 
 # The band stack, bottom-up: the bottom bands are always shown, the region is the
 # swappable part (§5.0). Rows are tile rows; the three must tile exactly 20.
@@ -551,6 +603,22 @@ banks = [7, 8, 9, 10]
 [[variant.palette]]
 role = "game"
 banks = [11, 12, 13, 14, 15]
+
+# The chrome skins (CHROME-ART-2, ALBUM-PLAYER.md §11 note (5a)): one pattern per
+# fill, from the [[chrome_pattern]] menu. The first is the default, the look an
+# album gets when its `[layout]` names no `chrome`; it is the pre-skin chrome, byte
+# for byte. An album selects another with `[layout] chrome = "<id>"`.
+[[variant.chrome.skin]]
+id = "dither"
+chrome = "checker_mid"
+title = "sparse_light"
+scene = "solid_light"
+
+[[variant.chrome.skin]]
+id = "tile"
+chrome = "maze"
+title = "rounded"
+scene = "solid_light"
 
 [[variant.band]]
 id = "chrome"
