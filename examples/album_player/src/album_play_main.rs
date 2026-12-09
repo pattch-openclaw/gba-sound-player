@@ -5351,7 +5351,7 @@ mod rom {
         // is the same claim from the running side, and `worst line` is the scanline two boxes
         // share without touching.
         agb::println!(
-            "[album-rom] obj: focus {} tiles/{} entries/{} banks of budget {}/{}/{} (pool 1024/128/16); chrome derived {}/{}/{} of ceiling {}/{} (glyph {} + icons {} + bar {}), banks named {}; worst line {}/{}",
+            "[album-rom] obj: focus {} tiles/{} entries/{} banks of budget {}/{}/{} (pool 1024/128/16); chrome derived {}/{} of ceiling {}/{} (glyph {} + icons {} + bar {}), banks named {} of declared {}; worst line {}/{}",
             focus_ring::TILES,
             focus_ring::ENTRIES,
             focus_ring::BANKS,
@@ -5360,13 +5360,13 @@ mod rom {
             layout::OBJ_BANKS_BUDGET,
             layout::OBJ_CHROME_TILES,
             layout::OBJ_CHROME_ENTRIES,
-            layout::OBJ_CHROME_BANKS,
             layout::OBJ_CHROME_TILES_CEILING,
             layout::OBJ_CHROME_ENTRIES_CEILING,
             layout::OBJ_GLYPH_TILES,
             layout::OBJ_ICON_TILES,
             layout::OBJ_BAR_TILES,
             layout::OBJ_CHROME_BANKS_NAMED,
+            layout::OBJ_CHROME_BANKS,
             layout::OBJ_CHROME_LINE_MAX,
             layout::OBJ_PER_LINE_BUDGET
         );

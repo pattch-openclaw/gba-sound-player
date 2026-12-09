@@ -1645,8 +1645,9 @@ more than 128 OAM entries).
 3. **Nothing in this change belongs in IWRAM.** The shadow defaults to `.bss` (EWRAM). Owed: the A/B
    with the shadow in `.iwram`, reading the `obj:` VBlank cost and the pass and producer-frame worsts,
    and the memory gate re-run. Move the data only if the pair says to (§10.3).
-4. **The OBJ reservation is derived from the spec, and the bake refuses what does not fit.** Today
-   `obj_chrome_entries = 56` / `obj_chrome_tiles = 206` are typed by hand and `obj-over-budget` audits that
+4. **The OBJ reservation is derived from the spec, and the bake refuses what does not fit.** As it was
+   ruled, `obj_chrome_entries = 56` / `obj_chrome_tiles = 206` were typed by hand and `obj-over-budget`
+   audited that
    copy. Build the OBJ term the way the BG term is built: entries, tiles and banks from the declared
    `clock`, `keylabels`, `keyart`, `title_text` and `bar` boxes plus every `[[variant.item]]` at its own
    box size; refuse when the declared ceiling is below the derived value; emit the derived counts into
@@ -1683,6 +1684,12 @@ more than 128 OAM entries).
    beside the declared `OBJ_CHROME_BANKS = 1` and says so. `make album-test`'s `obj:` row now prints the
    derived term, its parts, the named-bank count and the worst line, so the running artifact reports the
    same derived numbers the bake refused on.
+   **Re-checked against `VIZ`, which landed the same week:** the meter is a `viz` *scene* in the **scene**
+   band, so it is outside the hot set by construction, and its term is BG (`POOL_VIZ`, 15 tiles) — the
+   derived chrome term is 54 / 201 / 30 with the meter declared or not, which is what §8.1's "OBJ: no
+   reservation" line states as a fact about R1/R2. R5 (the beat critter) is the first visualiser that
+   would add to this term, and after this ruling that is a spec edit and a ceiling, not a surprise in a
+   run.
 5. **The freed foreground BG stays, empty.** Deleting it saves one map block nothing else can use and
    costs a DISPCNT change and several legs; keeping it costs one page fill and no per-frame cycles. Its
    buyer is AP-6's "each viz alone and paired with art": a BG-shaped viz over a cover needs a second
