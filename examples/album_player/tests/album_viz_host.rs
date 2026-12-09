@@ -679,9 +679,10 @@ fn the_backdrop_flash_brightens_its_colours_and_returns_to_them() {
 
 /// **`Select` hides the picture and brings it back (§8.1 R3).** Hidden, the bank is one solid colour
 /// — the chrome palette's `chrome_light`, the region's themed backing — and a beat writes no colours;
-/// the scroll keeps moving, so the picture comes back where the music carried it, at its own colours.
+/// the picture stands still while hidden (no drift, no jolt, no flash), and comes back at the scroll it
+/// was hidden at, at its own colours, moving again from there.
 #[test]
-fn select_hides_the_backdrop_to_the_themed_backing_and_brings_it_back_scrolling() {
+fn select_hides_the_backdrop_to_the_themed_backing_frozen_and_brings_it_back_scrolling() {
     use viz::Pulse;
     use viz::backdrop::{BackdropShadow, FLASH_COLOURS, HIDDEN_COLOUR, HIDDEN_COLOURS, Speed};
     assert_eq!(
@@ -721,16 +722,21 @@ fn select_hides_the_backdrop_to_the_themed_backing_and_brings_it_back_scrolling(
         );
         assert_eq!(b.colours_now(), HIDDEN_COLOURS);
     }
-    assert_ne!(b.hofs(), before, "the hidden picture stopped scrolling");
+    assert_eq!(b.hofs(), before, "the hidden picture kept scrolling");
+    assert_eq!(b.flash, 0, "a beat flashed a hidden picture");
 
     b.toggle();
     assert!(b.shown && b.palette_dirty && b.toggles == 2);
     assert_eq!(
         b.colours_now(),
-        FLASH_COLOURS[usize::from(b.flash.min(viz::backdrop::FLASH_MAX))],
+        FLASH_COLOURS[0],
         "the picture came back at its own colours"
     );
     let at = b.hofs();
+    assert_eq!(
+        at, before,
+        "the picture came back somewhere other than where it was hidden"
+    );
     b.step(15, false);
     assert_ne!(b.hofs(), at, "the picture came back and did not scroll");
 }

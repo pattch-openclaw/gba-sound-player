@@ -1166,8 +1166,9 @@ sounded clean.
    in the shadow (`BackdropShadow::toggle`), and the handler writes the bank as one solid colour, the
    chrome palette's `chrome_light` (the region's themed backing, `HIDDEN_COLOURS`), or the picture
    again. No cell, map entry or layer changes, so the toggle costs one bank write and no paint. Hidden,
-   the scroll keeps moving and a beat writes no colours, so the picture comes back where the music has
-   carried it. An album without a backdrop leaves `Select` unbound.
+   the picture stands still (no drift, no jolt, no flash, no colour writes; ruled 2026-12-09) and
+   comes back at the scroll it was hidden at, moving again from there. An album without a backdrop
+   leaves `Select` unbound.
 5. **The gates.** `album-viz-check` runs `album_backdrop.py --self-test` (the tiles, map and palette
    redraw the source exactly; both refusals fire) and `tile_merge.py --self-test`, and
    `album_viz_host` has the backdrop's legs (the map covers the region rows only, the drift and jolt

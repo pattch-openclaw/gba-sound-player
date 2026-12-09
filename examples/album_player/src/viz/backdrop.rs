@@ -180,10 +180,13 @@ impl BackdropShadow {
     /// drift falls to its floor), and on a `kicked` frame (an onset) jolt forward and start the
     /// flash. Returns `BG3HOFS`.
     ///
-    /// **Hidden, it keeps moving and stops writing colours**: the scroll and the flash run on, so
-    /// the picture comes back where the music has carried it, but only a toggle dirties the bank —
-    /// a hidden picture costs the handler no palette writes on a beat.
+    /// **Hidden, it stands still** (ruled 2026-12-09): no drift, no jolt, no flash and no colour
+    /// writes, so a hidden picture costs the handler nothing but `BG3HOFS`, and it comes back at the
+    /// scroll it was hidden at, moving again from there.
     pub fn step(&mut self, level: u8, kicked: bool) -> u16 {
+        if !self.shown {
+            return self.hofs();
+        }
         self.scroll_q8 = self
             .scroll_q8
             .wrapping_add(u32::from(self.speed.velocity_q8(level)));
@@ -191,19 +194,21 @@ impl BackdropShadow {
             self.scroll_q8 = self.scroll_q8.wrapping_add(self.speed.jolt_q8());
             if flash_peak(self.pulse) > 0 {
                 self.flash = FLASH_MAX;
-                self.palette_dirty |= self.shown;
+                self.palette_dirty = true;
             }
         } else if self.flash > 0 {
             self.flash -= 1;
-            self.palette_dirty |= self.shown;
+            self.palette_dirty = true;
         }
         self.hofs()
     }
 
     /// `Select` (§8.1 R3): hide the picture if it shows, show it if hidden. The bank is rewritten on
-    /// the next frame from [`colours_now`](Self::colours_now); no cell, map or layer changes.
+    /// the next frame from [`colours_now`](Self::colours_now); no cell, map or layer changes. A hide
+    /// ends any flash in progress, so the picture always comes back at its own colours.
     pub fn toggle(&mut self) {
         self.shown = !self.shown;
+        self.flash = 0;
         self.palette_dirty = true;
         self.toggles = self.toggles.saturating_add(1);
     }
