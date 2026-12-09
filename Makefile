@@ -16,7 +16,7 @@
         uli-player-cross uli-player-cross-rom \
         uli-overlay-test uli-kernel-twin \
         album-probe-art album-probe-test album-probe-rom album-probe \
-        album-bake album-flac-bake album-clean album-pack-check album-seam-test album-geometry-test album-layout-test album-glyphs-test album-rom album-rom-test album-player-rom album-print-rom album-generate album-generate-clean album-generate-check album-test album-card-test album-paint-test album-list-test album-art-check album-viz-check album-sprites-check \
+        album-bake album-flac-bake album-clean album-pack-check album-seam-test album-geometry-test album-layout-test album-glyphs-test album-rom album-rom-test album-player-rom album-print-rom album-generate album-generate-clean album-generate-check album-test album-card-test album-viz-test album-paint-test album-list-test album-art-check album-viz-check album-sprites-check \
         album-refusal-test album-uli2-bake album-uli2-pack-check album-uli2-seam-test album-uli2-rom-test album-uli2-test album-short-bake album-short-test \
         album-preview album-snapshots album-preview-check album-diff-rom \
         clean clean-cache check help toolchain-check target-spec-check
@@ -333,6 +333,8 @@ ALBUM_REPLAY_ROM := album-player-replay.gba
 ALBUM_TEST_LOG := album-test.log
 ALBUM_CARD_ROM := album-card.gba
 ALBUM_CARD_LOG := album-card-test.log
+ALBUM_VIZ_ROM := album-viz.gba
+ALBUM_VIZ_ROM_LOG := album-viz-rom-test.log
 ALBUM_PAINT_ROM := album-paint.gba
 ALBUM_PAINT_LOG := album-paint-test.log
 ALBUM_LIST_ROM := album-list.gba
@@ -2224,7 +2226,7 @@ album-layout-test: toolchain-check
 	  cmp -s $$first/report-1.txt $$first/report-2.txt \
 	    || { echo "album-layout-test: the layout report differs between two emits — the spec -> report pipeline is not deterministic"; rm -rf $$first; exit 1; }; \
 	  for key in 'schema=album-layout-report/1' 'scene_art_kind=art' 'scene_blank_resident=true' \
-	             'pool_scene_resident=0' 'pool_scene_projection=256' 'cycles_bar_cell_tag=measured' \
+	             'pool_scene_resident=0' 'pool_scene_projection=271' 'scene_meter_kind=viz' 'cycles_bar_cell_tag=measured' \
 	             'cycles_scene_switch_tag=measured' 'render_probe_at=2b PR-(2)' \
 	             'render_l4_max_refs=45' 'scene_title_card_shares_image=art' \
 	             'rom_verdict=not computed'; do \
@@ -2655,8 +2657,8 @@ album-card-test: toolchain-check album-bake
 	    || echo "album-card-test: the runner exited $$status; the log is still the verdict"; \
 	  grep -q '^\[album-rom\] verdict PASSED' $(ALBUM_CARD_LOG) \
 	    || { echo "album-card-test: no 'verdict PASSED' line — see $(ALBUM_CARD_LOG)"; exit 1; }; \
-	  grep -q '^\[album-rom\] scene: last=title_card changes=3 implemented=5 declared=5' $(ALBUM_CARD_LOG) \
-	    || { echo "album-card-test: the three R edges did not reach the title card — the post-drain scene summary is missing, names another scene, or does not count the five scenes the spec declares (BOOT put the boot screen in the registry and out of the ring)"; exit 1; }; \
+	  grep -q '^\[album-rom\] scene: last=title_card changes=3 implemented=6 declared=6' $(ALBUM_CARD_LOG) \
+	    || { echo "album-card-test: the three R edges did not reach the title card — the post-drain scene summary is missing, names another scene, or does not count the six scenes the spec declares (BOOT put the boot screen in the registry and out of the ring)"; exit 1; }; \
 	  grep -q 'feed: .*underflows=0' $(ALBUM_CARD_LOG) \
 	    || { echo "album-card-test: the ring booked an underflow across the card's paint — see $(ALBUM_CARD_LOG)"; exit 1; }; \
 	  grep -q 'card=declared' $(ALBUM_CARD_LOG) \
@@ -2671,6 +2673,70 @@ album-card-test: toolchain-check album-bake
 	  [ -n "$$ccells" ] && [ "$$ccells" -ge 1 ] \
 	    || { echo "album-card-test: the paint line names no painted cells — the card did not go through the budget path"; exit 1; }
 	@echo "album-card-test passed: the R edges painted the title card, the verdict holds, the ring never underflowed, and ACT-1/ACT-2 hold"
+
+# `VIZ`'s runtime witness (AP-6, ALBUM-PLAYER.md §8): the card arm's walk plus one more `R`, onto the
+# meter scene, so the rest of the gate script — the focus walk, the skips, the second pause — runs with
+# the meter drawn, the cover pulse armed and the vblank handler presenting the visualiser's shadow
+# every frame. The terms are AP-6's: the audio ledger clean (`underflows=0`, `coalesced=0 late=0`), the
+# vblank handler inside its grace with the present in its bracket, the steady pass inside its bound,
+# and on ULI2 the producer frame inside 95 % of the period this run prints (never a typed number; the
+# FLAC chain's decode frame spans several periods, so that arm is judged by the steady-pass bound, as
+# `album-test BACKEND=flac` judges it), the paint budget's ACT-1/ACT-2, and the `viz:` row
+# saying the reactors ran: a reading every frame, onsets kicked, the meter moved. Needs an album with
+# `[viz]` (the product album opts in); an album without it prints `viz: off` and this target refuses.
+album-viz-test: toolchain-check album-bake
+	cd $(ALBUM_CRATE_DIR) && $(CARGO) build --release --target $(TARGET_SPEC) --bin album-play \
+	  $(ALBUM_BACKEND_FEATURES) --features "input-replay deep-audit replay-script-viz"
+	agb-gbafix $(ALBUM_ROM_BIN) -o $(ALBUM_VIZ_ROM)
+	@status=0; \
+	  timeout -k 5 180 $(GBA_TEST_RUNNER) $(ALBUM_VIZ_ROM) > $(ALBUM_VIZ_ROM_LOG) 2>&1 || status=$$?; \
+	  [ $$status -eq 124 ] \
+	    && echo "album-viz-test: the runner ended at the leash (exit 124), which is the pass path" \
+	    || echo "album-viz-test: the runner exited $$status; the log is still the verdict"; \
+	  log=$(ALBUM_VIZ_ROM_LOG); \
+	  grep -q '^\[album-rom\] verdict PASSED' $$log \
+	    || { echo "album-viz-test: no 'verdict PASSED' line — see $$log"; exit 1; }; \
+	  grep -q '^\[album-rom\] scene: last=meter changes=4 implemented=6 declared=6' $$log \
+	    || { echo "album-viz-test: the four R edges did not reach the meter — the album has no [viz], or the ring changed"; exit 1; }; \
+	  grep -q 'feed: .*underflows=0' $$log \
+	    || { echo "album-viz-test: the ring booked an underflow with the visualiser live — see $$log"; exit 1; }; \
+	  grep -q '^\[album-rom\] audit: .*coalesced=0 late=0' $$log \
+	    || { echo "album-viz-test: a period was coalesced or re-armed late with the visualiser live — see $$log"; exit 1; }; \
+	  grep -q '^\[album-rom\] input: vblank ISR worst=.*\[PASS\]' $$log \
+	    || { echo "album-viz-test: the vblank handler (keypad + the viz present) broke its grace — see $$log"; exit 1; }; \
+	  period=$$(sed -n 's/^\[album-rom\] input: steady pass .*period \([0-9][0-9]*\)c.*/\1/p' $$log); \
+	  frame=$$(sed -n 's/^\[album-rom\] input: steady pass .*producer frame worst=\([0-9][0-9]*\)c.*/\1/p' $$log); \
+	  grep -q '^\[album-rom\] input: steady pass .*\[PASS\]' $$log \
+	    || { echo "album-viz-test: the steady pass broke its bound with the visualiser live — see $$log"; exit 1; }; \
+	  if [ "$(BACKEND)" = uli2 ]; then \
+	    [ -n "$$period" ] && [ -n "$$frame" ] && [ $$((frame * 100)) -le $$((period * $(ALBUM_FRAME_LIMIT_PCT))) ] \
+	      || { echo "album-viz-test: producer frame worst '$$frame' c is over $(ALBUM_FRAME_LIMIT_PCT) % of the '$$period' c period"; exit 1; }; \
+	  fi; \
+	  vmixed=$$(sed -n 's/^\[album-rom\] paint: .* mixed_over=\([0-9][0-9]*\) .*/\1/p' $$log); \
+	  vwait=$$(sed -n 's/^\[album-rom\] paint: .* wait_max=\([0-9][0-9]*\) .*/\1/p' $$log); \
+	  [ "$$vmixed" = 0 ] && [ -n "$$vwait" ] && [ "$$vwait" -le 20 ] \
+	    || { echo "album-viz-test: ACT-1/ACT-2 failed with the meter's entry (mixed_over='$$vmixed' wait_max='$$vwait')"; exit 1; }; \
+	  vizline=$$(grep '^\[album-rom\] viz: on ' $$log) \
+	    || { echo "album-viz-test: no 'viz: on' row — the blob was refused or the album has no [viz]"; exit 1; }; \
+	  num() { echo "$$vizline" | sed -n "s/.* $$1=\([0-9][0-9]*\).*/\1/p"; }; \
+	  updates=$$(num updates); onsets=$$(num onsets); kicks=$$(num kicks); presents=$$(num presents); level=$$(num max_level); \
+	  vf=$$(sed -n 's/^\[album-rom\] paint: .* video_frames=\([0-9][0-9]*\) .*/\1/p' $$log); \
+	  [ -n "$$presents" ] && [ -n "$$vf" ] && [ $$((presents * 100)) -ge $$((vf * 95)) ] \
+	    || { echo "album-viz-test: the handler presented '$$presents' of '$$vf' video frames — the motion is not presented once a frame"; exit 1; }; \
+	  if [ "$(BACKEND)" = uli2 ]; then \
+	    [ -n "$$updates" ] && [ $$((updates * 100)) -ge $$((vf * 95)) ] \
+	      || { echo "album-viz-test: the reactor read '$$updates' of '$$vf' video frames — ULI2's sub-frame producer should leave a reading every frame"; exit 1; }; \
+	  fi; \
+	  [ "$$onsets" -gt 0 ] && [ "$$kicks" -gt 0 ] && [ "$$presents" -gt 0 ] && [ "$$level" -ge 8 ] \
+	    || { echo "album-viz-test: the reactors did not react (onsets=$$onsets kicks=$$kicks presents=$$presents max_level=$$level)"; exit 1; }; \
+	  vupd=$$(num update_worst); vper=$$(num period); vpre=$$(num preempted); vupds=$$(num updates); \
+	  [ -n "$$vupd" ] && [ -n "$$vper" ] && [ "$$vupd" -gt 0 ] && [ $$((vupd * 100)) -le $$((vper * 2)) ] \
+	    || { echo "album-viz-test: the visualiser's per-frame main-loop share update_worst='$$vupd' c is missing or over 2 % of the '$$vper' c period"; exit 1; }; \
+	  [ -n "$$vpre" ] && [ $$((vpre * 100)) -le $$((vupds * 5)) ] \
+	    || { echo "album-viz-test: preempted='$$vpre' of '$$vupds' updates: over 5 % were interrupted, so update_worst no longer covers the run"; exit 1; }; \
+	  echo "  $$vizline"; \
+	  grep '^\[album-rom\] input: \(vblank\|steady\)' $$log | sed 's/^/  /'
+	@echo "album-viz-test passed: the meter was reached and drawn, the reactors ran every frame from VBlank, and the audio ledger, the handler's grace, the producer frame, the visualiser's own per-frame share and the paint budget all held"
 
 # UI-5's ACT-3: the gate script plus one `Select` edge **immediately after a skip**, so the entry is
 # painted on the shallowest ring this app can present — the truncate has left the ring at its
@@ -2738,8 +2804,8 @@ album-list-test: toolchain-check album-bake
 	    || echo "album-list-test: the runner exited $$status; the log is still the verdict"; \
 	  grep -q '^\[album-rom\] verdict PASSED' $(ALBUM_LIST_LOG) \
 	    || { echo "album-list-test: no 'verdict PASSED' line — see $(ALBUM_LIST_LOG)"; exit 1; }; \
-	  grep -q '^\[album-rom\] scene: last=list changes=2 implemented=5 declared=5' $(ALBUM_LIST_LOG) \
-	    || { echo "album-list-test: the scene summary does not name the list with the registry's five implemented scenes — the cycle or the pane did not reach it"; exit 1; }; \
+	  grep -q '^\[album-rom\] scene: last=list changes=2 implemented=6 declared=6' $(ALBUM_LIST_LOG) \
+	    || { echo "album-list-test: the scene summary does not name the list with the registry's six implemented scenes — the cycle or the pane did not reach it"; exit 1; }; \
 	  grep -q 'feed: .*underflows=0' $(ALBUM_LIST_LOG) \
 	    || { echo "album-list-test: the ring booked an underflow across the list's paint — see $(ALBUM_LIST_LOG)"; exit 1; }; \
 	  grep -q '^\[album-rom\] skip: →track 3 (from 1) content_at=5 periods' $(ALBUM_LIST_LOG) \
@@ -2828,9 +2894,9 @@ album-viz-check: toolchain-check album-bake
 	  [ $$status -eq 0 ] && grep -q '^test result: ok\.' $(abspath $(ALBUM_VIZ_LOG)) \
 	    || { tail -n 30 $(abspath $(ALBUM_VIZ_LOG)); echo "album-viz-check: the ALVZ1 host legs did not pass — see $(ALBUM_VIZ_LOG)"; exit 1; }; \
 	  n=$$(sed -n 's/^test result: ok\. \([0-9][0-9]*\) passed.*/\1/p' $(abspath $(ALBUM_VIZ_LOG)) | tail -1); \
-	  [ -n "$$n" ] && [ "$$n" -ge 6 ] \
-	    || { echo "album-viz-check: collected '$$n' ALVZ1 tests, needs >= 6"; exit 1; }
-	@echo "album-viz-check passed: the tool self-tests, the reader's unit tests pass, two bakes agree, and the generated blob re-reads through gba-viz and agrees with ALBM1"
+	  [ -n "$$n" ] && [ "$$n" -ge 19 ] \
+	    || { echo "album-viz-check: collected '$$n' ALVZ1 tests, needs >= 19 (6 ALVZ1 legs + 13 VIZ legs: the feed, the meter scene, the pulse, the dispatch, the ring and the style)"; exit 1; }
+	@echo "album-viz-check passed: the tool self-tests, the reader's unit tests pass, two bakes agree, and the generated blob re-reads through gba-viz and agrees with ALBM1, and the VIZ feed, meter scene, pulse, dispatch and ring legs pass"
 
 # --- sprites: the `include_aseprite!` audit (Path A's safety net) -------------
 #
@@ -3005,8 +3071,8 @@ album-test: toolchain-check album-bake
 	  cartc=$$((totalc - waitc)); \
 	  [ "$$cartc" -le 25170000 ] \
 	    || { echo "album-test: the player's own boot work is $$cartc c, over AP-1's 1.5 s ceiling at 16.78 MHz (25,170,000 c) — the listener's wait is subtracted because it is not the cart's, so what is measured here is prompt-visible-plus-arm: the term this row has printed since 2026-11-20 and never compared against anything"; exit 1; }; \
-	  grep -q '^\[album-rom\] scene: last=blank changes=0 implemented=5 declared=5' $(ALBUM_TEST_LOG) \
-	    || { echo "album-test: the press the boot screen refused still moved the panes (changes is not 0), or the scene registry is not the five scenes the spec declares — the run's own post-drain scene summary names both"; exit 1; }; \
+	  grep -q '^\[album-rom\] scene: last=blank changes=0 implemented=6 declared=6' $(ALBUM_TEST_LOG) \
+	    || { echo "album-test: the press the boot screen refused still moved the panes (changes is not 0), or the scene registry is not the six scenes the spec declares — the run's own post-drain scene summary names both"; exit 1; }; \
 	  grep -q 'feed: .*underflows=0' $(ALBUM_TEST_LOG) \
 	    || { echo "album-test: the ring booked an underflow — the feed line's underflows= is not 0"; exit 1; }; \
 	  grep -q 'audit: hw_periods=[0-9]* coalesced=0 late=0' $(ALBUM_TEST_LOG) \
@@ -3280,7 +3346,7 @@ clean-outputs: album-clean
 	@rm -f $(SPIKE_CRATE_DIR)/src/rate_assets.rs $(SPIKE_CRATE_DIR)/src/rate_pcm.rs
 	@rm -f $(SPIKE_CRATE_DIR)/assets/rate_*.bin
 	@rm -f uli-bench*.log uli-attrib*.log
-	@rm -f album-probe*.log album-art-test.log album-viz-test.log
+	@rm -f album-probe*.log album-art-test.log album-viz-test.log album-viz-rom-test.log
 	@rm -f $(ALBUM_GATE_LOG) $(ALBUM_SEAM_GATE_LOG) $(ALBUM_LAYOUT_GATE_LOG) $(ALBUM_GLYPHS_GATE_LOG) $(ALBUM_ULI2_GATE_LOG) $(ALBUM_REFUSAL_GATE_LOG) $(ALBUM_ROM_RUN_LOG) $(ALBUM_TEST_LOG) $(ALBUM_CARD_LOG) $(ALBUM_ART_LOG) $(ALBUM_SHORT_LOG)
 	@rm -f $(ALBUM_PREVIEW)-*.png $(ALBUM_PREVIEW)-*.png.txt
 	@find . -name __pycache__ -type d -not -path './.git/*' -prune -exec rm -rf {} + 2>/dev/null || true
@@ -3393,7 +3459,7 @@ help:
 	@echo "                         [BACKEND=flac] [AUDITED=1] [VARIANT=<id>] [ALBUM_GENERATE_ASSETS=<dir>]"
 	@echo "    album-generate-clean the run's intermediates (CLEAN_ALL=1 also removes build/)"
 	@echo "    album-generate-check the generator's self-test + end-to-end witness (a few minutes)"
-	@echo "  Album player — gates: album-card-test, album-paint-test, album-list-test (ROM, on BACKEND);"
+	@echo "  Album player — gates: album-card-test, album-viz-test, album-paint-test, album-list-test (ROM, on BACKEND);"
 	@echo "    album-pack-check, album-seam-test, album-layout-test (host, the FLAC chain's suites),"
 	@echo "    album-geometry-test, album-glyphs-test, album-art-check, album-viz-check, album-sprites-check,"
 	@echo "    album-refusal-test, album-preview-check (host). Details further down."
@@ -3459,7 +3525,9 @@ help:
 	@echo "      album-art-check (2b PR-(4): the art tool's self-test, two byte-identical runs,"
 	@echo "      and the generated ART1 re-read through crates/gba-art — AP-4's host half),"
 	@echo "      album-viz-check (ALVZ1: the viz tool's self-test, the gba-viz reader's unit tests, two"
-	@echo "      byte-identical bakes, and the generated blob re-read and held to ALBM1 — §8's data half),"
+	@echo "      byte-identical bakes, and the generated blob re-read and held to ALBM1 — §8's data half — plus the VIZ reactor, meter and ring legs),"
+	@echo "      album-viz-test (AP-6: the card walk plus one R onto the meter scene; the gate script then"
+	@echo "      runs with the meter and the reactors live; audio ledger, handler grace, 95 %),"
 	@echo "      album-sprites-check (Path A's safety net: every .aseprite an include_aseprite! names,"
 	@echo "      unpacked and checked against agb's own refusals — sizes, the 15+transparent bank limit,"
 	@echo "      5-bit truncation, partial alpha, tag identity/range — plus the OBJ tile/bank sum),"

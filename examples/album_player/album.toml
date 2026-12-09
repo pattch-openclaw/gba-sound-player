@@ -42,6 +42,9 @@ dither      = "bayer2"
 # `scripts/album_viz.py`. Opt-in: omit the section, or write `streams = []`, and the bake runs no
 # analysis and ships no bytes. The test album opts in so every product bake exercises the path.
 streams = ["loud", "beat"]
+# §8.1 R1: the cover brightens on each beat — off, subtle, medium or strong; off when left out. The
+# test album names `medium` so every product ROM gate runs the pulse; an album of yours chooses.
+cover_pulse = "medium"
 
 [album]
 title  = "Bioluminescent"

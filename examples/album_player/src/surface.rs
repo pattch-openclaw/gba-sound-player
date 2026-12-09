@@ -512,6 +512,9 @@ pub enum SceneId {
     List,
     /// A12: the album's title card, with the cover's centre crop when `[art]` exists.
     TitleCard,
+    /// `VIZ` (§8): the palette meter. Drawn once; a level is a palette write (`ui/scene/meter.rs`). In the ring
+    /// only when the album has `[viz]` data.
+    Meter,
     /// 2a's flat region fill — the boot scene under option (c).
     Blank,
 }
@@ -521,11 +524,12 @@ impl SceneId {
     /// first, and `list` precedes `title_card` because the spec declares it first; the order is the
     /// registry's, not this file's taste. Being listed here means **this firmware can paint it**; being
     /// in the `L`/`R` ring is the separate declared fact [`cycles`](Self::cycles) answers.
-    pub const IMPLEMENTED: [SceneId; 5] = [
+    pub const IMPLEMENTED: [SceneId; 6] = [
         SceneId::Boot,
         SceneId::Art,
         SceneId::List,
         SceneId::TitleCard,
+        SceneId::Meter,
         SceneId::Blank,
     ];
 
@@ -537,6 +541,7 @@ impl SceneId {
             SceneId::Art => "art",
             SceneId::List => "list",
             SceneId::TitleCard => "title_card",
+            SceneId::Meter => "meter",
             SceneId::Blank => "blank",
         }
     }
@@ -550,8 +555,14 @@ impl SceneId {
     /// A scene with no declaration is not in the registry at all — the pack gates' agreement leg
     /// refuses that — so the fallback is `true`: an unregistered scene stays where the walk found it
     /// rather than silently removing a step from the ring.
+    ///
+    /// The meter is also out of the ring when the album has no `[viz]` data: a meter with nothing to
+    /// read would be a dead screen (`VIZ`, ALBUM-PLAYER.md §8).
     #[must_use]
     pub const fn cycles(self) -> bool {
+        if matches!(self, SceneId::Meter) && !crate::viz::ENABLED {
+            return false;
+        }
         let mut i = 0;
         while i < layout::SCENES.len() {
             if streq(layout::SCENES[i].id, self.id()) {
@@ -617,6 +628,7 @@ const fn same_scene(a: SceneId, b: SceneId) -> bool {
             | (SceneId::Art, SceneId::Art)
             | (SceneId::List, SceneId::List)
             | (SceneId::TitleCard, SceneId::TitleCard)
+            | (SceneId::Meter, SceneId::Meter)
             | (SceneId::Blank, SceneId::Blank)
     )
 }
@@ -1832,6 +1844,15 @@ mod arm {
             s.paint_icons(writes);
             apply_to(&mut foreground, writes, tiles);
 
+            // `VIZ` (§8.1): the meter's bank starts at its unlit colours, so its first entry shows
+            // the meter's shape before the scene's first present.
+            if crate::viz::ENABLED {
+                gfx.set_background_palette(
+                    crate::ui::scene::meter::BANK,
+                    &chrome::vram::palette(&crate::ui::scene::meter::idle_colours()),
+                );
+            }
+
             Self {
                 background,
                 scene,
@@ -1938,6 +1959,9 @@ mod arm {
                 self.ring.show(&mut frame);
             }
             frame.commit();
+            // agb's commit has just written the blend registers from its own frame: put the cover
+            // pulse's back inside the same VBlank (`viz::arm::republish`).
+            crate::viz::arm::republish();
         }
     }
 
@@ -1986,6 +2010,8 @@ mod arm {
         pub art_image: Option<gba_art::art1::Art1<'static>>,
         /// The first `[palette] role = "art"` bank (variant B: 3).
         pub art_bank: u8,
+        /// The visualiser's authored tiles (`ui/scene/meter.rs`, `Source::Viz`): uploaded only when a cell uses them.
+        pub viz: TileSet,
     }
 
     impl Tilesets {
@@ -2018,6 +2044,7 @@ mod arm {
                 art,
                 art_image,
                 art_bank,
+                viz: crate::ui::scene::meter::tile_set(),
             }
         }
 
@@ -2026,6 +2053,7 @@ mod arm {
                 Source::Chrome => &self.chrome,
                 Source::Glyph => &self.glyphs,
                 Source::Art => &self.art,
+                Source::Viz => &self.viz,
             }
         }
     }

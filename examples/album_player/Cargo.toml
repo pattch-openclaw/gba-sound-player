@@ -147,6 +147,9 @@ replay-script-b = ["input-replay"]
 replay-script-c = ["input-replay"]
 # 2b PR-(3): the gate script plus one `Select` edge — the card's runtime witness.
 replay-script-card = ["input-replay"]
+# `VIZ` (AP-6): the card's walk plus one more `R`, onto the meter scene, so the rest of the gate
+# script runs with the visualiser on screen. Implies the card's script selection.
+replay-script-viz = ["replay-script-card"]
 # UI-5: the gate script plus one `Select` edge **immediately after a skip** (ACT-3) — the shallow-ring
 # paint. Separate from the card's script, whose two edges sit on a healthy ring; this one exists to
 # paint while the skip's truncate has left the ring at its re-prime.

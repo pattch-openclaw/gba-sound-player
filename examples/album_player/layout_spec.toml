@@ -284,6 +284,19 @@ focus = "none"
 # contributes 0 and is reported rather than skipped silently.
 
 [[variant.scene]]
+name = "meter"
+phase = "viz"
+band = "scene"
+kind = "viz"
+# `VIZ` (ALBUM-PLAYER.md §8): the palette meter, drawn once and animated by palette writes only.
+# Its term is the viz kind's authored set (the meter's segments and the backdrop's stars). It is in
+# the `L`/`R` ring only when the album has `[viz]` data (`SceneId::cycles`); without it the ring is
+# the one this variant had before. It sits before `blank` so the replay scripts' `R` walks
+# (blank → art → list → title_card) reach the scenes they always reached.
+resident = false
+focus = "none"
+
+[[variant.scene]]
 name = "blank"
 phase = "2a"
 band = "scene"
@@ -574,6 +587,19 @@ resident = false             # §5.1's cap is art + list + blank; a mid-album ca
 # derived ceiling; without the field the projection would sum 256 + 256 and refuse B
 # at 718/512 for an image the ROM only ever holds once.
 shares_image = "art"
+focus = "none"
+
+[[variant.scene]]
+name = "meter"
+phase = "viz"
+band = "scene"
+kind = "viz"
+# `VIZ` (ALBUM-PLAYER.md §8): the palette meter, drawn once and animated by palette writes only.
+# Its term is the viz kind's authored set (the meter's segments and the backdrop's stars). It is in
+# the `L`/`R` ring only when the album has `[viz]` data (`SceneId::cycles`); without it the ring is
+# the one this variant had before. It sits before `blank` so the replay scripts' `R` walks
+# (blank → art → list → title_card) reach the scenes they always reached.
+resident = false
 focus = "none"
 
 [[variant.scene]]

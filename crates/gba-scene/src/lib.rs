@@ -82,6 +82,8 @@ pub enum Source {
     Glyph,
     /// The album art tileset (§7).
     Art,
+    /// The visualiser's authored tiles (§8): the meter's segments and the backdrop's stars.
+    Viz,
 }
 
 /// A bounded batch of [`Write`]s, in map coordinates. Fixed capacity: the ROM has no
