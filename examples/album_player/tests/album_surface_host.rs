@@ -2577,13 +2577,15 @@ fn the_obj_plan_takes_its_palette_bank_from_the_top_of_obj_palette_memory() {
         layout::OBJ_BANKS_NEEDED,
         layout::OBJ_CHROME_BANKS
     );
-    // The premise the bank count is derived from: one 4bpp bank addresses 16 colours, and the
-    // chrome's whole index space is the role table.
+    // The premise the bank count is derived from: one 4bpp bank addresses `OBJ_PALETTE_ENTRIES`
+    // colours, and the chrome's whole index space is the role table.
     assert!(
-        layout::CHROME_PALETTE_ROLES.len() as u32 <= 16 * layout::OBJ_BANKS_NEEDED,
-        "{} chrome roles do not fit {} OBJ palette bank(s)",
+        layout::CHROME_PALETTE_ROLES.len() as u32
+            <= layout::OBJ_PALETTE_ENTRIES * layout::OBJ_BANKS_NEEDED,
+        "{} chrome roles do not fit {} OBJ palette bank(s) of {} entries",
         layout::CHROME_PALETTE_ROLES.len(),
-        layout::OBJ_BANKS_NEEDED
+        layout::OBJ_BANKS_NEEDED,
+        layout::OBJ_PALETTE_ENTRIES
     );
     // …and that table is one table: the OBJ bank would carry exactly what the BG banks already
     // carry. If these ever differ, the chrome's objects index a different palette from its text,

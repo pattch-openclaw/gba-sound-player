@@ -1788,7 +1788,14 @@ more than 128 OAM entries).
    colours, and the palette rule refuses a table wider than that — so `OBJ_BANKS_NEEDED = 1`, the variant's
    `obj_chrome_banks` is a **ceiling on a derived number** rather than a knob, and the bank's contents are
    `layout::CHROME_PALETTE` copied in at boot: 32 bytes once, a third copy of one table because the two
-   address spaces are separate. The duplication this item buys is the 201 tiles, not that. `surface::
+   address spaces are separate. The duplication this item buys is the 201 tiles, not that. The unit is
+   named rather than assumed — `OBJ_PALETTE_ENTRIES` (16) is generated beside the count, and the generated
+   `const fn` that places the bank is the thing that checks the role table fits it. What the assert
+   compares against is the **declared** ring footprint (`OBJ_FOCUS_BANKS`, from `layout_spec.toml`), so the
+   claim is only as current as that declaration: `make sprites-check` — which since #273 knows which
+   `.aseprite` sources are BG (read by the bake as a `[[chrome_pattern]]`) and which are sprites, and
+   reports the OBJ tiles and palette banks the sprite ones need — is where a second object would appear
+   before that premise went stale. `surface::
    obj_palette_bank()` is the only place the bank is named outside the generated module, and the sixth
    surface leg holds both the placement and the "one bank is enough" premise — including that
    `chrome::PALETTE_TEXT` and `PALETTE_CHROME` are the same array, which is what makes one bank the right
