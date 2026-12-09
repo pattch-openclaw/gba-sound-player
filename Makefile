@@ -2120,7 +2120,7 @@ album-seam-test: toolchain-check
 	  [ $$status -eq 0 ] \
 	    || { tail -n 40 $(abspath $(ALBUM_SEAM_GATE_LOG)); echo "album-seam-test: ui.rs's focus-model legs (album_ui_host) did not pass — see $(abspath $(ALBUM_SEAM_GATE_LOG))"; exit 1; }; \
 	  u=$$(sed -n 's/^test result: ok\. \([0-9][0-9]*\) passed.*/\1/p' $(abspath $(ALBUM_SEAM_GATE_LOG)) | tail -1); \
-	  [ -n "$$u" ] && [ "$$u" -ge 22 ] || { echo "album-seam-test: collected '$$u' focus-model tests, needs >= 22 — the ring, one owner, state survival, the transfer axis, the zero state, the cycle walking the declared ring with the boot screen out of it, the map, the verb table, the declared interaction fields including all four enter policies, the pane's kind read from the declared focus, and the boot screen's refusal of every action but Start (§7.2, F10) are the whole of what ALBUM-UI.md §1-§3 can be witnessed against"; exit 1; }
+	  [ -n "$$u" ] && [ "$$u" -ge 23 ] || { echo "album-seam-test: collected '$$u' focus-model tests, needs >= 23 — the ring, one owner, state survival, the transfer axis, the zero state, the cycle walking the declared ring with the boot screen out of it, the map, the verb table, the declared interaction fields including all four enter policies, the pane's kind read from the declared focus, the boot screen's refusal of every action but Start (§7.2, F10) and Select's backdrop toggle (§8.1 R3) are the whole of what ALBUM-UI.md §1-§3 can be witnessed against"; exit 1; }
 	@cd $(GATE_NEUTRAL_CWD) && \
 	  $(CARGO) build --release --manifest-path $(ALBUM_MANIFEST) --target $(HOST_TRIPLE) \
 	    --no-default-features --features backend-stub >> $(abspath $(ALBUM_SEAM_GATE_LOG)) 2>&1 \
@@ -2686,7 +2686,9 @@ album-card-test: toolchain-check album-bake
 # and on ULI2 the producer frame inside 95 % of the period this run prints (never a typed number; the
 # FLAC chain's decode frame spans several periods, so that arm is judged by the steady-pass bound, as
 # `album-test BACKEND=flac` judges it), the paint budget's ACT-1/ACT-2, and the `viz:` row
-# saying the reactors ran: a reading every frame, onsets kicked, the meter moved. Needs an album with
+# saying the reactors ran: a reading every frame, onsets kicked, the meter moved. In an album with a
+# backdrop (§8.1 R3) the script also presses `Select` twice, and the row must end `shown=true
+# backdrop_toggles=2`: the picture was hidden and came back. Needs an album with
 # `[viz]` (the product album opts in); an album without it prints `viz: off` and this target refuses.
 album-viz-test: toolchain-check album-bake
 	cd $(ALBUM_CRATE_DIR) && $(CARGO) build --release --target $(TARGET_SPEC) --bin album-play \
@@ -2738,6 +2740,10 @@ album-viz-test: toolchain-check album-bake
 	    || { echo "album-viz-test: the visualiser's per-frame main-loop share update_worst='$$vupd' c is missing or over 2 % of the '$$vper' c period"; exit 1; }; \
 	  [ -n "$$vpre" ] && [ $$((vpre * 100)) -le $$((vupds * 5)) ] \
 	    || { echo "album-viz-test: preempted='$$vpre' of '$$vupds' updates: over 5 % were interrupted, so update_worst no longer covers the run"; exit 1; }; \
+	  if ! echo "$$vizline" | grep -q ' backdrop=none '; then \
+	    echo "$$vizline" | grep -q ' shown=true backdrop_toggles=2$$' \
+	      || { echo "album-viz-test: the script's two Select presses did not hide and bring back the backdrop (want 'shown=true backdrop_toggles=2')"; exit 1; }; \
+	  fi; \
 	  echo "  $$vizline"; \
 	  grep '^\[album-rom\] input: \(vblank\|steady\)' $$log | sed 's/^/  /'
 	@echo "album-viz-test passed: the meter was reached and drawn, the reactors ran every frame from VBlank, and the audio ledger, the handler's grace, the producer frame, the visualiser's own per-frame share and the paint budget all held"
@@ -2900,8 +2906,8 @@ album-viz-check: toolchain-check album-bake
 	  [ $$status -eq 0 ] && grep -q '^test result: ok\.' $(abspath $(ALBUM_VIZ_LOG)) \
 	    || { tail -n 30 $(abspath $(ALBUM_VIZ_LOG)); echo "album-viz-check: the ALVZ1 host legs did not pass — see $(ALBUM_VIZ_LOG)"; exit 1; }; \
 	  n=$$(sed -n 's/^test result: ok\. \([0-9][0-9]*\) passed.*/\1/p' $(abspath $(ALBUM_VIZ_LOG)) | tail -1); \
-	  [ -n "$$n" ] && [ "$$n" -ge 22 ] \
-	    || { echo "album-viz-check: collected '$$n' ALVZ1 tests, needs >= 22 (6 ALVZ1 legs + 16 VIZ legs: the feed, the meter scene, the pulse, the dispatch, the ring, the style and the backdrop's map, motion and flash)"; exit 1; }
+	  [ -n "$$n" ] && [ "$$n" -ge 23 ] \
+	    || { echo "album-viz-check: collected '$$n' ALVZ1 tests, needs >= 23 (6 ALVZ1 legs + 17 VIZ legs: the feed, the meter scene, the pulse, the dispatch, the ring, the style and the backdrop's map, motion, flash and Select toggle)"; exit 1; }
 	@echo "album-viz-check passed: the tool self-tests (and the backdrop's and tile_merge's), the reader's unit tests pass, two bakes agree, and the generated blob re-reads through gba-viz and agrees with ALBM1, and the VIZ feed, meter scene, pulse, dispatch, ring and backdrop legs pass"
 
 # --- sprites: the `include_aseprite!` audit (Path A's safety net) -------------

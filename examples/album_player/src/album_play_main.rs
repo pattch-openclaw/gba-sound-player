@@ -2353,8 +2353,13 @@ mod rom {
     /// gate script does after it — the focus walk, the skips, the second pause — then happens with
     /// the meter on screen and the reactors live, which is the run AP-6's terms are read
     /// from. `replay-script-viz` implies `replay-script-card`, so the script selection is the card's.
+    ///
+    /// **And two `Select` edges** (R3, 2026-12-09): the backdrop hidden at frame 243 and shown again at
+    /// 513, each in a gap between the gate script's presses (after a release at 236 and 506, before the
+    /// next press at 260 and 530). The run is then measured with the picture both ways, and the `viz:`
+    /// row's `shown=true backdrop_toggles=2` says both presses reached the shadow and the art came back.
     #[cfg(feature = "replay-script-viz")]
-    const CARD_REPLAY_INSET: [(u32, u16); 8] = [
+    const CARD_REPLAY_INSET: [(u32, u16); 12] = [
         (150u32, keys::BTN_R),
         (156, 0),
         (168, keys::BTN_R),
@@ -2363,6 +2368,10 @@ mod rom {
         (192, 0),
         (194, keys::BTN_R),
         (198, 0),
+        (243, keys::BTN_SELECT),
+        (249, 0),
+        (513, keys::BTN_SELECT),
+        (519, 0),
     ];
 
     /// The length is derived from the two parts, never written out: the gate script grows at the prompt
@@ -5764,6 +5773,13 @@ mod rom {
                     _ => {}
                 }
             }
+            if let ui::Command::Backdrop = command {
+                // `Select` (§8.1 R3): one bit in the vblank half's shadow. The handler rewrites the
+                // backdrop's bank next frame (the picture, or `chrome_light` while hidden); nothing is
+                // painted and the transport is untouched. The model answers this only in an album
+                // with a backdrop.
+                album_player::viz::arm::publish(|shadow| shadow.backdrop.toggle());
+            }
             if let ui::Command::Track(index) = command {
                 // `LIST`'s row activation: retarget the transport to an absolute track. While playing
                 // this is the ordinary skip hand-off with a different index; while paused the target
@@ -6428,9 +6444,10 @@ mod rom {
         // feed's counts and cost are the main loop's; `presents`/`kicks` are the vblank half's. AP-6's gate
         // reads this row beside the feed ledger and the handler's worst bracket.
         let (viz_presents, viz_kicks) = album_player::viz::arm::stop();
+        let (backdrop_shown, backdrop_toggles) = album_player::viz::arm::backdrop_state();
         match &viz_data {
             Ok(Some(blob)) => agb::println!(
-                "[album-rom] viz: on cover_pulse={} ticks={} loud={} beat={} updates={} onsets={} kicks={} presents={} max_level={} update_worst={}c update_mean={}c preempted={} period={}c",
+                "[album-rom] viz: on cover_pulse={} ticks={} loud={} beat={} updates={} onsets={} kicks={} presents={} max_level={} update_worst={}c update_mean={}c preempted={} period={}c backdrop={} shown={} backdrop_toggles={}",
                 album_player::viz::STYLE.cover_pulse.name(),
                 blob.n_ticks(),
                 blob.has_loud(),
@@ -6443,7 +6460,10 @@ mod rom {
                 viz_feed.cost.worst,
                 viz_feed.cost.mean(),
                 viz_feed.cost.preempted,
-                PERIOD_CYCLES
+                PERIOD_CYCLES,
+                assets::BACKDROP_NAME,
+                backdrop_shown,
+                backdrop_toggles
             ),
             Ok(None) => agb::println!("[album-rom] viz: off (the album has no [viz])"),
             Err(refusal) => agb::println!("[album-rom] viz: refused ({refusal})"),

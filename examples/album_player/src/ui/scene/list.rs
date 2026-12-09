@@ -140,9 +140,11 @@ impl List {
             }
             // The shell routes the global keys itself; these never arrive. Answering rather than
             // panicking keeps this a total function of §3's inputs.
-            Action::Back | Action::TransportToggle | Action::ScenePrev | Action::SceneNext => {
-                Handled::Ignored
-            }
+            Action::Back
+            | Action::TransportToggle
+            | Action::ScenePrev
+            | Action::SceneNext
+            | Action::BackdropToggle => Handled::Ignored,
         }
     }
 

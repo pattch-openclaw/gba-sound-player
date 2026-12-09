@@ -601,7 +601,7 @@ sample count cannot be drawn as a cell.
 The input map and focus model are [`ALBUM-UI.md`](ALBUM-UI.md)'s (§1, §2): two panes (chrome,
 scene), `Left`/`Right` navigate with wrap, `Up`/`Down` transfer the pane, `A` activates the focused
 item, `B` returns to the chrome, `Start` is the global play/pause, `L`/`R` cycle the scene, and
-`Select` is unbound. The chrome's ring is three items: `previous`, `play_pause`, `next`.
+`Select` hides or shows the scrolling backdrop in an album with one (§8.1 R3) and is unbound otherwise. The chrome's ring is three items: `previous`, `play_pause`, `next`.
 `previous` restarts the track past 2 s of the current visit and goes back a track under 2 s. Read
 before the application's map: `L + R + Start` (the BIOS soft-reset chord) and hold-`L`-at-boot
 (`WAITCNT = 0x0000`, the conservative-cartridge arm).
@@ -1162,12 +1162,18 @@ sounded clean.
    the shadow already carries, and the flash from a table the compiler builds (`FLASH_COLOURS`), so
    the main loop does no backdrop work at all. `BG3HOFS` is written on both hooks: every frame by the
    handler, and again by `viz::arm::republish` after agb's commit resets it.
+   **`Select` hides and shows it** (ruled 2026-12-09, `ALBUM-UI.md` §11 U5): the press flips one bit
+   in the shadow (`BackdropShadow::toggle`), and the handler writes the bank as one solid colour, the
+   chrome palette's `chrome_light` (the region's themed backing, `HIDDEN_COLOURS`), or the picture
+   again. No cell, map entry or layer changes, so the toggle costs one bank write and no paint. Hidden,
+   the scroll keeps moving and a beat writes no colours, so the picture comes back where the music has
+   carried it. An album without a backdrop leaves `Select` unbound.
 5. **The gates.** `album-viz-check` runs `album_backdrop.py --self-test` (the tiles, map and palette
    redraw the source exactly; both refusals fire) and `tile_merge.py --self-test`, and
    `album_viz_host` has the backdrop's legs (the map covers the region rows only, the drift and jolt
-   per speed, the flash table); `album-layout-test` fits `pirate-bg` into the product pool and fires
+   per speed, the flash table, `Select`'s hidden bank and return); `album_ui_host` has `Select`'s dispatch; `album-layout-test` fits `pirate-bg` into the product pool and fires
    `backdrop-tiles-over-budget` one tile past it; the preview composites BG3, and the snapshots show
-   it. The test album names `pirate-bg` (`normal`, pulse `subtle`), so every product ROM gate runs it.
+   it. The test album names `pirate-bg` (`normal`, pulse `subtle`), so every product ROM gate runs it, and `album-viz-test`'s script presses `Select` twice (frames 243 and 513) and requires `shown=true backdrop_toggles=2` on the `viz:` row.
 
 **What it measured (mGBA, ULI2, 2026-12-09).** `album-viz-test` with the backdrop, the meter and the
 pulse live: `verdict PASSED`, `underflows=0`, `coalesced=0 late=0`, the vblank handler's worst

@@ -128,10 +128,24 @@ pub const FLASH_COLOURS: [[u16; 16]; FLASH_MAX as usize + 1] = {
     out
 };
 
+/// The colour the region shows while `Select` has hidden the picture: the chrome palette's
+/// `chrome_light`, the role `layout_spec.toml` names as "the scene region's backing", so the theme
+/// picks it and a re-themed palette re-colours it with no code change.
+pub const HIDDEN_COLOUR: u16 =
+    crate::layout::CHROME_PALETTE[crate::layout::CHROME_ROLE_CHROME_LIGHT as usize];
+
+/// The bank while hidden: every colour of the picture is [`HIDDEN_COLOUR`], so the region is one
+/// solid colour without a cell, a map entry or a layer changing. Entry 0 is the transparent slot.
+pub const HIDDEN_COLOURS: [u16; 16] = {
+    let mut out = [HIDDEN_COLOUR; 16];
+    out[0] = 0;
+    out
+};
 /// The backdrop's half of the shadow. **The main loop never writes it**: the handler reads the
 /// `loud` level and the onset kick the cover pulse's half already carries (`PulseShadow`), and the
 /// album's speed and pulse are constants, so the backdrop adds no work to the loop's per-frame share
-/// (`viz: update_worst=`, AP-6's 2 % term).
+/// (`viz: update_worst=`, AP-6's 2 % term). The one exception is `Select`'s [`toggle`](Self::toggle),
+/// a single bit written on the frame of the press.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BackdropShadow {
     /// The album's choices ([`super::STYLE`] on the ROM; a test sets its own).
@@ -140,8 +154,12 @@ pub struct BackdropShadow {
     /// The scroll in 1/256 px, and the decaying flash.
     pub scroll_q8: u32,
     pub flash: u8,
-    /// Whether the flash changed since the bank was last written.
+    /// Whether the bank must be written: the flash moved while shown, or `Select` toggled.
     pub palette_dirty: bool,
+    /// Whether the picture shows (`true`) or the region is [`HIDDEN_COLOUR`] (`Select`).
+    pub shown: bool,
+    /// How many times `Select` toggled it: the `viz:` row's `backdrop_toggles=`.
+    pub toggles: u32,
 }
 
 impl BackdropShadow {
@@ -153,12 +171,18 @@ impl BackdropShadow {
             scroll_q8: 0,
             flash: 0,
             palette_dirty: false,
+            shown: true,
+            toggles: 0,
         }
     }
 
     /// One video frame, in the handler: drift at `level`'s velocity (paused reads silence, so the
     /// drift falls to its floor), and on a `kicked` frame (an onset) jolt forward and start the
     /// flash. Returns `BG3HOFS`.
+    ///
+    /// **Hidden, it keeps moving and stops writing colours**: the scroll and the flash run on, so
+    /// the picture comes back where the music has carried it, but only a toggle dirties the bank —
+    /// a hidden picture costs the handler no palette writes on a beat.
     pub fn step(&mut self, level: u8, kicked: bool) -> u16 {
         self.scroll_q8 = self
             .scroll_q8
@@ -167,13 +191,36 @@ impl BackdropShadow {
             self.scroll_q8 = self.scroll_q8.wrapping_add(self.speed.jolt_q8());
             if flash_peak(self.pulse) > 0 {
                 self.flash = FLASH_MAX;
-                self.palette_dirty = true;
+                self.palette_dirty |= self.shown;
             }
         } else if self.flash > 0 {
             self.flash -= 1;
-            self.palette_dirty = true;
+            self.palette_dirty |= self.shown;
         }
         self.hofs()
+    }
+
+    /// `Select` (§8.1 R3): hide the picture if it shows, show it if hidden. The bank is rewritten on
+    /// the next frame from [`colours_now`](Self::colours_now); no cell, map or layer changes.
+    pub fn toggle(&mut self) {
+        self.shown = !self.shown;
+        self.palette_dirty = true;
+        self.toggles = self.toggles.saturating_add(1);
+    }
+
+    /// The bank this state shows: the picture at its flash step, or [`HIDDEN_COLOURS`].
+    #[must_use]
+    pub const fn colours_now(&self) -> [u16; 16] {
+        if self.shown {
+            let f = if self.flash > FLASH_MAX {
+                FLASH_MAX
+            } else {
+                self.flash
+            };
+            FLASH_COLOURS[f as usize]
+        } else {
+            HIDDEN_COLOURS
+        }
     }
 
     /// `BG3HOFS` for this state, without stepping (the post-commit re-publish). The register takes

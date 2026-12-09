@@ -676,3 +676,61 @@ fn the_backdrop_flash_brightens_its_colours_and_returns_to_them() {
         );
     }
 }
+
+/// **`Select` hides the picture and brings it back (§8.1 R3).** Hidden, the bank is one solid colour
+/// — the chrome palette's `chrome_light`, the region's themed backing — and a beat writes no colours;
+/// the scroll keeps moving, so the picture comes back where the music carried it, at its own colours.
+#[test]
+fn select_hides_the_backdrop_to_the_themed_backing_and_brings_it_back_scrolling() {
+    use viz::Pulse;
+    use viz::backdrop::{BackdropShadow, FLASH_COLOURS, HIDDEN_COLOUR, HIDDEN_COLOURS, Speed};
+    assert_eq!(
+        HIDDEN_COLOUR,
+        album_player::layout::CHROME_PALETTE
+            [album_player::layout::CHROME_ROLE_CHROME_LIGHT as usize],
+        "the hidden colour is the chrome_light role's"
+    );
+    assert_eq!(
+        HIDDEN_COLOURS[0], 0,
+        "entry 0 (transparent) is never written"
+    );
+    assert!(HIDDEN_COLOURS[1..].iter().all(|&w| w == HIDDEN_COLOUR));
+
+    let mut b = BackdropShadow {
+        speed: Speed::Normal,
+        pulse: Pulse::Strong,
+        ..BackdropShadow::new()
+    };
+    assert!(b.shown, "a backdrop starts shown");
+    assert_eq!(b.colours_now(), FLASH_COLOURS[0]);
+
+    b.toggle();
+    assert!(!b.shown && b.palette_dirty && b.toggles == 1);
+    assert_eq!(
+        b.colours_now(),
+        HIDDEN_COLOURS,
+        "hidden is one solid colour"
+    );
+    b.palette_dirty = false;
+    let before = b.hofs();
+    for _ in 0..8 {
+        b.step(15, true);
+        assert!(
+            !b.palette_dirty,
+            "a beat wrote colours into a hidden backdrop"
+        );
+        assert_eq!(b.colours_now(), HIDDEN_COLOURS);
+    }
+    assert_ne!(b.hofs(), before, "the hidden picture stopped scrolling");
+
+    b.toggle();
+    assert!(b.shown && b.palette_dirty && b.toggles == 2);
+    assert_eq!(
+        b.colours_now(),
+        FLASH_COLOURS[usize::from(b.flash.min(viz::backdrop::FLASH_MAX))],
+        "the picture came back at its own colours"
+    );
+    let at = b.hofs();
+    b.step(15, false);
+    assert_ne!(b.hofs(), at, "the picture came back and did not scroll");
+}

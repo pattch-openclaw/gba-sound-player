@@ -117,6 +117,8 @@ title = "First"       # optional: else the file's tag, else its file name
   level without a `backdrop` is refused. **A backdrop is expensive:** its tiles share the screen's
   tile pool with the cover, and an album they do not fit is refused (`backdrop-tiles-over-budget`);
   use a smaller `[art] box`, a simpler picture (`assets/backgrounds/README.md`) or no backdrop.
+  On the cart, `Select` hides the picture (the region turns one solid colour from the theme) and a
+  second `Select` brings it back, still scrolling.
 - The generator prints both of those decisions.
 - A missing file or a missing `title` is refused, and so is any other section or key
   (`album-file-key`): the file never holds an option the build would ignore.

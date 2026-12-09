@@ -3,7 +3,8 @@
 Hand-authored pictures for the visualiser's scrolling backdrop (`ALBUM-PLAYER.md` §8.1, R3).
 
 An album shows one with `[viz] backdrop = "<file name without .aseprite>"`; leave the key out (or write
-`"none"`) and it has none. The bake checks the one it names (`scripts/album_backdrop.py`): one indexed
+`"none"`) and it has none. On the cart, `Select` hides it (one solid colour from the chrome palette)
+and shows it again. The bake checks the one it names (`scripts/album_backdrop.py`): one indexed
 frame and layer, 256 px wide (so it wraps), exactly the scene region's height (128 px on the product
 layout), no transparent pixels, at most 15 colours. Its distinct 8×8 tiles, with flips folded, go into
 the album's BG tile pool beside the cover, and an album they do not fit **does not bake**

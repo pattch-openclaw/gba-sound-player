@@ -63,10 +63,8 @@ pub fn present(cs: CriticalSection<'_>) {
         write16(REG_BG3HOFS, s.backdrop.hofs());
         if s.backdrop.palette_dirty {
             s.backdrop.palette_dirty = false;
-            write_backdrop_palette(
-                &super::backdrop::FLASH_COLOURS
-                    [usize::from(s.backdrop.flash).min(super::backdrop::FLASH_MAX as usize)],
-            );
+            // The picture at its flash step, or one solid colour while `Select` has hidden it.
+            write_backdrop_palette(&s.backdrop.colours_now());
         }
     }
 }
@@ -105,5 +103,13 @@ pub fn stop() -> (u32, u32) {
         s.active = false;
         write_registers((0, 0));
         (s.presents, s.kicks)
+    })
+}
+
+/// The backdrop's `Select` state for the `viz:` row: `(shown, toggles)`.
+pub fn backdrop_state() -> (bool, u32) {
+    critical_section::with(|cs| {
+        let s = SHADOW.borrow_ref(cs);
+        (s.backdrop.shown, s.backdrop.toggles)
     })
 }
