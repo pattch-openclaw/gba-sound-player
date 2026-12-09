@@ -4259,7 +4259,7 @@ class VariantFacts:
         item belongs to the chrome's OBJ set when it lives in an **always-shown band**
         (§5.0's `always = true`: the chrome and the title band) — those are precisely the
         bands whose content changes while audio is playing, and the scene region's elements
-        stay BG by §5.7 ("the list, title card and art stay BG"). Two exclusions:
+        stay BG by §5.7 ("the list, title card and art stay BG"). Three exclusions:
 
         * an `art` element is a **container**, not a drawing: `keyart` holds the items'
           cells and the band backdrops, and what moves there is one cell per item, which
