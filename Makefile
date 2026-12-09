@@ -2196,14 +2196,16 @@ album-layout-test: toolchain-check
 	  tail -n 25 $(abspath $(ALBUM_LAYOUT_GATE_LOG)); \
 	  [ $$status -eq 0 ] \
 	    || { echo "album-layout-test: the layout self-test refused — see $(ALBUM_LAYOUT_GATE_LOG)"; exit 1; }; \
-	  grep -q '^  register rows fired: 24 of 24$$' $(abspath $(ALBUM_LAYOUT_GATE_LOG)) \
-	    || { echo "album-layout-test: §9.0's register did not fire all of its rows by id (2a's nine + ALBUM-UI.md §6's ten interaction rows + BOOT's scene-registry row + note (5) ruling 4's two OBJ-reservation rows) — see $(ALBUM_LAYOUT_GATE_LOG)"; exit 1; }; \
+	  grep -q '^  register rows fired: 26 of 26$$' $(abspath $(ALBUM_LAYOUT_GATE_LOG)) \
+	    || { echo "album-layout-test: §9.0's register did not fire all of its rows by id (2a's nine + ALBUM-UI.md §6's ten interaction rows + BOOT's scene-registry row + note (5) ruling 4's two OBJ-reservation rows + CHROME-ART-2's skin and pattern rows) — see $(ALBUM_LAYOUT_GATE_LOG)"; exit 1; }; \
 	  grep -q '^  budget rows fired: 2 of 2$$' $(abspath $(ALBUM_LAYOUT_GATE_LOG)) \
 	    || { echo "album-layout-test: the two budget rows 2b PR-(1) re-homed (over-budget, over-track-count) did not both fire by id — see $(ALBUM_LAYOUT_GATE_LOG)"; exit 1; }; \
 	  grep -q '^  scene schema legs fired: 4 of 4$$' $(abspath $(ALBUM_LAYOUT_GATE_LOG)) \
 	    || { echo "album-layout-test: the per-scene kind/resident schema did not refuse its four wrong specs (unknown kind, missing resident, the retired count, a bad shares_image) — see $(ALBUM_LAYOUT_GATE_LOG)"; exit 1; }; \
 	  grep -q '^  chrome palette legs fired: 6 of 6$$' $(abspath $(ALBUM_LAYOUT_GATE_LOG)) \
 	    || { echo "album-layout-test: CHROME-ART-1's palette refusals (unreadable, roles x2, contrast floor, slot 0) and its quantisation warning did not all fire by id — see $(ALBUM_LAYOUT_GATE_LOG)"; exit 1; }; \
+	  grep -q '^  chrome pattern legs passed: 8 of 8$$' $(abspath $(ALBUM_LAYOUT_GATE_LOG)) \
+	    || { echo "album-layout-test: CHROME-ART-2's pattern legs (five spec refusals, both variants' default skin byte-identical to the pre-skin fills, rounded-tile's ruled remap) did not all hold — see $(ALBUM_LAYOUT_GATE_LOG)"; exit 1; }; \
 	  ! grep -q 'SELF-TEST FAILED' $(abspath $(ALBUM_LAYOUT_GATE_LOG)) \
 	    || { echo "album-layout-test: a reproduction leg failed — see $(ALBUM_LAYOUT_GATE_LOG)"; exit 1; }; \
 	  n=$$(grep -c '  ok   <-' $(abspath $(ALBUM_LAYOUT_GATE_LOG))); \
@@ -2269,7 +2271,7 @@ album-layout-test: toolchain-check
 	  [ $$status -eq 0 ] \
 	    || { tail -n 60 $(abspath $(ALBUM_LAYOUT_GATE_LOG)); echo "album-layout-test: the surface's host legs did not pass — see $(ALBUM_LAYOUT_GATE_LOG)"; exit 1; }; \
 	  s=$$(sed -n 's/^test result: ok\. \([0-9][0-9]*\) passed.*/\1/p' $(abspath $(ALBUM_LAYOUT_GATE_LOG)) | tail -1); \
-	  [ -n "$$s" ] && [ "$$s" -ge 43 ] || { echo "album-layout-test: collected '$$s' surface tests, needs >= 43 — the boot frame, the redraw rule, the clock, the bar, the line cut, the tile indices, the tiles, the palettes, the two rectangles, the bar-cell conversion, the bar's three §9.3 legs — follows the song and is full at the end of its track, at most one move per displayed second at every stride and length, and the uncapped control that names the defect the cap exists to stop (ALBUM-UI.md §9.3), the icon packing, the source-aware composite, the batch's overflow count, the page fill, the layered fall-through, the focus ring's placement leg (ALBUM-UI.md §4.2 option C, UI-4: a 16x16 OBJ centred on the item's cell, with no map cells for the indicator), the list scene drawing its own window through the generic text row with marks placed by kind (ALBUM-UI.md §5.2), the boot screen painting the card composition plus a prompt that fits its declared box (§6.1, §7.2), and the boot prompt drawing the play triangle with no pause bar anywhere on the frame (§7.2's inert chrome) are the whole of what 2a draws, and the chrome's OBJ index plan is five more legs (§11 note (5), ruling 4b): every hot cell owns exactly one OAM entry and the entries are the derived count, nothing outside a declared box owns one, an element's object heights add up to its declared pitch, every OBJ tile the plan reserves comes from a table that already exists, and the atlas is the top of OBJ tile memory where the loader's allocator cannot reach, and the chrome's OBJ palette bank is the top of OBJ palette memory with exactly one bank because every block indexes the same role table"; exit 1; }
+	  [ -n "$$s" ] && [ "$$s" -ge 44 ] || { echo "album-layout-test: collected '$$s' surface tests, needs >= 44 — the boot frame, the redraw rule, the clock, the bar, the line cut, the tile indices, the tiles, the palettes, the selected skin's fills (CHROME-ART-2), the two rectangles, the bar-cell conversion, the bar's three §9.3 legs — follows the song and is full at the end of its track, at most one move per displayed second at every stride and length, and the uncapped control that names the defect the cap exists to stop (ALBUM-UI.md §9.3), the icon packing, the source-aware composite, the batch's overflow count, the page fill, the layered fall-through, the focus ring's placement leg (ALBUM-UI.md §4.2 option C, UI-4: a 16x16 OBJ centred on the item's cell, with no map cells for the indicator), the list scene drawing its own window through the generic text row with marks placed by kind (ALBUM-UI.md §5.2), the boot screen painting the card composition plus a prompt that fits its declared box (§6.1, §7.2), and the boot prompt drawing the play triangle with no pause bar anywhere on the frame (§7.2's inert chrome) are the whole of what 2a draws, and the chrome's OBJ index plan is six more legs (§11 note (5), ruling 4b): every hot cell owns exactly one OAM entry and the entries are the derived count, nothing outside a declared box owns one, an element's object heights add up to its declared pitch, every OBJ tile the plan reserves comes from a table that already exists, and the atlas is the top of OBJ tile memory where the loader's allocator cannot reach, and the chrome's OBJ palette bank is the top of OBJ palette memory with exactly one bank because every block indexes the same role table"; exit 1; }
 	@echo "album-layout-test passed: §9.0's nine fireable 2a refusals each fired by id on a spec written"
 	@echo "  to be wrong about it, the measured face/interaction geometry reproduces from the tracked files"
 	@echo "  with every expected number labelled by its source, the declared bar grid reaches the ALBM1 header"
@@ -2920,7 +2922,7 @@ album-viz-check: toolchain-check album-bake
 # the target says so rather than claiming a green it did not measure.
 album-sprites-check:
 	@python3 scripts/sprite_audit.py --self-test
-	@python3 scripts/sprite_audit.py --scan $(ALBUM_CRATE_DIR) $(SPRITE_SRC_DIR)
+	@python3 scripts/sprite_audit.py --scan $(ALBUM_CRATE_DIR) --bg-spec $(ALBUM_LAYOUT_SPEC) $(SPRITE_SRC_DIR)
 
 # The human artifact, and the **only** build that names `product-start`: it opens on the record's
 # first track (track 0). The gate arms keep track 1, whose 4.3-minute master would make a scripted
@@ -3620,14 +3622,30 @@ album-preview: album-bake
 # that is not the one the states list declares — a picture added without the gate seeing it would be a
 # green that names nothing.
 SNAPSHOT_DIR := $(ALBUM_CRATE_DIR)/tests/snapshots
-SNAPSHOT_STATES := boot
+# `boot` is the album's own bake (its variant's default skin). `boot-<skin>` is the same frame drawn
+# with another declared chrome skin (CHROME-ART-2, ALBUM-PLAYER.md §11 note (5a)): one per skin the
+# product variant declares beyond its default.
+SNAPSHOT_STATES := boot boot-tile
+
+# One state's render into directory `$(1)`. A `boot-<skin>` state re-emits `layout.rs` for the album's
+# variant with that skin, renders, and puts the album's own `layout.rs` back whatever happened, so the
+# tree is left as `album-bake` wrote it.
+album_snapshot_state = skin=$${state\#boot}; skin=$${skin\#-}; keep=$$(mktemp); \
+	  cp $(abspath $(ALBUM_LAYOUT_RS)) $$keep || exit 1; \
+	  if [ -n "$$skin" ]; then \
+	    variant=$$(python3 scripts/album_bake.py "$(ALBUM)" --print-variant) \
+	      && python3 scripts/album_bake.py --emit-layout --variant "$$variant" --chrome "$$skin" >/dev/null \
+	      || { rm -f $$keep; exit 1; }; \
+	  fi; \
+	  ( cd $(GATE_NEUTRAL_CWD) && $(CARGO) run --quiet --release \
+	      --manifest-path $(ALBUM_MANIFEST) --target $(HOST_TRIPLE) --bin album-preview -- \
+	      $(1)/$$state ); status=$$?; \
+	  cmp -s $$keep $(abspath $(ALBUM_LAYOUT_RS)) || cp $$keep $(abspath $(ALBUM_LAYOUT_RS)); rm -f $$keep
 
 album-snapshots: album-bake
 	@mkdir -p $(abspath $(SNAPSHOT_DIR))
 	@for state in $(SNAPSHOT_STATES); do \
-	  ( cd $(GATE_NEUTRAL_CWD) && $(CARGO) run --quiet --release \
-	      --manifest-path $(ALBUM_MANIFEST) --target $(HOST_TRIPLE) --bin album-preview -- \
-	      $(abspath $(SNAPSHOT_DIR))/$$state ) || exit 1; \
+	  $(call album_snapshot_state,$(abspath $(SNAPSHOT_DIR))); [ $$status -eq 0 ] || exit 1; \
 	done
 	@rm -f $(abspath $(SNAPSHOT_DIR))/*-4x.png $(abspath $(SNAPSHOT_DIR))/*-4x.png.txt
 	@ls -l $(abspath $(SNAPSHOT_DIR))
@@ -3636,9 +3654,8 @@ album-snapshots: album-bake
 album-preview-check: album-bake
 	@tmp=$$(mktemp -d); \
 	  for state in $(SNAPSHOT_STATES); do \
-	    ( cd $(GATE_NEUTRAL_CWD) && $(CARGO) run --quiet --release \
-	        --manifest-path $(ALBUM_MANIFEST) --target $(HOST_TRIPLE) --bin album-preview -- \
-	        $$tmp/$$state ) || { echo "album-preview-check: the instrument failed on $$state"; rm -rf $$tmp; exit 1; }; \
+	    $(call album_snapshot_state,$$tmp); \
+	    [ $$status -eq 0 ] || { echo "album-preview-check: the instrument failed on $$state"; rm -rf $$tmp; exit 1; }; \
 	  done; \
 	  tracked=$$(ls $(abspath $(SNAPSHOT_DIR))/*-1x.png $(abspath $(SNAPSHOT_DIR))/*-1x.png.txt 2>/dev/null | wc -l); \
 	  fresh=$$(ls $$tmp/*-1x.png $$tmp/*-1x.png.txt 2>/dev/null | wc -l); \

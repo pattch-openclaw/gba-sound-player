@@ -64,6 +64,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import album_prep
 import album_viz  # numpy is imported inside its functions, so an album without [viz] never loads it
 import chrome_palette  # CHROME-ART-1: the spec's [chrome_palette] roles + the tracked .aseprite values
+import chrome_patterns  # CHROME-ART-2: the [[chrome_pattern]] menu and the variants' skins
 from album_prep import (
     PRODUCT_CLOCK_HZ,
     Refusal,
@@ -344,13 +345,19 @@ class Config:
         # geometry. Anything else in this section would be an ad-hoc geometry
         # knob, which is the thing §5.0's band re-rule exists to forbid, so the
         # section has exactly one key and an unknown one is refused by name.
-        for key in sorted(set(layout) - {"variant"}):
+        for key in sorted(set(layout) - {"variant", "chrome"}):
             raise Refusal(
                 "config",
-                f"{path}: [layout] {key} is not a field of that section; `variant` is the only one "
-                "(§5.0: geometry is declared in layout_spec.toml, and album.toml selects)",
+                f"{path}: [layout] {key} is not a field of that section; `variant` and `chrome` are the "
+                "only ones (§5.0: geometry is declared in layout_spec.toml, and album.toml selects)",
             )
         self.layout_variant = str(layout.get("variant") or "").strip()
+        # CHROME-ART-2: which of the variant's declared skins to draw; absent = the variant's first.
+        # Resolved against the spec in `layout_for` (`chrome-skin-unknown`), like `variant` is.
+        chrome = layout.get("chrome", "")
+        if not isinstance(chrome, str):
+            raise Refusal("config", f"{path}: [layout] chrome is a skin id (a string)")
+        self.layout_chrome = chrome.strip()
 
         # 2b PR-(4): the album's art data. The allow-list is the §9 example's keys; a
         # key the bake does not implement is refused rather than ignored, and the two
@@ -2034,7 +2041,7 @@ def check_only(config_path: Path, backend: str | None = None) -> int:
     limit left is `over-budget`, because the cart total depends on the encoded size.
     """
     config = Config(config_path, backend)
-    _spec, variant, facts = layout_for(config.layout_variant)
+    _spec, variant, facts = layout_for(config.layout_variant, chrome_skin=config.layout_chrome)
     # The glyph atlas is the bake's next step after this one (`album_glyph_step`), and a variant
     # the layout spec declares can still have no derivable atlas (variant A: `pitch-not-tileable`).
     # Print mode writes nothing and takes a tenth of a second (RB-1.3).
@@ -2090,7 +2097,7 @@ def bake(config_path: Path, backend: str | None = None) -> int:
     # the ROM has no way to draw. Nothing about this is a separate build step —
     # §5.0's step 5 and §11's PR-(1) row are explicit that `make album-bake` is
     # what runs the generator.
-    spec, variant, facts = layout_for(config.layout_variant)
+    spec, variant, facts = layout_for(config.layout_variant, chrome_skin=config.layout_chrome)
     # 2b PR-(4): the album's cover is generated *after* the layout is resolved (the box is
     # checked against the variant it derives) and *before* anything is written, so a refused
     # box never leaves a stale ART1 or a module whose pool term disagrees with the image.
@@ -2636,6 +2643,8 @@ LAYOUT_REGISTER = (
      "declares `cycle = true` and so is reachable with `L`/`R`; or it is the only scene declared, so the "
      "registry's ring is empty and nothing else is reachable (ALBUM-UI.md §7.2, U15)"),
     ("title-fit", "a title the one-line elision still cannot render: the box the variant declares for the element that draws titles is narrower than the protected prefix plus the ellipsis marker at the declared face and raster (§5.5, D9). An over-long title on a box that is merely small is elided and printed as a note, so the input this row refuses is a box, not a string — which is why its leg narrows a box"),
+    ("chrome-skin-unknown", "`album.toml`'s `[layout] chrome` names a skin the selected variant does not declare (CHROME-ART-2, ALBUM-PLAYER.md §11 note (5a))"),
+    ("chrome-pattern-unmapped", "a chrome pattern does not declare one role per distinct colour of its source (or per mark of its builtin): a merge must be declared, never made silently"),
 )
 
 #: §9.0's two cart-budget rows, **re-homed from Phase 3 by 2b PR-(1)** (§11's 2b note:
@@ -3326,7 +3335,7 @@ class VariantSpec:
         "obj_tiles", "obj_entries", "obj_vpal_banks", "obj_per_line",
         "obj_chrome_tiles", "obj_chrome_entries", "obj_chrome_banks",
         "obj_focus_tiles", "obj_focus_entries", "obj_focus_banks",
-        "item", "palette",
+        "item", "palette", "chrome",
     )
 
     def __init__(self, doc: dict, index: int) -> None:
@@ -3465,6 +3474,9 @@ class VariantSpec:
         self.elements = [ElementSpec(item, f"{where} [[element]] #{i}") for i, item in enumerate(doc.get("element") or [])]
         self.item_list = [ItemSpec(item, f"{where} [[item]] #{i}") for i, item in enumerate(doc.get("item") or [])]
         self.palettes = [PaletteSpec(item, f"{where} [[palette]] #{i}") for i, item in enumerate(doc.get("palette") or [])]
+        # CHROME-ART-2 (ALBUM-PLAYER.md §11 note (5a)): the skins this variant offers, first = default.
+        # Their pattern names are checked against the spec's menu in `LayoutSpec`, which owns it.
+        self.skins = chrome_patterns.parse_skins(doc.get("chrome"), where)
         for field, items, key in (
             ("band", self.bands, "id"), ("scene", self.scenes, "name"), ("element", self.elements, "id"),
             ("item", self.item_list, "id"), ("palette", self.palettes, "role"),
@@ -3479,7 +3491,7 @@ class VariantSpec:
 class LayoutSpec:
     """The tracked spec, parsed and self-consistent (§5.0)."""
 
-    KEYS = ("meta", "face", "variant", "chrome_palette")
+    KEYS = ("meta", "face", "variant", "chrome_palette", "chrome_pattern")
     META_KEYS = ("screen_tiles", "map_tiles", "tile_px", "pool_slots", "resident_scene_max")
 
     def __init__(self, path: Path) -> None:
@@ -3517,12 +3529,25 @@ class LayoutSpec:
         # .aseprite whose palette gives each role its value. Application-wide, like the faces: a
         # per-variant or per-album choice of palette is CHROME-ART-2's skin, not this table.
         self.chrome_palette = chrome_palette.load(doc.get("chrome_palette"), str(path))
+        # CHROME-ART-2: the fill patterns every skin chooses from, remapped onto the roles above.
+        self.chrome_patterns = chrome_patterns.PatternMenu(doc.get("chrome_pattern"), self.chrome_palette, str(path))
         self.faces = [FaceSpec(item, index) for index, item in enumerate(doc.get("face") or [])]
         self.variants = [VariantSpec(item, index) for index, item in enumerate(doc.get("variant") or [])]
         if not self.variants:
             raise Refusal("spec", f"{path}: no [[variant]] declared — a layout spec with no variant is a description of nothing")
         if len({variant.id for variant in self.variants}) != len(self.variants):
             raise Refusal("spec", f"{path}: duplicate [[variant]] id")
+        for variant in self.variants:
+            where = f"{path}: [[variant]] {variant.id}"
+            self.chrome_patterns.check_skins(variant.skins, where)
+            # A variant that prices chrome art draws the four fills, so it must say which patterns they
+            # are; the measurement variants (`chrome_art_tiles = 0`) draw none and declare none.
+            if variant.chrome_art_tiles > 0 and not variant.skins:
+                raise Refusal(
+                    "spec",
+                    f"{where}: chrome_art_tiles = {variant.chrome_art_tiles} prices the chrome's fills, and "
+                    "the variant declares no [[variant.chrome.skin]] to say which patterns they are",
+                )
         if len({face.id for face in self.faces}) != len(self.faces):
             raise Refusal("spec", f"{path}: duplicate [[face]] id")
 
@@ -3644,6 +3669,9 @@ class VariantFacts:
     def __init__(self, spec: LayoutSpec, variant: VariantSpec) -> None:
         self.spec = spec
         self.variant = variant
+        # CHROME-ART-2: the skin `layout.rs` draws. The variant's first unless `layout_for` was
+        # given the album's `[layout] chrome`.
+        self.skin = variant.skins[0] if variant.skins else None
         self.tile_px = spec.tile_px
         self.id = variant.id
         self.product = variant.product
@@ -4756,7 +4784,8 @@ def product_variants(spec: LayoutSpec) -> list[VariantSpec]:
 
 
 def layout_for(config_variant: str,
-               spec_path: Path = DEFAULT_LAYOUT_SPEC) -> tuple[LayoutSpec, VariantSpec, VariantFacts]:
+               spec_path: Path = DEFAULT_LAYOUT_SPEC,
+               chrome_skin: str = "") -> tuple[LayoutSpec, VariantSpec, VariantFacts]:
     """The spec, the variant this album selects, and everything it derives.
 
     This is the bake's first act, before a single sample is packed. §6's
@@ -4786,7 +4815,10 @@ def layout_for(config_variant: str,
                 "either the spec names exactly one or the config names one",
             )
         variant = eligible[0]
-    return spec, variant, derive_variant(spec, variant)
+    facts = derive_variant(spec, variant)
+    # CHROME-ART-2: the album's `[layout] chrome`, or the variant's first skin.
+    facts.skin = chrome_patterns.select(variant.skins, chrome_skin, f"[[variant]] {variant.id}")
+    return spec, variant, facts
 
 
 def read_layout_module(path: Path) -> dict[str, object]:
@@ -5223,6 +5255,9 @@ def report_text(spec: LayoutSpec, facts_list: list[VariantFacts],
     lines.append("")
     lines.append("[chrome palette]")
     lines.extend(spec.chrome_palette.report_lines())
+    lines.append("")
+    lines.append("[chrome patterns]")
+    lines.extend(chrome_patterns.report_lines(spec.chrome_patterns, [(v.id, v.skins) for v in spec.variants]))
     lines.append("")
     lines.append("[measurement render]")
     lines.extend(measurement_block())
@@ -6062,6 +6097,8 @@ def layout_rs_text(facts: VariantFacts) -> str:
     add("}")
     add("const _: () = assert!(palette_banks_total() <= 16, \"§5.4's allocation exceeds 16 banks\");")
     out.extend(spec.chrome_palette.rust_lines())
+    if facts.skin is not None:
+        out.extend(chrome_patterns.rust_lines(spec.chrome_patterns, variant.skins, facts.skin))
     add("")
     return "\n".join(out) + "\n"
 
@@ -6081,7 +6118,33 @@ roles = ["transparent", "ink", "ink_dim", "accent", "chrome_dark", "chrome_mid",
 contrast_ink = "ink"
 contrast_surfaces = ["chrome_dark", "chrome_mid", "chrome_light", "bar_track"]
 contrast_floor = 4.5
+
+[[chrome_pattern]]
+id = "solid_light"
+builtin = "solid"
+roles = ["chrome_light"]
+
+[[chrome_pattern]]
+id = "checker_mid"
+builtin = "checker"
+roles = ["chrome_mid", "chrome_dark"]
+
+[[chrome_pattern]]
+id = "sparse_light"
+builtin = "sparse"
+roles = ["chrome_light", "chrome_dark"]
+
+[[chrome_pattern]]
+id = "rounded"
+source = "assets/sprites/rounded-tile.aseprite"
+roles = ["chrome_dark", "chrome_dark", "chrome_mid", "chrome_light"]
 """
+
+#: Fixture variant F's skins (CHROME-ART-2): a line of its own so a leg can remove it whole.
+FIXTURE_SKINS_LINE = (
+    'chrome = {skin=[{id="dither", chrome="checker_mid", title="sparse_light", scene="solid_light"}, '
+    '{id="tile", chrome="checker_mid", title="rounded", scene="solid_light"}]}\n'
+)
 
 FIXTURE_BASE = """
 [meta]
@@ -6119,7 +6182,7 @@ obj_focus_entries = 1
 obj_focus_banks = 1
 band = [{id="chrome", rows=2, always=true}, {id="title", rows=2, always=true}, {id="scene", rows=16, always=false}]
 palette = [{role="text", banks=[0]}, {role="chrome", banks=[1]}, {role="art", banks=[3]}, {role="viz", banks=[4]}, {role="game", banks=[5]}]
-scene = [{name="boot", phase="2b", band="scene", kind="composite", resident=false, focus="none", cycle=false}, {name="art", phase="2b", band="scene", kind="art", resident=true, min_boxes=1, focus="none"}, {name="list", phase="2b", band="scene", kind="text", resident=true, min_visible_rows=4, focus="items", enter="now_playing", edge="exit_to_chrome"}, {name="title_card", phase="2b", band="scene", kind="composite", resident=false, shares_image="art", focus="none"}]
+""" + FIXTURE_SKINS_LINE + """scene = [{name="boot", phase="2b", band="scene", kind="composite", resident=false, focus="none", cycle=false}, {name="art", phase="2b", band="scene", kind="art", resident=true, min_boxes=1, focus="none"}, {name="list", phase="2b", band="scene", kind="text", resident=true, min_visible_rows=4, focus="items", enter="now_playing", edge="exit_to_chrome"}, {name="title_card", phase="2b", band="scene", kind="composite", resident=false, shares_image="art", focus="none"}]
 element = [
   {id="clock", kind="text", band="chrome", x0=0, y0=0, x1=11, y1=1, face="fixture", row_px=16, banks=[0]},
   {id="keyart", kind="art", band="chrome", x0=20, y0=0, x1=29, y1=1, banks=[1]},
@@ -6216,6 +6279,9 @@ FIXTURE_LEGS = (
     ("scene-boot-and-cycled", "the start screen claims a focus, while it answers no action but `Start`",
      ('name="boot", phase="2b", band="scene", kind="composite", resident=false, focus="none", cycle=false',
       'name="boot", phase="2b", band="scene", kind="text", resident=false, min_visible_rows=1, focus="items", cycle=false')),
+    ("chrome-pattern-unmapped", "rounded-tile's four colours mapped onto three roles, no merge declared",
+     ('roles = ["chrome_dark", "chrome_dark", "chrome_mid", "chrome_light"]',
+      'roles = ["chrome_dark", "chrome_mid", "chrome_light"]')),
 )
 
 #: The §9.0 row this tool cannot reach from the fixture's own geometry, so its leg
@@ -6646,6 +6712,8 @@ def layout_self_test() -> int:
         ("layout-variant-unknown", "asking for a variant the spec does not declare", lambda: spec.variant("Z")),
         ("bar-cells-disagree", "three artifacts carrying three different cell counts", lambda: assert_bar_grid_agrees(20, 32, 20, "the fixture's [layout]")),
         ("title-fit", "a title element one tile column wide: no rendering, elided or not", title_box_narrower_than_the_marker),
+        ("chrome-skin-unknown", "an album asking for a skin the variant does not declare",
+         lambda: chrome_patterns.select(spec.variants[0].skins, "no_such_skin", "the product spec")),
     ):
         try:
             call()
@@ -6882,6 +6950,78 @@ def layout_self_test() -> int:
     print(f"  chrome palette legs fired: {palette_fired} of {len(palette_legs) + 1}")
     if palette_fired != len(palette_legs) + 1:
         failures.append("chrome palette: a CHROME-ART-1 refusal or its warning did not fire by id")
+
+    # -- CHROME-ART-2: the pattern menu and the skins (ALBUM-PLAYER.md §11 note (5a)) ------------
+    #
+    # The two register rows (`chrome-pattern-unmapped`, `chrome-skin-unknown`) are counted above; these
+    # are the spec-shape refusals around them, and the claims that make the step safe to land: the
+    # default skin draws the pre-skin chrome byte for byte, and the ruled remap is the one applied.
+    pattern_ok = 0
+    over_cap = "\n".join(
+        f'[[chrome_pattern]]\nid = "extra_{i}"\nbuiltin = "solid"\nroles = ["chrome_dark"]\n'
+        for i in range(chrome_patterns.MENU_CAP)
+    )
+    pattern_legs = (
+        ("a builtin given the wrong number of roles", "chrome-pattern-unmapped",
+         ('builtin = "checker"\nroles = ["chrome_mid", "chrome_dark"]', 'builtin = "checker"\nroles = ["chrome_mid"]')),
+        ("a pattern drawing a role the contrast floor does not cover", "palette-contrast-below-floor",
+         ('builtin = "solid"\nroles = ["chrome_light"]', 'builtin = "solid"\nroles = ["accent"]')),
+        ("a skin naming a pattern the menu does not declare", "spec",
+         ('title="rounded"', 'title="no_such_pattern"')),
+        ("a menu past its cap", "spec",
+         ('id = "rounded"', over_cap + '\n[[chrome_pattern]]\nid = "rounded"')),
+        ("a variant pricing chrome art with no skin", "spec",
+         (FIXTURE_SKINS_LINE, "")),
+    )
+    for how, rule, mutation in pattern_legs:
+        text = _fixture_text(mutation)
+        try:
+            LayoutSpec(_write_spec(budget_tmp, text, "pattern.toml"))
+            note = "DID NOT FIRE"
+            failures.append(f"chrome pattern: {how} — no refusal at all")
+        except Refusal as exc:
+            if exc.rule != rule:
+                note = f"WRONG REFUSAL ({exc.rule})"
+                failures.append(f"chrome pattern: {how} — expected {rule}, got {exc.rule}: {exc.detail}")
+            else:
+                note = f"{rule} ✓"
+                pattern_ok += 1
+        print(f"  {'chrome pattern':28}  {how:58}  {note}")
+    live = LayoutSpec(DEFAULT_LAYOUT_SPEC)
+    # The pre-skin fills, written out as bytes rather than re-derived by the builtins: a second path.
+    # Roles 4/5/6 are chrome_dark/mid/light; the low nibble is a pair's left pixel.
+    pre_skin = {
+        "chrome": bytes(([0x45] * 4 + [0x54] * 4) * 4),
+        "title": bytes(([0x46, 0x44, 0x46, 0x44] + [0x64, 0x44, 0x64, 0x44]
+                        + [0x44, 0x46, 0x44, 0x46] + [0x44, 0x64, 0x44, 0x64]) * 2),
+        "scene": bytes([0x66] * 32),
+    }
+    for variant in live.variants:
+        if not variant.skins:
+            continue
+        default = variant.skins[0]
+        drawn = {fill: live.chrome_patterns.by_id[default.fills[fill]].tile for fill in chrome_patterns.FILLS}
+        same = all(drawn[fill] == pre_skin[fill] for fill in chrome_patterns.FILLS)
+        if same:
+            pattern_ok += 1
+        else:
+            failures.append(f"chrome pattern: variant {variant.id}'s default skin {default.id} is not the pre-skin chrome")
+        print(f"  {'chrome pattern':28}  {f'variant {variant.id} default skin = the pre-skin fills':58}  "
+              f"{'byte-identical ✓' if same else 'DIFFERS'}")
+    rounded = live.chrome_patterns.by_id.get("rounded")
+    ruled = [((34, 32, 52), "chrome_dark"), ((69, 40, 60), "chrome_dark"),
+             ((50, 60, 57), "chrome_mid"), ((89, 86, 82), "chrome_light")]
+    if rounded is not None and rounded.remap == ruled and rounded.distinct == 3:
+        pattern_ok += 1
+        note = "as ruled ✓ (4 colours, 3 roles)"
+    else:
+        note = f"WRONG ({None if rounded is None else rounded.remap})"
+        failures.append(f"chrome pattern: rounded-tile's remap is not the 2026-12-09 ruling: {note}")
+    print(f"  {'chrome pattern':28}  {'rounded-tile remapped dark to light':58}  {note}")
+    pattern_total = len(pattern_legs) + sum(1 for v in live.variants if v.skins) + 1
+    print(f"  chrome pattern legs passed: {pattern_ok} of {pattern_total}")
+    if pattern_ok != pattern_total:
+        failures.append("chrome pattern: a CHROME-ART-2 leg did not hold")
     shutil.rmtree(budget_tmp, ignore_errors=True)
 
     # -- the reproduction legs: this tool must reproduce the plan's arithmetic -------
@@ -8319,6 +8459,8 @@ def main(argv: list[str] | None = None) -> int:
                            "`over-budget` is asked")
     parser.add_argument("--layout-only", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--variant", default="", help="ask for a variant other than [layout]'s (a test instrument)")
+    parser.add_argument("--chrome", default="", help="with --emit-layout: a chrome skin other than the variant's "
+                                                     "first (`make album-snapshots` draws one per skin)")
     parser.add_argument("--spec", default=str(DEFAULT_LAYOUT_SPEC), help="the layout spec to read (a test instrument)")
     parser.add_argument("--print-clock", action="store_true",
                         help="print the clock profile name the album declares for --backend (or [out] backend) "
@@ -8339,7 +8481,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.print_variant:
             config = Config(Path(args.album).resolve(), args.backend or None)
-            print(layout_for(config.layout_variant)[1].id)
+            print(layout_for(config.layout_variant, chrome_skin=config.layout_chrome)[1].id)
             return 0
         if args.check_only:
             return check_only(Path(args.album).resolve(), args.backend or None)
@@ -8364,7 +8506,7 @@ def main(argv: list[str] | None = None) -> int:
                     for line in derived.lines(gate=variant.product):
                         print(line)
             if args.emit_layout:
-                facts = layout_for(args.variant, spec_path)[2]
+                facts = layout_for(args.variant, spec_path, args.chrome)[2]
                 write_atomic(DEFAULT_LAYOUT_RS, layout_rs_text(facts).encode("utf-8"))
                 print(f"album-layout-gen: wrote {_relative(DEFAULT_LAYOUT_RS)}")
             if args.emit_report:

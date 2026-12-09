@@ -1108,6 +1108,47 @@ fn the_palettes_are_the_declared_roles_and_the_bar_reads_without_hue() {
     }
 }
 
+/// `CHROME-ART-2`'s survival leg, read from the ROM's side: the selected skin is one the variant
+/// declares, each fill tile is the generated pattern for its band, and each draws exactly as many
+/// distinct roles as its declared mapping names (a remap that lost or merged a colour the skin did not
+/// declare would draw a different count). The bake's own leg checks the per-role pixel sets; this one
+/// checks that the tiles the ROM uploads are those tiles.
+#[test]
+fn the_fills_are_the_selected_skins_patterns() {
+    assert!(
+        layout::CHROME_SKINS.contains(&layout::CHROME_SKIN),
+        "the baked skin {} is not one the variant declares",
+        layout::CHROME_SKIN
+    );
+    for (i, band) in layout::CHROME_FILLS.iter().enumerate() {
+        let tile = match *band {
+            "chrome" => chrome::FILL_CHROME,
+            "title" => chrome::FILL_TITLE,
+            "scene" => chrome::FILL_SCENE,
+            other => panic!("the skin names a fill ({other}) the chrome does not draw"),
+        };
+        let drawn = &chrome::TILES[tile as usize];
+        assert_eq!(
+            drawn,
+            &layout::CHROME_FILL_TILES[i],
+            "the {band} fill is not the skin's generated tile"
+        );
+        let mut roles = std::collections::BTreeSet::new();
+        for byte in drawn {
+            roles.insert(byte & 0x0F);
+            roles.insert(byte >> 4);
+        }
+        assert_eq!(
+            roles.len(),
+            usize::from(layout::CHROME_FILL_DISTINCT[i]),
+            "the {band} fill ({}) draws {} roles; its mapping declares {}",
+            layout::CHROME_FILL_PATTERNS[i],
+            roles.len(),
+            layout::CHROME_FILL_DISTINCT[i]
+        );
+    }
+}
+
 /// §5.6's "a scene cannot invalidate a measurement": the region's fills never touch a chrome cell,
 /// and the surface's own writes never leave its two bands.
 #[test]

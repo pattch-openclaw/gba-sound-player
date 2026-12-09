@@ -487,6 +487,21 @@ class SpriteReport:
     tags: list[Tag]
     findings: list[Finding]
     art: list[str]
+    # `obj` (an `include_aseprite!` sprite, priced against the OBJ pool) or `bg` (a BG tile the bake
+    # emits, such as a CHROME-ART-2 chrome pattern; it spends a BG slot and no OBJ tile or bank).
+    role: str = "obj"
+
+
+def bg_sources(spec: Path) -> set[Path]:
+    """The sources a layout spec's `[[chrome_pattern]]` rows read: BG tiles the bake emits, not sprites."""
+    import tomllib  # stdlib since 3.11; imported here so the audit itself stays importable on older hosts
+
+    with open(spec, "rb") as handle:
+        doc = tomllib.load(handle)
+    repo = spec.resolve()
+    while repo != repo.parent and not (repo / ".git").exists():
+        repo = repo.parent
+    return {(repo / row["source"]).resolve() for row in doc.get("chrome_pattern", []) if "source" in row}
 
 
 def _failed(path: Path, ident: str, message: str) -> SpriteReport:
@@ -511,7 +526,7 @@ def _ascii(sprite: Aseprite, pixels: list[tuple[int, int, int, int]],
     return rows
 
 
-def audit(path: Path) -> SpriteReport:
+def audit(path: Path, role: str = "obj") -> SpriteReport:
     try:
         sprite = read_aseprite(path)
     except Refuse as exc:
@@ -582,7 +597,9 @@ def audit(path: Path) -> SpriteReport:
             f"{a} and {b} both become {to_rgb15(a):#06x} after 5-bit truncation — "
             "identical on screen, and one wasted palette entry",
         ))
-    if not sprite.tags:
+    if role == "bg":
+        pass  # no `include_aseprite!` call: tags generate nothing, and the OBJ pool is not spent
+    elif not sprite.tags:
         findings.append(Finding(
             "refuse", "sprite-tag-missing",
             "no tags: `include_aseprite!` emits a `Tag` per *tag*, so a file with none "
@@ -612,7 +629,7 @@ def audit(path: Path) -> SpriteReport:
                     "`Invalid direction, this is a bug in image converter or agb`",
                 ))
 
-    if tiles > OBJ_TILES_TOTAL:
+    if role == "obj" and tiles > OBJ_TILES_TOTAL:
         findings.append(Finding(
             "refuse", "sprite-obj-tiles-over-pool",
             f"{tiles} tiles exceeds the whole OBJ pool ({OBJ_TILES_TOTAL}); agb panics "
@@ -623,7 +640,7 @@ def audit(path: Path) -> SpriteReport:
         path=path, width=sprite.width, height=sprite.height, frames=sprite.num_frames,
         sizes_ok=sizes_ok, tiles=tiles, colours=colours, partial_alpha=partial,
         collisions=collisions, palettes=palettes, tags=sprite.tags,
-        findings=findings, art=art,
+        findings=findings, art=art, role=role,
     )
 
 
@@ -664,10 +681,16 @@ def report_lines(reports: list[SpriteReport], strict: bool) -> tuple[list[str], 
                 f"{t.name} ({t.from_frame + 1}..{t.to_frame + 1})" for t in report.tags
             )
             lines.append(f"  tags     {tags or 'NONE'}")
-            lines.append(
-                f"  obj      {report.tiles} of {OBJ_TILES_TOTAL} tiles "
-                f"({100.0 * report.tiles / OBJ_TILES_TOTAL:.1f}%)"
-            )
+            if report.role == "bg":
+                lines.append(
+                    f"  bg       {report.tiles} BG slot(s), 0 OBJ tiles: a chrome pattern the bake "
+                    "emits, priced in the BG pool's chrome term"
+                )
+            else:
+                lines.append(
+                    f"  obj      {report.tiles} of {OBJ_TILES_TOTAL} tiles "
+                    f"({100.0 * report.tiles / OBJ_TILES_TOTAL:.1f}%)"
+                )
             if report.art:
                 lines.append("  art")
                 lines.extend(f"    {row}" for row in report.art)
@@ -680,6 +703,11 @@ def report_lines(reports: list[SpriteReport], strict: bool) -> tuple[list[str], 
                 lines.append(f"  WARN    {finding.ident}: {finding.message}")
             else:
                 lines.append(f"  note    {finding.ident}: {finding.message}")
+        if report.role == "bg":
+            # Its colours become palette roles at the bake (CHROME-ART-2), so it spends no OBJ tile,
+            # no OBJ bank and no entry in the sprite set's colour union.
+            lines.append("")
+            continue
         tiles += report.tiles
         palettes.extend(report.palettes)
         for palette in report.palettes:
@@ -868,6 +896,21 @@ def self_test() -> int:
         leg("index 0 of an indexed sprite is transparent",
             report.art[8].count(".") == 14, report.art[8])
 
+        # CHROME-ART-2: a BG source (a chrome pattern) is audited but spends no OBJ budget, and
+        # needs no tag because no `include_aseprite!` call reads it. The same file as `obj` is refused.
+        (tmp / "bg").mkdir()
+        untagged = _build_fixture(tmp / "bg", width=8, height=8, tag=False)
+        as_bg = audit(untagged, "bg")
+        leg("a bg source needs no tag",
+            not [f for f in as_bg.findings if f.severity == "refuse"], as_bg.findings)
+        bg_lines, bg_status = report_lines([as_bg], strict=False)
+        leg("a bg source spends no OBJ tile or bank",
+            bg_status == 0 and any("0 OBJ tile(s)" in line and "0 palette bank(s)" in line
+                                   for line in bg_lines), bg_lines[-2:])
+        as_obj = audit(untagged)
+        leg("the same untagged file as an obj source is refused",
+            any(f.ident == "sprite-tag-missing" for f in as_obj.findings), as_obj.findings)
+
         for chunks_form in ("04", "11", "04+2019"):
             report = audit(_build_fixture(tmp, indexed=True, palette_chunks=chunks_form))
             leg(f"an indexed sprite with palette chunk(s) {chunks_form} is accepted",
@@ -972,6 +1015,9 @@ def main(argv: list[str] | None = None) -> int:
                         help="treat warnings as refusals")
     parser.add_argument("--json", action="store_true", help="machine-readable output")
     parser.add_argument("--self-test", action="store_true")
+    parser.add_argument("--bg-spec", type=Path, metavar="LAYOUT_SPEC",
+                        help="a layout spec whose [[chrome_pattern]] sources are BG tiles: audited, "
+                             "but priced as BG slots rather than OBJ tiles")
     args = parser.parse_args(argv)
 
     if args.self_test:
@@ -1021,11 +1067,17 @@ def main(argv: list[str] | None = None) -> int:
                   file=sys.stderr)
             return 2
 
-    reports = [audit(path) for path in unique]
+    bg = bg_sources(args.bg_spec) if args.bg_spec is not None else set()
+    reports = [audit(path, "bg" if path.resolve() in bg else "obj") for path in unique]
     if args.scan is not None:
         wired = {p.resolve() for p in scanned}
         for report in reports:
-            if report.path.resolve() not in wired:
+            if report.role == "bg":
+                report.findings.append(Finding(
+                    "note", "sprite-bg-pattern",
+                    f"read by the bake as a [[chrome_pattern]] in {args.bg_spec}: a BG tile, not a sprite",
+                ))
+            elif report.path.resolve() not in wired:
                 report.findings.append(Finding(
                     "note", "sprite-unreferenced",
                     "no include_aseprite! names this file yet — audited, but not drawn",
@@ -1049,6 +1101,7 @@ def main(argv: list[str] | None = None) -> int:
                 "tiles": r.tiles,
                 "colours": r.colours,
                 "tags": [t.name for t in r.tags],
+                "role": r.role,
                 "findings": [{"severity": f.severity, "id": f.ident,
                               "message": f.message} for f in r.findings],
             } for r in reports],
