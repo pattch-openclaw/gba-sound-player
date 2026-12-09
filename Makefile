@@ -2196,8 +2196,8 @@ album-layout-test: toolchain-check
 	  tail -n 25 $(abspath $(ALBUM_LAYOUT_GATE_LOG)); \
 	  [ $$status -eq 0 ] \
 	    || { echo "album-layout-test: the layout self-test refused — see $(ALBUM_LAYOUT_GATE_LOG)"; exit 1; }; \
-	  grep -q '^  register rows fired: 22 of 22$$' $(abspath $(ALBUM_LAYOUT_GATE_LOG)) \
-	    || { echo "album-layout-test: §9.0's register did not fire all of its rows by id (2a's nine + ALBUM-UI.md §6's ten interaction rows + BOOT's scene-registry row) — see $(ALBUM_LAYOUT_GATE_LOG)"; exit 1; }; \
+	  grep -q '^  register rows fired: 24 of 24$$' $(abspath $(ALBUM_LAYOUT_GATE_LOG)) \
+	    || { echo "album-layout-test: §9.0's register did not fire all of its rows by id (2a's nine + ALBUM-UI.md §6's ten interaction rows + BOOT's scene-registry row + note (5) ruling 4's two OBJ-reservation rows) — see $(ALBUM_LAYOUT_GATE_LOG)"; exit 1; }; \
 	  grep -q '^  budget rows fired: 2 of 2$$' $(abspath $(ALBUM_LAYOUT_GATE_LOG)) \
 	    || { echo "album-layout-test: the two budget rows 2b PR-(1) re-homed (over-budget, over-track-count) did not both fire by id — see $(ALBUM_LAYOUT_GATE_LOG)"; exit 1; }; \
 	  grep -q '^  scene schema legs fired: 4 of 4$$' $(abspath $(ALBUM_LAYOUT_GATE_LOG)) \

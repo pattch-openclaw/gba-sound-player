@@ -5345,9 +5345,13 @@ mod rom {
         drop(clock);
         // AP-6's data, on every run: the ring's spend against the variant's declared OBJ
         // budget and the hardware pool. A sprite is invisible to every BG-side refusal, so a
-        // hardware report has to carry this line or the OBJ side is unattributed.
+        // hardware report has to carry this line or the OBJ side is unattributed. The chrome
+        // half of the line is the DERIVED term (note (5) ruling 4), printed beside the
+        // ceiling the variant declared: the bake refuses the gap, so seeing both numbers here
+        // is the same claim from the running side, and `worst line` is the scanline two boxes
+        // share without touching.
         agb::println!(
-            "[album-rom] obj: focus {} tiles/{} entries/{} banks of budget {}/{}/{} (pool 1024/128/16); chrome projection {}/{}/{}; per line {}/{}",
+            "[album-rom] obj: focus {} tiles/{} entries/{} banks of budget {}/{}/{} (pool 1024/128/16); chrome derived {}/{} of ceiling {}/{} (glyph {} + icons {} + bar {}), banks named {} of declared {}; worst line {}/{}",
             focus_ring::TILES,
             focus_ring::ENTRIES,
             focus_ring::BANKS,
@@ -5356,9 +5360,15 @@ mod rom {
             layout::OBJ_BANKS_BUDGET,
             layout::OBJ_CHROME_TILES,
             layout::OBJ_CHROME_ENTRIES,
+            layout::OBJ_CHROME_TILES_CEILING,
+            layout::OBJ_CHROME_ENTRIES_CEILING,
+            layout::OBJ_GLYPH_TILES,
+            layout::OBJ_ICON_TILES,
+            layout::OBJ_BAR_TILES,
+            layout::OBJ_CHROME_BANKS_NAMED,
             layout::OBJ_CHROME_BANKS,
-            layout::OBJ_PER_LINE_BUDGET,
-            64
+            layout::OBJ_CHROME_LINE_MAX,
+            layout::OBJ_PER_LINE_BUDGET
         );
         agb::println!(
             "[album-rom] boot: surface={}c parse={}c ui={}c open={}c gate={}c prompt={}c wait={}c prefill={}c total={}c",

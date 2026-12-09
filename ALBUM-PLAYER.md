@@ -763,11 +763,16 @@ shadow, and a DMA started in VBlank copies it while the main loop continues. Two
 | storage | BG cells + map vs OBJ sprites | where the pixels live, which pool pays |
 
 **`CHROME-OBJ`: the chrome as OBJ** (the item in progress; its rulings are §11's note (5)). Scope is
-the chrome only: title (20 cells), clock (12), state word (9), the item drawings, bar (10), about
-**56 OAM entries of 128**, 8×16 sprites per text column, 8×8 per icon or bar cell, at most 26 on a
-line. It needs the glyph atlas and icon/bar tiles copied into OBJ VRAM (about 202 tiles ≈ 6.3 KiB of
-the 1,024-tile pool), one OBJ palette bank, and a **range-scoped OAM shadow** (56 × 8 B = 448 B in
-`.bss`) presented by a DMA3 started in VBlank. The shadow is never written while its own DMA is in
+the chrome only, and its reservation is **derived from the declared boxes, not counted by hand**
+(note (5) ruling 4, landed 2026-12-09): variant B asks for **54 OAM entries of 128** — clock (12),
+state word (9), title (20), bar (10), three item drawings — as 8×16 sprites per text column and 8×8
+per icon or bar cell, with **30 on the worst scanline** of the declared 64 (the title's two tile rows
+and the bar's row are the same scanlines: per-line is the budget two boxes spend without touching);
+the measurement variant A asks for 33 entries, 24 on a line. The OBJ duplication is **201 tiles** for B
+(188-glyph atlas + 4 item drawings + 9 bar patterns ≈ 6.3 KiB of the 1,024-tile pool) and 195 for A.
+The chrome's elements **name two palette banks**; whether those become one merged VPAL bank is a
+palette decision, so the bake prints that count instead of deciding it. The **range-scoped OAM shadow**
+is the entry term × 8 B — 54 × 8 = **432 B** in `.bss` — presented by a DMA3 started in VBlank. The shadow is never written while its own DMA is in
 flight: read DMA3's enable bit, defer one vblank, count the deferral. Chrome entries are hidden and
 the DMA stopped before the verdict takeover. The cell geometry and the `Write` plan stay; a sprite is
 placed at `x*8, y*8`.
@@ -786,9 +791,10 @@ placed at `x*8, y*8`.
 
 **Memory today.** The BG pool is the tight one: variant B's `POOL_DISTINCT` is 476 / 512 on the product album (`VIZ` added the 15-tile `viz` term, the meter's lamps, §8.1) at its
 declared ceiling, and AP-3b's stand-up read 460 live slots with one glyph slot carrying 45
-references. OBJ: the focus ring only. What remains for a visualiser after `CHROME-OBJ` is read from the derived OBJ
-reservation (§11 note (5), ruling 4), not restated here; **the scarce shared resource is the OAM / per-line budget**, which AP-6
-audits before the first moving sprite.
+references. OBJ: the focus ring only. What remains for a visualiser after `CHROME-OBJ` is read from the
+derived OBJ reservation (§11 note (5), ruling 4), not restated here; **the scarce shared resource is the
+OAM / per-line budget**, which AP-6 audits before the first moving sprite — and what it audits is derived
+numbers now, so an album that spends past them is a bake refusal rather than a run.
 
 | | BG tiles/map | OBJ sprites |
 |---|---|---|
@@ -1627,22 +1633,63 @@ more than 128 OAM entries).
    app's table is slots `1..N`; every `frame.commit()` is followed at once by a re-publish of that range,
    inside the same VBlank. One owner for all of OAM is blocked today because a generated sprite's tiles
    cannot be placed at an app-chosen index in agb 0.25.0; revisit when `CHROME-ART-1` emits raw tile bytes.
-2. **One range shadow, and a write never races its own DMA.** 448 B for 56 entries, persistent, written
+2. **One range shadow, and a write never races its own DMA.** The entry term × 8 B — **432 B for the
+   derived 54** (the 448 B this ruling first wrote down was the hand-typed 56; nothing allocates either
+   yet, and the code that does must read `layout::OBJ_CHROME_ENTRIES`), persistent, written
    sparsely. No double buffer (with sparse writes it is strictly more work). At write time, if DMA3 is in
-   flight, mark dirty again and present next VBlank. The present is 112 words at ~8 c a word, **~900 c,
-   ≈ 0.32 % of a video frame** (arithmetic from arms B/C and D2's measured coefficient; no range-scoped
+   flight, mark dirty again and present next VBlank. The present is 108 words at ~8 c a word, **~864 c,
+   ≈ 0.31 % of a video frame** (arithmetic from arms B/C and D2's measured coefficient, read at the
+   derived entry term; no range-scoped
    present has run yet). The `obj:` row prints `deferred=`, which decides whether Phase 4 needs a second
    buffer. The product handler must not spin on the DMA: it shares a priority with the audio IRQ (§4.5).
 3. **Nothing in this change belongs in IWRAM.** The shadow defaults to `.bss` (EWRAM). Owed: the A/B
    with the shadow in `.iwram`, reading the `obj:` VBlank cost and the pass and producer-frame worsts,
    and the memory gate re-run. Move the data only if the pair says to (§10.3).
-4. **The OBJ reservation is derived from the spec, and the bake refuses what does not fit.** Today
-   `obj_chrome_entries = 56` / `obj_chrome_tiles = 206` are typed by hand and `obj-over-budget` audits that
+4. **The OBJ reservation is derived from the spec, and the bake refuses what does not fit.** As it was
+   ruled, `obj_chrome_entries = 56` / `obj_chrome_tiles = 206` were typed by hand and `obj-over-budget`
+   audited that
    copy. Build the OBJ term the way the BG term is built: entries, tiles and banks from the declared
    `clock`, `keylabels`, `keyart`, `title_text` and `bar` boxes plus every `[[variant.item]]` at its own
    box size; refuse when the declared ceiling is below the derived value; emit the derived counts into
    `layout.rs` with `const` asserts; print them in the bake report. This is about declared geometry and
    pools, not strings: a long title stays a printed note.
+   **Landed 2026-12-09 as a pre-term of (b)** (ruled that day: the derived reservation joins the cap as a
+   term that rides *before* the module, because it moves no pixel and touches no presentation path — and
+   it is the term `VIZ` needs settled, since the OAM pool is the one the visualiser spends). What it is:
+   `VariantFacts._obj_term()` in `scripts/album_bake.py`, and the hot set is a **declaration** — every
+   element and item in an **always-shown band** (§5.0's `always = true`: the chrome and title bands), which
+   is exactly the set whose content changes while audio plays; the scene region's elements stay BG as this
+   note's own ruling says. Two exclusions are arithmetic, not taste: an `art` element is a *container* for
+   item cells (counting the box and its items would count them twice), and the band backdrops and region
+   backing are BG fills, so they are not duplicated into OBJ VRAM — which is why this term and
+   `chrome_derived` (the BG chrome term, 8) are deliberately different numbers. Object shape comes from the
+   declared pitch: `row_px / tile_px` is the tile rows one glyph occupies, and at both shipped faces that
+   is 2 = one 8×16 object per text column; at a 1-row pitch it is 8×8 per cell; a larger pitch takes
+   ⌈rows/2⌉ objects per glyph. A `bar` element is 8×8 per cell of its box, an item one 8×8 at its own cell.
+   **Derived, and now the number of record:** variant B **54 entries / 201 tiles / 30 on a worst line**
+   against declared ceilings of 56 / 206 / 64; variant A 33 / 195 / 24. The parts are printed
+   (`OBJ_GLYPH_TILES` + `OBJ_ICON_TILES` + `OBJ_BAR_TILES`) and the ceilings survive as
+   `OBJ_CHROME_*_CEILING`, so the gap between what a layout asks for and what a variant will pay is
+   readable. Two refusals, each with a leg in `--layout-self-test`: `obj-term-over-ceiling` and
+   `obj-line-over-ceiling` (the register went 22 → 24 rows, all fired). The generated module re-asserts the
+   same three inequalities as `const`, so a ROM build cannot carry a term past its ceiling.
+   **Two places the prose was wrong, found by deriving it:** the worst scanline is **30, not 26** — the
+   title element's two tile rows and the bar's row are the same two scanlines, and a per-line budget is
+   spent by boxes that never touch; and the duplication is **201 tiles, not ~202**, because the glyph term
+   is the atlas of the faces the *chrome* names, not of every face the variant draws (they coincide here —
+   the chrome and the list share a face — which is why the old figure was nearly right). The bank term is
+   the one part that stays declared: the chrome's elements **name two** palette banks (text, and the
+   authored art of the box each item sits in) and OBJ has its own 16-bank space, so collapsing them into
+   one VPAL bank is a palette decision rather than arithmetic — the bake emits `OBJ_CHROME_BANKS_NAMED = 2`
+   beside the declared `OBJ_CHROME_BANKS = 1` and says so. `make album-test`'s `obj:` row now prints the
+   derived term, its parts, the named-bank count and the worst line, so the running artifact reports the
+   same derived numbers the bake refused on.
+   **Re-checked against `VIZ`, which landed the same week:** the meter is a `viz` *scene* in the **scene**
+   band, so it is outside the hot set by construction, and its term is BG (`POOL_VIZ`, 15 tiles) — the
+   derived chrome term is 54 / 201 / 30 with the meter declared or not, which is what §8.1's "OBJ: no
+   reservation" line states as a fact about R1/R2. R5 (the beat critter) is the first visualiser that
+   would add to this term, and after this ruling that is a spec edit and a ceiling, not a surprise in a
+   run.
 5. **The freed foreground BG stays, empty.** Deleting it saves one map block nothing else can use and
    costs a DISPCNT change and several legs; keeping it costs one page fill and no per-frame cycles. Its
    buyer is AP-6's "each viz alone and paired with art": a BG-shaped viz over a cover needs a second
@@ -1653,7 +1700,8 @@ more than 128 OAM entries).
      rows). Writes are 974–1,263 c a cell (480 cells = 2.16 video frames); the dominant cost of a
      frame-paced path is the `commit` wait; no row underflowed the producer. Presenting a 2 KiB map block
      by DMA from the handler costs 4,282 c (arm D2).
-   - *(b)* **The product PR, undivided**: the OAM/atlas/VPAL/DMA module, the derived entry table, a loop
+   - *(b)* **The product PR, undivided**: the OAM/atlas/VPAL/DMA module, ~~the derived entry table~~
+     (ruling 4, landed 2026-12-09 as a pre-term — see ruling 4), a loop
      that stops committing for a chrome-only change, the `obj:` ledger, and the OBJ half of `preview.rs`
      with the surface legs (the preview snapshots change in the same commit, so it cannot be split). Its
      green: a chrome-only pass takes no commit, `commits=` on the `focus:` row falls, the producer and
@@ -1675,8 +1723,8 @@ more than 128 OAM entries).
      **Found wiring it:** an album's **closing** track publishes no end position — the display follows what
      reached the DMA and the drain ends when the ring empties — so a final frame is a *presentation*
      question, this PR's and not the cap's; §9.3 records it, and `final_cell=` is informational. What is
-     left of (b): the module, the derived entry table (ruling 4), the loop that stops committing for a
-     chrome-only change, and `preview.rs`'s OBJ half.
+     left of (b): the module, the loop that stops committing for a chrome-only change, and `preview.rs`'s
+     OBJ half.
    - *(c)* **AP-7a's legs**: the bus contention in §5.7's cost list, the ring's placement re-baselined
      with the 16 × 16 icons, and whether a bar that moves at most once a displayed second still reads as
      playing.
@@ -1814,7 +1862,7 @@ authorities on decode, and an app change never re-decides them.
 | **AP-3c** | While audio plays, the main loop does not block on a display `commit` (§5.7) | `present_probe` arms A/B/C/D/D2 | **measured**; the product half is `CHROME-OBJ` (§11 note (5)): a chrome-only pass must show no commit on the `focus:`/`paint:` rows. `album-probe-present.gba` is the ROM to put on a cart for R3 |
 | **AP-4** | `ART1` is reproducible byte-for-byte, re-reads through the shipping parser, stays inside its tile and palette allocation, and refuses an off-palette source; control art: every icon slot has authored art and play/pause differ by shape with colour removed; the full-bleed occlusion report | `make album-art-check` | **passing** for the fixture cover; re-baselines with `CHROME-ART-3` |
 | **AP-5** | Config + audio → ROM end to end; two runs give identical bytes; every §9.0 refusal fires with its message | `make album-generate-check`, `album-refusal-test`, `album-layout-test`'s register, `album-bake-check` | **passing**; the generator witness extends it to an album file |
-| **AP-6** | Each viz, alone and paired with art, holds `underflows = 0`, stays inside its §10.2 line, and leaves the audio cost breakdown unchanged against the `none` arm. The OBJ pool (1,024 4bpp tiles, 128 entries) is declared and audited: a sprite is invisible to every BG-side `tile_budget` refusal | `make album-viz-test` (R1, R2, both arms); `make album-sprites-check` (the sprite sources against the declared OBJ ceilings, landed #227) | **partial**: R1 and R2 pass `album-viz-test` in mGBA on both codecs, producer frame unchanged (§8.1), and were checked by hand with R3 live (2026-12-08). Owed: the `none`-arm A/B as one run pair rather than against W3.5's recorded figure, the hardware leg (a written record), R3 (waits for authored art) and R4–R6. The OBJ chrome term is still typed by hand (§11 note (5), ruling 4) |
+| **AP-6** | Each viz, alone and paired with art, holds `underflows = 0`, stays inside its §10.2 line, and leaves the audio cost breakdown unchanged against the `none` arm. The OBJ pool (1,024 4bpp tiles, 128 entries) is declared and audited: a sprite is invisible to every BG-side `tile_budget` refusal | `make album-viz-test` (R1, R2, both arms); `make album-sprites-check` (the sprite sources against the declared OBJ ceilings, landed #227) | **partial**: R1 and R2 pass `album-viz-test` in mGBA on both codecs, producer frame unchanged (§8.1), and were checked by hand with R3 live (2026-12-08). Owed: the `none`-arm A/B as one run pair rather than against W3.5's recorded figure, the hardware leg (a written record), R3 (waits for authored art) and R4–R6. The OBJ chrome term is **derived and refused at the bake** (§11 note (5), ruling 4, landed 2026-12-09): 54 entries / 201 tiles / a 30-object worst scanline on the product variant, printed as an `obj:` row on every run, so a viz that would push a variant past its ceiling is a bake refusal before it is a run |
 | **AP-7** | Hardware: GBA 001 + GBA SP, two runs each, `none` / `bar` / `skyline` / `game`, with the memory report attached; the verdict legible without colour vision (§5.6) | two units and a written record | **partial**: both units, both codecs, `PASSED` and clean by ear (W3.5, 2026-12-07); the viz and game arms do not exist |
 | **AP-7a** | Hardware legs witnessed by a person, informal but named | the caller's notes | witnessed: clean audio, the `PASSED` screen, keys live (skip, pause, restart), the hard-cycling session that closed R13, and the zero state drawing no indicator. **Owed:** the ring's placement re-baselined with the 16 × 16 icons, §5.7's bus contention, and the bar cadence's readability (§11 note (5), step (c)) |
 | **AP-8** | Reach: the web config produces an album file the CLI bakes unchanged; the game never admits an underrun | `make album-web-check` + AP-6's arms with the game on | **not built** |

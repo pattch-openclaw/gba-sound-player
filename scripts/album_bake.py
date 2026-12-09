@@ -2620,6 +2620,8 @@ LAYOUT_REGISTER = (
     ("focus-indicator-over-budget", "the focus indicator's declared tiles push the chrome term past what `chrome_art_tiles` declares"),
     ("obj-pool-over-run", "a declared OBJ term is above the hardware pool it is a budget against (1,024 tiles / 128 entries / 16 banks / 64 per line)"),
     ("obj-over-budget", "the resident focus sprite plus the §5.7 chrome reservation exceed the variant's declared OBJ budget"),
+    ("obj-term-over-ceiling", "the OBJ chrome term derived from the declared boxes and art is above the variant's declared OBJ ceiling (§11's note (5), ruling 4: an album whose geometry and art do not fit is a bake refusal)"),
+    ("obj-line-over-ceiling", "the objects the derived chrome term puts on one scanline exceed the declared obj_per_line"),
     ("scene-items-not-derived", "a scene declares an item count, which is runtime data from ALBM1, not a spec constant"),
     ("scene-focus-items-but-fill", "a scene whose kind has no item set declares `focus = \"items\"`"),
     ("scene-enter-not-a-policy", "a scene's `enter` is outside the four declared policies"),
@@ -3658,6 +3660,15 @@ class VariantFacts:
         self.pool_distinct = 0
         self.pool_upper = 0
         self.scene_terms: list[SceneTerm] = []
+        # ALBUM-PLAYER.md §11's note (5), ruling 4: the chrome's OBJ reservation, derived.
+        self.obj_entries = 0
+        self.obj_tiles = 0
+        self.obj_line_max = 0
+        self.obj_line_rows: list[str] = []
+        self.obj_banks_named = 0
+        self.obj_glyph_tiles = 0
+        self.obj_icon_tiles = 0
+        self.obj_bar_tiles = 0
         self.resident_own = 0
         self.projection_own = 0
         self.audited_own = 0
@@ -3671,6 +3682,7 @@ class VariantFacts:
         self._scenes()
         self._items()
         self._pool()
+        self._obj_term()
 
     # -- the derivation, in the order the register reads top to bottom --------
 
@@ -4231,6 +4243,169 @@ class VariantFacts:
                 "rescue it either",
             )
 
+    # -- the OBJ reservation (ALBUM-PLAYER.md §5.7, §11's note (5) ruling 4) --
+
+    def _obj_term(self) -> None:
+        """The chrome's OBJ term, built from the declared boxes and art.
+
+        Ruling 4 asks for the OBJ side of the budget to be built the way the BG term is
+        built. Until now `obj_chrome_entries = 56` / `obj_chrome_tiles = 206` were typed
+        by hand and `obj-over-budget` audited *that copy*, so no declared geometry
+        produced them and a re-layout could orphan them with every gate green — the same
+        defect class as the old `resident_scenes = N` count, which is why residency was
+        made derived in 2b PR-(1).
+
+        **What is in the hot set is a declaration, not a list of names.** An element or
+        item belongs to the chrome's OBJ set when it lives in an **always-shown band**
+        (§5.0's `always = true`: the chrome and the title band) — those are precisely the
+        bands whose content changes while audio is playing, and the scene region's elements
+        stay BG by §5.7 ("the list, title card and art stay BG"). Three exclusions:
+
+        * an `art` element is a **container**, not a drawing: `keyart` holds the items'
+          cells and the band backdrops, and what moves there is one cell per item, which
+          the `[[variant.item]]` rows already declare (one tile each, `item-outside-band`
+          keeps them inside this box). Counting the box as well would double-count it.
+        * the band backdrops and the region backing are BG fills. They stay BG, so they
+          are not duplicated into OBJ VRAM (that is what `chrome_derived` counts for the
+          shared BG pool, and it is deliberately a different number from this one).
+        * the glyph term is the atlas of the faces the **chrome's own** text elements
+          name. A face only a scene draws never reaches OBJ, and a chrome with no text at
+          all has no glyph term.
+
+        **Object shape comes from the declared pitch.** A text element's `row_px` is its
+        line pitch in pixels, so `row_px / tile_px` is the tile rows one glyph occupies:
+        at the two shipped faces that is 2, which is exactly an 8×16 object — one object
+        per character column, not per cell. At a 1-row pitch it is an 8×8 object per
+        cell; at a larger pitch a glyph needs ⌈rows/2⌉ objects, the last one 8×8. A `bar`
+        element is one 8×8 object per cell of its box, and an item is one 8×8 object at
+        its own cell. That is the shape §5.7 states as "8×16 per text column, 8×8 per
+        icon or bar cell", turned back into an arithmetic rule so a changed box moves the
+        number.
+
+        **Tiles: the duplication, not the pool.** BG and OBJ tile data are separate
+        address ranges, so the chrome's own tiles have to exist in OBJ VRAM. The term is
+        the glyphs its faces can draw (a chrome that prints an arbitrary title needs the
+        whole cut of every face it names, so within a face it is not a subset; across faces
+        it is only the ones the chrome itself names), one tile per item drawing plus the
+        `start` pair, and the bar's derived pattern tiles. It does *not* include the band backdrops or the
+        focus ring (the ring is `obj_focus_*`, already OBJ).
+
+        **Per line, because that is the shared cap.** Two boxes on the same scanline
+        spend the same per-line budget even when their columns never touch, so the count
+        is per (band, row) over the objects' vertical spans — an 8×16 object covers two
+        rows. The figure §5.7 carried as prose ("at most 26 on a line") is what this
+        derives; where the derivation says more, the derivation wins and the prose is the
+        thing that was wrong.
+
+        **The bank term stays declared, and says why.** OBJ palette memory is a separate
+        16-bank space, and the chrome's elements name two BG banks (text and chrome art).
+        Whether those become one VPAL bank (a merged 16-colour palette — a palette
+        decision, and `CHROME-ART`'s to make) or two is not arithmetic the geometry
+        answers, so `obj_chrome_banks` stays a declared ceiling while the number of banks
+        the chrome *names* is derived and printed beside it. Entries, tiles and the line
+        term are refusals; this one is a printed gap.
+        """
+        variant = self.variant
+        tile_px = self.tile_px
+        entries = 0
+        # (band id, band-local row) -> objects covering that scanline.
+        per_row: dict[tuple[str, int], int] = {}
+
+        def cover(band_id: str, row: int, span: int, columns: int) -> None:
+            for r in range(row, row + span):
+                if 0 <= r < self.bands[band_id].rows:
+                    per_row[(band_id, r)] = per_row.get((band_id, r), 0) + columns
+
+        hot: list[str] = []
+        for element in self.elements:
+            if not element.band.always or element.kind == "art":
+                continue
+            if element.kind == "text":
+                rows_per_glyph = max(1, element.row_px // tile_px)
+                glyphs = element.ht // rows_per_glyph
+                per_glyph = -(-rows_per_glyph // 2)  # 8×16 covers a pair of tile rows
+                count = element.wt * glyphs * per_glyph
+                start = element.yt
+                for g in range(glyphs):
+                    span = min(2 * per_glyph, rows_per_glyph)
+                    cover(element.band.id, start + g * rows_per_glyph, span, element.wt)
+            elif element.kind == "bar":
+                count = element.wt * element.ht
+                cover(element.band.id, element.yt, element.ht, element.wt)
+            else:
+                continue
+            entries += count
+            hot.append(f"{element.id} {element.wt}×{element.ht} → {count}")
+        for item in self.item_slots:
+            entries += 1
+            cover(item.band, item.y0, 1, 1)
+            hot.append(f"item {item.id} → 1")
+        line_max = max(per_row.values(), default=0)
+        self.obj_line_rows = [
+            f"{band}+{row} {n}"
+            for (band, row), n in sorted(per_row.items(), key=lambda kv: (-kv[1], kv[0][0], kv[0][1]))
+            if n
+        ]
+
+        transport_pair = sum(1 for item in self.item_slots if item.activate == "transport_toggle")
+        # The glyph term is the atlas **the chrome's own faces** need, not the variant's:
+        # the chrome prints an arbitrary title, so within a face it is every ink-carrying
+        # glyph of the cut, but a face only used by a scene stays BG-only. `atlas_tiles`
+        # is the shared BG pool's term and counts every face the variant draws; this one
+        # walks the same faces restricted to the always-shown bands, and is the same
+        # number whenever the chrome and the list share a face (which both shipped
+        # variants do) and a smaller one when they do not.
+        chrome_faces: dict[str, int] = {}
+        for element in self.elements:
+            if element.band.always and element.kind == "text" and element.metrics is not None:
+                chrome_faces[element.face] = max(
+                    chrome_faces.get(element.face, 0), element.metrics.tile_rows_per_line
+                )
+        self.obj_glyph_tiles = sum(
+            self.face_metrics[face_id].outlined * tile_rows for face_id, tile_rows in chrome_faces.items()
+        )
+        self.obj_icon_tiles = len(self.item_slots) + transport_pair
+        self.obj_bar_tiles = self.bar_pattern_tiles
+        self.obj_entries = entries
+        self.obj_tiles = self.obj_glyph_tiles + self.obj_icon_tiles + self.obj_bar_tiles
+        self.obj_line_max = line_max
+        # The palettes the chrome *names*: its text elements declare one, and an item's
+        # drawing is authored art in the palette of the box it sits in. Two banks in BG
+        # terms; OBJ has a separate 16-bank space, so whether that becomes one merged
+        # VPAL bank is the palette decision this term deliberately does not make.
+        named = {
+            bank
+            for element in self.elements
+            if element.band.always and element.kind != "art"
+            for bank in element.banks
+        }
+        slots = {element.id: element for element in self.elements if element.kind == "art"}
+        for item in self.item_slots:
+            target = slots.get(item.slot)
+            if target is not None:
+                named.update(target.banks)
+        self.obj_banks_named = len(named)
+
+        if entries > variant.obj_chrome_entries or self.obj_tiles > variant.obj_chrome_tiles:
+            raise Refusal(
+                "obj-term-over-ceiling",
+                f"[[variant]] {variant.id}: the OBJ chrome term derived from the declared boxes is "
+                f"{self.obj_tiles} tiles / {entries} entries, above the declared ceiling of "
+                f"{variant.obj_chrome_tiles} / {variant.obj_chrome_entries}. Derived from: "
+                f"{'; '.join(hot)}; tiles = {self.obj_glyph_tiles} glyph atlas + "
+                f"{self.obj_icon_tiles} item drawings + {self.obj_bar_tiles} bar patterns. "
+                "Raise the ceiling to what the layout now asks for, or shrink a box (§11's note (5), "
+                "ruling 4: an album whose geometry and art do not fit is a bake refusal, not a run)",
+            )
+        if line_max > variant.obj_per_line:
+            raise Refusal(
+                "obj-line-over-ceiling",
+                f"[[variant]] {variant.id}: the chrome's OBJ entries put {line_max} objects on one "
+                f"scanline, above the declared obj_per_line {variant.obj_per_line} "
+                f"(worst rows: {', '.join(self.obj_line_rows[:4])}). Per-line is the budget two boxes "
+                "share without touching (§5.7), so this is a layout refusal, not a preference",
+            )
+
     # -- printed, and generated ---------------------------------------------
 
     def title_fit(self, text: str) -> tuple[bool, float, str, int]:
@@ -4632,6 +4807,10 @@ def numbers_block(facts: VariantFacts) -> list[str]:
         f"obj_banks_budget={variant.obj_vpal_banks}",
         f"obj_per_line_budget={variant.obj_per_line}",
         f"obj_chrome={variant.obj_chrome_tiles}/{variant.obj_chrome_entries}/{variant.obj_chrome_banks}",
+        f"obj_chrome_derived={facts.obj_tiles}/{facts.obj_entries}/{facts.obj_line_max}",
+        f"obj_chrome_derived_parts=glyph {facts.obj_glyph_tiles} + icons {facts.obj_icon_tiles} "
+        f"+ bar {facts.obj_bar_tiles}",
+        f"obj_chrome_banks_named={facts.obj_banks_named}",
         f"obj_focus={variant.obj_focus_tiles}/{variant.obj_focus_entries}/{variant.obj_focus_banks}",
         f"pool_upper_over_budget={'true' if facts.pool_upper > variant.tile_budget else 'false'}",
         f"resident_scenes={variant.resident_scenes}",
@@ -5042,16 +5221,33 @@ def layout_rs_text(facts: VariantFacts) -> str:
     add(f"pub const POOL_UPPER: u32 = {_rs(facts.pool_upper)};")
     add("")
     add("/// AP-6's OBJ-side terms (ALBUM-PLAYER.md §5.1, §13): the variant's budget against the")
-    add("/// separate 32 KiB OBJ pool, the chrome's §5.7 reservation as a projection, and the")
-    add("/// focus ring as a resident. A sprite is invisible to every BG-side refusal, so these")
-    add("/// are what a scene's sprite term is summed against.")
+    add("/// separate 32 KiB OBJ pool, and the focus ring as a resident. The **chrome** term below is")
+    add("/// DERIVED from the declared boxes and art (note (5) ruling 4): entries from every element")
+    add("/// and item in an always-shown band at the object shape its declared pitch implies, tiles as")
+    add("/// the glyph atlas + item drawings + bar patterns, and `OBJ_CHROME_LINE_MAX` as the worst")
+    add("/// scanline those objects put there. The `_CEILING` pair is the spec's declared limit, kept")
+    add("/// so the gap between what a layout asks for and what the variant is willing to spend is a")
+    add("/// number a reviewer can read; the bake refuses a term above it (`obj-term-over-ceiling`), and")
+    add("/// these asserts are the same claim a second time, from the side a ROM build would see. The")
+    add("/// bank term stays declared — merging the chrome's two named banks into one VPAL bank is a")
+    add("/// palette decision, so `OBJ_CHROME_BANKS_NAMED` prints what the layout names.")
     add(f"pub const OBJ_TILES_BUDGET: u32 = {_rs(variant.obj_tiles)};")
     add(f"pub const OBJ_ENTRIES_BUDGET: u32 = {_rs(variant.obj_entries)};")
     add(f"pub const OBJ_BANKS_BUDGET: u32 = {_rs(variant.obj_vpal_banks)};")
     add(f"pub const OBJ_PER_LINE_BUDGET: u32 = {_rs(variant.obj_per_line)};")
-    add(f"pub const OBJ_CHROME_TILES: u32 = {_rs(variant.obj_chrome_tiles)};")
-    add(f"pub const OBJ_CHROME_ENTRIES: u32 = {_rs(variant.obj_chrome_entries)};")
+    add(f"pub const OBJ_CHROME_TILES: u32 = {_rs(facts.obj_tiles)};")
+    add(f"pub const OBJ_CHROME_ENTRIES: u32 = {_rs(facts.obj_entries)};")
+    add(f"pub const OBJ_CHROME_LINE_MAX: u32 = {_rs(facts.obj_line_max)};")
     add(f"pub const OBJ_CHROME_BANKS: u32 = {_rs(variant.obj_chrome_banks)};")
+    add(f"pub const OBJ_CHROME_BANKS_NAMED: u32 = {_rs(facts.obj_banks_named)};")
+    add(f"pub const OBJ_CHROME_TILES_CEILING: u32 = {_rs(variant.obj_chrome_tiles)};")
+    add(f"pub const OBJ_CHROME_ENTRIES_CEILING: u32 = {_rs(variant.obj_chrome_entries)};")
+    add(f"pub const OBJ_GLYPH_TILES: u32 = {_rs(facts.obj_glyph_tiles)};")
+    add(f"pub const OBJ_ICON_TILES: u32 = {_rs(facts.obj_icon_tiles)};")
+    add(f"pub const OBJ_BAR_TILES: u32 = {_rs(facts.obj_bar_tiles)};")
+    add("const _: () = assert!(OBJ_CHROME_TILES <= OBJ_CHROME_TILES_CEILING, \"the derived OBJ chrome tile term exceeds the declared ceiling\");")
+    add("const _: () = assert!(OBJ_CHROME_ENTRIES <= OBJ_CHROME_ENTRIES_CEILING, \"the derived OBJ chrome entry term exceeds the declared ceiling\");")
+    add("const _: () = assert!(OBJ_CHROME_LINE_MAX <= OBJ_PER_LINE_BUDGET, \"the derived per-line OBJ term exceeds the declared per-line ceiling\");")
     add(f"pub const OBJ_FOCUS_TILES: u32 = {_rs(variant.obj_focus_tiles)};")
     add(f"pub const OBJ_FOCUS_ENTRIES: u32 = {_rs(variant.obj_focus_entries)};")
     add(f"pub const OBJ_FOCUS_BANKS: u32 = {_rs(variant.obj_focus_banks)};")
@@ -5603,6 +5799,16 @@ FIXTURE_LEGS = (
      ("obj_tiles = 1024", "obj_tiles = 2048")),
     ("obj-over-budget", "focus + chrome OBJ terms above the declared budget",
      ("obj_tiles = 1024", "obj_tiles = 100")),
+    # ALBUM-PLAYER.md §11's note (5), ruling 4: the OBJ reservation is derived from the
+    # declared boxes, and the refusal is what makes an over-booked pool a build failure
+    # rather than a run-time `Ran out of objects`. Each leg moves the *ceiling* under a
+    # derived term, so the derived arithmetic itself is what is being asserted.
+    ("obj-term-over-ceiling", "the derived entry term is above the declared ceiling",
+     ("obj_chrome_entries = 56", "obj_chrome_entries = 44")),
+    ("obj-term-over-ceiling", "the derived tile duplication is above the declared ceiling",
+     ("obj_chrome_tiles = 206", "obj_chrome_tiles = 8")),
+    ("obj-line-over-ceiling", "the derived chrome term exceeds the declared per-line ceiling",
+     ("obj_per_line = 64", "obj_per_line = 29")),
     ("scene-items-not-derived", "a scene declaring an item count",
      ('{name="list", phase="2b", band="scene", kind="text", resident=true, min_visible_rows=4',
       '{name="list", phase="2b", band="scene", kind="text", resident=true, min_visible_rows=4, item_count=8')),
