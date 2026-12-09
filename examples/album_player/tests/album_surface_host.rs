@@ -2223,3 +2223,373 @@ fn the_list_window_is_the_declared_text_rows_and_fits_one_batch() {
         i += 1;
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// CHROME-OBJ's index plan (§11's note (5), ruling 4b, 2026-12-09).
+//
+// Ruling 4 derived the chrome's OBJ reservation; 4b says what a renderer may do with it: an
+// element's cells are numbered from that element's own box, items take their entries in the declared
+// item order, and the entry a cell owns is decided by the layout — never by a renderer's iteration.
+// `layout.rs` asserts the plan and the derived count come from one walk; the legs below hold that
+// plan against the boxes and the tables it is derived from, through the same mapping the ROM's
+// presentation module will call (`surface::obj_entry`, `obj_entry_for_item`, `obj_tile_for_*`).
+//
+// Nothing here draws: the chrome still composites on BG. What is settled before the move is the
+// numbering, because the two ways it goes wrong are invisible until a person looks at a screen: a
+// renderer that indexes off the end of a range shows nothing, and one that numbers cells in an order
+// the count was not taken in shows the clock's digits on the bar.
+// ---------------------------------------------------------------------------------------------
+
+/// **Every cell the layout says moves owns exactly one OAM entry, and every entry the plan claims is
+/// owned.** The plan's totality and its disjointness are one walk: enumerate the legal cells of every
+/// hot element plus every declared item, and the set of entries they answer must be exactly the
+/// `OBJ_CHROME_ENTRIES` the reservation counted — each appearing once, each inside the range its own
+/// element was handed. The per-element range check is the part a count cannot make: a renderer that
+/// numbered entries in a different order would total the same and draw the clock's digits on the bar.
+#[test]
+fn the_obj_plan_hands_every_cell_the_layout_says_moves_its_own_entry() {
+    let mut seen = vec![false; layout::OBJ_ENTRY_LIMIT as usize];
+    let mut cells = 0usize;
+    for (index, e) in layout::ELEMENTS.iter().enumerate() {
+        if e.obj_entry_start == layout::OBJ_ENTRY_NONE {
+            continue;
+        }
+        let end = e.obj_entry_start + e.obj_entry_rows * e.obj_entry_row_stride;
+        for row in 0..e.obj_entry_rows {
+            for column in 0..e.wt {
+                for part in 0..e.obj_entry_per_glyph {
+                    let entry = surface::obj_entry(index, row, column, part).unwrap_or_else(|| {
+                        panic!("{}.row{row}.col{column}.part{part} owns no OAM entry", e.id)
+                    });
+                    assert!(
+                        (e.obj_entry_start..end).contains(&u32::from(entry)),
+                        "{}'s cell ({row},{column},{part}) owns entry {entry}, outside its own range [{}..{})",
+                        e.id,
+                        e.obj_entry_start,
+                        end
+                    );
+                    assert!(!seen[entry as usize], "OAM entry {entry} is owned twice");
+                    seen[entry as usize] = true;
+                    cells += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(
+        cells,
+        layout::OBJ_CHROME_ENTRIES as usize - layout::ITEM_SLOTS.len(),
+        "the elements' cells are not the entry count minus the items"
+    );
+    for slot in 0..layout::ITEM_SLOTS.len() {
+        let entry = surface::obj_entry_for_item(slot)
+            .unwrap_or_else(|| panic!("item {} owns no OAM entry", layout::ITEM_SLOTS[slot].id));
+        assert!(
+            (layout::OBJ_ENTRY_LIMIT - layout::ITEM_SLOTS.len() as u32..layout::OBJ_ENTRY_LIMIT)
+                .contains(&u32::from(entry)),
+            "item {}'s entry {entry} is not in the block the plan gives items",
+            layout::ITEM_SLOTS[slot].id
+        );
+        assert!(!seen[entry as usize], "OAM entry {entry} is owned twice");
+        seen[entry as usize] = true;
+    }
+    assert_eq!(
+        seen.iter()
+            .skip(layout::OBJ_ENTRY_FIRST as usize)
+            .filter(|owned| **owned)
+            .count(),
+        layout::OBJ_CHROME_ENTRIES as usize,
+        "the entries the plan hands out are not the entries the reservation counted"
+    );
+}
+
+/// **Nothing outside a hot box owns an entry.** One row, column or part past a declared box is not
+/// part of that box, and an element outside an always-shown band — plus an art container like
+/// `keyart`, which has a declared box and was already excluded from the count — owns nothing at all.
+/// The reason to hold this: a renderer that walks a scene element's rectangle as though it were chrome
+/// reads `None` here, and on hardware the same mistake is a sprite where a scene is showing, which no
+/// snapshot of the chrome would catch.
+#[test]
+fn nothing_outside_a_hot_box_owns_an_obj_entry() {
+    for (index, e) in layout::ELEMENTS.iter().enumerate() {
+        assert_eq!(
+            surface::obj_entry(index, e.obj_entry_rows, 0, 0),
+            None,
+            "{}'s row range is wider than its own box",
+            e.id
+        );
+        assert_eq!(
+            surface::obj_entry(index, 0, e.wt, 0),
+            None,
+            "{}'s column range is wider than its own box",
+            e.id
+        );
+        assert_eq!(
+            surface::obj_entry(index, 0, 0, e.obj_entry_per_glyph),
+            None,
+            "{}'s object range is deeper than its pitch allows",
+            e.id
+        );
+        if e.obj_entry_start == layout::OBJ_ENTRY_NONE {
+            for row in 0..6 {
+                for column in 0..40 {
+                    for part in 0..4 {
+                        assert_eq!(
+                            surface::obj_entry(index, row, column, part),
+                            None,
+                            "{} is not in the hot set but owns an entry",
+                            e.id
+                        );
+                    }
+                }
+            }
+        }
+    }
+    if let Some(index) = layout::ELEMENTS
+        .iter()
+        .position(|e| e.id == "keyart" && e.kind == "art")
+    {
+        // The count excluded it because a scene element's pixels move with the scene; the plan must
+        // say the same thing, or a renderer would happily put the keyart in OAM and pay for a
+        // scene change in object memory.
+        assert_eq!(surface::obj_entry(index, 0, 0, 0), None);
+    }
+}
+
+/// **An element's object heights add up to its declared pitch, and its rows to its box.** The entry
+/// plan says how many objects a glyph row is made of; this says how tall each of them is, by the same
+/// arithmetic the reservation counted: a row `rows_per_glyph` tile rows tall is that many objects of
+/// 8 px, or ⌈rows/2⌉ of 16 px. Asserting the heights *sum to the pitch* is what keeps the two apart:
+/// a plan whose objects are one row short would still fit in the entry budget and print the chrome
+/// with the bottom row of every glyph missing.
+#[test]
+fn an_elements_object_heights_add_up_to_its_declared_pitch() {
+    for e in layout::ELEMENTS.iter() {
+        if e.obj_entry_start == layout::OBJ_ENTRY_NONE {
+            continue;
+        }
+        let mut total = 0u32;
+        for part in 0..e.obj_entry_per_glyph {
+            let height = surface::obj_object_height_px(e.obj_rows_per_glyph, part);
+            assert!(
+                height == layout::TILE_PX || height == 2 * layout::TILE_PX,
+                "{}'s object {part} is {height} px tall: an OBJ shape is one or two tile rows",
+                e.id
+            );
+            total += height;
+        }
+        let pitch = if e.row_px > 0 {
+            e.row_px
+        } else {
+            layout::TILE_PX
+        };
+        assert_eq!(
+            total, pitch,
+            "{}'s objects do not cover its declared pitch ({total} px against {pitch})",
+            e.id
+        );
+        assert_eq!(
+            e.obj_entry_rows * e.obj_rows_per_glyph * layout::TILE_PX,
+            e.h,
+            "{}'s object rows do not cover its own box",
+            e.id
+        );
+    }
+}
+
+/// **Every OBJ tile the plan reserves is a copy of a table that exists.** A glyph, an icon and a bar
+/// pattern are each named by the function the BG path already uses — `glyphs::tile_for`,
+/// `chrome::icon_for_slot` / `transport_icon`, `chrome::bar_tile` — and the plan's job is only to
+/// move that index into OBJ tile memory. So the mapping must be defined for every index those
+/// functions can return, land inside the block reserved for that kind, and be undefined outside the
+/// runs: the page fill has no OBJ tile, and a glyph index past the atlas has no OBJ tile.
+#[test]
+fn every_obj_tile_the_plan_reserves_comes_from_a_table_that_exists() {
+    let chrome_draws_text = layout::ELEMENTS
+        .iter()
+        .any(|e| e.obj_entry_start != layout::OBJ_ENTRY_NONE && e.kind == "text");
+    if chrome_draws_text {
+        // The chrome names the face, so the glyph block is the whole atlas and the atlas upload is
+        // exactly what the plan reserved — the one place that fact is checked in either language.
+        assert_eq!(
+            layout::OBJ_GLYPH_TILES as usize,
+            glyphs::ATLAS_TILES,
+            "the reserved glyph block is not the declared face's atlas"
+        );
+        let mut mapped = 0usize;
+        for code in u32::from(glyphs::FIRST_GLYPH)..=u32::from(glyphs::LAST_GLYPH) {
+            let Some(ch) = char::from_u32(code) else {
+                continue;
+            };
+            for row in 0..glyphs::TILE_ROWS_PER_LINE {
+                match glyphs::tile_for(char::from(ch), row) {
+                    // A blank glyph draws nothing on either path, so it owns no OBJ tile either.
+                    None | Some(glyphs::BLANK_TILE) => continue,
+                    Some(atlas) => {
+                        let obj = surface::obj_tile_for_glyph(atlas)
+                            .unwrap_or_else(|| panic!("atlas tile {atlas} has no OBJ tile"));
+                        assert!(
+                            u32::from(obj) - layout::OBJ_GLYPH_BASE < layout::OBJ_GLYPH_TILES,
+                            "atlas tile {atlas} maps to OBJ tile {obj}, outside the glyph block"
+                        );
+                        mapped += 1;
+                    }
+                }
+            }
+        }
+        assert!(mapped > 0, "the atlas named no tile at all");
+    } else {
+        assert_eq!(
+            layout::OBJ_GLYPH_TILES,
+            0,
+            "a chrome with no text reserved a glyph block"
+        );
+    }
+
+    let mut icons = 0u32;
+    for slot in layout::ITEM_SLOTS.iter() {
+        for tile in [
+            chrome::icon_for_slot(slot.id),
+            Some(chrome::transport_icon(true)),
+            Some(chrome::transport_icon(false)),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let obj = surface::obj_tile_for_icon(tile)
+                .unwrap_or_else(|| panic!("item {}'s tile {tile} has no OBJ tile", slot.id));
+            assert!(
+                u32::from(obj) - layout::OBJ_ICON_BASE < layout::OBJ_ICON_TILES,
+                "icon tile {tile} maps to OBJ tile {obj}, outside the item-drawing block"
+            );
+            icons += 1;
+        }
+    }
+    assert_eq!(
+        icons,
+        3 * layout::ITEM_SLOTS.len() as u32,
+        "an item's drawings are not all inside the block"
+    );
+
+    for filled in 0..=8u32 {
+        let tile = chrome::bar_tile(filled);
+        let obj = surface::obj_tile_for_bar(tile)
+            .unwrap_or_else(|| panic!("the {filled} px bar pattern has no OBJ tile"));
+        assert!(
+            u32::from(obj) - layout::OBJ_BAR_BASE < layout::OBJ_BAR_TILES,
+            "bar pattern {tile} maps to OBJ tile {obj}, outside the pattern block"
+        );
+    }
+
+    // And the undefined cases: the fills are BG-only art, and an index off the end of a table is not
+    // silently reinterpreted as a tile at the top of the next block.
+    assert_eq!(surface::obj_tile_for_icon(chrome::FILL_PAGE), None);
+    assert_eq!(surface::obj_tile_for_bar(chrome::FILL_CHROME), None);
+    assert_eq!(surface::obj_tile_for_glyph(u16::MAX), None);
+}
+
+/// **The app's atlas sits at the top of OBJ tile memory, where the loader does not reach.** agb's
+/// sprite allocator bumps upward from address zero of the tile area, and the focus ring's tiles are
+/// allocated there; the chrome's copy is placed from the other end. The two claims are that the atlas
+/// is the top of the pool, that the blocks inside it are contiguous and in one order, and that the
+/// ring's tiles plus the chrome's still fit — a load-time collision checked by arithmetic rather than
+/// by a picture that happens to look right.
+#[test]
+fn the_obj_atlas_is_the_top_of_the_pool_and_cannot_meet_the_loader() {
+    assert_eq!(
+        layout::OBJ_TILE_BASE + layout::OBJ_CHROME_TILES,
+        layout::OBJ_TILES_BUDGET,
+        "the chrome's atlas is not the top of OBJ tile memory"
+    );
+    assert!(
+        layout::OBJ_TILE_BASE >= layout::OBJ_FOCUS_TILES,
+        "the chrome's atlas starts inside the tiles the focus ring allocates"
+    );
+    assert!(
+        layout::OBJ_GLYPH_BASE + layout::OBJ_GLYPH_TILES <= layout::OBJ_ICON_BASE,
+        "the glyph block and the item-drawing block overlap"
+    );
+    assert!(
+        layout::OBJ_ICON_BASE + layout::OBJ_ICON_TILES <= layout::OBJ_BAR_BASE,
+        "the item-drawing block and the bar pattern block overlap"
+    );
+    assert_eq!(
+        layout::OBJ_BAR_BASE + layout::OBJ_BAR_TILES,
+        layout::OBJ_TILE_BASE + layout::OBJ_CHROME_TILES,
+        "the blocks do not add up to the reservation"
+    );
+    assert!(
+        layout::OBJ_CHROME_ENTRIES + layout::OBJ_FOCUS_ENTRIES <= layout::OBJ_ENTRIES_BUDGET,
+        "the chrome's entries plus the ring's exceed the OAM budget"
+    );
+    // Every mapped tile is inside the atlas, so a renderer can never write below the base into the
+    // region the loader owns.
+    for tile in [
+        surface::obj_tile_for_glyph(0),
+        surface::obj_tile_for_icon(chrome::ICON_PLAY),
+        surface::obj_tile_for_bar(chrome::BAR_FIRST),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        assert!(
+            u32::from(tile) >= layout::OBJ_TILE_BASE,
+            "OBJ tile {tile} is below the atlas base {}",
+            layout::OBJ_TILE_BASE
+        );
+    }
+}
+
+/// **The chrome's OBJ palette bank is the top of OBJ palette memory, and one bank is exactly
+/// what the chrome needs.** Palette memory is allocated the same way tile memory is — agb takes the
+/// first free bank scanning upward, and the focus indicator's palette is one it allocates from the
+/// ring's own `.aseprite` — so the app's bank is placed from the other end, and `surface::
+/// obj_palette_bank()` is the only place it may be named.
+///
+/// The second half of the leg is the reason `obj_chrome_banks` is a ceiling and not a knob: one
+/// 4bpp bank holds 16 colours, the chrome's three blocks are verbatim copies of BG bytes whose
+/// indexes are the single `[chrome_palette]` role table, and that table cannot exceed 16 roles. So
+/// the OBJ side needs one bank, and the table it copies is one table — the two BG aliases being
+/// equal is what makes that true, not a coincidence of two files agreeing.
+#[test]
+fn the_obj_plan_takes_its_palette_bank_from_the_top_of_obj_palette_memory() {
+    assert_eq!(
+        u32::from(surface::obj_palette_bank()),
+        layout::OBJ_BANK_BASE,
+        "the bank the surface names is not the bank the plan derived"
+    );
+    assert_eq!(
+        layout::OBJ_BANK_BASE + layout::OBJ_CHROME_BANKS,
+        layout::OBJ_BANKS_BUDGET,
+        "the chrome's OBJ palette bank is not the top of OBJ palette memory"
+    );
+    assert!(
+        layout::OBJ_BANK_BASE >= layout::OBJ_FOCUS_BANKS,
+        "the chrome's bank starts inside the banks the focus ring's allocator owns"
+    );
+    assert_eq!(
+        layout::OBJ_BANKS_NEEDED,
+        1,
+        "the chrome's palette no longer fits one bank — the bank count stopped being arithmetic"
+    );
+    assert!(
+        layout::OBJ_BANKS_NEEDED <= layout::OBJ_CHROME_BANKS,
+        "the chrome needs {} OBJ palette banks and the variant declares {}",
+        layout::OBJ_BANKS_NEEDED,
+        layout::OBJ_CHROME_BANKS
+    );
+    // The premise the bank count is derived from: one 4bpp bank addresses `OBJ_PALETTE_ENTRIES`
+    // colours, and the chrome's whole index space is the role table.
+    assert!(
+        layout::CHROME_PALETTE_ROLES.len() as u32
+            <= layout::OBJ_PALETTE_ENTRIES * layout::OBJ_BANKS_NEEDED,
+        "{} chrome roles do not fit {} OBJ palette bank(s) of {} entries",
+        layout::CHROME_PALETTE_ROLES.len(),
+        layout::OBJ_BANKS_NEEDED,
+        layout::OBJ_PALETTE_ENTRIES
+    );
+    // …and that table is one table: the OBJ bank would carry exactly what the BG banks already
+    // carry. If these ever differ, the chrome's objects index a different palette from its text,
+    // and `OBJ_BANKS_NEEDED` is no longer the right answer.
+    assert_eq!(chrome::PALETTE_TEXT, chrome::PALETTE_CHROME);
+    assert_eq!(chrome::PALETTE_TEXT, layout::CHROME_PALETTE);
+}

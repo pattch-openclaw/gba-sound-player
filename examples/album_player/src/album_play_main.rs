@@ -5349,9 +5349,12 @@ mod rom {
         // half of the line is the DERIVED term (note (5) ruling 4), printed beside the
         // ceiling the variant declared: the bake refuses the gap, so seeing both numbers here
         // is the same claim from the running side, and `worst line` is the scanline two boxes
-        // share without touching.
+        // share without touching. The palette clause is ruling 4b's placement: the bank the
+        // chrome's objects own, and what the layout needs (one table, because the atlas blocks
+        // are verbatim copies). `bg bank ids` is the separate BG-map count — it says nothing
+        // about palette memory, and one generated table is loaded into more than one of them.
         agb::println!(
-            "[album-rom] obj: focus {} tiles/{} entries/{} banks of budget {}/{}/{} (pool 1024/128/16); chrome derived {}/{} of ceiling {}/{} (glyph {} + icons {} + bar {}), banks named {} of declared {}; worst line {}/{}",
+            "[album-rom] obj: focus {} tiles/{} entries/{} banks of budget {}/{}/{} (pool 1024/128/16); chrome derived {}/{} of ceiling {}/{} (glyph {} + icons {} + bar {}); obj palette bank {}+{} of {} needs {}; bg bank ids {}; worst line {}/{}",
             focus_ring::TILES,
             focus_ring::ENTRIES,
             focus_ring::BANKS,
@@ -5365,8 +5368,11 @@ mod rom {
             layout::OBJ_GLYPH_TILES,
             layout::OBJ_ICON_TILES,
             layout::OBJ_BAR_TILES,
-            layout::OBJ_CHROME_BANKS_NAMED,
+            layout::OBJ_BANK_BASE,
             layout::OBJ_CHROME_BANKS,
+            layout::OBJ_BANKS_BUDGET,
+            layout::OBJ_BANKS_NEEDED,
+            layout::OBJ_CHROME_BG_BANK_IDS,
             layout::OBJ_CHROME_LINE_MAX,
             layout::OBJ_PER_LINE_BUDGET
         );

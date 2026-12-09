@@ -415,6 +415,20 @@ const _: () = assert!(
     ICON_TILES == crate::layout::ITEM_SLOTS.len() + 1,
     "one authored tile per declared item, plus the play_pause item's second drawing"
 );
+// CHROME-OBJ's tile plan (§11's note (5), ruling 4b) copies this module's icon run into OBJ tile
+// memory verbatim, so the block the bake reserved has to be the run this module authors, and that run
+// has to start where the plan offsets from. `surface::obj_tile_for_icon` takes a tileset index and
+// subtracts `FILL_TILES`; these two asserts are what make that subtraction the right one — a
+// re-ordered tileset is a build failure here, not a chrome drawn with the wrong pictures.
+const _: () = assert!(
+    ICON_TILES == crate::layout::OBJ_ICON_TILES as usize,
+    "the OBJ item-drawing block the plan reserved is not the icon run this module authors"
+);
+const _: () = assert!(
+    ICON_PLAY == FILL_TILES as u16
+        && BAR_FIRST == FILL_TILES as u16 + ICON_TILES as u16 + FOCUS_TILES as u16,
+    "the authored tileset's runs are not where the OBJ tile plan offsets from"
+);
 const _: () = assert!(every_slot_has_icon(), "a declared item has no drawing");
 const _: () = assert!(
     INK == 1 && TRANSPARENT == 0,

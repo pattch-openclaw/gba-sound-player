@@ -2611,6 +2611,10 @@ OBJ_TILES_POOL = 1024
 OBJ_ENTRIES_POOL = 128
 OBJ_BANKS_POOL = 16
 OBJ_PER_LINE_POOL = 64
+#: Entries in one OBJ palette bank. A 4bpp object addresses a 16-entry palette, so this is the
+#: hardware's width, not a knob — and it is the reason "how many OBJ palette banks does the chrome
+#: need" is a derivation (§11's note (5), ruling 4b) and not a number the variant types.
+OBJ_PALETTE_ENTRIES = 16
 
 LAYOUT_REGISTER = (
     ("layout-variant-unknown", "`album.toml`'s `[layout] variant` names something the spec does not declare"),
@@ -3698,7 +3702,14 @@ class VariantFacts:
         self.obj_tiles = 0
         self.obj_line_max = 0
         self.obj_line_rows: list[str] = []
-        self.obj_banks_named = 0
+        # OBJ palette. Two separate numbers, and conflating them is the mistake ruling 4b fixes:
+        # the BG *bank ids* the hot cells name (a BG-map fact — one generated table has been loaded
+        # into more than one of them since CHROME-ART-1), and the OBJ palette banks the chrome's own
+        # objects need, which the index plan derives from the palette's width.
+        self.obj_bg_bank_ids = 0
+        self.obj_banks_needed = 0
+        self.obj_bank_base = 0
+        self.obj_bank_summary = ""
         self.obj_glyph_tiles = 0
         self.obj_icon_tiles = 0
         self.obj_bar_tiles = 0
@@ -4337,6 +4348,37 @@ class VariantFacts:
         answers, so `obj_chrome_banks` stays a declared ceiling while the number of banks
         the chrome *names* is derived and printed beside it. Entries, tiles and the line
         term are refusals; this one is a printed gap.
+
+        **The same walk also assigns indices** (note (5) ruling 4b). A count says the hot
+        set fits; a renderer needs to know *which* OAM entry a given cell owns and *which*
+        OBJ tile a given glyph is. Both are arithmetic the declared boxes already answer, so
+        the walk records them beside the counts instead of leaving them to be written by
+        hand in application source — which is where they would drift from the boxes exactly
+        as the hand-typed `obj_chrome_entries = 56` drifted:
+
+        * **OAM entries.** Each hot element owns a contiguous range, handed out in the order
+          this walk visits them, and every hot element's range is disjoint from the next by
+          construction. Inside an element the address is `(glyph row, column, part)` at the
+          element's own `row_stride = wt × objects-per-glyph`; items are one entry each and
+          are handed out after the elements, in declared item order. `Element` and
+          `ItemSlot` carry the range, and the generated module asserts that the ranges are
+          disjoint, that an element's span is its own box at its own shape, and that the
+          sum of the spans plus one entry per item *is* `OBJ_CHROME_ENTRIES` — so the count
+          and the plan cannot disagree.
+        * **OBJ tiles.** The chrome's OBJ atlas is a verbatim copy of bytes that already
+          exist: the glyph atlas of the faces the chrome names, then the item drawings, then
+          the bar's pattern tiles. It is placed at the **top** of OBJ tile memory
+          (`OBJ_TILE_BASE = OBJ_TILES_BUDGET − OBJ_CHROME_TILES`) because agb's own sprite
+          allocator is a bump allocator over the same region that allocates *upward* from
+          `0x0601_0000` (`display/object/sprites/sprite_allocator/sprite.rs:17-20`), and the
+          focus ring is the only asset loaded through it. A fixed high base is what makes
+          the two users of one pool unable to meet, and `OBJ_TILE_BASE >= OBJ_FOCUS_TILES`
+          is that claim as a `const` assert: an app that later loads more sprites through
+          agb meets the assert before it meets the atlas.
+
+        The mapping is one add per block (`surface::obj_tile_for_glyph` and friends take an
+        atlas index the BG path already computes), so no second index table is introduced
+        and the glyph atlas stays one copy of one table.
         """
         variant = self.variant
         tile_px = self.tile_px
@@ -4350,6 +4392,14 @@ class VariantFacts:
                     per_row[(band_id, r)] = per_row.get((band_id, r), 0) + columns
 
         hot: list[str] = []
+        # Ruling 4b: the OAM entry ranges, keyed by element id, from the same walk. The
+        # handout starts **after** the slots the focus ring owns: agb's managed object path
+        # keeps slot 0 (`obj_focus_entries`) and the app may only write the rest, so the plan
+        # says which slots it is allowed to use rather than shifting by one somewhere and
+        # hoping nothing collided.
+        self.obj_entry_first = variant.obj_focus_entries
+        cursor = variant.obj_focus_entries
+        self.obj_entry_plan: dict[str, dict[str, int]] = {}
         for element in self.elements:
             if not element.band.always or element.kind == "art":
                 continue
@@ -4364,15 +4414,32 @@ class VariantFacts:
                     cover(element.band.id, start + g * rows_per_glyph, span, element.wt)
             elif element.kind == "bar":
                 count = element.wt * element.ht
+                glyphs, per_glyph, rows_per_glyph = element.ht, 1, 1
                 cover(element.band.id, element.yt, element.ht, element.wt)
             else:
                 continue
+            self.obj_entry_plan[element.id] = {
+                "start": cursor,
+                "rows": glyphs,
+                "per_glyph": per_glyph,
+                "row_stride": element.wt * per_glyph,
+                "span": count,
+                "rows_per_glyph": rows_per_glyph,
+            }
             entries += count
+            cursor += count
             hot.append(f"{element.id} {element.wt}×{element.ht} → {count}")
+        # Items take their entries after the elements, in declared item order — the same
+        # order `surface::item_drawings` and the ring walk use, so "the entry for item i"
+        # is one lookup in a table the spec already orders.
+        self.obj_item_plan: dict[str, dict[str, int]] = {}
         for item in self.item_slots:
+            self.obj_item_plan[item.id] = {"entry": cursor}
             entries += 1
+            cursor += 1
             cover(item.band, item.y0, 1, 1)
             hot.append(f"item {item.id} → 1")
+        self.obj_entry_last = cursor
         line_max = max(per_row.values(), default=0)
         self.obj_line_rows = [
             f"{band}+{row} {n}"
@@ -4394,6 +4461,7 @@ class VariantFacts:
                 chrome_faces[element.face] = max(
                     chrome_faces.get(element.face, 0), element.metrics.tile_rows_per_line
                 )
+        self.obj_chrome_faces = chrome_faces
         self.obj_glyph_tiles = sum(
             self.face_metrics[face_id].outlined * tile_rows for face_id, tile_rows in chrome_faces.items()
         )
@@ -4417,7 +4485,7 @@ class VariantFacts:
             target = slots.get(item.slot)
             if target is not None:
                 named.update(target.banks)
-        self.obj_banks_named = len(named)
+        self.obj_bg_bank_ids = len(named)
 
         if entries > variant.obj_chrome_entries or self.obj_tiles > variant.obj_chrome_tiles:
             raise Refusal(
@@ -4438,6 +4506,80 @@ class VariantFacts:
                 f"(worst rows: {', '.join(self.obj_line_rows[:4])}). Per-line is the budget two boxes "
                 "share without touching (§5.7), so this is a layout refusal, not a preference",
             )
+        self._obj_index_plan()
+
+    def _obj_index_plan(self) -> None:
+        """Where the chrome's OBJ tiles sit, once the term is known to fit (ruling 4b).
+
+        Three blocks, in this order: the glyph atlas of every face the chrome's own text
+        elements name, then the item drawings, then the bar's pattern tiles. They are
+        *copies* — the bytes already exist for the BG path (`glyphs::GLYPHS_WORDS` and
+        `chrome::TILES`) — and the copy is verbatim, so the runtime mapping from an index
+        the drawing path already computes to an OBJ index is one add. That is only true
+        because a block is contiguous and whole; this is where that is decided.
+
+        The atlas goes at the **top** of OBJ tile memory. agb's own sprite allocator is a
+        bump allocator over `0x0601_0000 .. +1024 tiles` that hands out from the low end
+        (`display/object/sprites/sprite_allocator/sprite.rs:17-20`), and the focus ring is
+        the only asset the app loads through it; a base fixed by the *derived* term, not by
+        what agb happened to allocate, is what keeps the two users of one pool apart. The
+        generated module asserts `OBJ_TILE_BASE >= OBJ_FOCUS_TILES`, so an app that later
+        loads more sprites through agb meets a compile error before it meets the atlas.
+        """
+        base = self.variant.obj_tiles - self.obj_tiles
+        self.obj_tile_base = base
+        blocks: list[tuple[str, int, int]] = []
+        cursor = base
+        for face_id, tile_rows in self.obj_chrome_faces.items():
+            tiles = self.face_metrics[face_id].outlined * tile_rows
+            blocks.append((face_id, cursor, tiles))
+            cursor += tiles
+        self.obj_glyph_blocks = blocks
+        self.obj_glyph_base = base
+        self.obj_icon_base = cursor
+        cursor += self.obj_icon_tiles
+        self.obj_bar_base = cursor
+        cursor += self.obj_bar_tiles
+        # The three blocks *are* the term: a block that came from a different sum than
+        # `obj_tiles` would put the atlas past the end of itself. That is asserted in the
+        # generated module, where a ROM build sees it (`obj_blocks_are_the_term`), rather
+        # than as a Python branch no fixture can reach.
+        #
+        # The two summaries are what the report prints: the resolved ranges, so a reviewer can
+        # read the plan the ROM will get out of the bake report instead of reconstructing it from a
+        # generated module.
+        self.obj_entry_summary = f"{self.obj_entry_first}..{self.obj_entry_last} of " + " ".join(
+            f"{element_id}:{plan['start']}+{plan['rows']}x{plan['row_stride']}"
+            f"x{plan['per_glyph']}"
+            for element_id, plan in self.obj_entry_plan.items()
+        )
+        self.obj_tile_summary = (
+            f"glyph {self.obj_glyph_base}+{self.obj_glyph_tiles} "
+            f"icons {self.obj_icon_base}+{self.obj_icon_tiles} "
+            f"bar {self.obj_bar_base}+{self.obj_bar_tiles} "
+            f"= {self.obj_tiles} at the top of {self.variant.obj_tiles}"
+        )
+        # OBJ palette banks, placed by the same rule as the tile blocks. agb's sprite **palette**
+        # allocator scans 0..16 and takes the first free index
+        # (`display/object/sprites/sprite_allocator/palette.rs:81-95`), and the focus indicator's
+        # bank is allocated through it (`include_aseprite!` derives it from the ring's own pixels),
+        # so a bank the app writes itself has to come from the **top** of OBJ palette memory or the
+        # two owners meet exactly the way the tile blocks would have.
+        #
+        # How many banks the chrome needs is arithmetic, not a declared guess: one 4bpp bank holds
+        # `OBJ_PALETTE_ENTRIES` colours, and every block above is a verbatim copy of BG bytes whose
+        # index space is the single `[chrome_palette]` table. So the count is that table's role count
+        # over the bank width, rounded up — 1 for any palette the bake accepts, since the palette
+        # rule refuses more than 16 roles. The variant's `obj_chrome_banks` stays the ceiling this
+        # is checked against; it is not a knob.
+        roles = len(self.spec.chrome_palette.spec.roles)
+        self.obj_banks_needed = -(-roles // OBJ_PALETTE_ENTRIES)
+        self.obj_bank_base = self.variant.obj_vpal_banks - self.variant.obj_chrome_banks
+        self.obj_bank_summary = (
+            f"bank {self.obj_bank_base}+{self.variant.obj_chrome_banks} "
+            f"of {self.variant.obj_vpal_banks} (chrome needs {self.obj_banks_needed} "
+            f"for {roles} roles); bg bank ids named {self.obj_bg_bank_ids}"
+        )
 
     # -- printed, and generated ---------------------------------------------
 
@@ -4850,7 +4992,10 @@ def numbers_block(facts: VariantFacts) -> list[str]:
         f"obj_chrome_derived={facts.obj_tiles}/{facts.obj_entries}/{facts.obj_line_max}",
         f"obj_chrome_derived_parts=glyph {facts.obj_glyph_tiles} + icons {facts.obj_icon_tiles} "
         f"+ bar {facts.obj_bar_tiles}",
-        f"obj_chrome_banks_named={facts.obj_banks_named}",
+        f"obj_chrome_bg_bank_ids={facts.obj_bg_bank_ids}",
+        f"obj_entry_plan={facts.obj_entry_summary}",
+        f"obj_tile_blocks={facts.obj_tile_summary}",
+        f"obj_palette_bank={facts.obj_bank_summary}",
         f"obj_focus={variant.obj_focus_tiles}/{variant.obj_focus_entries}/{variant.obj_focus_banks}",
         f"pool_upper_over_budget={'true' if facts.pool_upper > variant.tile_budget else 'false'}",
         f"resident_scenes={variant.resident_scenes}",
@@ -5137,6 +5282,12 @@ def _rs(value: object) -> str:
     return str(value)
 
 
+#: The Rust spelling of "this element / item owns no OAM entry", matching the generated
+#: `layout::OBJ_ENTRY_NONE`. Kept as one string so the emitted sentinel and the emitted
+#: constant cannot drift into two different numbers.
+OBJ_ENTRY_PLAN_SENTINEL = "u32::MAX"
+
+
 def layout_rs_text(facts: VariantFacts) -> str:
     """The generated module: a band table with a slot in it, and the derived facts.
 
@@ -5275,8 +5426,10 @@ def layout_rs_text(facts: VariantFacts) -> str:
     add("/// so the gap between what a layout asks for and what the variant is willing to spend is a")
     add("/// number a reviewer can read; the bake refuses a term above it (`obj-term-over-ceiling`), and")
     add("/// these asserts are the same claim a second time, from the side a ROM build would see. The")
-    add("/// bank term stays declared — merging the chrome's two named banks into one VPAL bank is a")
-    add("/// palette decision, so `OBJ_CHROME_BANKS_NAMED` prints what the layout names.")
+    add("/// **OBJ palette bank count is derived too** (ruling 4b, below): `obj_chrome_banks` is a ceiling")
+    add("/// on a number the palette's width decides. `OBJ_CHROME_BG_BANK_IDS` is a different thing — the")
+    add("/// BG map bank ids the hot cells name, which is a BG fact and not an OBJ need: one generated")
+    add("/// table is loaded into more than one of them (CHROME-ART-1).")
     add(f"pub const OBJ_TILES_BUDGET: u32 = {_rs(variant.obj_tiles)};")
     add(f"pub const OBJ_ENTRIES_BUDGET: u32 = {_rs(variant.obj_entries)};")
     add(f"pub const OBJ_BANKS_BUDGET: u32 = {_rs(variant.obj_vpal_banks)};")
@@ -5285,7 +5438,7 @@ def layout_rs_text(facts: VariantFacts) -> str:
     add(f"pub const OBJ_CHROME_ENTRIES: u32 = {_rs(facts.obj_entries)};")
     add(f"pub const OBJ_CHROME_LINE_MAX: u32 = {_rs(facts.obj_line_max)};")
     add(f"pub const OBJ_CHROME_BANKS: u32 = {_rs(variant.obj_chrome_banks)};")
-    add(f"pub const OBJ_CHROME_BANKS_NAMED: u32 = {_rs(facts.obj_banks_named)};")
+    add(f"pub const OBJ_CHROME_BG_BANK_IDS: u32 = {_rs(facts.obj_bg_bank_ids)};")
     add(f"pub const OBJ_CHROME_TILES_CEILING: u32 = {_rs(variant.obj_chrome_tiles)};")
     add(f"pub const OBJ_CHROME_ENTRIES_CEILING: u32 = {_rs(variant.obj_chrome_entries)};")
     add(f"pub const OBJ_GLYPH_TILES: u32 = {_rs(facts.obj_glyph_tiles)};")
@@ -5297,6 +5450,107 @@ def layout_rs_text(facts: VariantFacts) -> str:
     add(f"pub const OBJ_FOCUS_TILES: u32 = {_rs(variant.obj_focus_tiles)};")
     add(f"pub const OBJ_FOCUS_ENTRIES: u32 = {_rs(variant.obj_focus_entries)};")
     add(f"pub const OBJ_FOCUS_BANKS: u32 = {_rs(variant.obj_focus_banks)};")
+    add("")
+    add("/// The chrome's OBJ **index plan** (§11's note (5), ruling 4b). The terms above say the hot set")
+    add("/// fits the pool; these say which OAM entry a given cell owns and which OBJ tile a given glyph")
+    add("/// is. They are emitted for the same reason the counts are derived: a renderer that numbers its")
+    add("/// own entries is a second copy of the layout, and the last hand-typed OBJ number drifted from")
+    add("/// the boxes without any gate noticing.")
+    add("///")
+    add("/// **Entries.** Each hot element owns a contiguous range, handed out in this file's element order;")
+    add("/// an item is one entry, after the elements, in declared item order. A cell addresses its entry as")
+    add("/// `start + row * obj_entry_row_stride + column * obj_entry_per_glyph + part`, and the ranges are")
+    add("/// disjoint, in order, and sum to `OBJ_CHROME_ENTRIES` — asserted below, so the plan and the count")
+    add("/// cannot disagree.")
+    add("///")
+    add("/// **Tiles.** Three contiguous blocks — the glyph atlas of every face the chrome's own text names,")
+    add("/// then the item drawings, then the bar's pattern tiles — copied verbatim from bytes the BG path")
+    add("/// already has (`glyphs::GLYPHS_WORDS`, `chrome::TILES`). Because a block is whole, the runtime")
+    add("/// mapping from an atlas index to an OBJ index is one add: there is no second index table.")
+    add("///")
+    add("/// **Palette banks.** The blocks are verbatim copies, so their colour indexes are the chrome's own")
+    add("/// role slots (`CHROME_ROLE_*`) — which means the OBJ side does not need a palette of its own, only")
+    add("/// a bank whose contents are `CHROME_PALETTE`. `OBJ_BANKS_NEEDED` is that count and it is arithmetic:")
+    add("/// a 4bpp object addresses a 16-entry bank, and the chrome declares exactly one palette table, whose")
+    add("/// role count the palette rule caps at 16. So one bank is exactly enough for any layout the bake")
+    add("/// accepts, and `obj_chrome_banks` is the ceiling that claim is checked against, not a knob.")
+    add("///")
+    add("/// **Why the top of the pool.** agb's own sprite allocator is a bump allocator over OBJ tile")
+    add("/// memory that allocates *upward* from `0x0601_0000`")
+    add("/// (`display/object/sprites/sprite_allocator/sprite.rs:17-20`), and the focus ring is the only")
+    add("/// asset the app loads through it. A base derived from the app's own term, not from what agb")
+    add("/// happened to allocate, keeps the two apart; `OBJ_TILE_BASE >= OBJ_FOCUS_TILES` is that claim as")
+    add("/// a compile error, so an app that later loads more sprites through agb meets the assert before it")
+    add("/// meets the atlas.")
+    add("pub const OBJ_ENTRY_NONE: u32 = u32::MAX;")
+    add("/// The first OAM entry the app may write: agb's managed object path keeps the slots the focus")
+    add("/// indicator owns, so the plan hands out from here rather than from 0.")
+    add(f"pub const OBJ_ENTRY_FIRST: u32 = {facts.obj_entry_first};")
+    add("/// One past the last entry the plan hands out: `OBJ_ENTRY_FIRST + OBJ_CHROME_ENTRIES` by the")
+    add("/// assert below, and the end of the range any OAM shadow is sized from.")
+    add(f"pub const OBJ_ENTRY_LIMIT: u32 = {facts.obj_entry_last};")
+    add(f"pub const OBJ_TILE_BASE: u32 = {facts.obj_tile_base};")
+    add(f"pub const OBJ_GLYPH_BASE: u32 = {facts.obj_glyph_base};")
+    add("/// `(face id, first OBJ tile, tiles)`, one row per face the chrome's text elements name. The")
+    add("/// drawing path has one atlas today — `glyphs.rs` names one face — which is why `OBJ_GLYPH_BASE`")
+    add("/// is the first row; a second chrome face grows this table, not a rule.")
+    add(f"pub const OBJ_GLYPH_BLOCKS: [(&str, u32, u32); {len(facts.obj_glyph_blocks)}] = [")
+    for face_id, base, tiles in facts.obj_glyph_blocks:
+        add(f'    ("{face_id}", {base}, {tiles}),')
+    add("];")
+    add(f"pub const OBJ_ICON_BASE: u32 = {facts.obj_icon_base};")
+    add(f"pub const OBJ_BAR_BASE: u32 = {facts.obj_bar_base};")
+    add("const fn obj_blocks_are_the_term() -> bool {")
+    add("    let mut tiles = 0u32;")
+    add("    let mut i = 0;")
+    add("    while i < OBJ_GLYPH_BLOCKS.len() {")
+    add("        if OBJ_GLYPH_BLOCKS[i].0.is_empty() || OBJ_GLYPH_BLOCKS[i].2 == 0 {")
+    add("            return false;")
+    add("        }")
+    add("        if OBJ_GLYPH_BLOCKS[i].1 != OBJ_GLYPH_BASE + tiles {")
+    add("            return false;")
+    add("        }")
+    add("        tiles += OBJ_GLYPH_BLOCKS[i].2;")
+    add("        i += 1;")
+    add("    }")
+    add("    tiles == OBJ_GLYPH_TILES")
+    add("        && OBJ_ICON_BASE == OBJ_GLYPH_BASE + OBJ_GLYPH_TILES")
+    add("        && OBJ_BAR_BASE == OBJ_ICON_BASE + OBJ_ICON_TILES")
+    add("        && OBJ_GLYPH_TILES + OBJ_ICON_TILES + OBJ_BAR_TILES == OBJ_CHROME_TILES")
+    add("        && OBJ_TILE_BASE + OBJ_CHROME_TILES <= OBJ_TILES_BUDGET")
+    add("        && OBJ_TILE_BASE >= OBJ_FOCUS_TILES")
+    add("}")
+    add("const _: () = assert!(")
+    add("    obj_blocks_are_the_term(),")
+    add("    \"the chrome's OBJ tile blocks are not the derived term, do not fit OBJ tile memory, or meet agb's sprite allocator\"")
+    add(");")
+    add("/// The first OBJ palette bank the chrome's objects own: the top of OBJ palette memory, for the")
+    add("/// same reason the tile atlas is at the top of OBJ tile memory. agb's sprite **palette** allocator")
+    add("/// takes the first free bank scanning 0..16")
+    add("/// (`display/object/sprites/sprite_allocator/palette.rs:81-95`), and the focus indicator's palette")
+    add("/// is allocated through it (`include_aseprite!` derives it from the ring's own pixels), so the")
+    add("/// ring's bank is a low index — bank 0 today. `OBJ_BANK_BASE >= OBJ_FOCUS_BANKS` is the claim that")
+    add("/// the two owners cannot meet, and it is a compile error rather than a reading of what agb")
+    add("/// happened to allocate.")
+    add(f"pub const OBJ_BANK_BASE: u32 = {facts.obj_bank_base};")
+    add("/// Colours in one 4bpp palette bank — the unit the count below is measured in. The chrome's")
+    add("/// blocks index the `[chrome_palette]` role table, so the banks it needs are that table's length")
+    add("/// in banks; the `const fn` below refuses a plan that says otherwise.")
+    add(f"pub const OBJ_PALETTE_ENTRIES: u32 = {OBJ_PALETTE_ENTRIES};")
+    add("/// Banks the chrome's objects need: the chrome palette's role count over the 16 entries a 4bpp")
+    add("/// bank holds, rounded up. 1 for every palette the bake accepts.")
+    add(f"pub const OBJ_BANKS_NEEDED: u32 = {facts.obj_banks_needed};")
+    add("const fn obj_banks_are_out_of_the_loaders_reach() -> bool {")
+    add("    OBJ_BANKS_NEEDED >= 1")
+    add("        && OBJ_BANKS_NEEDED <= OBJ_CHROME_BANKS")
+    add("        && OBJ_BANK_BASE + OBJ_CHROME_BANKS <= OBJ_BANKS_BUDGET")
+    add("        && OBJ_BANK_BASE >= OBJ_FOCUS_BANKS")
+    add("        && OBJ_BANKS_NEEDED * OBJ_PALETTE_ENTRIES >= CHROME_PALETTE_ROLES.len() as u32")
+    add("}")
+    add("const _: () = assert!(")
+    add("    obj_banks_are_out_of_the_loaders_reach(),")
+    add("    \"the chrome's OBJ palette bank is not placed above agb's palette allocator, or the chrome palette does not fit the banks this variant declares\"")
+    add(");")
     add("")
     add("/// One band of §5.0's band table. `rows` is tile rows: the spec's unit, because agb allocates")
     add("/// tiles and §5.0's first correction to its own table is that a text-row count and a tile-row")
@@ -5510,6 +5764,21 @@ def layout_rs_text(facts: VariantFacts) -> str:
     add("    pub max_chars: u32,")
     add("    /// §5.4's allocation: which banks this element may use, from the spec's [[palette] role rows.")
     add("    pub banks: &'static [u8],")
+    add("    /// CHROME-OBJ's OAM entry range (§11's note (5), ruling 4b): the entries this element owns in")
+    add("    /// the chrome's hot set, and how a cell inside its box addresses one —")
+    add("    /// `obj_entry_start + row * obj_entry_row_stride + column * obj_entry_per_glyph + part`.")
+    add("    /// `obj_entry_rows` is the element's own row count in the unit the objects are drawn at: glyph")
+    add("    /// rows for text (`h / row_px`), cell rows for a bar. `obj_rows_per_glyph` is the declared pitch")
+    add("    /// in tile rows (`row_px / TILE_PX`; 1 for a bar cell), which is what sets an object's height:")
+    add("    /// `surface::obj_object_height_px` turns a (pitch, part) pair into 16 or 8 exactly the way")
+    add("    /// `_obj_term` counted them, so the plan cannot describe a different layout than the count")
+    add("    /// does. An element outside an always-shown band, and an art container, owns nothing:")
+    add("    /// `obj_entry_start == OBJ_ENTRY_NONE` and the rest zero.")
+    add("    pub obj_entry_start: u32,")
+    add("    pub obj_entry_rows: u32,")
+    add("    pub obj_entry_per_glyph: u32,")
+    add("    pub obj_entry_row_stride: u32,")
+    add("    pub obj_rows_per_glyph: u32,")
     add("}")
     add(f"pub const ELEMENTS: [Element; {len(facts.elements)}] = [")
     for element in facts.elements:
@@ -5526,6 +5795,17 @@ def layout_rs_text(facts: VariantFacts) -> str:
         add(f"        cells_per_row: {element.cells_per_row},")
         add(f"        max_chars: {element.max_chars},")
         add(f"        banks: &{element.banks},")
+        plan = facts.obj_entry_plan.get(element.id)
+        if plan is None:
+            add(f"        obj_entry_start: {OBJ_ENTRY_PLAN_SENTINEL},")
+            for field in ("obj_entry_rows", "obj_entry_per_glyph", "obj_entry_row_stride", "obj_rows_per_glyph"):
+                add(f"        {field}: 0,")
+        else:
+            add(f"        obj_entry_start: {plan['start']},")
+            add(f"        obj_entry_rows: {plan['rows']},")
+            add(f"        obj_entry_per_glyph: {plan['per_glyph']},")
+            add(f"        obj_entry_row_stride: {plan['row_stride']},")
+            add(f"        obj_rows_per_glyph: {plan['rows_per_glyph']},")
         add("    },")
     add("];")
     add("/// Look a generated rectangle up by the name the spec uses. A scene or a renderer asks for a box")
@@ -5669,6 +5949,12 @@ def layout_rs_text(facts: VariantFacts) -> str:
     add("    pub yt: u32,")
     add("    pub px_x: u32,")
     add("    pub px_y: u32,")
+    add("    /// CHROME-OBJ's index plan (§11's note (5), ruling 4b): the OAM entry this item's drawing")
+    add("    /// owns. Items take their entries after the elements, in this file's item order — the order")
+    add("    /// the item ring walks. The item's *tile* is not planned here: the icon block is a verbatim")
+    add("    /// copy of `chrome::TILES`'s icon run, so `chrome::icon_for_slot` stays the one authority on")
+    add("    /// which drawing an item gets, and `surface::obj_tile_for_icon` only moves it into OBJ memory.")
+    add("    pub obj_entry: u32,")
     add("}")
     add(f"pub const ITEM_SLOTS: [ItemSlot; {len(facts.item_slots)}] = [")
     for item in facts.item_slots:
@@ -5682,6 +5968,8 @@ def layout_rs_text(facts: VariantFacts) -> str:
         add(f"        yt: {item.y0},")
         add(f"        px_x: {item.x0 * facts.tile_px},")
         add(f"        px_y: {(band.screen_row + item.y0) * facts.tile_px},")
+        plan = facts.obj_item_plan.get(item.id)
+        add(f"        obj_entry: {plan['entry'] if plan else OBJ_ENTRY_PLAN_SENTINEL},")
         add("    },")
     add("];")
     add("const fn item_slots_are_inside_screen() -> bool {")
@@ -5707,6 +5995,74 @@ def layout_rs_text(facts: VariantFacts) -> str:
     add("const _: () = assert!(region_is_inside_screen(), \"the region is not inside the screen\");")
     add("const _: () = assert!(element_rows_are_derived(), \"a pitch is not tileable or a box is off-screen\");")
     add("const _: () = assert!(item_slots_are_inside_screen(), \"an item cell is off-screen\");")
+    add("/// The OAM entry plan and the entry count are the same derivation (§11's note (5), ruling 4b):")
+    add("/// every range is handed out in element order with no gap and no overlap, an element's span is its")
+    add("/// own box at the object shape its declared pitch implies, the items follow contiguously in this")
+    add("/// file's item order, and the whole comes to `OBJ_CHROME_ENTRIES` — the number the ceiling is")
+    add("/// checked against. A plan that disagrees with the count is a build error, not a run.")
+    add("const fn obj_entry_ranges_are_the_hot_set() -> bool {")
+    add("    let mut cursor = OBJ_ENTRY_FIRST;")
+    add("    let mut i = 0;")
+    add("    while i < ELEMENTS.len() {")
+    add("        let e = &ELEMENTS[i];")
+    add("        if e.obj_entry_start == OBJ_ENTRY_NONE {")
+    add("            if e.obj_entry_rows != 0")
+    add("                || e.obj_entry_per_glyph != 0")
+    add("                || e.obj_entry_row_stride != 0")
+    add("                || e.obj_rows_per_glyph != 0")
+    add("            {")
+    add("                return false;")
+    add("            }")
+    add("        } else {")
+    add("            if e.obj_entry_start != cursor {")
+    add("                return false;")
+    add("            }")
+    add("            if e.obj_entry_per_glyph == 0")
+    add("                || e.obj_entry_row_stride != e.wt * e.obj_entry_per_glyph")
+    add("            {")
+    add("                return false;")
+    add("            }")
+    add("            // The shape rule, from `_obj_term`: a glyph row `obj_rows_per_glyph` tile rows tall is")
+    add("            // ⌈rows/2⌉ objects, each 16 px tall except a last one of 8. Pinning the pitch to the")
+    add("            // declared `row_px`, and `per_glyph` to the pitch, is what keeps the entry plan and the")
+    add("            // per-line cover in one layout rather than two that happen to total the same.")
+    add("            if e.row_px > 0 && e.obj_rows_per_glyph * TILE_PX != e.row_px {")
+    add("                return false;")
+    add("            }")
+    add("            if e.row_px == 0 && e.obj_rows_per_glyph != 1 {")
+    add("                return false;")
+    add("            }")
+    add("            if e.obj_entry_per_glyph * 2 < e.obj_rows_per_glyph")
+    add("                || (e.obj_entry_per_glyph - 1) * 2 >= e.obj_rows_per_glyph")
+    add("            {")
+    add("                return false;")
+    add("            }")
+    add("            // Rows are the box at the pitch: `h / row_px` where there is one, the tile rows of a")
+    add("            // bar's own box where there is not (`row_px == 0` is \"draws no text\").")
+    add("            if e.row_px > 0 && e.obj_entry_rows * e.row_px != e.h {")
+    add("                return false;")
+    add("            }")
+    add("            if e.row_px == 0 && e.obj_entry_rows != e.ht {")
+    add("                return false;")
+    add("            }")
+    add("            cursor += e.obj_entry_rows * e.obj_entry_row_stride;")
+    add("        }")
+    add("        i += 1;")
+    add("    }")
+    add("    let mut j = 0;")
+    add("    while j < ITEM_SLOTS.len() {")
+    add("        if ITEM_SLOTS[j].obj_entry != cursor + j as u32 {")
+    add("            return false;")
+    add("        }")
+    add("        j += 1;")
+    add("    }")
+    add("    cursor + ITEM_SLOTS.len() as u32 == OBJ_CHROME_ENTRIES + OBJ_ENTRY_FIRST")
+    add("        && OBJ_ENTRY_FIRST + OBJ_CHROME_ENTRIES <= OBJ_ENTRIES_BUDGET")
+    add("}")
+    add("const _: () = assert!(")
+    add("    obj_entry_ranges_are_the_hot_set(),")
+    add("    \"the OAM entry plan is not the derived entry term: ranges overlap, gap, or describe a box at another shape\"")
+    add(");")
     add("const _: () = assert!(TILE_BUDGET <= POOL_SLOTS, \"a declared budget exceeds the pool agb has\");")
     add("const _: () = assert!(RESIDENT_SCENES <= RESIDENT_SCENE_MAX, \"more scenes than the hardware has\");")
     add("const _: () = assert!(")
