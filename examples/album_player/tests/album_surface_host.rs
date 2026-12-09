@@ -1092,9 +1092,6 @@ fn the_palettes_are_the_declared_roles_and_the_bar_reads_without_hue() {
             drawn.insert(byte >> 4);
         }
     }
-    // The bar's rows off its stroke are transparent: they show the title fill, which the loop above
-    // already checked, so the transparent role is not a surface the bar draws.
-    drawn.remove(&layout::CHROME_ROLE_TRANSPARENT);
     for value in drawn {
         assert!(
             surfaces.contains(&value),
@@ -1102,19 +1099,12 @@ fn the_palettes_are_the_declared_roles_and_the_bar_reads_without_hue() {
             roles[value as usize]
         );
     }
-    // The bar's fill is ink: a full column is nothing but ink on its stroke rows and transparent on
-    // the rest, so the title band's fill shows above and below the bar (`CHROME-ART-2`).
-    let stroke = chrome::BAR_STROKE_TOP..chrome::BAR_STROKE_TOP + chrome::BAR_STROKE_PX;
-    for (i, byte) in chrome::TILES[chrome::bar_tile(8) as usize]
-        .iter()
-        .enumerate()
-    {
-        let expect = if stroke.contains(&(i / 4)) {
+    // The bar's fill is ink, and a full column is nothing but ink.
+    for byte in chrome::TILES[chrome::bar_tile(8) as usize] {
+        assert_eq!(
+            byte,
             layout::CHROME_ROLE_INK | (layout::CHROME_ROLE_INK << 4)
-        } else {
-            layout::CHROME_ROLE_TRANSPARENT | (layout::CHROME_ROLE_TRANSPARENT << 4)
-        };
-        assert_eq!(*byte, expect, "bar tile row {}", i / 4);
+        );
     }
 }
 

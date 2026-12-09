@@ -259,22 +259,12 @@ const fn skin_fill(band: &str) -> [u8; TILE_BYTES] {
     panic!("the generated skin has no fill for a band this module draws")
 }
 
-/// The bar's stroke: the tile rows it draws, `BAR_STROKE_TOP..BAR_STROKE_TOP + BAR_STROKE_PX`,
-/// centred in the 8 px tile. The rows above and below are the transparent role, so the title band's
-/// fill (BG0) shows around the bar instead of being covered by it. Centred so that a bar placed
-/// 4 px up across the band's two tile rows (`CHROME-OBJ`'s pixel offset, §11 note (5)) lands
-/// centred in the band with the stroke unchanged.
-pub const BAR_STROKE_PX: usize = 4;
-/// The first row of [`BAR_STROKE_PX`].
-pub const BAR_STROKE_TOP: usize = (8 - BAR_STROKE_PX) / 2;
-
-/// One bar pattern: on the stroke rows, the leftmost `filled` pixels in the `ink` role and the rest
-/// in `bar_track`; every other row transparent. `filled` is clamped to 0..=8, and the nine distinct
-/// values are exactly [`BAR_TILES`].
+/// One bar pattern: the leftmost `filled` pixels in the `ink` role, the rest in `bar_track`. `filled`
+/// is clamped to 0..=8, and the nine distinct values are exactly [`BAR_TILES`].
 const fn bar(filled: usize) -> [u8; TILE_BYTES] {
     let mut out = [0u8; TILE_BYTES];
-    let mut y = BAR_STROKE_TOP;
-    while y < BAR_STROKE_TOP + BAR_STROKE_PX {
+    let mut y = 0usize;
+    while y < 8 {
         let mut x = 0usize;
         while x < 8 {
             let v = if x < filled { INK } else { BAR_TRACK };
@@ -420,10 +410,6 @@ const _: () = assert!(
 const _: () = assert!(
     BAR_TILES == crate::layout::BAR_PATTERN_TILES as usize,
     "§6's pattern-tile count and the authored bar patterns disagree"
-);
-const _: () = assert!(
-    BAR_STROKE_PX > 0 && BAR_STROKE_PX <= 8 && BAR_STROKE_PX % 2 == 0,
-    "the bar's stroke is whole rows of one tile, and even so that it centres in the tile"
 );
 const _: () = assert!(
     ICON_TILES == crate::layout::ITEM_SLOTS.len() + 1,

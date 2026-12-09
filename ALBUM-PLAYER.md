@@ -777,8 +777,7 @@ palette decision, so the bake prints that count instead of deciding it. The **ra
 is the entry term × 8 B — 54 × 8 = **432 B** in `.bss` — presented by a DMA3 started in VBlank. The shadow is never written while its own DMA is in
 flight: read DMA3's enable bit, defer one vblank, count the deferral. Chrome entries are hidden and
 the DMA stopped before the verdict takeover. The cell geometry and the `Write` plan stay; a sprite is
-placed at `x*8, y*8`, plus an element's declared pixel offset where it has one (the bar, centred on
-the title band: §11 note (5) ruling 7).
+placed at `x*8, y*8`.
 
 - **It buys** no main-loop commit for the chrome, 8 B OAM writes per changed cell, and a 448 B DMA in
   VBlank instead of a 2 KiB screenblock copy plus the wait.
@@ -1780,19 +1779,6 @@ more than 128 OAM entries).
    - *(c)* **AP-7a's legs**: the bus contention in §5.7's cost list, the ring's placement re-baselined
      with the 16 × 16 icons, and whether a bar that moves at most once a displayed second still reads as
      playing.
-7. **The bar is centred on the title band's two rows, by a declared pixel offset (ruled 2026-12-09).**
-   On BG the bar is pinned to a tile row (B's title band's lower row, pixels 136–143 of the band's
-   128–143). The aim is the band's vertical middle: the bar's 8 px cell 4 px up, straddling both rows.
-   On BG that would cost two tiles a column (18 bar patterns, not 9), a two-row element box and two
-   writes per moved column, all of which (b) replaces, so it is **not built on BG**. It rides inside
-   (b) instead, where a sprite takes any pixel y:
-   - the spec gains a declared per-element pixel offset (e.g. `dy_px = -4` on B's `bar`), applied where
-     the sprite's y is computed (`y*8 + dy_px`); the 9 bar patterns are unchanged;
-   - `_obj_term()`'s worst-scanline count reads pixel spans, not tile rows, so an offset box is counted on
-     the lines it really covers (B's 30 should hold: the title's 8 × 16 objects already cover both rows);
-   - an offset on an element that is still drawn on BG is refused by the bake rather than ignored.
-   The stroke is already centred in its tile (`chrome::BAR_STROKE_TOP`/`BAR_STROKE_PX`, `CHROME-ART-2`),
-   so the offset alone centres it in the band.
 
 #### Note (5a): `CHROME-ART`, the chrome's look (scope drawn 2026-12-07)
 
@@ -1972,14 +1958,9 @@ OBJ, and each item's box size feeds the derived OBJ reservation (§11 note (5), 
    - **Legs.** `--layout-self-test` adds "chrome pattern legs passed: 8 of 8": five spec refusals, each
      variant's default skin **byte-identical** to the pre-skin fills (written out as bytes, a second
      path), and `rounded-tile`'s ruled remap. `album_surface_host` adds
-     `the_fills_are_the_selected_skins_patterns` (floor 37 → 38). `boot-tile-1x.png` is new: `make album-snapshots` re-emits `layout.rs` per skin (`--emit-layout
+     `the_fills_are_the_selected_skins_patterns` (floor 37 → 38). `boot-1x.png` did not move.
+     `boot-tile-1x.png` is new: `make album-snapshots` re-emits `layout.rs` per skin (`--emit-layout
      --chrome`) and puts the album's own back afterwards.
-   - **The bar shows the band behind it** (found reviewing the `tile` snapshot). The bar's patterns
-     painted all 8 rows `ink`/`bar_track`, so its 10 columns covered the title fill outright. They now
-     draw a 4 px stroke centred in the tile (`chrome::BAR_STROKE_PX`, rows 2–5) and leave the other rows
-     transparent, so BG0's fill shows above and below it. Same 9 tiles, same writes, same character
-     grids; `boot-1x.png` and `boot-tile-1x.png` were re-baselined for it. Centring the bar on the band's
-     two rows is `CHROME-OBJ`'s, note (5) ruling 7.
 3. **`CHROME-ART-3`: the item drawings.** The 16 × 16 drawings are authored and tracked
    (`assets/sprites/{play,pause,prev,next}-icon.aseprite`, plus the redrawn `focus-ring.aseprite`). The
    ring coincides with the item box: its 10 × 10 centre is clear and every drawing's ink sits inside it.
