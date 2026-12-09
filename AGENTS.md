@@ -249,6 +249,19 @@ on a bare checkout.
     sets it). `make clean` keeps the cache and `make clean-deep` drops it. Never run two album targets at
     once: they share the generated files and `target/…/album-play`.
 
+15. **The chrome's OBJ reservation is derived; `obj_chrome_*` in `layout_spec.toml` is a ceiling, not a
+    knob.** `VariantFacts._obj_term()` in `scripts/album_bake.py` builds the entry count, the OBJ tile
+    duplication and the worst scanline from the declared boxes of every element and item in an
+    **always-shown band** (scene-band elements never join it), and the generated `layout.rs` carries
+    `OBJ_CHROME_*` (derived) beside `OBJ_CHROME_*_CEILING` (declared) with `const` asserts. Lowering
+    `obj_chrome_tiles` / `obj_chrome_entries` / `obj_per_line` below what the geometry implies is a **bake
+    refusal** (`obj-term-over-ceiling`, `obj-line-over-ceiling`), not a smaller number; both refusals have
+    legs in `--layout-self-test`, and `album-layout-test` pins `register rows fired: 24 of 24`. Measured on
+    the shipped variants: variant B 54 entries / 201 tiles / 30 on a line, variant A 33 / 195 / 24, against
+    ceilings of 56 / 206 / 64 — and `make album-test`'s `obj:` row prints the derived term. BG and OBJ tile
+    ranges are separate address spaces, so no BG figure (`POOL_*`, `tile_budget`, `POOL_VIZ`) says anything
+    about this term, and vice versa.
+
 ## Where to look
 
 - Build/test guide: `.agents/skills/gba-build-and-test/SKILL.md`
