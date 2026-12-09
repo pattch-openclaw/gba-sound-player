@@ -777,7 +777,8 @@ palette decision, so the bake prints that count instead of deciding it. The **ra
 is the entry term × 8 B — 54 × 8 = **432 B** in `.bss` — presented by a DMA3 started in VBlank. The shadow is never written while its own DMA is in
 flight: read DMA3's enable bit, defer one vblank, count the deferral. Chrome entries are hidden and
 the DMA stopped before the verdict takeover. The cell geometry and the `Write` plan stay; a sprite is
-placed at `x*8, y*8`.
+placed at `x*8, y*8`. One follow-up adds a declared pixel offset: the bar moved 4 px up to sit centred on
+the title band's two rows (§11 note (5), ladder step (d)).
 
 - **It buys** no main-loop commit for the chrome, 8 B OAM writes per changed cell, and a 448 B DMA in
   VBlank instead of a 2 KiB screenblock copy plus the wait.
@@ -1779,6 +1780,24 @@ more than 128 OAM entries).
    - *(c)* **AP-7a's legs**: the bus contention in §5.7's cost list, the ring's placement re-baselined
      with the 16 × 16 icons, and whether a bar that moves at most once a displayed second still reads as
      playing.
+   - *(d)* **Follow-up: the bar centred on the title band (asked by the caller 2026-12-09).** On B the
+     bar sits in the title band's lower tile row (pixels 136–143 of the band's 128–143). The aim is the
+     band's vertical middle: the same 8 px bar moved **4 px up**, so it straddles the band's two rows by
+     4 px each (132–139). This is a **position change only**: the bar keeps its full 8 px height and its
+     9 patterns, and a styled bar (a thinner stroke, a patterned track, rounded ends) is a separate
+     question nobody has asked. It is a follow-up to (b), not part of it: on BG the offset would cost two
+     tiles a column (18 patterns, not 9), a two-row element box and two writes per moved column, all of
+     which (b) replaces, so it is **not built on BG**. After (b) a sprite takes any pixel y, and the work
+     is:
+     - a declared per-element pixel offset in the spec (e.g. `dy_px = -4` on B's `bar`), applied where
+       the sprite's y is computed (`y*8 + dy_px`);
+     - `_obj_term()`'s worst-scanline count reading pixel spans, not tile rows, so an offset box is
+       counted on the lines it really covers (B's 30 should hold: the title's 8 × 16 objects already
+       cover both rows);
+     - a bake refusal for an offset on an element still drawn on BG, rather than ignoring it;
+     - `preview.rs`'s OBJ half placing the sprite at the same pixel y, and the snapshots re-baselined.
+     Together with `CHROME-ART-3`'s 16 × 16 item drawings, this is the polish the chrome is owed after
+     (b): small in cost, large in how finished the screen looks.
 
 #### Note (5a): `CHROME-ART`, the chrome's look (scope drawn 2026-12-07)
 
@@ -1792,6 +1811,9 @@ values in `assets/palettes/chrome.aseprite` (see `assets/palettes/README.md`), e
 `scripts/chrome_palette.py` into `layout.rs`. **Step 2** (the fill patterns and the skins) landed on
 2026-12-09 on `feat/chrome-art-2`, stacked on step 1 (see "Landed" under step 2). **Step 3** (the
 16 × 16 icons) is next, and it waits for `CHROME-OBJ`'s presentation module (note (5), step (b)).
+The bar's vertical centring on the title band is not a `CHROME-ART` step, because it moves pixels
+rather than changing them, but it is the same polish and lands beside step 3: `CHROME-OBJ`'s
+follow-up, note (5) step (d).
 Gates for any step: `album-layout-test`, `album-preview-check` (re-baseline with `make album-snapshots`),
 `album-pack-check`, `album-sprites-check`, and `album-geometry-test` for a change that reaches the ROM's
 bin.
