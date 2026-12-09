@@ -144,6 +144,14 @@ impl Canvas {
                 return (value, w.bank);
             }
         }
+        // The backdrop (§8.1 R3): BG3, under every layer above, in the region rows only — drawn here
+        // at scroll 0, the picture the ROM boots with (the drift is the vblank handler's).
+        if let Some(entry) = crate::surface::backdrop_entry(cell_x as u32, cell_y as u32) {
+            let value = backdrop_pixel(entry, tx, ty);
+            if value != 0 {
+                return (value, crate::viz::backdrop::BANK);
+            }
+        }
         (0, chrome::BANK_TEXT)
     }
 
@@ -251,6 +259,15 @@ fn tile_pixel(source: Source, tile: u16, tx: u32, ty: u32) -> u8 {
     }
 }
 
+/// One pixel of a backdrop map entry: its tile from `assets::BACKDROP_WORDS` (one `u32` per row, pixel
+/// `x` at bit `4x`), read through the entry's H and V flips as the hardware does.
+fn backdrop_pixel(entry: u16, tx: u32, ty: u32) -> u8 {
+    let tx = if entry & (1 << 10) != 0 { 7 - tx } else { tx };
+    let ty = if entry & (1 << 11) != 0 { 7 - ty } else { ty };
+    let word = crate::assets::BACKDROP_WORDS[(entry & 0x3FF) as usize * 8 + ty as usize];
+    ((word >> (4 * tx)) & 0x0F) as u8
+}
+
 /// A palette entry, expanded from the GBA's 5-bit-per-channel `Rgb15` to 8-bit RGB: replicate the top
 /// bits into the low ones so `0x1F` becomes `255` rather than `248`.
 #[must_use]
@@ -263,6 +280,8 @@ pub fn palette_rgb(bank: u8, value: u8) -> [u8; 3] {
     // The meter at rest: each segment's unlit colour (the ROM animates the bank from there).
     let raw = if bank == crate::ui::scene::meter::BANK {
         crate::ui::scene::meter::dim(value & 0x0F)
+    } else if crate::viz::BACKDROP && bank == crate::viz::backdrop::BANK {
+        crate::assets::BACKDROP_PALETTE[value as usize & 0x0F]
     } else {
         table[value as usize & 0x0F]
     };

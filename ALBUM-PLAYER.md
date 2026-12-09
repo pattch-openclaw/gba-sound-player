@@ -134,7 +134,7 @@ The rule is scoped to this application. Other ROM lines in the README keep their
 | A6 | Elapsed / total time | AP-2 | **Done.** Shifts, not divides (§6) |
 | A7 | Progress bar | AP-2 | **Done.** Bake-time reciprocal per track; monotonic; agrees with the time (§6). Its cadence constraint is `ALBUM-UI.md` §9.3 |
 | A8 | Album art, even low-res | AP-4 | **Done.** 4bpp palettised tiles with ordered dither, from our own host tool (§7) |
-| A9 | Visualisation, "like old Windows Media Player" | AP-6 | **Done for v1** (`VIZ`, closed 2026-12-09): the meter scene and the cover pulse, configured per album with `[viz]` and measured on both GBA units (§8, §8.1). R3–R6 are PV-14 |
+| A9 | Visualisation, "like old Windows Media Player" | AP-6 | **Done for v1** (`VIZ`, closed 2026-12-09): the meter scene and the cover pulse, configured per album with `[viz]` and measured on both GBA units (§8, §8.1). R3, the scrolling backdrop, was added 2026-12-09 (opt-in, `[viz] backdrop`); R4–R6 are PV-14 |
 | A10 | Track titles | AP-1 | **Done.** From `ALBM1`'s string pool, ASCII-folded at bake time (§5.5) |
 | A11 | Track list | AP-3 | **Done** (`LIST`). A scene in the region (§5.2): a window of `floor(region height ÷ row_px)` rows, cursor, scroll, now-playing mark |
 | A12 | Opening screen / title card with the album title | AP-3 | **Done** (`BOOT` + the title-card scene) |
@@ -488,7 +488,7 @@ preview composites BG cells only and cannot draw sprites, so focused screens are
 | BG0 | the chrome and title bands' art (backdrop, band fills) | never hidden, which keeps DISPCNT's enable mask non-empty |
 | BG1 | the scene region (art, list, title card, blank, boot) | one scene's map |
 | BG2 | the foreground: glyphs, control icons, the bar | transparent where empty, so band art shows through |
-| BG3 | reserved (viz, or a second resident scene) | §8.1 R3's scrolling backdrop was built here, then withdrawn until it has authored art |
+| BG3 | the album's scrolling backdrop (§8.1 R3), when `[viz] backdrop` names one; otherwise unused | priority P3, under every other layer; shown only in an album with a backdrop |
 | OBJ | the focus ring (UI-4, 1 entry / 4 tiles); later the chrome (`CHROME-OBJ`), the `PAUSED` badge, viz sprites | its own 32 KiB pool (below) |
 | palettes | 16 BG banks × 15 colours, 16 OBJ banks | §5.4 |
 
@@ -902,16 +902,17 @@ an art decoder.
 (`scripts/album_viz.py`), read by `crates/gba-viz`, and gated by `make album-viz-check`. The first
 `VIZ` PR draws it two ways: §8.1's R1, the cover pulse, which the album sets with
 `[viz] cover_pulse`, and R2, the palette meter scene. `make album-viz-test` is AP-6's runtime
-witness for both. R3, a scrolling backdrop, was built and measured, then **withdrawn until it has
-authored artwork**. R4–R6 are scoped and not built.
+witness for both. R3, a scrolling backdrop, was built and measured, withdrawn for want of authored
+artwork, and **is back since 2026-12-09** with an authored picture (`assets/backgrounds/pirate-bg`),
+opt-in per album with `[viz] backdrop` (§8.1). R4–R6 are scoped and not built.
 
 **`VIZ` is closed for v1 (2026-12-09).** V1-U6 is met:
 - the meter runs in real time on a GBA 001 and a GBA SP;
 - a generated album configures it (`make album-generate`, `[viz]`);
 - the with/without A/B in §8.1 prices it.
 
-R3–R6 are deferred past v1 as **PV-14** (§17.2). They come back as new scenes in `ui/scene/` on the
-same feed.
+R4–R6 are deferred past v1 as **PV-14** (§17.2). They come back as new scenes in `ui/scene/` on the
+same feed. R3 left PV-14 on 2026-12-09 (§8.1, "R3, the scrolling backdrop").
 
 **The budget it has to fit.** On ULI2 the image's worst producer frame is 90.2 % of the period, so a
 visualiser's per-period work fits inside the **4.8 points** under the 95 % rule (§10.2c). A
@@ -982,7 +983,7 @@ picture, so a reactor that needs one waits for authored artwork.
 |---|---|---|---|---|---|---|
 | R1 | **cover pulse**: the `art`/`title_card` scene layer (BG1) brightens on each onset and decays over 5 frames. `[viz] cover_pulse` = `off` (the default) / `subtle` / `medium` / `strong` sets the peak `BLDY` (0 / 2 / 5 / 9 of 16) and whether loud passages raise a floor (`medium` and `strong` only) | beat (and loud, for the floor) | `BLDCNT`, `BLDY` | 2 register writes | none | **built, configurable** |
 | R2 | **palette meter**: the `meter` scene (kind `viz`), fifteen segments each side of the centre in one 4bpp tile each; segment *n* is entry *n* of the `viz` bank, so a level is a colour write, with a peak-hold lamp and a beat flash | loud, beat | 15 palette entries, only when the level/peak/flash moved | ≤ 15 palette writes | 15 BG tiles, one bank, 180 cells drawn on entry (one content batch) | **built** |
-| R3 | **scrolling backdrop**: a picture on BG3 behind every scene, drifting at a speed `loud` sets and moved on the beat | loud, beat | `BG3HOFS`, a few palette entries | 2–10 writes | the picture's tiles, one bank, one screenblock | **withdrawn**: built and measured, waits for authored artwork (below); **deferred past v1 (PV-14)** |
+| R3 | **scrolling backdrop**: a picture on BG3 behind every scene, drifting at a speed `loud` sets and moved on the beat | loud, beat | `BG3HOFS`, a few palette entries | 1 write a frame, 15 on a flash | the picture's tiles (an album-scoped pool term), one bank, one screenblock | **built, configurable** (2026-12-09): `[viz] backdrop`, `backdrop_speed`, `backdrop_pulse`; off unless named (below) |
 | R4 | **colour-cycle field**: an authored indexed picture whose colours are rotated at a speed `loud` sets and flashed on a beat | loud, beat | up to 15 palette entries | 15 writes | the picture's tiles; a full-region image needs a residency ruling (R14) | scoped; needs authored artwork; **deferred past v1 (PV-14)** |
 | R5 | **beat critter**: a sprite that bobs, hops on onsets, sleeps while paused | beat, loud | a few OAM entries | 8 B per entry | a sprite sheet in OBJ VRAM; its entries, tiles and banks become a term in the derived OBJ reservation (§11 note (5), ruling 4) when it is scheduled | scoped; after `CHROME-OBJ`, from an authored `.aseprite`; **deferred past v1 (PV-14)** |
 | R6 | **scrolling history**: a strip of recent loudness, one new 16-cell column per 16 Hz level, scrolled smoothly between | loud | one column per 4 frames + a scroll | ~2,000 c a period, estimated | one screenblock, ~16 level tiles (lamp shapes, like the meter's) | scoped; the one tile-writing reactor; **deferred past v1 (PV-14)** |
@@ -1101,16 +1102,16 @@ cover pulse was not on in that image. It is two register writes a frame inside t
 the meter's per-frame palette run is the heavier write. Ruled sufficient for the data plumbing (the
 caller, 2026-12-09).
 
-#### R3, the scrolling backdrop: built, measured, withdrawn
+#### R3, the scrolling backdrop: built, withdrawn, and back with authored art (2026-12-09)
 
 **What we want.** A picture behind every scene that moves with the music: it drifts sideways faster
 when the music is loud, slows to a crawl when paused, and moves or brightens on the beat. Checked by hand
 (2026-12-08, the PR #269 ROM) it read as alive without costing the audio anything. What it lacked was
-authored art: the only picture it had was a starfield drawn in code. It comes back when there are
-hand-drawn pictures for it (a forest, a sky and landscape, a subtle pattern were the first asks), and
-with the album choosing it.
+authored art: the only picture it had was a starfield drawn in code, so it was withdrawn. **It came back
+on 2026-12-09** with an authored picture, `assets/backgrounds/pirate-bg.aseprite`, and with the album
+choosing it (below, "How it is built now").
 
-**How it was built** (commit `6e975e2` on `feat/viz-reactors`; `viz.rs`, `surface.rs`, `chrome.rs`):
+**How it was first built** (commit `6e975e2` on `feat/viz-reactors`; `viz.rs`, `surface.rs`, `chrome.rs`):
 - **The layer.** BG3, §5.1's reserved background, at priority P3 under the art (BG0), the scene
   (BG1) and the foreground (BG2). `Painted::new` built it once at boot as a 32 × 32 regular
   background and showed it fourth, so agb numbered it BG3 and kept it in DISPCNT's mask.
@@ -1133,38 +1134,67 @@ booked `underflows=0`, `coalesced=0 late=0`, the handler's worst bracket 2 sampl
 ULI2 producer frame unchanged at 235,520 c; the FLAC arm the same at 1,155,072 c. Checked by hand it
 sounded clean.
 
-**How it comes back.**
-1. **The art.** Pictures authored as indexed tile sheets (an `.aseprite` or an indexed PNG): at most
-   15 colours on one bank, wrapping at 256 px horizontally (the 32-column map), at most 128 px tall
-   (the region), and few distinct tiles, because every tile is a term in the 512-tile BG pool
-   (476 used today; the image term is the large one).
-2. **The bake.** `[viz] backdrop = "<name>"` selects one; the bake converts it like the cover
-   (`album_art.py`'s path), refuses one over its tile or colour budget by name, and adds an
-   album-scoped `POOL_BACKDROP` term beside `POOL_IMAGE` in `assets.rs`.
-3. **The album's other choices**, each a named level as `cover_pulse` is: `backdrop_speed`
-   (`still` / `slow` / `normal` / `fast`, scaling the drift and the jolt) and `backdrop_pulse`
-   (`off` / `subtle` / `medium` / `strong`, easing the picture's bank toward white on a beat, which
-   is independent of the cover pulse because that one uses `BLDY`). `backdrop = "none"` keeps the
-   opaque backing.
-4. **The ROM.** Restore the BG3 build, the transparent backing and the `BG3HOFS` term from `6e975e2`,
-   reading the selected tiles instead of the hash. **Keep `BG3HOFS` on both hooks:** the vblank
-   handler writes it every frame, and `viz::arm::republish` writes it again after agb's commit, which
-   resets the scroll registers. A scroll written only from the main loop would jump back on every
-   commit and stall whenever the loop does — the failure the OAM path avoids the same way.
-5. **The gates.** `album-viz-test` again with the backdrop live, the preview compositing BG3, and the
-   snapshot re-taken.
+**How it is built now (2026-12-09).** The withdrawn version's plan for coming back, done:
+1. **The art.** `assets/backgrounds/<name>.aseprite`: one indexed frame and layer, 256 px wide (the
+   32-column map, so it wraps), exactly the region's height (128 px on variant B), opaque, at most
+   15 colours after 5-bit truncation. `pirate-bg` is 256 × 128, 10 colours, **34 tiles** with flips
+   folded.
+2. **The bake.** `[viz] backdrop = "<name>"` selects one; `"none"`, the default, is no backdrop.
+   `scripts/album_backdrop.py` reads it, refuses a wrong one (`viz-backdrop-unknown`,
+   `viz-backdrop-invalid`), folds flips and emits the tiles, a map over the region's rows and one
+   bank into `assets.rs` (`HAS_BACKDROP`, `BACKDROP_WORDS`, `BACKDROP_MAP`, `BACKDROP_PALETTE`). It
+   deduplicates and nothing else: simplifying a picture is an authoring step (below). The tiles are
+   an album-scoped pool term, `POOL_BACKDROP`, in the same `POOL_DISTINCT` sum as the cover, and an
+   album whose sum passes `tile_budget` **does not bake** (`backdrop-tiles-over-budget`, checked before
+   the encode). The test album's sum is cover 256 + text 188 + chrome 8 + meter 15 + bar 9 +
+   backdrop 34 = **510 of 512**: a backdrop is the most expensive thing an album can ask the BG pool
+   for, and with the largest cover box there are 2 slots left for anything else.
+3. **The album's other choices**, named levels as `cover_pulse` is: `backdrop_speed` (`still` /
+   `slow` / `normal` / `fast`, default `normal`: the drift and the jolt at ×0, ½, 1, 2) and
+   `backdrop_pulse` (`off` / `subtle` / `medium` / `strong`, default `off`: the picture's bank eased
+   1, 2 or 4 eighths toward white on a beat, decaying over 5 frames; independent of the cover pulse,
+   which uses `BLDY`). Either level without a backdrop is refused, a backdrop needs `streams`, and a
+   backdrop pulse needs `beat`.
+4. **The ROM.** BG3 at P3, built once at boot from the map (`surface::backdrop_entry`, one rule for
+   the ROM and the preview); the region's backing tile is transparent in an album with a backdrop,
+   so the picture is the backing behind every scene. **All of the motion is in the vblank handler**
+   (`viz/backdrop.rs`): the drift from the `loud` level and the onset kick the cover pulse's half of
+   the shadow already carries, and the flash from a table the compiler builds (`FLASH_COLOURS`), so
+   the main loop does no backdrop work at all. `BG3HOFS` is written on both hooks: every frame by the
+   handler, and again by `viz::arm::republish` after agb's commit resets it.
+5. **The gates.** `album-viz-check` runs `album_backdrop.py --self-test` (the tiles, map and palette
+   redraw the source exactly; both refusals fire) and `tile_merge.py --self-test`, and
+   `album_viz_host` has the backdrop's legs (the map covers the region rows only, the drift and jolt
+   per speed, the flash table); `album-layout-test` fits `pirate-bg` into the product pool and fires
+   `backdrop-tiles-over-budget` one tile past it; the preview composites BG3, and the snapshots show
+   it. The test album names `pirate-bg` (`normal`, pulse `subtle`), so every product ROM gate runs it.
 
-Until then the bake refuses `backdrop` (any value but `"none"`), `backdrop_speed` and
-`backdrop_pulse` by name (`viz-backdrop-not-built`), so an album cannot ask for it and silently get
-nothing.
+**What it measured (mGBA, ULI2, 2026-12-09).** `album-viz-test` with the backdrop, the meter and the
+pulse live: `verdict PASSED`, `underflows=0`, `coalesced=0 late=0`, the vblank handler's worst
+3 samples of 16 (2 without the backdrop), the producer frame 235,520 c. `album-test`: `PASSED`, and
+building the map adds ~0.3 M c to the boot (well inside AP-1's 1.5 s). **One finding:** the
+visualiser's main-loop share (`update_worst=`) rose from 4,621 c to 5,416 c, over AP-6's 2 % (5,242 c),
+although the backdrop puts no line in that path — the same with BG3 hidden, so it was the 42 KB
+inlined ROM main's code generation moving, not work. The per-frame update is now an `#[inline(never)]`
+function (`viz_update` in `album_play_main.rs`), and the share reads **4,803 c worst, 3,263 c mean**.
+Owed: the hardware leg (AP-7a), by eye and ear on a GBA.
 
-#### R3's budget: tile headroom and simplifying authored art (a concept, deferred 2026-12-08)
+#### R3's budget: tile headroom and simplifying authored art (concept 2026-12-08, resolved 2026-12-09)
 
-**Deferred.** `VIZ` closes without a backdrop, and the art authoring waits. Nothing below is built;
-it records what the first authored candidate taught, so the next attempt starts from it.
+**Resolved 2026-12-09.** The artist redrew the ship (26 distinct tiles, from 94), and the sky and sea
+were merged by `scripts/tile_merge.py --budget 34 --texture-colours 3` to 8 tiles (671 pixels
+changed, all in the wave streaks; judged fine by eye by the caller). Both steps are commits of the
+picture (`assets/backgrounds/pirate-bg.aseprite`), so the bake ships the drawing as committed and
+only deduplicates it. **Ruled by the caller:** a merge is an authorship and taste question, so a
+mechanical tool is fine, as long as it is deterministic and needs no understanding of what the
+picture shows. `tile_merge.py` is that: palette indices, nearest-neighbour tiles, flips folded, ties
+to the tile seen first; by default every tile may merge, and `--texture-colours K` keeps any tile
+drawn outside the picture's K most-used colours exact. It is run by hand, never by the bake. The
+two-layer format below (a mergeable layer and a kept one) is the natural next option if a picture
+ever needs it; this one is one layer. What follows is the record of the first candidate.
 
 **The candidate.** `assets/backgrounds/pirate-bg.aseprite` (added as `a838097`, moved out of
-`assets/sprites/` by #269; nothing reads it): a pirate ship on a sea
+`assets/sprites/` by #269), as it was on 2026-12-08, before the redraw: a pirate ship on a sea
 under a flat sky. Its format is right for a backdrop:
 - 256 × 128 px, which is the 32-column map's width (so it wraps) and the region's full height;
 - indexed colour, one frame, one layer, no partial alpha;
@@ -1214,8 +1244,9 @@ Lessons:
 
 **Where an authored backdrop lives in the tree.** Not `assets/sprites/`: `album-sprites-check` audits
 every `.aseprite` there as a sprite, and a 256 × 128 picture with no tags fails it
-(`sprite-size-invalid`, `sprite-tag-missing`). Backdrops live in `assets/backgrounds/`, which no gate
-reads yet; when R3 resumes, that folder gets its own checks: size, colours, tiles against the budget.
+(`sprite-size-invalid`, `sprite-tag-missing`). Backdrops live in `assets/backgrounds/`, and since
+2026-12-09 the bake checks the one an album names (size, layers, colours, opacity, and its tiles
+against the album's pool), and `album_backdrop.py --self-test` checks every picture in the folder.
 
 ---
 
@@ -1277,7 +1308,9 @@ print which ids they fired and which they name without firing, with the reason.
 | `title-slug-empty` / `audited-one-track` | the title has no ASCII letter or digit; `--audited` asked of a one-track album (removed by PV-1) | `album_generate.py` |
 | `over-budget` / `over-track-count` | cart budget (album + art + viz + code reserve) exceeded; more than 32 tracks | `album_bake.py` |
 | `viz-stream-unknown` / `viz-stream-not-built` / `viz-tick-not-shift` / `viz-source` | `[viz] streams` names an unknown stream, names one twice, or names `bands` (PV-8); the clock has no power-of-two tick of 1/32 s; a prepared track is not the album profile or is longer than `ALBM1` says | `album_viz.py`, through `album_bake.py` (`Config`, `prepare_viz`) |
-| `viz-style-unknown` / `viz-style-without-streams` / `viz-style-needs-beat` / `viz-backdrop-not-built` | `[viz] cover_pulse` is not `off`/`subtle`/`medium`/`strong`; a pulse with no streams, or without the `beat` stream; `backdrop` (any value but `"none"`), `backdrop_speed` or `backdrop_pulse` while §8.1 R3 waits for authored art | `album_bake.py` (`Config`); `album_generate.py` passes the keys through so these are the refusals a user sees |
+| `viz-style-unknown` / `viz-style-without-streams` / `viz-style-needs-beat` | `[viz] cover_pulse` is not `off`/`subtle`/`medium`/`strong`; a pulse or a backdrop with no streams; a cover or backdrop pulse without the `beat` stream | `album_bake.py` (`Config`); `album_generate.py` passes the keys through so these are the refusals a user sees |
+| `viz-backdrop-unknown` / `viz-backdrop-invalid` | `[viz] backdrop` names no picture in `assets/backgrounds/` (or an untracked one in a test album); `backdrop_speed`/`backdrop_pulse` is not a level, or is given with no backdrop; the picture is not one indexed frame and layer, not 256 px wide and the region's height, has a transparent pixel, or has more than 15 colours | `album_bake.py` (`Config`, `prepare_backdrop`), `album_backdrop.py` |
+| `backdrop-tiles-over-budget` | the backdrop's tiles, added to everything else the album put in the BG pool (cover, text, chrome, meter, bar), exceed the variant's `tile_budget`. The album does not bake; a smaller `[art] box`, a simpler picture or no backdrop is its choice | `album_bake.py` (`VariantFacts.select_backdrop`), before the encode |
 | `unused-viz-streams` / `audit-ceiling` | `ALVZ1` streams the chosen viz never reads; the album longer than the 16-bit period counter can audit (§10.4) | not built (`VIZ`) |
 
 Known input gaps: a source that decodes to zero samples passes `--check-only` and crashes in the
@@ -2237,7 +2270,7 @@ Each row is a ruling, not an omission. A row moves into §17.1 only by a new rul
 | PV-11 | The web config UI (A14) and a background toy game (A15) | §12 | Deferred |
 | PV-12 | No codec names above `src/backend/` (AP-9, §4.2 rule 2) | #239 | Deferred: code health, not a functional requirement |
 | PV-13 | Gate every build on the stack high-water mark, and CI | #238 | Deferred: regression protection. The budget itself is met (V1-C2) |
-| PV-14 | `VIZ` R3–R6: the scrolling backdrop, the colour-cycle field, the beat critter and the scrolling history | §8.1's reactor table | Deferred (2026-12-09). R3 and R4 wait for authored artwork (§8.1 "R3's budget"); R5 waits for `CHROME-OBJ`'s presentation module and asks for its own term in the derived OBJ reservation; R6 is the one tile-writing reactor and is priced before it is built. Each is a scene file beside `ui/scene/meter.rs` on the same feed (§8.1, "Where the code lives") |
+| PV-14 | `VIZ` R4–R6: the colour-cycle field, the beat critter and the scrolling history (R3, the scrolling backdrop, was built on 2026-12-09 and left this row) | §8.1's reactor table | Deferred (2026-12-09). R4 waits for authored artwork; R5 waits for `CHROME-OBJ`'s presentation module and asks for its own term in the derived OBJ reservation; R6 is the one tile-writing reactor and is priced before it is built. Each is a scene file beside `ui/scene/meter.rs` on the same feed (§8.1, "Where the code lives") |
 
 **Dropped:** the speaker/headphone output profile on `Select` (Q8), and the SRAM diagnostic
 counters (`PLAN-OF-RECORD.md`, OPEN item Step 4). **Not a feature row:** making the verdict screen

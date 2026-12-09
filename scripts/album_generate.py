@@ -58,8 +58,9 @@ ACCEPTED = {
     "album": {"title": str, "artist": str, "year": int},
     "art": {"cover": str},
     "viz": {"streams": list, "cover_pulse": str,
-            # The backdrop keys are accepted here only so the bake refuses them by name
-            # (`viz-backdrop-not-built`, ALBUM-PLAYER.md §8.1 R3).
+            # The scrolling backdrop (ALBUM-PLAYER.md §8.1 R3): a picture in assets/backgrounds/
+            # by name, and its two levels. The bake judges them (`viz-backdrop-unknown`,
+            # `viz-backdrop-invalid`, `backdrop-tiles-over-budget`).
             "backdrop": str, "backdrop_speed": str, "backdrop_pulse": str},
     "track": {"file": str, "title": str, "artist": str, "start_sample": int, "end_sample": int},
 }
@@ -457,7 +458,7 @@ def self_test() -> int:
             write_config(config, out, assets / ALBUM_FILE)
             assert tomllib.loads(out.read_text(encoding="utf-8"))["viz"] == {"streams": ["beat"]}
             # The style keys are carried as written, so the bake judges them (§8.1): the cover pulse
-            # by its levels, the backdrop keys by `viz-backdrop-not-built`.
+            # by its levels, the backdrop by its picture's name and the pool budget.
             for text, want in (
                 ('[viz]\nstreams = ["beat"]\ncover_pulse = "subtle"',
                  {"streams": ["beat"], "cover_pulse": "subtle"}),

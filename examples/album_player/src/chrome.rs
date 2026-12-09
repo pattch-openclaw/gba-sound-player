@@ -113,7 +113,8 @@ pub const FILL_PAGE: u16 = 0;
 /// The scene region's opaque backing: the selected skin's `scene` pattern (`CHROME-ART-2`). §5.2's
 /// `blank` row is "a flat fill of the region at a declared palette entry"; every shipped skin keeps
 /// it flat `chrome_light`, so the region rectangle is visible against the page without competing
-/// with the text on it.
+/// with the text on it. In an album with a backdrop (`viz::BACKDROP`) it is transparent instead, and
+/// the backdrop on BG3 is the backing.
 pub const FILL_SCENE: u16 = 1;
 /// The chrome band's fill: the selected skin's `chrome` pattern. The default skin's is a 50 % dither
 /// of `chrome_mid` on `chrome_dark`, so the band reads as a distinct dark strip under the icons.
@@ -283,8 +284,15 @@ const fn bar(filled: usize) -> [u8; TILE_BYTES] {
 /// Every tile this module authors, in tileset order: the four fills, the four drawings, and the
 /// nine bar patterns (§5.1's declared terms, in the order the constants above name).
 pub const TILES: [[u8; TILE_BYTES]; TILE_COUNT] = [
-    solid(TRANSPARENT),  // FILL_PAGE: the backdrop, never a skin's choice
-    skin_fill("scene"),  // FILL_SCENE
+    solid(TRANSPARENT), // FILL_PAGE: the backdrop, never a skin's choice
+    // FILL_SCENE: the skin's scene pattern, unless the album has a backdrop (`[viz] backdrop`, §8.1
+    // R3) — then the backing is transparent and BG3's picture shows through it. The tile index is
+    // the same either way, so every scene paints the same cells.
+    if crate::viz::BACKDROP {
+        solid(TRANSPARENT)
+    } else {
+        skin_fill("scene")
+    },
     skin_fill("chrome"), // FILL_CHROME
     skin_fill("title"),  // FILL_TITLE
     pack(PLAY_BITS),     // ICON_PLAY

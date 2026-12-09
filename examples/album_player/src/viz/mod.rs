@@ -22,11 +22,13 @@
 //! visualiser scene costs its own work and nothing in the plumbing. Its contract is the meter's:
 //! `react(&mut self, &Reading, &mut PaletteRun)`, a file in `ui/scene/`, and one arm in `live.rs`.
 //!
-//! **No backdrop.** A BG3 backdrop (R3) was built, measured and withdrawn for want of authored art;
-//! §8.1 records how it comes back. The bake refuses its keys (`viz-backdrop-not-built`).
+//! **The backdrop** (R3, [`backdrop`]) is the one visualiser that is not a scene: an authored picture
+//! on BG3 behind every scene, drawn once at boot and moved by `BG3HOFS` from VBlank. An album asks for
+//! it with `[viz] backdrop = "<name>"` and gets nothing on BG3 otherwise ([`BACKDROP`]).
 
 use crate::layout;
 
+pub mod backdrop;
 pub mod feed;
 pub mod pulse;
 pub mod shadow;
@@ -34,8 +36,9 @@ pub mod shadow;
 #[cfg(target_arch = "arm")]
 pub mod arm;
 
+pub use backdrop::Speed;
 pub use feed::Reading;
-// The generated `assets.rs` names `crate::viz::Style` and `crate::viz::Pulse`.
+// The generated `assets.rs` names `crate::viz::Style`, `crate::viz::Pulse` and `crate::viz::Speed`.
 pub use pulse::Pulse;
 
 // ---------------------------------------------------------------------------------------------
@@ -46,14 +49,29 @@ pub use pulse::Pulse;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Style {
     pub cover_pulse: Pulse,
+    /// How fast the backdrop drifts (`[viz] backdrop_speed`); unused without a backdrop.
+    pub backdrop_speed: Speed,
+    /// How far a beat brightens the backdrop (`[viz] backdrop_pulse`); unused without a backdrop.
+    pub backdrop_pulse: Pulse,
 }
 
 impl Style {
     /// What an album file that names no style key gets.
     pub const OFF: Style = Style {
         cover_pulse: Pulse::Off,
+        backdrop_speed: Speed::Normal,
+        backdrop_pulse: Pulse::Off,
     };
 }
+
+/// Whether this album draws a backdrop on BG3 (`[viz] backdrop`). With one, the region's backing
+/// tile is transparent (`chrome::TILES[FILL_SCENE]`), so the backdrop *is* the backing.
+pub const BACKDROP: bool = crate::assets::HAS_BACKDROP;
+
+const _: () = assert!(
+    ENABLED || !BACKDROP,
+    "a backdrop without [viz] streams: the bake refuses this (`viz-style-without-streams`)"
+);
 
 /// Whether this album opted into the visualiser (`[viz] streams`). Without it the meter is out of the
 /// ring, nothing is presented, and the bake refuses every style key.

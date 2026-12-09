@@ -19,6 +19,17 @@ pub static SHADOW: Mutex<RefCell<Shadow>> = Mutex::new(RefCell::new(Shadow::new(
 const PALETTE_BG: usize = 0x0500_0000;
 const REG_BLDCNT: usize = 0x0400_0050;
 const REG_BLDY: usize = 0x0400_0054;
+/// BG3's horizontal scroll: the backdrop's drift (R3). Written only when the album has a backdrop.
+const REG_BG3HOFS: usize = 0x0400_001C;
+
+fn write_backdrop_palette(words: &[u16; 16]) {
+    let base = PALETTE_BG + usize::from(super::backdrop::BANK) * 32;
+    let mut n = 1;
+    while n < 16 {
+        write16(base + n * 2, words[n]);
+        n += 1;
+    }
+}
 
 fn write16(addr: usize, value: u16) {
     // SAFETY: fixed, aligned I/O and palette addresses on this hardware; 16-bit writes are the
@@ -48,14 +59,29 @@ pub fn present(cs: CriticalSection<'_>) {
     }
     let regs = s.step();
     write_registers(regs);
+    if super::BACKDROP {
+        write16(REG_BG3HOFS, s.backdrop.hofs());
+        if s.backdrop.palette_dirty {
+            s.backdrop.palette_dirty = false;
+            write_backdrop_palette(
+                &super::backdrop::FLASH_COLOURS
+                    [usize::from(s.backdrop.flash).min(super::backdrop::FLASH_MAX as usize)],
+            );
+        }
+    }
 }
 
 /// The post-commit half: put the shadow's registers back inside the same VBlank, without stepping.
+/// agb's commit writes the blend registers and every shown background's scroll from its own frame,
+/// so both the pulse's registers and the backdrop's `BG3HOFS` come back here.
 pub fn republish() {
     critical_section::with(|cs| {
         let s = SHADOW.borrow_ref(cs);
         if s.active {
             write_registers(s.registers());
+            if super::BACKDROP {
+                write16(REG_BG3HOFS, s.backdrop.hofs());
+            }
         }
     });
 }

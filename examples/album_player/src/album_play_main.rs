@@ -626,6 +626,32 @@ mod rom {
     #[unsafe(link_section = ".ewram")]
     static mut VIZ_LIVE: album_player::ui::scene::live::Live =
         album_player::ui::scene::live::Live::new(album_player::viz::STYLE);
+
+    /// `VIZ`'s per-frame work, the part the `viz:` row's `update_worst=` times: one reading from the
+    /// feed, handed to the scenes and the pulse inside the shadow's critical section.
+    ///
+    /// **Out of line on purpose (measured 2026-12-09).** Inlined into the ROM's main loop, this
+    /// work's cost moved with unrelated code elsewhere in that function: adding the backdrop (§8.1 R3),
+    /// which puts no line in this path, raised the bracket from 4,621 c to 5,416 c worst and
+    /// 3,119 c to 3,386 c mean, the same with BG3 shown or hidden, i.e. a register-allocation
+    /// change in the 42 KB function, not work. A function of its own keeps its code fixed: out of
+    /// line, with the backdrop, the bracket reads 4,803 c worst and 3,263 c mean, inside AP-6's 2 %
+    /// (5,242 c at the ULI2 period).
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn viz_update(
+        viz: &gba_viz::Alvz1<'static>,
+        feed: &mut album_player::viz::feed::Feed,
+        live: &mut album_player::ui::scene::live::Live,
+        frames: u32,
+        playing: bool,
+        album_sample: u32,
+        scene: surface::SceneId,
+        cover_shown: bool,
+    ) {
+        let reading = feed.read(viz, frames, playing, album_sample);
+        album_player::viz::arm::publish(|shadow| live.react(scene, cover_shown, &reading, shadow));
+    }
     #[unsafe(link_section = ".ewram")]
     static mut SKIPS: Skips = Skips::new();
     #[unsafe(link_section = ".ewram")]
@@ -5901,18 +5927,19 @@ mod rom {
                     let in_track = position::committed_samples()
                         .saturating_sub(paint.base)
                         .min(track.n_samples.saturating_sub(1));
-                    let reading = viz_feed.read(
-                        viz,
-                        frames,
-                        matches!(transport_state(), State::Playing),
-                        track.start_sample.saturating_add(in_track),
-                    );
                     let cover_shown =
                         matches!(scene, surface::SceneId::Art | surface::SceneId::TitleCard)
                             && tilesets.art_image.is_some();
-                    album_player::viz::arm::publish(|shadow| {
-                        viz_live.react(scene, cover_shown, &reading, shadow)
-                    });
+                    viz_update(
+                        viz,
+                        viz_feed,
+                        viz_live,
+                        frames,
+                        matches!(transport_state(), State::Playing),
+                        track.start_sample.saturating_add(in_track),
+                        scene,
+                        cover_shown,
+                    );
                     let exit = audio_cycles_now();
                     viz_feed.cost.note(
                         (exit.0.1 == entry.0.1 && frame_latch() == latch)

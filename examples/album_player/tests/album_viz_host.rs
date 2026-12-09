@@ -181,7 +181,10 @@ fn reading(level: u8, onset: bool) -> Reading {
 }
 
 fn style(cover_pulse: viz::Pulse) -> viz::Style {
-    viz::Style { cover_pulse }
+    viz::Style {
+        cover_pulse,
+        ..viz::Style::OFF
+    }
 }
 
 /// One reading through the dispatch, with the shadow live as the ROM's `publish` leaves it.
@@ -505,17 +508,171 @@ fn the_meter_is_in_the_ring_exactly_when_the_album_has_viz() {
 }
 
 #[test]
-fn the_baked_style_is_the_albums_and_no_backdrop_is_drawn() {
-    // The album's `[viz] cover_pulse`, as baked; an album without `[viz]` can only be `off`.
+fn the_baked_style_is_the_albums_and_the_backing_gives_way_only_to_a_backdrop() {
+    // The album's `[viz]` choices, as baked; an album without `[viz]` can only be `off`.
     assert_eq!(viz::STYLE, assets::VIZ_STYLE);
     if !assets::HAS_VIZ {
         assert_eq!(viz::STYLE, viz::Style::OFF);
+        assert!(!viz::BACKDROP, "a backdrop without [viz] streams");
     }
-    // §8.1 R3 is withdrawn until it has authored artwork: the region keeps its opaque backing
-    // whatever the album says, so nothing behind the scenes is ever drawn by the visualiser.
+    // §8.1 R3: the region's backing is transparent exactly when the album has a backdrop, so the
+    // picture on BG3 shows behind every scene, and is opaque otherwise.
     let backing = &chrome::TILES[chrome::FILL_SCENE as usize];
-    assert!(
-        backing.iter().any(|b| *b != 0),
-        "the region's backing is opaque: there is no backdrop to show through it"
+    assert_eq!(
+        backing.iter().all(|b| *b == 0),
+        viz::BACKDROP,
+        "the region's backing must be transparent if and only if the album has a backdrop"
     );
+}
+
+#[test]
+fn the_backdrop_map_covers_the_region_rows_and_nothing_else() {
+    let mut cells = 0;
+    for y in 0..layout::SCREEN_ROWS {
+        for x in 0..layout::MAP_COLS {
+            let entry = surface::backdrop_entry(x, y);
+            let in_region =
+                y >= surface::REGION_ROW && y < surface::REGION_ROW + layout::REGION.rows;
+            assert_eq!(
+                entry.is_some(),
+                viz::BACKDROP && in_region,
+                "cell ({x},{y}): the backdrop is drawn in the region's rows only, and only when the album has one"
+            );
+            if let Some(e) = entry {
+                assert!(
+                    u32::from(e & 0x3FF) < assets::POOL_BACKDROP,
+                    "cell ({x},{y}) names tile {} of {}",
+                    e & 0x3FF,
+                    assets::POOL_BACKDROP
+                );
+                cells += 1;
+            }
+        }
+    }
+    if viz::BACKDROP {
+        assert_eq!(cells, layout::MAP_COLS * layout::REGION.rows);
+        assert_eq!(
+            assets::BACKDROP_WORDS.len() as u32,
+            assets::POOL_BACKDROP * 8,
+            "the tiles are 8 words each"
+        );
+        // Entry 0 is the bank's transparent slot: an opaque picture never draws it.
+        for e in assets::BACKDROP_MAP {
+            for row in 0..8 {
+                let word = assets::BACKDROP_WORDS[usize::from(e & 0x3FF) * 8 + row];
+                for x in 0..8 {
+                    assert_ne!(
+                        (word >> (4 * x)) & 0xF,
+                        0,
+                        "the backdrop draws a transparent pixel"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_backdrop_drifts_with_loud_jolts_on_a_beat_and_still_does_not_move() {
+    use viz::Pulse;
+    use viz::backdrop::{BackdropShadow, FLASH_MAX, Speed};
+    // The drift: a floor at silence, faster with `loud`, scaled by the album's speed.
+    for speed in Speed::ALL {
+        assert!(
+            speed.velocity_q8(15) >= speed.velocity_q8(0),
+            "{}",
+            speed.name()
+        );
+    }
+    assert_eq!(Speed::Still.velocity_q8(15), 0);
+    assert_eq!(Speed::Still.jolt_q8(), 0);
+    assert_eq!(Speed::Normal.velocity_q8(0), viz::backdrop::DRIFT_BASE_Q8);
+    assert_eq!(
+        Speed::Slow.velocity_q8(15) * 2,
+        Speed::Normal.velocity_q8(15)
+    );
+    assert_eq!(
+        Speed::Fast.velocity_q8(15),
+        Speed::Normal.velocity_q8(15) * 2
+    );
+
+    // The handler integrates the velocity; a beat adds the jolt and (with a pulse) a flash that
+    // decays one step a frame and marks the bank dirty each time it changes.
+    let mut s = BackdropShadow {
+        speed: Speed::Normal,
+        pulse: Pulse::Medium,
+        ..BackdropShadow::new()
+    };
+    let v = u32::from(Speed::Normal.velocity_q8(15));
+    s.step(15, false);
+    assert_eq!(s.scroll_q8, v);
+    assert!(!s.palette_dirty && s.flash == 0, "no beat, no flash");
+    s.step(15, true);
+    assert_eq!(s.scroll_q8, 2 * v + Speed::Normal.jolt_q8());
+    assert!(s.palette_dirty && s.flash == FLASH_MAX);
+    s.palette_dirty = false;
+    for left in (0..FLASH_MAX).rev() {
+        s.step(15, false);
+        assert_eq!(s.flash, left);
+        assert!(s.palette_dirty);
+        s.palette_dirty = false;
+    }
+    s.step(15, false);
+    assert!(!s.palette_dirty, "a spent flash writes no more palette");
+
+    // `still` never moves, beat or not; `off` never flashes.
+    let mut still = BackdropShadow {
+        speed: Speed::Still,
+        pulse: Pulse::Off,
+        ..BackdropShadow::new()
+    };
+    for kicked in [true, false, true] {
+        still.step(15, kicked);
+    }
+    assert_eq!(
+        (still.scroll_q8, still.flash, still.palette_dirty),
+        (0, 0, false)
+    );
+
+    // The register wraps where the picture repeats.
+    let mut wrap = BackdropShadow::new();
+    wrap.scroll_q8 = (viz::backdrop::WRAP_PX + 3) << 8;
+    assert_eq!(wrap.hofs(), 3);
+}
+
+#[test]
+fn the_backdrop_flash_brightens_its_colours_and_returns_to_them() {
+    use viz::Pulse;
+    use viz::backdrop::{FLASH_COLOURS, FLASH_MAX, colours};
+    let base = assets::BACKDROP_PALETTE;
+    // The table the handler copies is the album's palette at its own pulse, step by step, and its
+    // rest step is the picture's colours.
+    for (flash, words) in FLASH_COLOURS.iter().enumerate() {
+        assert_eq!(
+            *words,
+            colours(&base, viz::STYLE.backdrop_pulse, flash as u8)
+        );
+    }
+    assert_eq!(FLASH_COLOURS[0], base);
+    for pulse in Pulse::ALL {
+        assert_eq!(
+            colours(&base, pulse, 0),
+            base,
+            "{}: at rest the bank is the picture's",
+            pulse.name()
+        );
+    }
+    assert_eq!(
+        colours(&base, Pulse::Off, FLASH_MAX),
+        base,
+        "off never brightens"
+    );
+    if viz::BACKDROP {
+        let peak = colours(&base, Pulse::Strong, FLASH_MAX);
+        assert_eq!(peak[0], base[0], "entry 0 (transparent) is never written");
+        assert!(
+            (1..16).any(|n| peak[n] != base[n]),
+            "a strong flash changes the picture's colours"
+        );
+    }
 }

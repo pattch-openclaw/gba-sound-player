@@ -1087,6 +1087,11 @@ fn the_palettes_are_the_declared_roles_and_the_bar_reads_without_hue() {
         chrome::FILL_TITLE,
         chrome::BAR_FIRST,
     ] {
+        // With a backdrop (§8.1 R3) the region's backing is transparent and draws nothing: what
+        // shows there is the album's picture, which is authored art and not a chrome role.
+        if tile == chrome::FILL_SCENE && album_player::viz::BACKDROP {
+            continue;
+        }
         for byte in chrome::TILES[tile as usize] {
             drawn.insert(byte & 0x0F);
             drawn.insert(byte >> 4);
@@ -1128,6 +1133,14 @@ fn the_fills_are_the_selected_skins_patterns() {
             other => panic!("the skin names a fill ({other}) the chrome does not draw"),
         };
         let drawn = &chrome::TILES[tile as usize];
+        // §8.1 R3: an album with a backdrop gives up the scene's backing, so BG3 shows through it.
+        if tile == chrome::FILL_SCENE && album_player::viz::BACKDROP {
+            assert!(
+                drawn.iter().all(|&b| b == 0),
+                "the album has a backdrop, and the region's backing still draws a pixel over it"
+            );
+            continue;
+        }
         assert_eq!(
             drawn,
             &layout::CHROME_FILL_TILES[i],

@@ -2881,6 +2881,8 @@ album-art-check: toolchain-check album-bake
 # host suite also accepts. This is the data half of VIZ; the on-screen half is AP-6's `album-viz-test`.
 album-viz-check: toolchain-check album-bake
 	@python3 scripts/album_viz.py --self-test
+	@python3 scripts/album_backdrop.py --self-test
+	@python3 scripts/tile_merge.py --self-test
 	@mkdir -p $(GATE_NEUTRAL_CWD)
 	@cd $(GATE_NEUTRAL_CWD) && \
 	  $(CARGO) test --release --manifest-path $(abspath crates/gba-viz/Cargo.toml) --target $(HOST_TRIPLE) -q \
@@ -2898,9 +2900,9 @@ album-viz-check: toolchain-check album-bake
 	  [ $$status -eq 0 ] && grep -q '^test result: ok\.' $(abspath $(ALBUM_VIZ_LOG)) \
 	    || { tail -n 30 $(abspath $(ALBUM_VIZ_LOG)); echo "album-viz-check: the ALVZ1 host legs did not pass — see $(ALBUM_VIZ_LOG)"; exit 1; }; \
 	  n=$$(sed -n 's/^test result: ok\. \([0-9][0-9]*\) passed.*/\1/p' $(abspath $(ALBUM_VIZ_LOG)) | tail -1); \
-	  [ -n "$$n" ] && [ "$$n" -ge 19 ] \
-	    || { echo "album-viz-check: collected '$$n' ALVZ1 tests, needs >= 19 (6 ALVZ1 legs + 13 VIZ legs: the feed, the meter scene, the pulse, the dispatch, the ring and the style)"; exit 1; }
-	@echo "album-viz-check passed: the tool self-tests, the reader's unit tests pass, two bakes agree, and the generated blob re-reads through gba-viz and agrees with ALBM1, and the VIZ feed, meter scene, pulse, dispatch and ring legs pass"
+	  [ -n "$$n" ] && [ "$$n" -ge 22 ] \
+	    || { echo "album-viz-check: collected '$$n' ALVZ1 tests, needs >= 22 (6 ALVZ1 legs + 16 VIZ legs: the feed, the meter scene, the pulse, the dispatch, the ring, the style and the backdrop's map, motion and flash)"; exit 1; }
+	@echo "album-viz-check passed: the tool self-tests (and the backdrop's and tile_merge's), the reader's unit tests pass, two bakes agree, and the generated blob re-reads through gba-viz and agrees with ALBM1, and the VIZ feed, meter scene, pulse, dispatch, ring and backdrop legs pass"
 
 # --- sprites: the `include_aseprite!` audit (Path A's safety net) -------------
 #

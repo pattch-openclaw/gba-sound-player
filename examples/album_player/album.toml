@@ -45,6 +45,15 @@ streams = ["loud", "beat"]
 # §8.1 R1: the cover brightens on each beat — off, subtle, medium or strong; off when left out. The
 # test album names `medium` so every product ROM gate runs the pulse; an album of yours chooses.
 cover_pulse = "medium"
+# §8.1 R3: the scrolling backdrop behind every scene — a picture in assets/backgrounds/, by file
+# name, or "none" (the default, and every album that leaves this out). The test album names one so
+# every product ROM gate runs it. It is the most expensive thing an album can ask the BG tile pool
+# for: pirate-bg's 34 tiles leave this album 2 of its 512 (`backdrop-tiles-over-budget` past that).
+backdrop = "pirate-bg"
+# How fast it drifts with the music (still, slow, normal, fast; normal when left out), and how far
+# a beat brightens it (off, subtle, medium, strong; off when left out).
+backdrop_speed = "normal"
+backdrop_pulse = "subtle"
 
 [album]
 title  = "Bioluminescent"
