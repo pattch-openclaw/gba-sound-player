@@ -1734,6 +1734,40 @@ more than 128 OAM entries).
    reservation" line states as a fact about R1/R2. R5 (the beat critter) is the first visualiser that
    would add to this term, and after this ruling that is a spec edit and a ceiling, not a surprise in a
    run.
+
+   **Ruling 4b — the index plan, landed the same day as the module's second pre-term (2026-12-09).**
+   Ruling 4 derived the *counts*; a renderer still has to decide which cell owns which entry, and a table
+   typed there would repeat the same mistake one level down — a count and a picture that agree by chance.
+   So the plan is not a table the module will copy: it is the **same walk** that counted, handing out what
+   it counted. For every hot element the bake records
+   `[obj_entry_start, +rows × row_stride)` with `row_stride = wt × ⌈rows_per_glyph / 2⌉`, and
+   `obj_rows_per_glyph` — the declared pitch in tile rows — so the entry and the object's height come from
+   one number rather than two that happen to agree. Items take one entry each **after** the elements, in
+   the declared item order, which is the order the item ring already walks. The handout starts after
+   `obj_focus_entries`, not at 0: agb's managed object path keeps the ring's slots (`OBJ_ENTRY_FIRST`,
+   `OBJ_ENTRY_LIMIT`), so the plan says which slots the app may write instead of shifting by one somewhere
+   and hoping nothing collided. The generated module re-asserts all of it as `const`
+   (`obj_entry_ranges_are_the_hot_set`): ranges contiguous and in element order, non-hot elements
+   (`OBJ_ENTRY_NONE`) zero everywhere, each element's rows and stride equal to its own box and pitch, and
+   the item block ending exactly at the derived entry count — so the module cannot be handed a plan that
+   is not the count.
+   Tiles are three contiguous blocks — the glyph atlas, the item drawings, the bar patterns — placed at
+   the **top** of OBJ tile memory (`OBJ_TILE_BASE = 823` on variant B, `+201 = 1,024`), because agb's
+   sprite allocator bumps upward from the bottom of that pool and the ring's tiles are allocated there:
+   the two owners cannot meet, and that is arithmetic rather than a load order. Each block is a verbatim
+   copy of a table that already exists, so the mapping is one add and there is no second index table:
+   `surface::obj_entry`, `obj_entry_for_item` and `obj_tile_for_glyph` / `_icon` / `_bar` are the only
+   places an OBJ index is named outside the generated module, and `chrome.rs` now asserts that its own
+   icon run *is* the reserved block and starts where the plan offsets from. Five `album_surface_host`
+   legs hold the plan where the module will read it — totality and disjointness through the mapping, not
+   the table; nothing outside a hot box owns an entry; object heights that **add up to the declared
+   pitch**; every mapped tile coming from a table that exists; and the atlas at the top of the pool, out
+   of the loader's reach. The floor moves 37 → 42. **Nothing moved:** the chrome still composites on BG,
+   the `obj:` row is unchanged, and `make album-rom`'s gate is unchanged
+   (`.iwram` 26,120 B, EWRAM 129,420 — +108 B, the wider generated tables).
+   The one thing this pre-term did **not** settle is the bank question ruling 4 left open: whether the
+   chrome's OBJ side takes two banks or one. That is `CHROME-ART-1`'s palette work to answer, and the
+   mismatch stays printed (`OBJ_CHROME_BANKS` beside `OBJ_CHROME_BANKS_NAMED`) until it does.
 5. **The freed foreground BG stays, empty.** Deleting it saves one map block nothing else can use and
    costs a DISPCNT change and several legs; keeping it costs one page fill and no per-frame cycles. Its
    buyer is AP-6's "each viz alone and paired with art": a BG-shaped viz over a cover needs a second

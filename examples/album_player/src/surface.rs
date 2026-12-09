@@ -1080,6 +1080,114 @@ const _: () = assert!(
     "an item's 16x16 focus ring would leave the screen"
 );
 
+/// The chrome's OBJ presentation contract (§11's note (5), ruling 4b): which OAM entry a cell owns,
+/// and which OBJ tile a glyph, an item drawing or a bar pattern is.
+///
+/// These are the **only** place outside the generated module where an OBJ index is named, and they
+/// are one lookup each into the plan `layout.rs` emits — no table is kept here, no index is typed.
+/// The plan is derived from the same declared boxes the entry count is derived from, and the
+/// generated module asserts that the two agree, so a renderer cannot number its entries in an order
+/// the budget was not counted in. One convention to carry when writing the module: the entries are
+/// numbered from `OBJ_ENTRY_FIRST`, not from 0 — agb's managed object path owns the slots the focus
+/// indicator uses — so an OAM shadow sized `OBJ_CHROME_ENTRIES` is indexed `entry - OBJ_ENTRY_FIRST`, and
+/// the writable window ends at `OBJ_ENTRY_LIMIT`.
+///
+/// `CHROME-OBJ`'s presentation module is the intended consumer. The host legs in
+/// `album_surface_host` are what make the mapping total over the declared boxes: on hardware a write
+/// past the end of a range shows nothing and says nothing, and "the chrome's chrome disappeared"
+/// is not a failure mode a ROM gate would name.
+
+/// The object height the declared pitch implies for object `part` of a glyph row: a row
+/// `rows_per_glyph` tile rows tall is `⌈rows/2⌉` objects, each two tile rows tall except a last one
+/// of one. That is `_obj_term`'s shape rule read the other way — the same arithmetic, so the entry
+/// the plan hands out and the object that gets drawn at it belong to one layout.
+#[must_use]
+pub const fn obj_object_height_px(rows_per_glyph: u32, part: u32) -> u32 {
+    let left = if rows_per_glyph > part * 2 {
+        rows_per_glyph - part * 2
+    } else {
+        0
+    };
+    let rows = if left >= 2 { 2 } else { left };
+    rows * layout::TILE_PX
+}
+
+/// The OAM entry cell `(row, column, part)` of element `index` owns, or `None` when that element is
+/// outside the chrome's OBJ hot set (every scene element, and an art container like `keyart`) or the
+/// cell is outside its box. `index` is one of this module's `element_index` constants — identity,
+/// never a position in a table someone reordered.
+#[must_use]
+pub const fn obj_entry(index: usize, row: u32, column: u32, part: u32) -> Option<u16> {
+    let e = &layout::ELEMENTS[index];
+    if e.obj_entry_start == layout::OBJ_ENTRY_NONE
+        || row >= e.obj_entry_rows
+        || column >= e.wt
+        || part >= e.obj_entry_per_glyph
+    {
+        return None;
+    }
+    Some(
+        (e.obj_entry_start + row * e.obj_entry_row_stride + column * e.obj_entry_per_glyph + part)
+            as u16,
+    )
+}
+
+/// The OAM entry item `slot`'s drawing owns. Items take theirs after the elements, in the declared
+/// item order — the order the focus ring already walks — so "the entry for this item" is one read of
+/// the declared slot, not a slot the renderer picked.
+#[must_use]
+pub const fn obj_entry_for_item(slot: usize) -> Option<u16> {
+    let entry = layout::ITEM_SLOTS[slot].obj_entry;
+    if entry == layout::OBJ_ENTRY_NONE {
+        None
+    } else {
+        Some(entry as u16)
+    }
+}
+
+/// The OBJ tile of a glyph, given the atlas index [`crate::glyphs::tile_for`] already returns for
+/// the BG map. The chrome's OBJ glyph block is a **verbatim copy** of that atlas, which is what makes
+/// the mapping one add and keeps the atlas one table rather than two; `None` says the index is not in
+/// the block the plan reserved, i.e. a face the chrome does not name.
+#[must_use]
+pub const fn obj_tile_for_glyph(atlas_tile: u16) -> Option<u16> {
+    if atlas_tile >= layout::OBJ_GLYPH_TILES as u16 {
+        return None;
+    }
+    Some((layout::OBJ_GLYPH_BASE + atlas_tile as u32) as u16)
+}
+
+/// The OBJ tile of an item drawing, given the tileset index [`chrome::icon_for_slot`] returns for the
+/// item's id. The icon block is a **verbatim copy** of `chrome::TILES`'s icon run, so the offset
+/// inside the block is the offset inside the tileset: `icon_for_slot` stays the one authority on which
+/// drawing an item gets, and this only moves it into OBJ memory. `None` says the index is outside that
+/// run — the authored art and the reserved block no longer describe one tileset.
+#[must_use]
+pub const fn obj_tile_for_icon(tileset_tile: u16) -> Option<u16> {
+    if tileset_tile < chrome::FILL_TILES as u16 {
+        return None;
+    }
+    let offset = tileset_tile - chrome::FILL_TILES as u16;
+    if offset >= layout::OBJ_ICON_TILES as u16 {
+        return None;
+    }
+    Some((layout::OBJ_ICON_BASE + offset as u32) as u16)
+}
+
+/// The OBJ tile of a §6 bar pattern, given the tileset index [`chrome::bar_tile`] returns. Same
+/// verbatim-copy rule, so the pattern table is not re-derived for sprites.
+#[must_use]
+pub const fn obj_tile_for_bar(tileset_tile: u16) -> Option<u16> {
+    if tileset_tile < chrome::BAR_FIRST {
+        return None;
+    }
+    let offset = tileset_tile - chrome::BAR_FIRST;
+    if offset >= layout::OBJ_BAR_TILES as u16 {
+        return None;
+    }
+    Some((layout::OBJ_BAR_BASE + offset as u32) as u16)
+}
+
 /// The surface's drawing state: what is on the map, and what the clock has shown.
 pub struct Surface {
     clock: Cells,
