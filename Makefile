@@ -2196,8 +2196,8 @@ album-layout-test: toolchain-check
 	  tail -n 25 $(abspath $(ALBUM_LAYOUT_GATE_LOG)); \
 	  [ $$status -eq 0 ] \
 	    || { echo "album-layout-test: the layout self-test refused — see $(ALBUM_LAYOUT_GATE_LOG)"; exit 1; }; \
-	  grep -q '^  register rows fired: 28 of 28$$' $(abspath $(ALBUM_LAYOUT_GATE_LOG)) \
-	    || { echo "album-layout-test: §9.0's register did not fire all of its rows by id (2a's nine + ALBUM-UI.md §6's ten interaction rows + BOOT's scene-registry row + note (5) ruling 4's two OBJ-reservation rows + CHROME-ART-2's skin and pattern rows + CHROME-OBJ step (d)'s two offset rows) — see $(ALBUM_LAYOUT_GATE_LOG)"; exit 1; }; \
+	  grep -q '^  register rows fired: 30 of 30$$' $(abspath $(ALBUM_LAYOUT_GATE_LOG)) \
+	    || { echo "album-layout-test: §9.0's register did not fire all of its rows by id (2a's nine + ALBUM-UI.md §6's ten interaction rows + BOOT's scene-registry row + note (5) ruling 4's two OBJ-reservation rows + CHROME-ART-2's skin and pattern rows + CHROME-OBJ step (d)'s two offset rows + CHROME-ART-3's item-box and icon-mapping rows) — see $(ALBUM_LAYOUT_GATE_LOG)"; exit 1; }; \
 	  grep -q '^  budget rows fired: 2 of 2$$' $(abspath $(ALBUM_LAYOUT_GATE_LOG)) \
 	    || { echo "album-layout-test: the two budget rows 2b PR-(1) re-homed (over-budget, over-track-count) did not both fire by id — see $(ALBUM_LAYOUT_GATE_LOG)"; exit 1; }; \
 	  grep -q '^  scene schema legs fired: 4 of 4$$' $(abspath $(ALBUM_LAYOUT_GATE_LOG)) \
@@ -2206,6 +2206,8 @@ album-layout-test: toolchain-check
 	    || { echo "album-layout-test: CHROME-ART-1's palette refusals (unreadable, roles x2, contrast floor, slot 0) and its quantisation warning did not all fire by id — see $(ALBUM_LAYOUT_GATE_LOG)"; exit 1; }; \
 	  grep -q '^  chrome pattern legs passed: 8 of 8$$' $(abspath $(ALBUM_LAYOUT_GATE_LOG)) \
 	    || { echo "album-layout-test: CHROME-ART-2's pattern legs (five spec refusals, both variants' default skin byte-identical to the pre-skin fills, rounded-tile's ruled remap) did not all hold — see $(ALBUM_LAYOUT_GATE_LOG)"; exit 1; }; \
+	  grep -q '^  chrome icon legs passed: 3 of 3$$' $(abspath $(ALBUM_LAYOUT_GATE_LOG)) \
+	    || { echo "album-layout-test: CHROME-ART-3's icon legs (a missing drawing refused, every ink pixel inside the focus ring's clear window, the four drawings distinct) did not all hold — see $(ALBUM_LAYOUT_GATE_LOG)"; exit 1; }; \
 	  ! grep -q 'SELF-TEST FAILED' $(abspath $(ALBUM_LAYOUT_GATE_LOG)) \
 	    || { echo "album-layout-test: a reproduction leg failed — see $(ALBUM_LAYOUT_GATE_LOG)"; exit 1; }; \
 	  n=$$(grep -c '  ok   <-' $(abspath $(ALBUM_LAYOUT_GATE_LOG))); \

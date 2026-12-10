@@ -487,13 +487,18 @@ class SpriteReport:
     tags: list[Tag]
     findings: list[Finding]
     art: list[str]
-    # `obj` (an `include_aseprite!` sprite, priced against the OBJ pool) or `bg` (a BG tile the bake
-    # emits, such as a CHROME-ART-2 chrome pattern; it spends a BG slot and no OBJ tile or bank).
+    # `obj` (an `include_aseprite!` sprite, priced against the OBJ pool and agb's palette allocator),
+    # `bg` (a BG tile the bake emits, such as a CHROME-ART-2 chrome pattern; it spends a BG slot and no
+    # OBJ tile or bank), or `chrome-obj` (a CHROME-ART-3 item drawing the bake emits into the chrome's
+    # own OBJ atlas: it spends OBJ tiles, but its colours are remapped onto the chrome palette's roles,
+    # so it spends no bank of its own and needs no tag).
     role: str = "obj"
 
 
-def bg_sources(spec: Path) -> set[Path]:
-    """The sources a layout spec's `[[chrome_pattern]]` rows read: BG tiles the bake emits, not sprites."""
+def spec_sources(spec: Path) -> dict[Path, str]:
+    """The sources a layout spec reads, with the role each plays: `[[chrome_pattern]]` rows are BG
+    tiles (`bg`), `[[chrome_icon]]` rows are item drawings in the chrome's OBJ atlas (`chrome-obj`).
+    Neither is read by an `include_aseprite!` call."""
     import tomllib  # stdlib since 3.11; imported here so the audit itself stays importable on older hosts
 
     with open(spec, "rb") as handle:
@@ -501,7 +506,12 @@ def bg_sources(spec: Path) -> set[Path]:
     repo = spec.resolve()
     while repo != repo.parent and not (repo / ".git").exists():
         repo = repo.parent
-    return {(repo / row["source"]).resolve() for row in doc.get("chrome_pattern", []) if "source" in row}
+    roles: dict[Path, str] = {}
+    for table, role in (("chrome_pattern", "bg"), ("chrome_icon", "chrome-obj")):
+        for row in doc.get(table, []):
+            if "source" in row:
+                roles[(repo / row["source"]).resolve()] = role
+    return roles
 
 
 def _failed(path: Path, ident: str, message: str) -> SpriteReport:
@@ -597,8 +607,8 @@ def audit(path: Path, role: str = "obj") -> SpriteReport:
             f"{a} and {b} both become {to_rgb15(a):#06x} after 5-bit truncation — "
             "identical on screen, and one wasted palette entry",
         ))
-    if role == "bg":
-        pass  # no `include_aseprite!` call: tags generate nothing, and the OBJ pool is not spent
+    if role in ("bg", "chrome-obj"):
+        pass  # no `include_aseprite!` call: tags generate nothing; the bake reads the pixels itself
     elif not sprite.tags:
         findings.append(Finding(
             "refuse", "sprite-tag-missing",
@@ -629,7 +639,7 @@ def audit(path: Path, role: str = "obj") -> SpriteReport:
                     "`Invalid direction, this is a bug in image converter or agb`",
                 ))
 
-    if role == "obj" and tiles > OBJ_TILES_TOTAL:
+    if role != "bg" and tiles > OBJ_TILES_TOTAL:
         findings.append(Finding(
             "refuse", "sprite-obj-tiles-over-pool",
             f"{tiles} tiles exceeds the whole OBJ pool ({OBJ_TILES_TOTAL}); agb panics "
@@ -686,6 +696,12 @@ def report_lines(reports: list[SpriteReport], strict: bool) -> tuple[list[str], 
                     f"  bg       {report.tiles} BG slot(s), 0 OBJ tiles: a chrome pattern the bake "
                     "emits, priced in the BG pool's chrome term"
                 )
+            elif report.role == "chrome-obj":
+                lines.append(
+                    f"  obj      {report.tiles} of {OBJ_TILES_TOTAL} tiles, 0 banks: an item drawing "
+                    "the bake emits into the chrome's OBJ atlas (the derived OBJ term), in the chrome's "
+                    "palette bank"
+                )
             else:
                 lines.append(
                     f"  obj      {report.tiles} of {OBJ_TILES_TOTAL} tiles "
@@ -709,6 +725,11 @@ def report_lines(reports: list[SpriteReport], strict: bool) -> tuple[list[str], 
             lines.append("")
             continue
         tiles += report.tiles
+        if report.role == "chrome-obj":
+            # Its tiles are OBJ tiles, but its colours become palette roles at the bake (CHROME-ART-3),
+            # so it joins neither agb's bank packing nor the colour union.
+            lines.append("")
+            continue
         palettes.extend(report.palettes)
         for palette in report.palettes:
             union |= palette
@@ -910,6 +931,12 @@ def self_test() -> int:
         as_obj = audit(untagged)
         leg("the same untagged file as an obj source is refused",
             any(f.ident == "sprite-tag-missing" for f in as_obj.findings), as_obj.findings)
+        # CHROME-ART-3: an item drawing the bake emits needs no tag and spends OBJ tiles, but no bank.
+        as_icon = audit(untagged, "chrome-obj")
+        icon_lines, icon_status = report_lines([as_icon], strict=False)
+        leg("a chrome-obj source needs no tag, spends its OBJ tiles and no bank",
+            icon_status == 0 and any("1 OBJ tile(s)" in line and "0 palette bank(s)" in line
+                                     for line in icon_lines), icon_lines[-2:])
 
         for chunks_form in ("04", "11", "04+2019"):
             report = audit(_build_fixture(tmp, indexed=True, palette_chunks=chunks_form))
@@ -1067,8 +1094,8 @@ def main(argv: list[str] | None = None) -> int:
                   file=sys.stderr)
             return 2
 
-    bg = bg_sources(args.bg_spec) if args.bg_spec is not None else set()
-    reports = [audit(path, "bg" if path.resolve() in bg else "obj") for path in unique]
+    roles = spec_sources(args.bg_spec) if args.bg_spec is not None else {}
+    reports = [audit(path, roles.get(path.resolve(), "obj")) for path in unique]
     if args.scan is not None:
         wired = {p.resolve() for p in scanned}
         for report in reports:
@@ -1076,6 +1103,12 @@ def main(argv: list[str] | None = None) -> int:
                 report.findings.append(Finding(
                     "note", "sprite-bg-pattern",
                     f"read by the bake as a [[chrome_pattern]] in {args.bg_spec}: a BG tile, not a sprite",
+                ))
+            elif report.role == "chrome-obj":
+                report.findings.append(Finding(
+                    "note", "sprite-chrome-icon",
+                    f"read by the bake as a [[chrome_icon]] in {args.bg_spec}: OBJ tiles in the chrome's "
+                    "atlas, not an include_aseprite! sprite",
                 ))
             elif report.path.resolve() not in wired:
                 report.findings.append(Finding(

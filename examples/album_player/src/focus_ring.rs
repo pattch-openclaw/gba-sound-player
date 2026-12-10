@@ -16,10 +16,10 @@
 //! gate that notices when this line and the file disagree.
 //!
 //! **One OAM entry, four OBJ tiles, one VPAL bank** — §4.2's declared term
-//! (`obj_focus_entries = 1`, `obj_focus_tiles = 4`). A 16×16 entry overhangs the
-//! chrome band's upper row by 4 px into the title band; the caller ruled that
-//! acceptable on 2026-12-03, which is what lets the item icons stay BG tiles and
-//! this be the chrome's only sprite.
+//! (`obj_focus_entries = 1`, `obj_focus_tiles = 4`). Since `CHROME-ART-3`
+//! (2026-12-10) each item is a 16×16 drawing in a 2×2-tile box and the ring sits on
+//! that box exactly, so it no longer overhangs into the title band (until then it
+//! framed an 8×8 icon from 4 px up and left, ruled acceptable on 2026-12-03).
 //!
 //! **ARM-only, and not by taste.** `agb` is declared under
 //! `[target.'cfg(target_arch = "arm")'.dependencies]`, so a host build cannot name
@@ -30,7 +30,7 @@
 //! **Drawn, since UI-4 landed (2026-12-04).** `surface::Surface::new` builds the one
 //! `Object` when it builds the surface (`Priority::P0`, as the only OBJ the chrome
 //! has), and every `present` that is given a focused item positions it with
-//! `surface::focus_sprite_xy(slot)` — the platform-free `(cell * 8 - 4, row * 8 - 4)`
+//! `surface::focus_sprite_xy(slot)` — the platform-free "the item box's own origin"
 //! rule a host leg reads — and shows it into that frame. An OAM frame is rebuilt by
 //! each `commit`, so a sprite shown once disappears on the next one; that is why this
 //! is per-present and not once. `None` — R8's zero state, and a scene's focus, which

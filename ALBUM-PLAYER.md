@@ -1148,9 +1148,10 @@ sounded clean.
    deduplicates and nothing else: simplifying a picture is an authoring step (below). The tiles are
    an album-scoped pool term, `POOL_BACKDROP`, in the same `POOL_DISTINCT` sum as the cover, and an
    album whose sum passes `tile_budget` **does not bake** (`backdrop-tiles-over-budget`, checked before
-   the encode). The test album's sum is cover 256 + text 188 + chrome 8 + meter 15 + bar 9 +
-   backdrop 34 = **510 of 512**: a backdrop is the most expensive thing an album can ask the BG pool
-   for, and with the largest cover box there are 2 slots left for anything else.
+   the encode). The test album's sum is cover 256 + text 188 + chrome 4 + meter 15 + bar 9 +
+   backdrop 34 = **506 of 512**: a backdrop is the most expensive thing an album can ask the BG pool
+   for, and with the largest cover box there are 6 slots left for anything else. (It was 510, with
+   2 left, until `CHROME-ART-3` moved the item drawings out of the BG chrome term on 2026-12-10.)
 3. **The album's other choices**, named levels as `cover_pulse` is: `backdrop_speed` (`still` /
    `slow` / `normal` / `fast`, default `normal`: the drift and the jolt at ×0, ½, 1, 2) and
    `backdrop_pulse` (`off` / `subtle` / `medium` / `strong`, default `off`: the picture's bank eased
@@ -1730,6 +1731,8 @@ and the ring), UI-5 (the paint budget, §10.6), `LIST`, `BOOT`. Remaining, and e
 (ruling 4) against an unchanged BG term.
 `CHROME-ART-3` (the item drawings) follows `CHROME-OBJ`'s presentation module: the drawings are the
 icons that module moves to OBJ, and their box size is an input to its derived reservation (note (5a)).
+It landed 2026-12-10: four 16 × 16 drawings at `x0 = 21/24/27`, one object an item, and the BG chrome
+term 8 → 4 (note (5a), step 3).
 
 #### Note (5): `CHROME-OBJ`, the presentation path (shape ruled 2026-12-08)
 
@@ -1984,7 +1987,9 @@ more than 128 OAM entries).
      cadence legs) would move with it.
 
      **Still owed:** the ring's placement re-baselined with the 16 × 16 icons. That needs `CHROME-ART-3`'s
-     drawings, so it moves to that PR.
+     drawings, so it moves to that PR. The host half landed with it on 2026-12-10 (the ring on the box's
+     own origin, 194 of 194 ink pixels inside its clear window; note (5a), step 3); the hardware look is
+     what is still owed.
    - *(d)* **Follow-up: the bar centred on the title band (asked by the caller 2026-12-09).** On B the
      bar sits in the title band's lower tile row (pixels 136–143 of the band's 128–143). The aim is the
      band's vertical middle: the same 8 px bar moved **4 px up**, so it straddles the band's two rows by
@@ -2034,7 +2039,8 @@ waits for the other, except at one step: `CHROME-ART-3`'s drawings are the icons
 values in `assets/palettes/chrome.aseprite` (see `assets/palettes/README.md`), emitted by
 `scripts/chrome_palette.py` into `layout.rs`. **Step 2** (the fill patterns and the skins) landed on
 2026-12-09 on `feat/chrome-art-2`, stacked on step 1 (see "Landed" under step 2). **Step 3** (the
-16 × 16 icons) is next; the `CHROME-OBJ` presentation module it waited for landed 2026-12-10 (note (5), step (b)), so it is unblocked.
+16 × 16 icons, at `x0 = 21/24/27`) landed 2026-12-10 on `feat/chrome-art-3` (see "Landed" under step 3);
+what remains of `CHROME-ART` is its hardware look (AP-7a).
 The bar's vertical centring on the title band is not a `CHROME-ART` step, because it moves pixels
 rather than changing them, but it is the same polish and lands beside step 3: `CHROME-OBJ`'s
 follow-up, note (5) step (d).
@@ -2226,6 +2232,53 @@ OBJ, and each item's box size feeds the derived OBJ reservation (§11 note (5), 
    Because this step follows `CHROME-OBJ`'s module, the drawings are OBJ entries, and the BG figures
    above (the chrome term 8 → 20, the pool to 488) are the alternative it no longer takes.
 
+   **The pitch, ruled 2026-12-10: `x0 = 21/24/27`.** On B the bar is columns 20–29 (x 160–239, centre
+   200). At 21/23/25 the three 16 px boxes cover x 168–215 (centre 192): 8 px of bar beyond them on the
+   left and 24 px on the right, so the group reads as left-aligned. At 21/24/27 they cover x 168–231
+   (centre 200), 8 px inside each end of the bar, with 8 px between drawings, so the 16 × 16 ring on
+   one item does not touch its neighbours. 22/24/26 was the other centred choice, a tight cluster. A's
+   bar is elsewhere (columns 0–8); A keeps B's columns so the two variants' chrome matches.
+
+   **Landed 2026-12-10** (`feat/chrome-art-3`), as planned, with these choices:
+   - **The drawings are baked, not `include_aseprite!`'d.** `[[chrome_icon]]` rows in `layout_spec.toml`
+     name the four sources, and `scripts/chrome_icons.py` reads them with `sprite_audit`'s parser. It
+     maps transparent to the `transparent` role and the opaque colours, dark to light, onto declared
+     roles (`["ink"]` for all four), then emits `layout::CHROME_ICON_TILES`: 4 drawings × 4 tiles, row-major
+     inside a drawing, which is the order a 1D-mapped object reads. `chrome.rs`'s 8 × 8 bitmaps are gone;
+     `ICON_*` are each drawing's first tile, and `TILES` carries the run verbatim, so the OBJ icon block
+     is still a verbatim slice (ruling 4b).
+   - **One 16 × 16 object per item.** `paint_icons` and `draw_transport_icon` write the box's four cells
+     (all or none). `chrome_obj::route` turns the top-left cell into one square object (`attrs_sized`)
+     and reports the other three as `Covered`, the same rule a glyph's lower row follows. The entry term
+     is unchanged: **B 54 entries / 213 tiles / 30 on a line, A 33 / 207 / 24**. The tile ceiling moved
+     206 → **218** on both variants. The items now cover both of the chrome band's rows, and the worst
+     line is still the title band's.
+   - **The BG chrome term is the fills alone: 8 → 4** (`chrome_art_tiles = 4`, `chrome_derived` without
+     the items). The drawings are never placed on a BG map, and agb copies a BG tile into VRAM only when
+     a map cell names it. `chrome.rs` asserts that every item owns an OBJ entry, so an item cannot fall
+     back onto the BG path. The product variant's pool is **472** at the ceiling, and the test album with
+     its backdrop is **506 of 512** (was 510).
+   - **The ring sits on the box's own origin** (`focus_sprite_xy`, no −4 offset), and
+     `focus_sprite_fits` requires the box to be the ring's size. The layout self-test's `chrome icon`
+     legs pin **194 of 194** ink pixels inside the ring's clear window (x 3–12, y 3–12, measured from
+     `focus-ring.aseprite` as the transparent region the stroke encloses), the four drawings distinct,
+     and a set missing a drawing refused.
+   - **Two register rows** (30 of 30): `item-box-not-drawing` (an item box that is not the drawings'
+     size) and `chrome-icon-unmapped` (a colour/role count mismatch). Each has a leg in the fixture. The
+     old one-tile `spec` refusal is gone.
+   - **`sprite_audit.py`** reads `--bg-spec`'s `[[chrome_icon]]` rows as role `chrome-obj`: OBJ tiles in
+     the chrome's atlas, no tag needed, no agb bank, and noted `sprite-chrome-icon` instead of
+     `sprite-unreferenced`.
+   - The preview composites any object size (`chrome_obj::size_px`, 1D tile order). Only `boot-1x.png`
+     and `boot-tile-1x.png` moved: the chrome band's columns 21–29 now read `<<=BB=>>=` on both rows.
+
+   Gates: `album-layout-test` (`album_surface_host` 50, six legs re-baselined to 2 × 2 boxes), `album-preview-check`
+   after `make album-snapshots`, `album-sprites-check`, `album-art-check`, `album-pack-check`,
+   `album-geometry-test`, `make check`. `album-test` (ULI2): `PASSED`, `underflows=0`, producer frame
+   **236,032 c** (235,520 on (d)), worst pass 498,176 c (497,664), `obj: … shown=48 bg=0 shadow=432B`,
+   `.iwram` 26,120 B unchanged. **Owed: the hardware look** (AP-7a): the ring on the 16 × 16 drawings at
+   21/24/27, on a cart.
+
 ---
 
 ## 12. Reach items
@@ -2275,11 +2328,11 @@ authorities on decode, and an app change never re-decides them.
 | **AP-3** | Every product-eligible declared variant composes to its host snapshot from the generated `layout.rs`, and every string fits its derived box; non-product variants are skipped by name with the reason. The boot line prints `layout=<id>` | `make album-layout-test`, `album-glyphs-test`, `album_surface_host`, `album-preview-check`; `album-preview`'s 1× composite is the human leg (§5.6) | **passing** |
 | **AP-3b** | Three render legs at the app's cadence, live audio: (L1) per-element redraw, (L2) whole-region change, (L3) scene switch by priority, plus (L4) residency | `render_probe` | **measured** (mGBA): a changed cell 489 c, unchanged 407 c (83 %, not free); the switch is the commit, 212,386 c. The hardware leg is AP-7a's |
 | **AP-3c** | While audio plays, the main loop does not block on a display `commit` (§5.7) | `present_probe` arms A/B/C/D/D2 | **measured**; the product half is `CHROME-OBJ` (§11 note (5)): a chrome-only pass must show no commit on the `focus:`/`paint:` rows. `album-probe-present.gba` is the ROM to put on a cart for R3 |
-| **AP-4** | `ART1` is reproducible byte-for-byte, re-reads through the shipping parser, stays inside its tile and palette allocation, and refuses an off-palette source; control art: every icon slot has authored art and play/pause differ by shape with colour removed; the full-bleed occlusion report | `make album-art-check` | **passing** for the fixture cover; re-baselines with `CHROME-ART-3` |
+| **AP-4** | `ART1` is reproducible byte-for-byte, re-reads through the shipping parser, stays inside its tile and palette allocation, and refuses an off-palette source; control art: every icon slot has authored art and play/pause differ by shape with colour removed; the full-bleed occlusion report | `make album-art-check` | **passing** for the fixture cover. Since `CHROME-ART-3` (2026-12-10) the control-art half is held by the layout self-test's `chrome icon` legs (every drawing distinct, ink inside the ring) and `chrome.rs`'s `icons_are_distinct`, because the drawings are baked from `[[chrome_icon]]` rows rather than read by `album_art_host` |
 | **AP-5** | Config + audio → ROM end to end; two runs give identical bytes; every §9.0 refusal fires with its message | `make album-generate-check`, `album-refusal-test`, `album-layout-test`'s register, `album-bake-check` | **passing**; the generator witness extends it to an album file |
 | **AP-6** | Each viz, alone and paired with art, holds `underflows = 0`, stays inside its §10.2 line, and leaves the audio cost breakdown unchanged against the `none` arm. The OBJ pool (1,024 4bpp tiles, 128 entries) is declared and audited: a sprite is invisible to every BG-side `tile_budget` refusal | `make album-viz-test` (R1, R2, both arms); `make album-sprites-check` (the sprite sources against the declared OBJ ceilings, landed #227) | **passing for v1** (2026-12-09): R1 and R2 pass `album-viz-test` in mGBA on both codecs; the with/without A/B, one run pair per script and codec, leaves the producer frame and the handler's worst unchanged within one sample (§8.1); the meter is witnessed on both GBA units (AP-7a). R3–R6 are deferred (PV-14). The OBJ chrome term is **derived and refused at the bake** (§11 note (5), ruling 4, landed 2026-12-09): 54 entries / 201 tiles / a 30-object worst scanline on the product variant, printed as an `obj:` row on every run, so a viz that would push a variant past its ceiling is a bake refusal before it is a run |
 | **AP-7** | Hardware: GBA 001 + GBA SP, two runs each, `none` / `bar` / `skyline` / `game`, with the memory report attached; the verdict legible without colour vision (§5.6) | two units and a written record | **partial**: both units, both codecs, `PASSED` and clean by ear (W3.5, 2026-12-07); the `VIZ` meter in real time on both units (2026-12-09, a generated album with `[viz]` on and the pulse off). The game arm does not exist (PV-11), and the arm names this row was written with (`bar` / `skyline`) predate §8.1's reactors |
-| **AP-7a** | Hardware legs witnessed by a person, informal but named | the caller's notes | witnessed: clean audio, the `PASSED` screen, keys live (skip, pause, restart), the hard-cycling session that closed R13, the zero state drawing no indicator, and the `VIZ` meter in real time on both units (2026-12-09). **2026-12-10, `CHROME-OBJ`:** the sprite chrome with the centred bar, `PASSED` on both units and both codecs (`album_hardware.toml`, §11 note (5), step (c)), which is the hardware witness for §5.7's bus contention, and the bar cadence read as playing (large steps on 30 s clips; a cap above 1 Hz noted as a possible follow-up). **Owed:** the ring's placement re-baselined with the 16 × 16 icons (with `CHROME-ART-3`) |
+| **AP-7a** | Hardware legs witnessed by a person, informal but named | the caller's notes | witnessed: clean audio, the `PASSED` screen, keys live (skip, pause, restart), the hard-cycling session that closed R13, the zero state drawing no indicator, and the `VIZ` meter in real time on both units (2026-12-09). **2026-12-10, `CHROME-OBJ`:** the sprite chrome with the centred bar, `PASSED` on both units and both codecs (`album_hardware.toml`, §11 note (5), step (c)), which is the hardware witness for §5.7's bus contention, and the bar cadence read as playing (large steps on 30 s clips; a cap above 1 Hz noted as a possible follow-up). **Owed:** the ring's placement re-baselined with the 16 × 16 icons. `CHROME-ART-3` landed it host-side on 2026-12-10 (21/24/27, ring on the box), so this is now a cart run of that image |
 | **AP-8** | Reach: the web config produces an album file the CLI bakes unchanged; the game never admits an underrun | `make album-web-check` + AP-6's arms with the game on | **not built** |
 | **AP-9** | The seam holds: the same screen/layout suite passes against `backend-flac`, `backend-uli2` and `stub`; no module outside `src/backend/` names a codec crate | the cargo arms + a dependency check on the module graph | **passing**: both codecs run the ROM gates (W3.5) |
 | **AP-10** | The focus model holds (`ALBUM-UI.md`): the chrome ring wraps; one pane owns an action; `Up` enters a scene only when it has items; `B` and the scene's edge return to the remembered chrome item; a scene cycle keeps both cursors; at most one indicator; a held direction's repeats reach the pane | `album_ui_host` and the journey replays (`ALBUM-UI.md` §8.1, F1–F14) | **passing** |
@@ -2412,7 +2465,7 @@ table only records where they stand.
 | V1-U6 | Something animates in time with the music | ✅ | `VIZ` (§8.1): the meter scene and the cover pulse (`[viz] cover_pulse`), configured per album and through `make album-generate`; `make album-viz-test` on both codecs; the with/without A/B (2026-12-09) leaves the audio path unchanged; **the meter witnessed in real time on a GBA 001 and a GBA SP** (2026-12-09, AP-7a). R3–R6 are PV-14 |
 | V1-U7 | Retarget while paused | ❌ | `PAUSED-SEEK` |
 | V1-U8 | The `PAUSED` badge | ❌ | `BADGE` |
-| V1-U9 | Chrome art from the tracked `.aseprite` sources | ❌ | `CHROME-ART`: steps 1 (the palette) and 2 (the patterns and skins) landed 2026-12-09; step 3 open |
+| V1-U9 | Chrome art from the tracked `.aseprite` sources | ❌ | `CHROME-ART`: steps 1 (the palette) and 2 (the patterns and skins) landed 2026-12-09; step 3 (the 16 × 16 item drawings) landed 2026-12-10. Owed: the hardware look (AP-7a) |
 | V1-U10 | The 2b close-out | ✅ | `PRODUCTION` (2b's note (7)) asked for per-album configs, `make album-rom ALBUM=…`, an output path that does not overwrite the test album, and docs for adding an album. RB-1 delivered all of it (§9.2). The remainder, an album directory anywhere in the tree, is PV-2 |
 | V1-U11 | The verdict is readable without colour vision | ✅ | §5.6, witnessed on hardware (AP-7a) |
 

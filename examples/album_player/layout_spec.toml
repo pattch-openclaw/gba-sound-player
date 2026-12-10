@@ -127,6 +127,34 @@ source = "assets/sprites/rounded-tile.aseprite"
 # 2026-12-09); body (50,60,57) and highlight (89,86,82) keep their relief.
 roles = ["chrome_dark", "chrome_dark", "chrome_mid", "chrome_light"]
 
+# --- the chrome's item drawings (CHROME-ART-3) -------------------------------
+# ALBUM-PLAYER.md §11 note (5a), step 3. The 16 x 16 drawings the items show,
+# from tracked .aseprite sources. As with a pattern, the drawing's pixels become
+# palette ROLES: transparent stays transparent (the band art shows through), and
+# the opaque colours, dark to light, map onto `roles`. Each item is ONE 16 x 16
+# object from the chrome's OBJ atlas (`scripts/chrome_icons.py`), so every item box
+# below is 2 x 2 tiles (`item-box-not-drawing`). The ids are the drawings
+# `chrome.rs` names; which item shows which is `chrome::icon_for_slot`.
+[[chrome_icon]]
+id = "play"
+source = "assets/sprites/play-icon.aseprite"
+roles = ["ink"]
+
+[[chrome_icon]]
+id = "pause"
+source = "assets/sprites/pause-icon.aseprite"
+roles = ["ink"]
+
+[[chrome_icon]]
+id = "prev"
+source = "assets/sprites/prev-icon.aseprite"
+roles = ["ink"]
+
+[[chrome_icon]]
+id = "next"
+source = "assets/sprites/next-icon.aseprite"
+roles = ["ink"]
+
 # --- declared faces ---------------------------------------------------------
 # §5.5: the unit of a font decision is a *cut*, not a family; the ROM carries one
 # declared face compiled into one atlas. A face entry is a tracked .ttf, the raster
@@ -199,14 +227,12 @@ bar_cells = 18
 # below. Counted as *distinct tiles in the pool*, which is what agb's allocator
 # hands out — the map entries themselves are the 2,048 B screenblock, a separate
 # term (§5.1). Enumerated so a reviewer can argue with the number: 4 backdrop
-# fills (one per band, one for the region's backing), one 8x8 tile per declared
-# **item** (3: `previous`, `play_pause`, `next`), and the `play_pause` item's
-# **second** drawing — the play triangle and the pause bars are two tiles in one
-# slot, because that pair is the play/pause indication (ruled 2026-11-27, §5.3;
-# `chrome::transport_icon` swaps them on a state change, it does not allocate a
-# new slot). `select` and `down` are retired (ALBUM-UI.md U4/U17), which is the
-# 10 -> 8 the pool moves by.
-chrome_art_tiles = 8
+# fills (one per band, one for the region's backing). **The item drawings are not
+# in it since CHROME-ART-3** (ALBUM-PLAYER.md §11 note (5a), step 3): they are OBJ
+# entries drawn from the chrome's OBJ atlas, counted in the derived OBJ term below,
+# and never placed on a BG map — so the term is 8 -> 4 (it was 4 fills + 3 items +
+# the play/pause item's second drawing).
+chrome_art_tiles = 4
 # The focus indicator is an OBJ from UI-4 (ALBUM-UI.md §4.2 option C, §9): the caret
 # tile is retired, so the BG chrome term is back to 8. `focus-indicator-over-budget`
 # is what holds the two together — a caret tile here without a tileset entry is the
@@ -232,7 +258,7 @@ obj_tiles = 1024
 obj_entries = 128
 obj_vpal_banks = 16
 obj_per_line = 64
-obj_chrome_tiles = 206
+obj_chrome_tiles = 218       # 206 until CHROME-ART-3's 16 x 16 drawings (4 -> 16 tiles)
 obj_chrome_entries = 56
 obj_chrome_banks = 1
 obj_focus_tiles = 4
@@ -469,28 +495,28 @@ band = "chrome"
 slot = "keyart"
 x0 = 21
 y0 = 0
-x1 = 21
-y1 = 0
+x1 = 22
+y1 = 1
 activate = "track_prev"
 
 [[variant.item]]
 id = "play_pause"
 band = "chrome"
 slot = "keyart"
-x0 = 23
+x0 = 24
 y0 = 0
-x1 = 23
-y1 = 0
+x1 = 25
+y1 = 1
 activate = "transport_toggle"
 
 [[variant.item]]
 id = "next"
 band = "chrome"
 slot = "keyart"
-x0 = 25
+x0 = 27
 y0 = 0
-x1 = 25
-y1 = 0
+x1 = 28
+y1 = 1
 activate = "track_next"
 
 # The chrome's focusable items (ALBUM-UI.md §1.2, §4.1 — ruled 2026-11-28). Three
@@ -500,9 +526,11 @@ activate = "track_next"
 #   next`. `item-order-not-slot-order` refuses a declared order that is not the
 #   left-to-right order of the slots these items name, because a ring that moves
 #   backwards is exactly what the old button-derived row did (G1).
-# * **They are spaced, 21 / 23 / 25**, so a focus caret under one item has a blank
-#   cell beside it. A focus move is therefore two cell writes (clear + set), which
-#   is 4.5% of the commit it rides on.
+# * **They are 2 x 2 tiles at 21 / 24 / 27** since CHROME-ART-3 (ALBUM-PLAYER.md §11
+#   note (5a), step 3, ruled 2026-12-10): each box is its 16 x 16 drawing's one
+#   object, and the ring is drawn on the box. The columns are B's, where the three
+#   boxes (x 168..231) centre on the progress bar above them; A's bar is elsewhere, and
+#   it keeps B's columns so the two variants' chrome matches.
 # * **`select` and `down` are retired** and nothing replaces them (ALBUM-UI.md U4,
 #   U17): `Select` is unbound, restart folded into `previous`, and `L`/`R`/`A`/`B`
 #   are not focusable, so they are not drawn. The `ITEMS` here and the authored
@@ -512,9 +540,9 @@ activate = "track_next"
 # tile. In UI-0 the field was 0 on purpose — a declared tile that no tileset has would
 # be the unaudited tile G6 exists to stop.
 
-# Each item is one 8x8 authored tile inside the `keyart` element's box, on its upper
-# row; the band's lower row is where the focus indicator goes (UI-1). The columns
-# are what the art is authored against.
+# Each item is one 16x16 drawing ([[chrome_icon]] above) inside the `keyart`
+# element's box, covering both of the band's rows. The columns are what the art is
+# authored against.
 
 [[variant]]
 id = "B"
@@ -552,7 +580,7 @@ image_tiles = 256
 # spec that owns the number, and recorded here rather than silently edited.
 bar_cells = 80
 
-chrome_art_tiles = 8         # as A: 4 backdrop fills + one tile per declared item (3) + the play_pause item's second drawing; the focus ring is an OBJ, not a tile
+chrome_art_tiles = 4         # as A: 4 backdrop fills; the item drawings and the focus ring are OBJ, not BG tiles
 # The focus indicator is an OBJ from UI-4 (ALBUM-UI.md §4.2 option C, §9): the caret
 # tile is retired and the ring's terms are the `obj_focus_*` pair below.
 focus_art_tiles = 0
@@ -576,7 +604,7 @@ obj_tiles = 1024
 obj_entries = 128
 obj_vpal_banks = 16
 obj_per_line = 64
-obj_chrome_tiles = 206
+obj_chrome_tiles = 218       # 206 until CHROME-ART-3's 16 x 16 drawings (4 -> 16 tiles)
 obj_chrome_entries = 56
 obj_chrome_banks = 1
 obj_focus_tiles = 4
@@ -954,28 +982,28 @@ band = "chrome"
 slot = "keyart"
 x0 = 21
 y0 = 0
-x1 = 21
-y1 = 0
+x1 = 22
+y1 = 1
 activate = "track_prev"
 
 [[variant.item]]
 id = "play_pause"
 band = "chrome"
 slot = "keyart"
-x0 = 23
+x0 = 24
 y0 = 0
-x1 = 23
-y1 = 0
+x1 = 25
+y1 = 1
 activate = "transport_toggle"
 
 [[variant.item]]
 id = "next"
 band = "chrome"
 slot = "keyart"
-x0 = 25
+x0 = 27
 y0 = 0
-x1 = 25
-y1 = 0
+x1 = 28
+y1 = 1
 activate = "track_next"
 
 # The chrome's focusable items (ALBUM-UI.md §1.2, §4.1 — ruled 2026-11-28). Three
@@ -985,9 +1013,11 @@ activate = "track_next"
 #   next`. `item-order-not-slot-order` refuses a declared order that is not the
 #   left-to-right order of the slots these items name, because a ring that moves
 #   backwards is exactly what the old button-derived row did (G1).
-# * **They are spaced, 21 / 23 / 25**, so a focus caret under one item has a blank
-#   cell beside it. A focus move is therefore two cell writes (clear + set), which
-#   is 4.5% of the commit it rides on.
+# * **They are 2 x 2 tiles at 21 / 24 / 27** since CHROME-ART-3 (ALBUM-PLAYER.md §11
+#   note (5a), step 3, ruled 2026-12-10): each box is its 16 x 16 drawing's one
+#   object, and the ring is drawn on the box. The three boxes span x 168..231, which
+#   centres the group on the progress bar above it (x 160..239, centre 200) with 8 px
+#   between drawings; 21 / 23 / 25 would sit 8 px left of centre with no gap.
 # * **`select` and `down` are retired** and nothing replaces them (ALBUM-UI.md U4,
 #   U17): `Select` is unbound, restart folded into `previous`, and `L`/`R`/`A`/`B`
 #   are not focusable, so they are not drawn. The `ITEMS` here and the authored

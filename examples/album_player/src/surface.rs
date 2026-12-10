@@ -1054,6 +1054,38 @@ impl Cells {
     }
 }
 
+/// The declared items, one drawing each.
+const ITEMS: usize = layout::ITEM_SLOTS.len();
+
+/// Push the cells of item `slot`'s box drawing `first` (a drawing's first tile): row-major, top-left
+/// first, which is the cell `chrome_obj::route` turns into the item's one object. All or nothing: a
+/// batch that cannot take every cell takes none, so the diff never believes a half-drawn item is on
+/// the screen. Returns whether the cells went in.
+fn push_item(writes: &mut Writes, slot: usize, first: u16) -> bool {
+    let s = &layout::ITEM_SLOTS[slot];
+    let cells = (s.wt * s.ht) as usize;
+    if writes.len() + cells > MAX_WRITES {
+        return false;
+    }
+    let (x0, y0) = (s.px_x / chrome::TILE_PX, s.px_y / chrome::TILE_PX);
+    let mut dy = 0;
+    while dy < s.ht {
+        let mut dx = 0;
+        while dx < s.wt {
+            writes.push(Write {
+                x: (x0 + dx) as u8,
+                y: (y0 + dy) as u8,
+                tile: chrome::icon_cell_tile(first, dx, dy),
+                bank: chrome::BANK_CHROME,
+                source: Source::Chrome,
+            });
+            dx += 1;
+        }
+        dy += 1;
+    }
+    true
+}
+
 /// The control slot whose drawing is state-dependent (the play/pause pair, §5.3). `Option` because
 /// a variant that declares no `start` key still compiles — and then no icon is swapped.
 const TRANSPORT_SLOT: Option<usize> = item_index_opt("play_pause");
@@ -1072,9 +1104,14 @@ const fn item_index_opt(id: &str) -> Option<usize> {
     None
 }
 
-/// The screen position of the focus ring for item `slot`: **the item's own cell, moved 4 px up and
-/// 4 px left** so the 16x16 sprite is centred on the 8x8 drawing (ALBUM-UI.md §4.2 option C, ruled
-/// 2026-12-03: the 4 px overhang into the title band is acceptable).
+/// The ring's size in pixels: `focus_ring`'s 16x16 sprite (`obj_focus_tiles = 4`).
+const FOCUS_RING_PX: u32 = 16;
+
+/// The screen position of the focus ring for item `slot`: **the item's own box origin**. Since
+/// `CHROME-ART-3` an item's box is its 16x16 drawing, the ring is the same size, and every drawing's
+/// ink sits inside the ring's clear centre (the layout self-test's `chrome icon` leg), so the ring
+/// frames the drawing with no offset (`ALBUM-PLAYER.md` §11 note (5a), step 3). Until then the ring
+/// sat 4 px up and left of an 8x8 drawing.
 ///
 /// Platform-free on purpose: the ARM half hands this pair to `Object::set_pos`, and a host leg reads
 /// it against the declared slots — so the placement is a rule a test can see, not a number typed into
@@ -1082,21 +1119,20 @@ const fn item_index_opt(id: &str) -> Option<usize> {
 #[must_use]
 pub const fn focus_sprite_xy(slot: usize) -> (i32, i32) {
     let s = &layout::ITEM_SLOTS[slot];
-    (s.px_x as i32 - 4, s.px_y as i32 - 4)
+    (s.px_x as i32, s.px_y as i32)
 }
 
-/// Whether the ring is on the screen for every declared item. A 16x16 sprite at `(px - 4)` needs
-/// `4 <= px` and `px + 12 <= screen`, which a variant that moved its chrome flush to an edge would
-/// break — and no BG-side refusal can see a sprite, so the check lives here.
+/// Whether the ring is on the screen for every declared item, and is the size of the box it frames.
+/// No BG-side refusal can see a sprite, so the check lives here.
 const fn focus_sprite_fits() -> bool {
     let mut i = 0;
     while i < layout::ITEM_SLOTS.len() {
         let s = &layout::ITEM_SLOTS[i];
-        if s.px_x < 4 || s.px_y < 4 {
+        if s.wt * chrome::TILE_PX != FOCUS_RING_PX || s.ht * chrome::TILE_PX != FOCUS_RING_PX {
             return false;
         }
-        if s.px_x - 4 + 16 > layout::SCREEN_COLS * chrome::TILE_PX
-            || s.px_y - 4 + 16 > layout::SCREEN_ROWS * chrome::TILE_PX
+        if s.px_x + FOCUS_RING_PX > layout::SCREEN_COLS * chrome::TILE_PX
+            || s.px_y + FOCUS_RING_PX > layout::SCREEN_ROWS * chrome::TILE_PX
         {
             return false;
         }
@@ -1106,7 +1142,7 @@ const fn focus_sprite_fits() -> bool {
 }
 const _: () = assert!(
     focus_sprite_fits(),
-    "an item's 16x16 focus ring would leave the screen"
+    "an item's 16x16 focus ring would leave the screen, or is not the size of the item's box"
 );
 
 /// The chrome's OBJ presentation contract (§11's note (5), ruling 4b): which OAM entry a cell owns,
@@ -1244,7 +1280,8 @@ pub struct Surface {
     title: Cells,
     bar: [u16; MAX_BAR_COLS],
     bar_seeded: bool,
-    icons: [u16; chrome::ICON_TILES],
+    /// Each item's current drawing (its first tile, `chrome::ICON_*`), in `layout::ITEM_SLOTS` order.
+    icons: [u16; ITEMS],
     icons_seeded: bool,
     /// The visit's last sample count, to notice a new visit (a skip restarts the clock at 0).
     visit: u32,
@@ -1267,7 +1304,7 @@ impl Surface {
             title: Cells::new(),
             bar: [0xFFFF; MAX_BAR_COLS],
             bar_seeded: false,
-            icons: [0xFFFF; chrome::ICON_TILES],
+            icons: [0xFFFF; ITEMS],
             icons_seeded: false,
             visit: 0,
             seconds: 0,
@@ -1340,15 +1377,9 @@ impl Surface {
         while slot < layout::ITEM_SLOTS.len() {
             let s = &layout::ITEM_SLOTS[slot];
             if let Some(tile) = chrome::icon_for_slot(s.id) {
-                // Only record the icon as painted if the write fit; otherwise the next frame would
-                // believe a tile was on the map that never got there.
-                if writes.push(Write {
-                    x: (s.px_x / chrome::TILE_PX) as u8,
-                    y: (s.px_y / chrome::TILE_PX) as u8,
-                    tile,
-                    bank: chrome::BANK_CHROME,
-                    source: Source::Chrome,
-                }) {
+                // Only record the icon as painted if the writes fit; otherwise the next frame would
+                // believe a drawing was on the screen that never got there.
+                if push_item(writes, slot, tile) {
                     self.icons[slot] = tile;
                 }
             }
@@ -1558,8 +1589,8 @@ impl Surface {
     }
 
     /// The `play_pause` item's drawing, swapped on a transport state change (§5.3, ruled
-    /// 2026-11-27). One cell, and nothing at all when the tile is already the right one — so a still
-    /// frame still writes nothing, and a pause costs one `set_tile` rather than a band redraw.
+    /// 2026-11-27). The box's cells (one object on the OBJ path), and nothing at all when the drawing
+    /// is already the right one — so a still frame still writes nothing.
     fn draw_transport_icon(&mut self, shows_play: bool, writes: &mut Writes) {
         let Some(slot) = TRANSPORT_SLOT else {
             return;
@@ -1568,15 +1599,8 @@ impl Surface {
         if self.icons[slot] == tile {
             return;
         }
-        let s = &layout::ITEM_SLOTS[slot];
-        if writes.push(Write {
-            x: (s.px_x / chrome::TILE_PX) as u8,
-            y: (s.px_y / chrome::TILE_PX) as u8,
-            tile,
-            bank: chrome::BANK_CHROME,
-            source: Source::Chrome,
-        }) {
-            // Only remember it if the write fit: the same rule `paint_icons` follows, so a dropped
+        if push_item(writes, slot, tile) {
+            // Only remember it if the writes fit: the same rule `paint_icons` follows, so a dropped
             // write cannot leave the diff believing the map already shows the new drawing.
             self.icons[slot] = tile;
         }
@@ -1669,10 +1693,11 @@ impl Surface {
         }
     }
 
-    /// §5.3's control drawings as currently on the map — the four boot-painted ones plus the `start`
-    /// slot's current play/pause tile. Exposed so the swap is checkable from a host test.
+    /// §5.3's control drawings as currently shown, one per item in `layout::ITEM_SLOTS` order (each
+    /// drawing's first tile) — the `play_pause` item's is the current play/pause drawing. Exposed so
+    /// the swap is checkable from a host test.
     #[must_use]
-    pub fn icons(&self) -> &[u16; chrome::ICON_TILES] {
+    pub fn icons(&self) -> &[u16; ITEMS] {
         &self.icons
     }
 

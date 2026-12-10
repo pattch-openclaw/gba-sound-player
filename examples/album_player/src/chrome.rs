@@ -2,22 +2,21 @@
 //! partial-fill bar patterns.
 //!
 //! **Authored art, not font glyphs** (§5.3, ruled 2026-11-20). The transport symbols this surface
-//! needs (`prev`, `play`, `pause`, `next`, `restart`) do not exist in the declared face — its cut is
+//! needs (`prev`, `play`, `pause`, `next`) do not exist in the declared face — its cut is
 //! U+0020–U+007E — and widening the face is a Q9 decision this module must not take silently. So the
-//! icons are pixel art authored here, and the reasoning governs every future icon: an icon is not a
-//! character.
+//! icons are pixel art, and the reasoning governs every future icon: an icon is not a character.
 //!
-//! **The source is this table, and the table is the asset.** §5.3 allows "one tracked source image
-//! (or a text-bitmap table, if that is easier to read in a diff)". This is the second form, and it is
-//! the cheaper one to review: each icon is eight `u8` rows of one bit per pixel, so a diff shows the
-//! drawing. What a generated module would otherwise be is derived here at compile time by
-//! [`pack`] — one 1bpp row to four 4bpp bytes — which is an arithmetic step, not an art step, and
-//! keeping it here means the ROM links no asset blob for nine tiles.
+//! **The source is the tracked `.aseprite`, since `CHROME-ART-3`** (`ALBUM-PLAYER.md` §11 note (5a),
+//! step 3). The four 16 × 16 drawings are `assets/sprites/{play,pause,prev,next}-icon.aseprite`,
+//! declared as `[[chrome_icon]]` rows in `layout_spec.toml`; `scripts/chrome_icons.py` remaps their
+//! colours onto palette roles and emits them into `layout.rs` as `CHROME_ICON_TILES`, four tiles a
+//! drawing in a 1D-mapped object's order. This module names the drawings and says which item shows
+//! which ([`icon_for_slot`]); it no longer holds their pixels. (Until step 3 they were 8 × 8 bitmaps
+//! typed here.)
 //!
-//! **Placeholders are allowed to be ugly, and are not allowed to be indistinguishable** (§5.3). The
-//! six drawings differ in *shape*, which is what §5.6 requires: a diamond, a play triangle, two
-//! pause bars, two arrows and a return glyph. Nothing here differs from anything else only in hue,
-//! so the gate that reads shape (and the colourblind verifier) both have something to read.
+//! **Drawings must differ in shape** (§5.3, §5.6): a play triangle, two pause bars and two double
+//! arrows. Nothing here differs from anything else only in hue, so the gate that reads shape (and the
+//! colourblind verifier) both have something to read; [`icons_are_distinct`] asserts it.
 //!
 //! **The `start` slot carries two drawings, and that pair is the play/pause indication** (ruled
 //! 2026-11-27). [`transport_icon`] answers it: a play triangle while the transport is paused (the
@@ -31,12 +30,13 @@
 //! ## Why the tile count is a compile-time tie to `layout.rs`
 //!
 //! §5.1's pool audit sums *declared* distinct tiles: `layout::POOL_CHROME_DECLARED`, generated from
-//! the spec's `chrome_art_tiles`, whose comment enumerates it as 4 backdrop fills + one 8x8 tile per
-//! declared control slot + the `start` slot's second drawing. This module is the thing those tiles
-//! actually are, so the two counts are asserted at the bottom of the file:
-//! `ICON_TILES == ITEM_SLOTS.len() + 1`, an icon added here without the declared number moving
-//! being a build failure rather than a rounding error someone finds on hardware. Same arrangement as
-//! `glyphs.rs`'s cross-module asserts, and for the same reason.
+//! the spec's `chrome_art_tiles`, whose comment enumerates it as the 4 backdrop fills. Since
+//! `CHROME-ART-3` the item drawings are **not** in it: each item is one 16 × 16 OBJ entry drawn from
+//! the chrome's OBJ atlas (`layout::OBJ_ICON_TILES`), and agb copies a BG tile into VRAM only when a
+//! map cell names it, so drawings no map cell names spend no BG slot. Two asserts at the bottom of the
+//! file hold that together: the declared BG term is the fills, and every declared item owns an OBJ
+//! entry (so no item drawing can fall back onto a BG map this term does not pay for). Same arrangement
+//! as `glyphs.rs`'s cross-module asserts, and for the same reason.
 //!
 //! ## What this module's tiles do while the album plays
 //!
@@ -47,14 +47,12 @@
 //!   once per band by `surface::Surface::paint_static` and never touched again; they live on the
 //!   *background* layer (BG0), which is what makes them free at commit — a clean background's map is
 //!   not copied at all.
-//! - **the six drawings** are likewise written once (`paint_icons`), but on the *foreground* (BG2), so
-//!   they share a map with things that move. That costs them nothing extra — they never dirty it
-//!   themselves — and it is the reason the foreground has to be its own background rather than part
-//!   of the band fill: an icon is mostly transparent pixels, and a transparent pixel has to reveal
-//!   art rather than punch a hole in it. **One of them is not static any more:** the `start` slot's
-//!   play/pause pair is rewritten by `surface::Surface::update` when the transport state changes —
-//!   one cell, on an event, at AP-3b's measured changed-cell price (489 c for a bar cell, 407 c for
-//!   an unchanged one).
+//! - **the drawings** are written once (`paint_icons`) as four cells an item, and since `CHROME-OBJ`
+//!   those cells route to **one 16 × 16 object** an item (`chrome_obj::route`: the box's top-left cell
+//!   sets the object, the other three are covered by it). An icon is mostly transparent pixels, which
+//!   show the band art underneath. **One of them is not static:** the `play_pause` item's play/pause
+//!   pair is rewritten by `surface::Surface::update` when the transport state changes — one object's
+//!   tile index, on an event.
 //! - **the nine bar patterns** are the opposite case: `surface::draw_bar` rewrites the column the fill
 //!   boundary sits in on every §6 cell, which at `BAR_CELLS = 80` over a 4-minute track is a write
 //!   every couple of seconds, forever. Same for anything drawn from `glyphs.rs` — the clock's digits
@@ -90,11 +88,18 @@ pub const TILE_BYTES: usize = 32;
 /// backdrop", which the spec's `chrome_art_tiles` comment enumerates as one per band plus the
 /// scene's backing.
 pub const FILL_TILES: usize = 4;
-/// ALBUM-UI.md §4.1's three items — `previous`, `play_pause`, `next`, one authored tile each — plus
-/// the `play_pause` item's second drawing, so four tiles for three items ([`transport_icon`]).
-/// `select` and `down` are retired (U4/U17): the chrome is three icons and nothing else, because a
-/// thing that cannot hold the focus is not drawn as though it could.
-pub const ICON_TILES: usize = 4;
+/// Tiles in one item drawing: a 16 × 16 drawing is 2 × 2 tiles, in row-major tile order (what a
+/// 1D-mapped object reads). Generated from the drawings' declared size (`CHROME-ART-3`).
+pub const ICON_TILES_EACH: usize = crate::layout::CHROME_ICON_TILES_EACH;
+/// One item drawing's width in tiles (the object's tile row stride in 1D mapping).
+pub const ICON_COLS: u32 = crate::layout::CHROME_ICON_PX_W / TILE_PX;
+/// ALBUM-UI.md §4.1's three items — `previous`, `play_pause`, `next` — plus the `play_pause` item's
+/// second drawing ([`transport_icon`]): four drawings of [`ICON_TILES_EACH`] tiles. `select` and
+/// `down` are retired (U4/U17): the chrome is three icons and nothing else, because a thing that
+/// cannot hold the focus is not drawn as though it could.
+pub const ICON_DRAWINGS: usize = crate::layout::CHROME_ICON_IDS.len();
+/// Every item-drawing tile: [`ICON_DRAWINGS`] × [`ICON_TILES_EACH`].
+pub const ICON_TILES: usize = crate::layout::CHROME_ICON_TILES.len();
 /// §6's partial-fill patterns: every reachable fill offset inside an 8 px tile (0–7 px), plus the
 /// full tile. At this variant's 1 px cells every residue is reachable, which is why it is 8 + 1.
 pub const BAR_TILES: usize = 9;
@@ -124,20 +129,35 @@ pub const FILL_CHROME: u16 = 2;
 /// darkness, so a line of white text over it keeps its contrast.
 pub const FILL_TITLE: u16 = 3;
 
+/// The first tile of drawing `index` in `layout::CHROME_ICON_IDS` order. A drawing is
+/// [`ICON_TILES_EACH`] consecutive tiles; the `ICON_*` constants below are each drawing's first tile,
+/// which is what an item's top-left cell (and its object) names.
+const fn icon_first(index: usize) -> u16 {
+    (FILL_TILES + index * ICON_TILES_EACH) as u16
+}
+
 /// The `play_pause` item while the transport is **paused**: a play triangle. The drawing says what the
 /// press will do — start audio — and [`transport_icon`] swaps it for [`ICON_PAUSE`] otherwise, so the
 /// two states are told apart by shape and not by a word (§5.6, ruled 2026-11-27).
-pub const ICON_PLAY: u16 = 4;
-/// The `play_pause` item while audio is running: two pause bars. Same cell, second drawing; the shape
+pub const ICON_PLAY: u16 = icon_first(0);
+/// The `play_pause` item while audio is running: two pause bars. Same box, second drawing; the shape
 /// is the whole difference from [`ICON_PLAY`], which is what §5.6's "not by hue alone" asks for.
-pub const ICON_PAUSE: u16 = 5;
-/// The `previous` item: a bar and a left-pointing triangle.
-pub const ICON_PREV: u16 = 6;
-/// The `next` item: a right-pointing triangle and a bar.
-pub const ICON_NEXT: u16 = 7;
+pub const ICON_PAUSE: u16 = icon_first(1);
+/// The `previous` item: two left-pointing triangles.
+pub const ICON_PREV: u16 = icon_first(2);
+/// The `next` item: two right-pointing triangles.
+pub const ICON_NEXT: u16 = icon_first(3);
+
+/// The tile drawing cell `(dx, dy)` of an item's box, for a drawing whose first tile is `first`:
+/// row-major inside the drawing, which is the order a 1D-mapped object reads its tiles in, so the BG
+/// composite and the object draw the same pixels at the same place.
+#[must_use]
+pub const fn icon_cell_tile(first: u16, dx: u32, dy: u32) -> u16 {
+    first + (dy * ICON_COLS + dx) as u16
+}
 
 /// The first bar pattern: an empty column. `BAR_TILES` of them run from 0 to 8 filled pixels.
-pub const BAR_FIRST: u16 = 8;
+pub const BAR_FIRST: u16 = (FILL_TILES + ICON_TILES + FOCUS_TILES) as u16;
 
 /// The `play_pause` item's drawing for the transport's state (§5.3, ruled 2026-11-27).
 ///
@@ -180,67 +200,6 @@ use crate::layout::{
     CHROME_ROLE_TRANSPARENT as TRANSPARENT,
 };
 
-// ---------------------------------------------------------------------------------------------
-// The authored drawings — one `u8` per row, one bit per pixel, so a diff shows the picture.
-// ---------------------------------------------------------------------------------------------
-
-/// `Start`/`A` — a play triangle while the transport is paused: the press starts audio.
-const PLAY_BITS: [u8; 8] = [
-    0b00010000, 0b00011100, 0b00011111, 0b00011111, 0b00011111, 0b00011111, 0b00011100, 0b00010000,
-];
-
-/// `Start`/`A` — two pause bars while audio runs: the press pauses. Two bars against a triangle is
-/// the shape difference §5.6 asks for; the two drawings share no lit pixel pattern at all.
-const PAUSE_BITS: [u8; 8] = [
-    0b01100110, 0b01100110, 0b01100110, 0b01100110, 0b01100110, 0b01100110, 0b01100110, 0b01100110,
-];
-
-/// `Left`/`L` — a bar and a left-pointing triangle: previous track.
-const PREV_BITS: [u8; 8] = [
-    0b11000000, 0b11000110, 0b11000111, 0b11000111, 0b11000111, 0b11000111, 0b11000110, 0b11000000,
-];
-
-/// `Right`/`R` — a right-pointing triangle and a bar: next track, the mirror of [`PREV_BITS`].
-const NEXT_BITS: [u8; 8] = [
-    0b00000011, 0b01100011, 0b11100011, 0b11100011, 0b11100011, 0b11100011, 0b01100011, 0b00000011,
-];
-
-/// Expand one 1bpp row into four 4bpp bytes: bit 7 of `row` is the leftmost pixel, and the low
-/// nibble of each output byte is the leftmost of its pair — the order `ui_probe.rs:93` states and
-/// `glyphs.rs`'s bit-order leg proves for the atlas.
-const fn pack_row(row: u8) -> [u8; 4] {
-    let mut out = [0u8; 4];
-    let mut i = 0;
-    while i < 4 {
-        let left = (row >> (7 - 2 * i)) & 1;
-        let right = (row >> (6 - 2 * i)) & 1;
-        // GBA 4bpp: the low nibble is the left pixel of the pair. Writing this the
-        // other way round swaps every adjacent pair, which is invisible in the
-        // tileset's distinctness check and in the ASCII composite (both read the
-        // same packed bytes) but obvious on a screen; the unit test below unpacks
-        // every icon row against its authored bitmap.
-        out[i] = left | (right << 4);
-        i += 1;
-    }
-    out
-}
-
-/// One authored 1bpp icon as a 32-byte 4bpp tile of value 1 (the lit entry).
-const fn pack(bits: [u8; 8]) -> [u8; TILE_BYTES] {
-    let mut out = [0u8; TILE_BYTES];
-    let mut y = 0;
-    while y < 8 {
-        let row = pack_row(bits[y]);
-        let mut x = 0;
-        while x < 4 {
-            out[y * 4 + x] = row[x];
-            x += 1;
-        }
-        y += 1;
-    }
-    out
-}
-
 /// A solid tile: every pixel the same palette value. Used for the page fill (the transparent role).
 const fn solid(value: u8) -> [u8; TILE_BYTES] {
     [(value << 4) | value; TILE_BYTES]
@@ -281,34 +240,36 @@ const fn bar(filled: usize) -> [u8; TILE_BYTES] {
     out
 }
 
-/// Every tile this module authors, in tileset order: the four fills, the four drawings, and the
-/// nine bar patterns (§5.1's declared terms, in the order the constants above name).
-pub const TILES: [[u8; TILE_BYTES]; TILE_COUNT] = [
-    solid(TRANSPARENT), // FILL_PAGE: the backdrop, never a skin's choice
+/// Every tile this module authors, in tileset order: the four fills, the item drawings
+/// (`layout::CHROME_ICON_TILES`, verbatim), and the nine bar patterns (§5.1's declared terms, in the
+/// order the constants above name).
+pub const TILES: [[u8; TILE_BYTES]; TILE_COUNT] = tiles();
+
+const fn tiles() -> [[u8; TILE_BYTES]; TILE_COUNT] {
+    let mut out = [[0u8; TILE_BYTES]; TILE_COUNT];
+    out[FILL_PAGE as usize] = solid(TRANSPARENT); // the backdrop, never a skin's choice
     // FILL_SCENE: the skin's scene pattern, unless the album has a backdrop (`[viz] backdrop`, §8.1
     // R3) — then the backing is transparent and BG3's picture shows through it. The tile index is
     // the same either way, so every scene paints the same cells.
-    if crate::viz::BACKDROP {
+    out[FILL_SCENE as usize] = if crate::viz::BACKDROP {
         solid(TRANSPARENT)
     } else {
         skin_fill("scene")
-    },
-    skin_fill("chrome"), // FILL_CHROME
-    skin_fill("title"),  // FILL_TITLE
-    pack(PLAY_BITS),     // ICON_PLAY
-    pack(PAUSE_BITS),    // ICON_PAUSE
-    pack(PREV_BITS),     // ICON_PREV
-    pack(NEXT_BITS),     // ICON_NEXT
-    bar(0),              // BAR_FIRST + 0
-    bar(1),
-    bar(2),
-    bar(3),
-    bar(4),
-    bar(5),
-    bar(6),
-    bar(7),
-    bar(8), // the full column
-];
+    };
+    out[FILL_CHROME as usize] = skin_fill("chrome");
+    out[FILL_TITLE as usize] = skin_fill("title");
+    let mut i = 0;
+    while i < ICON_TILES {
+        out[FILL_TILES + i] = crate::layout::CHROME_ICON_TILES[i];
+        i += 1;
+    }
+    let mut k = 0;
+    while k < BAR_TILES {
+        out[BAR_FIRST as usize + k] = bar(k);
+        k += 1;
+    }
+    out
+}
 
 /// The same tiles as 4bpp words, which is the form `TileSet::new` wants and the form that is
 /// guaranteed 4-byte aligned as a `static`.
@@ -408,8 +369,25 @@ pub const fn bar_tile(filled_px: u32) -> u16 {
 // ---------------------------------------------------------------------------------------------
 
 const _: () = assert!(
-    FILL_TILES + ICON_TILES + FOCUS_TILES == crate::layout::POOL_CHROME_DECLARED as usize,
-    "the authored chrome tiles and §5.1's declared chrome term disagree"
+    FILL_TILES + FOCUS_TILES == crate::layout::POOL_CHROME_DECLARED as usize,
+    "the BG chrome tiles (the fills; the item drawings are OBJ) and §5.1's declared chrome term disagree"
+);
+// CHROME-ART-3: the BG term above does not pay for the item drawings, so no item may draw on a BG map.
+// Every declared item owning an OBJ entry is what keeps `chrome_obj::route` from ever answering
+// `Route::Bg` for an item's cell.
+const fn every_item_has_an_obj_entry() -> bool {
+    let mut i = 0;
+    while i < crate::layout::ITEM_SLOTS.len() {
+        if crate::layout::ITEM_SLOTS[i].obj_entry == crate::layout::OBJ_ENTRY_NONE {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+const _: () = assert!(
+    every_item_has_an_obj_entry(),
+    "an item has no OBJ entry, so its drawing would fall back onto a BG map the chrome term does not price"
 );
 const _: () = assert!(
     FILL_TILES == crate::layout::CHROME_FILLS.len() + 1,
@@ -420,8 +398,36 @@ const _: () = assert!(
     "§6's pattern-tile count and the authored bar patterns disagree"
 );
 const _: () = assert!(
-    ICON_TILES == crate::layout::ITEM_SLOTS.len() + 1,
-    "one authored tile per declared item, plus the play_pause item's second drawing"
+    ICON_DRAWINGS == crate::layout::ITEM_SLOTS.len() + 1
+        && ICON_TILES == ICON_DRAWINGS * ICON_TILES_EACH,
+    "one drawing per declared item, plus the play_pause item's second drawing, each ICON_TILES_EACH tiles"
+);
+// The drawing ids are the ones this module's constants name, in order: a reordered `[[chrome_icon]]`
+// table is a build failure, not a play triangle on the `next` item.
+const _: () = assert!(
+    streq(crate::layout::CHROME_ICON_IDS[0], "play")
+        && streq(crate::layout::CHROME_ICON_IDS[1], "pause")
+        && streq(crate::layout::CHROME_ICON_IDS[2], "prev")
+        && streq(crate::layout::CHROME_ICON_IDS[3], "next"),
+    "layout::CHROME_ICON_IDS is not the play, pause, prev, next order the ICON_* constants name"
+);
+// Every item's box is one drawing: the object the box's top-left cell sets covers the whole box.
+const fn every_item_box_is_a_drawing() -> bool {
+    let mut i = 0;
+    while i < crate::layout::ITEM_SLOTS.len() {
+        let s = &crate::layout::ITEM_SLOTS[i];
+        if s.wt * TILE_PX != crate::layout::CHROME_ICON_PX_W
+            || s.ht * TILE_PX != crate::layout::CHROME_ICON_PX_H
+        {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+const _: () = assert!(
+    every_item_box_is_a_drawing(),
+    "an item's box is not the size of its drawing"
 );
 // CHROME-OBJ's tile plan (§11's note (5), ruling 4b) copies this module's icon run into OBJ tile
 // memory verbatim, so the block the bake reserved has to be the run this module authors, and that run
@@ -440,7 +446,7 @@ const _: () = assert!(
 const _: () = assert!(every_slot_has_icon(), "a declared item has no drawing");
 const _: () = assert!(
     INK == 1 && TRANSPARENT == 0,
-    "the icons (`pack`) and the glyph atlas draw in value 1 on value 0: the spec's ink role must be slot 1"
+    "the glyph atlas draws in value 1 on value 0: the spec's ink role must be slot 1"
 );
 const _: () = assert!(
     TILE_COUNT * TILE_BYTES == TILE_WORDS * 4,
@@ -448,24 +454,31 @@ const _: () = assert!(
 );
 
 // One more, and it is the one a diffuse palette would silently break: §5.6 says a state must be
-// carried by more than hue, so two drawings that differ must differ in shape. The four icon drawings
-// are pairwise different bitmaps, which is the cheap half of that rule — and it is the *whole* of the
-// play/pause indication's claim (those two tiles are the state signal with no word on).
-const fn icons_are_distinct() -> bool {
-    let icons = [PLAY_BITS, PAUSE_BITS, PREV_BITS, NEXT_BITS];
-    let mut i = 0;
-    while i < icons.len() {
-        let mut j = i + 1;
-        while j < icons.len() {
-            let mut same = true;
-            let mut y = 0;
-            while y < 8 {
-                if icons[i][y] != icons[j][y] {
-                    same = false;
-                }
-                y += 1;
+// carried by more than hue, so two drawings that differ must differ in shape. The four drawings are
+// pairwise different tile runs, which is the cheap half of that rule — and it is the *whole* of the
+// play/pause indication's claim (those two drawings are the state signal with no word on).
+const fn drawings_equal(a: usize, b: usize) -> bool {
+    let mut t = 0;
+    while t < ICON_TILES_EACH {
+        let ta = &crate::layout::CHROME_ICON_TILES[a * ICON_TILES_EACH + t];
+        let tb = &crate::layout::CHROME_ICON_TILES[b * ICON_TILES_EACH + t];
+        let mut k = 0;
+        while k < TILE_BYTES {
+            if ta[k] != tb[k] {
+                return false;
             }
-            if same {
+            k += 1;
+        }
+        t += 1;
+    }
+    true
+}
+const fn icons_are_distinct() -> bool {
+    let mut i = 0;
+    while i < ICON_DRAWINGS {
+        let mut j = i + 1;
+        while j < ICON_DRAWINGS {
+            if drawings_equal(i, j) {
                 return false;
             }
             j += 1;
@@ -544,42 +557,27 @@ pub mod vram {
 mod tests {
     use super::*;
 
-    const ICONS: [([u8; 8], u16); 4] = [
-        (PLAY_BITS, ICON_PLAY),
-        (PAUSE_BITS, ICON_PAUSE),
-        (PREV_BITS, ICON_PREV),
-        (NEXT_BITS, ICON_NEXT),
-    ];
-
-    /// Unpack a 4bpp tile row the way the hardware does: low nibble is the left pixel.
-    fn unpack(tile: u16, y: usize) -> u8 {
-        let mut row = 0u8;
-        for x in 0..8 {
-            let byte = TILES[tile as usize][y * 4 + x / 2];
-            let value = if x % 2 == 0 { byte & 0x0F } else { byte >> 4 };
-            row |= value << (7 - x);
-        }
-        row
+    /// Unpack one pixel of a 4bpp tile the way the hardware does: low nibble is the left pixel.
+    fn pixel(tile: u16, x: usize, y: usize) -> u8 {
+        let byte = TILES[tile as usize][y * 4 + x / 2];
+        if x % 2 == 0 { byte & 0x0F } else { byte >> 4 }
     }
 
     #[test]
-    fn every_icon_row_packs_low_nibble_left() {
-        for (bits, tile) in ICONS {
-            for y in 0..8 {
-                assert_eq!(
-                    unpack(tile, y),
-                    bits[y],
-                    "icon tile {tile} row {y} does not round-trip through the packed bytes"
-                );
-            }
+    fn the_icon_run_is_the_generated_drawings_verbatim() {
+        for i in 0..ICON_TILES {
+            assert_eq!(TILES[FILL_TILES + i], crate::layout::CHROME_ICON_TILES[i]);
         }
     }
 
     #[test]
-    fn pack_row_puts_the_left_pixel_in_the_low_nibble() {
-        // a row with pixels 3 and 4 lit.
-        assert_eq!(pack_row(0b00011000), [0x00, 0x10, 0x01, 0x00]);
-        // SELECT row 2 is `0b01111110`, whose first and last pairs are asymmetric.
-        assert_eq!(pack_row(0b01111110), [0x10, 0x11, 0x11, 0x01]);
+    fn a_drawings_cells_are_row_major_tiles() {
+        // The play triangle's tip column (x = 3) is lit on rows 3..=12 of the 16 × 16 drawing: rows
+        // 3..=7 come from the top-left tile and rows 8..=12 from the bottom-left one, two tiles on.
+        for y in 3..=12usize {
+            let tile = icon_cell_tile(ICON_PLAY, 0, (y / 8) as u32);
+            assert_eq!(pixel(tile, 3, y % 8), INK, "play row {y}");
+        }
+        assert_eq!(icon_cell_tile(ICON_PLAY, 1, 1), ICON_PLAY + 3);
     }
 }
