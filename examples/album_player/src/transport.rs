@@ -77,7 +77,10 @@
 //! - **A skip while paused, or during another transition, is [`Step::Ignored`].** The contract has no
 //!   cancel — reversing a fade half-way is a click of its own — and a frozen chain has no hand-off to
 //!   fade: re-targeting while frozen would need a second re-prime path and a way to cancel a queued
-//!   silence cover, and no §5.3 row asks for it. The caller counts the ignore.
+//!   silence cover. The caller counts the ignore. **A track press while `Paused` never reaches
+//!   [`Transport::skip`]** (`PAUSED-SEEK`, ALBUM-UI.md §4.5, U14/U16): the shell defers the target to the
+//!   resume, empties the ring and opens the new track with the chain still frozen, and the resume then
+//!   takes the [`State::Buffering`] route below. This machine gains no state for it.
 //!
 //! **A skip's wait to audible audio is four numbers, not one, and they belong to three different
 //! parties** (§4.4's D2 row is corrected to read this): *press → detection* is the ISR's debounce
@@ -496,10 +499,12 @@ pub enum State {
     /// Exited only by [`Transport::toggle`]: with `primable = true` the resume arms at once, with
     /// `primable = false` it refills first (PR-3c, the ruling Q18 asked for — see
     /// [`State::Buffering`]). [`tick`](Transport::tick) never acts here: with the chain stopped there is
-    /// no period to observe, so the state has no self-closing arm. A skip pressed while frozen is
-    /// refused for the reasons [`Transport::skip`]'s doc gives: the ring's head belongs to the track
-    /// being paused, and re-targeting it would need a second re-prime path and a way to cancel a
-    /// queued silence cover — the reason this module's own third bullet gives, not this state's.
+    /// no period to observe, so the state has no self-closing arm. A skip asked of this machine while
+    /// frozen is refused for the reasons [`Transport::skip`]'s doc gives: the ring's head belongs to the
+    /// track being paused, and re-targeting it would need a second re-prime path and a way to cancel a
+    /// queued silence cover. The listener's track press while paused is the shell's instead
+    /// (`PAUSED-SEEK`): it is deferred to the resume, which empties the ring before it toggles, so the
+    /// toggle answers [`Step::Buffer`] and this state is left the way a starved resume leaves it.
     Paused,
     /// The chain has been primed and re-armed with the gain ramping up; the ramp completes inside
     /// the primed chunk, so this state lasts one period.
@@ -767,8 +772,9 @@ impl Transport {
     /// One skip request: a direction command while a track is playing.
     ///
     /// From [`State::Playing`] this issues the ramp-out and returns [`Step::FadeOut`]; from every
-    /// other state it is [`Step::Ignored`], and the caller counts it (see the module docs for why a
-    /// skip while paused is not defined rather than merely unimplemented).
+    /// other state it is [`Step::Ignored`], and the caller counts it (see the module docs for why this
+    /// machine defines no skip while paused, and how the shell's `PAUSED-SEEK` serves that press
+    /// without one).
     pub fn skip(&mut self) -> Step {
         if self.state == State::Playing {
             self.state = State::Skipping;

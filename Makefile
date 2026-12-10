@@ -17,7 +17,7 @@
         uli-overlay-test uli-kernel-twin \
         album-probe-art album-probe-test album-probe-rom album-probe \
         album-bake album-flac-bake album-clean album-pack-check album-seam-test album-geometry-test album-layout-test album-glyphs-test album-rom album-rom-test album-player-rom album-print-rom album-generate album-generate-clean album-generate-check album-test album-card-test album-viz-test album-paint-test album-list-test album-art-check album-viz-check album-sprites-check \
-        album-refusal-test album-uli2-bake album-uli2-pack-check album-uli2-seam-test album-uli2-rom-test album-uli2-test album-short-bake album-short-test album-end-bake album-end-test \
+        album-refusal-test album-uli2-bake album-uli2-pack-check album-uli2-seam-test album-uli2-rom-test album-uli2-test album-short-bake album-short-test album-end-bake album-end-test album-seek-test \
         album-preview album-snapshots album-preview-check album-diff-rom \
         clean clean-cache check help toolchain-check target-spec-check
 
@@ -2733,6 +2733,65 @@ album-end-test: album-end-bake toolchain-check
 	@echo "  backdrop as the listener left it, and a second session played to the end as cleanly as the first,"
 	@echo "  with no heap growth (ALBUM-UI.md §7.5, V1-U12)."
 
+# **`PAUSED-SEEK`'s witness (ALBUM-UI.md §4.5, U14/U16, F14; V1-U7): track presses while paused.** The
+# short album (`album_short.toml`, verdict mode) with `replay-script-seek` and `deep-audit`, so the
+# content proof covers what the retargets played. Two pause pairs: `previous` ×2 and `next` ×2 while
+# paused on track 0, then `next` ×5 onto the 10 ms track. The legs:
+#   * the nine presses, in order, each read the displayed track and visit and chose by the playing
+#     rules: 0 → 5 (the playing visit is under 2 s, so back one, wrapping), 5 → 4 (the displayed visit
+#     is 0:00, so back one more), 4 → 5 → 0 (`next`, wrapping), then 0 → 1 → 2 → 3 → 4 → 5; every row
+#     reads `visit=0 state=Paused`, the screen's position after the press, with the transport unmoved;
+#   * each pair resumed onto its target (`pause-seek` rows: `track 0→0`, a restart, and `track 0→5`) by the refill
+#     route, on the sample the freeze stopped on (`dropped=0`), inside its resume bound, `[PASS]`;
+#   * the visits are track 0, track 0 from 0:00, and track 5, each starting where the last ended, and
+#     the 10 ms track (shorter than the prefill's depth) armed and played: `end=ALBUM_END`;
+#   * `verdict PASSED`, with the content proof, `underflows=0`, and the hand-off ledger matched.
+ALBUM_SEEK_ROM := album-seek.gba
+ALBUM_SEEK_LOG := album-seek-test.log
+album-seek-test: album-short-bake toolchain-check
+	cd $(ALBUM_CRATE_DIR) && $(CARGO) build --release --target $(TARGET_SPEC) --bin album-play \
+	  $(call album_uli2_features,$(ALBUM_SHORT)),deep-audit,replay-script-seek,product-start
+	agb-gbafix $(ALBUM_ROM_BIN) -o $(ALBUM_SEEK_ROM)
+	@status=0; \
+	  timeout -k 5 240 $(GBA_TEST_RUNNER) $(ALBUM_SEEK_ROM) > $(ALBUM_SEEK_LOG) 2>&1 || status=$$?; \
+	  [ $$status -eq 124 ] \
+	    && echo "album-seek-test: the runner ended at the leash (exit 124), which is the pass path" \
+	    || echo "album-seek-test: the runner exited $$status; the log is still the verdict"; \
+	  log=$(ALBUM_SEEK_LOG); \
+	  grep -q '^\[album-rom\] FAIL' $$log \
+	    && { grep '^\[album-rom\] FAIL' $$log; echo "album-seek-test: a FAIL line — see $$log"; exit 1; } || true; \
+	  grep -q '^\[album-rom\] verdict PASSED' $$log \
+	    || { echo "album-seek-test: no 'verdict PASSED' line — see $$log"; exit 1; }; \
+	  chosen=$$(sed -n 's/^\[album-rom\] paused-seek: press=[0-9]* frame=[0-9]* read track=\([0-9]*\) visit=[0-9]* → track=\([0-9]*\) visit=0 state=Paused$$/\1>\2/p' $$log | tr '\n' ' '); \
+	  [ "$$chosen" = "0>5 5>4 4>5 5>0 0>1 1>2 2>3 3>4 4>5 " ] \
+	    || { echo "album-seek-test: the paused presses chose '$$chosen', not '0>5 5>4 4>5 5>0 0>1 1>2 2>3 3>4 4>5' (§4.5: the playing rules, read against the displayed track and visit)"; exit 1; }; \
+	  read2=$$(sed -n 's/^\[album-rom\] paused-seek: press=2 .* read track=5 visit=\([0-9]*\) .*/\1/p' $$log); \
+	  [ "$$read2" = 0 ] \
+	    || { echo "album-seek-test: the second previous did not read the displayed 0:00 (visit='$$read2') — property (ii) is gone"; exit 1; }; \
+	  grep -q '^\[album-rom\] pause: pairs=2 toggles=4 ignored=0 refills=0 seeks=9 applied=2 .*\[PASS\]$$' $$log \
+	    || { echo "album-seek-test: the pause summary is not 'pairs=2 … seeks=9 applied=2 [PASS]' — see $$log"; exit 1; }; \
+	  grep -q '^\[album-rom\] pause 1: .* dropped=0 primable=no .*\[PASS\]$$' $$log \
+	    && grep -q '^\[album-rom\] pause-seek 1: track 0→0 presses=4 truncated=[0-9]* route=refill$$' $$log \
+	    || { echo "album-seek-test: pair 1 did not resume onto track 0 by the refill route on its frozen sample"; exit 1; }; \
+	  grep -q '^\[album-rom\] pause 2: .* dropped=0 primable=no .*\[PASS\]$$' $$log \
+	    && grep -q '^\[album-rom\] pause-seek 2: track 0→5 presses=5 truncated=[0-9]* route=refill$$' $$log \
+	    || { echo "album-seek-test: pair 2 did not resume onto track 5 by the refill route on its frozen sample"; exit 1; }; \
+	  tracks=$$(sed -n 's/^\[album-rom\] feed: visit=[0-9]* track=\([0-9]*\) .*/\1/p' $$log | tr '\n' ' '); \
+	  [ "$$tracks" = "0 0 5 " ] \
+	    || { echo "album-seek-test: the visits were tracks '$$tracks', not '0 0 5' — a resume did not apply its target"; exit 1; }; \
+	  grep -q '^\[album-rom\] traversal: visits=3 last_track=5 end=ALBUM_END$$' $$log \
+	    || { echo "album-seek-test: the run did not end on the 10 ms track's album end"; exit 1; }; \
+	  grep -q '^\[album-rom\] feed: pushed=.* underflows=0 .*\[MATCH\]$$' $$log \
+	    || { echo "album-seek-test: the ring ledger did not match, or the ring underflowed"; exit 1; }; \
+	  grep -q '^\[album-rom\] handoffs: .*\[MATCH\]$$' $$log \
+	    || { echo "album-seek-test: the hand-off ledger did not match"; exit 1; }; \
+	  grep -q '^\[album-rom\] verdict PASSED .*pcm=true, fifo=true' $$log \
+	    || { echo "album-seek-test: the content proof did not run or did not match"; exit 1; }; \
+	  grep -E '^\[album-rom\] (pause|paused-seek|traversal)' $$log | sed 's/^\[album-rom\] /  /'
+	@echo "album-seek-test passed: track presses while paused moved the screen and not the transport, two"
+	@echo "  previous presses went back two tracks, each resume played its target from 0:00 by the refill"
+	@echo "  route (a 10 ms track included), and the content proof matched (ALBUM-UI.md §4.5, V1-U7)."
+
 # 2b PR-(3)'s card arm: the gate script plus three `R` edges that walk
 # blank -> art -> list -> title_card (`LIST` put the list into the cycle), so the card's paint
 # path runs with live audio: a scene-map write into the region background, its own commit, and
@@ -3213,12 +3272,15 @@ album-test: toolchain-check album-bake
 	  pairs=$$(sed -n 's/.*pause: pairs=\([0-9][0-9]*\) .*/\1/p' $(ALBUM_TEST_LOG)); \
 	  [ -n "$$pairs" ] && [ "$$pairs" -ge 1 ] \
 	    || { echo "album-test: pause: pairs=$$pairs, needs >= 1 — the pause half of the script did not run"; exit 1; }; \
-	  grep -Eq '^\[album-rom\] pause: pairs=[1-9][0-9]* toggles=[0-9][0-9]* ignored=[0-9][0-9]* refills=[0-9][0-9]* limit=[0-9][0-9]* bound=[0-9][0-9]* resume bound=([0-9][0-9]*|not measured on this arm) \[PASS\]$$' $(ALBUM_TEST_LOG) \
+	  grep -Eq '^\[album-rom\] pause: pairs=[1-9][0-9]* toggles=[0-9][0-9]* ignored=[0-9][0-9]* refills=[0-9][0-9]* seeks=[0-9][0-9]* applied=[0-9][0-9]* limit=[0-9][0-9]* bound=[0-9][0-9]* resume bound=([0-9][0-9]*|not measured on this arm) \[PASS\]$$' $(ALBUM_TEST_LOG) \
 	    || { echo "album-test: the pause summary is not [PASS], or is missing the refills=/resume bound= terms PR-3c prints — an image whose ledger cannot say whether a resume had to wait is not a PR-3c image"; exit 1; }; \
 	  refills=$$(sed -n 's/.*pause: pairs=[0-9][0-9]* toggles=[0-9][0-9]* ignored=[0-9][0-9]* refills=\([0-9][0-9]*\) .*/\1/p' $(ALBUM_TEST_LOG)); \
-	  short=$$(grep -c '^\[album-rom\] pause [0-9].*primable=no' $(ALBUM_TEST_LOG) || true); \
+	  seeked=$$(grep -c '^\[album-rom\] pause-seek [0-9]*: track .* route=refill$$' $(ALBUM_TEST_LOG) || true); \
+	  short=$$(( $$(grep -c '^\[album-rom\] pause [0-9].*primable=no' $(ALBUM_TEST_LOG) || true) - seeked )); \
 	  [ -n "$$refills" ] && [ "$$refills" -eq "$$short" ] \
 	    || { echo "album-test: the pause summary counts $$refills starved resume(s) while $$short row(s) print primable=no — the count and the rows have to be one story, because a branch this ledger never prints is not a branch that never happened"; exit 1; }; \
+	  grep -Eq '^\[album-rom\] pause: .* seeks=1 applied=1 ' $(ALBUM_TEST_LOG) && [ "$$seeked" = 1 ] \
+	    || { echo "album-test: the gate script presses next once while paused (A at 620, before the Start at 650), so the pause summary must read seeks=1 applied=1 with one 'pause-seek' row — PAUSED-SEEK (ALBUM-UI.md §4.5, F14) did not apply it"; exit 1; }; \
 	  prow=$$(grep -c '^\[album-rom\] pause [0-9]' $(ALBUM_TEST_LOG) || true); \
 	  [ "$$prow" -eq "$$pairs" ] \
 	    || { echo "album-test: $$prow pause row(s) for pairs=$$pairs — a pair printed no row, or a row is not a pair"; exit 1; }; \

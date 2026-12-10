@@ -161,6 +161,10 @@ replay-script-list = ["input-replay"]
 # to the end, back at the prompt, Start, play to the end, verdict. The only script a restarting album
 # may replay (`make album-end-test`).
 replay-script-end = ["input-replay"]
+# `PAUSED-SEEK` (ALBUM-UI.md §4.5, F14): two pause pairs on the short album, each taking track presses
+# while paused — `previous` twice, `next` twice, then `next` five times onto the 10 ms track — and each
+# resume applying its target (`make album-seek-test`).
+replay-script-seek = ["input-replay"]
 # The transport's debug word in `keylabels` (`PLAYING`/`PAUSED`/`PRIME`/...). ON in `default`
 # today, because it is the one channel that names the five transient states and because AP-3's
 # boot composite asserts it — but it is **debug chrome, not the product's state signal**: that is
