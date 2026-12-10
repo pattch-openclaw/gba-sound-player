@@ -2443,7 +2443,8 @@ underruns on both GBA units; shows a dithered cover, a track title, elapsed and 
 bar that agree with each other, on a chrome that never moves when a scene changes, with the layout it
 draws printed on its boot line (`layout=<id>`) and every product-eligible variant's snapshots green before
 it reaches hardware; lets Start pause and resume and L/Left and R/Right skip with no click and a correct
-position; lists every track and plays any of them; animates something in time with the music; and whose
+position; lists every track and plays any of them; returns to its start screen when the record ends
+(a gate ROM ends on its verdict instead); animates something in time with the music; and whose
 frame closes in a ledger where the residual is named, on both codecs behind the same surface and the same
 manifest, with every budget in §10 a measurement. §17.1 enumerates that sentence; §17.2 is what waits.
 
@@ -2485,6 +2486,7 @@ table only records where they stand.
 | V1-U9 | Chrome art from the tracked `.aseprite` sources | ❌ | `CHROME-ART`: steps 1 (the palette) and 2 (the patterns and skins) landed 2026-12-09; step 3 (the 16 × 16 item drawings) landed 2026-12-10, and the focus ring joined the theme the same day (#275). The hardware look (AP-7a) was witnessed on both units on 2026-12-10: the drawings are correct |
 | V1-U10 | The 2b close-out | ✅ | `PRODUCTION` (2b's note (7)) asked for per-album configs, `make album-rom ALBUM=…`, an output path that does not overwrite the test album, and docs for adding an album. RB-1 delivered all of it (§9.2). The remainder, an album directory anywhere in the tree, is PV-2 |
 | V1-U11 | The verdict is readable without colour vision | ✅ | §5.6, witnessed on hardware (AP-7a) |
+| V1-U12 | At the album's end a listener's ROM returns to `PRESS START`. The verdict is a gate ROM's opt-in | ❌ | `END`, ruled 2026-12-10 (`ALBUM-UI.md` §7.5): `[play] at_end`, default `restart`. The `verdict` opt-in is the test albums' and `generate.sh --verdict`/`--audited`'s. Under `restart` a ledger mismatch is logged and never shown; only a halt takes the screen. The backdrop's `Select` state survives the restart |
 
 **Tool**
 
@@ -2532,6 +2534,7 @@ Each row is a ruling, not an omission. A row moves into §17.1 only by a new rul
 | PV-12 | No codec names above `src/backend/` (AP-9, §4.2 rule 2) | #239 | Deferred: code health, not a functional requirement |
 | PV-13 | Gate every build on the stack high-water mark, and CI | #238 | Deferred: regression protection. The budget itself is met (V1-C2) |
 | PV-14 | `VIZ` R4–R6: the colour-cycle field, the beat critter and the scrolling history (R3, the scrolling backdrop, was built on 2026-12-09 and left this row) | §8.1's reactor table | Deferred (2026-12-09). R4 waits for authored artwork; R5 waits for `CHROME-OBJ`'s presentation module and asks for its own term in the derived OBJ reservation; R6 is the one tile-writing reactor and is priced before it is built. Each is a scene file beside `ui/scene/meter.rs` on the same feed (§8.1, "Where the code lives") |
+| PV-15 | Other ends of an album: `at_end = "repeat"` (wrap to the start track with no prompt) and `"stop"` (stay on the player, idle on the last track) | `ALBUM-UI.md` §7.5 | Deferred (2026-12-10). v1 has two ends, `restart` (the default) and `verdict` |
 
 **Dropped:** the speaker/headphone output profile on `Select` (Q8), and the SRAM diagnostic
 counters (`PLAN-OF-RECORD.md`, OPEN item Step 4). **Not a feature row:** making the verdict screen
