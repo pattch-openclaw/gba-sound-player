@@ -605,6 +605,22 @@ mod rom {
     /// couple of EWRAM wait states — 0.001% of the frame it paces.
     static mut FRAME_LATCH: u32 = 0;
 
+    /// `CHROME-OBJ`'s present, timed by the vblank handler to the cycle (§11 note (5), ruling 3's
+    /// A/B reads it). Handler-owned; read once after the run.
+    struct PresentTiming {
+        timed: u32,
+        preempted: u32,
+        sum: u64,
+        worst: u32,
+    }
+
+    static mut OBJ_PRESENT_TIMING: PresentTiming = PresentTiming {
+        timed: 0,
+        preempted: 0,
+        sum: 0,
+        worst: 0,
+    };
+
     /// The ROM main's single cold paint batch (W3.4a). Const-initialised in `.ewram` rather than
     /// `Box::new(Writes::new())`: the box form constructs a full 3,608 B `Writes` in the caller's
     /// frame before moving it to the heap, and that temporary is what made the boot frame large.
@@ -734,7 +750,28 @@ mod rom {
         // loop is not writing it — one DMA3 of 108 words, or a counted deferral, never a wait. Ahead of
         // the seam's check so a boot-time change is never stranded; inside the bracket once the run's
         // seam exists, so the grace term prices it like the keypad read.
-        album_player::chrome_obj::arm::present();
+        //
+        // Timed to the cycle (`audio_cycles_now`, timer0 inside the sample) when it copies: the
+        // handler's own bracket is whole samples (512 c at the ULI2 rate), too coarse for a ~900 c
+        // transfer, and ruling 3's IWRAM/EWRAM A/B is decided by this number. A bracket a period
+        // boundary landed in is counted, not timed — the same rule as `VIZ`'s `update_worst`.
+        let before = audio_cycles_now();
+        // Only once the run's seam exists: before it the audio clock is not running, and a reading
+        // there would be a zero, not a cost.
+        let copied = album_player::chrome_obj::arm::present();
+        let after = audio_cycles_now();
+        if copied && INPUT.borrow_ref(cs).is_some() {
+            // SAFETY: handler-owned; the main loop reads it after the run.
+            let t = unsafe { &mut *core::ptr::addr_of_mut!(OBJ_PRESENT_TIMING) };
+            if after.0.1 == before.0.1 {
+                let c = audio_cycles_between(before, after);
+                t.timed = t.timed.saturating_add(1);
+                t.sum = t.sum.saturating_add(u64::from(c));
+                t.worst = t.worst.max(c);
+            } else {
+                t.preempted = t.preempted.saturating_add(1);
+            }
+        }
         let mut slot = INPUT.borrow_ref_mut(cs);
         // Boot, and after the run: the latch above and the chrome's present are the whole job.
         let Some(input) = slot.as_mut() else {
@@ -6515,6 +6552,22 @@ mod rom {
         let obj_shown = album_player::chrome_obj::arm::shown();
         let obj = album_player::chrome_obj::arm::stop();
         let obj_ok = obj.bg == 0 && (chrome_only == 0 || obj.presents > 0);
+        // SAFETY: the handler stopped presenting at `stop` above, so this read has no writer.
+        let timing = unsafe { &*core::ptr::addr_of!(OBJ_PRESENT_TIMING) };
+        // Ruling 3's A/B term: the present's own cost to the cycle, in the region the shadow is in.
+        agb::println!(
+            "[album-rom] obj: present cost shadow_in={} timed={} preempted={} worst={}c mean={}c (one DMA3 of {} words)",
+            album_player::chrome_obj::arm::SHADOW_REGION,
+            timing.timed,
+            timing.preempted,
+            timing.worst,
+            if timing.timed == 0 {
+                0
+            } else {
+                (timing.sum / u64::from(timing.timed)) as u32
+            },
+            album_player::chrome_obj::BYTES / 4
+        );
         agb::println!(
             "[album-rom] obj: present chrome_only={} commits={} presents={} deferred={} republishes={} batches={} entries={} max_entries={} shown={} bg={} shadow={}B range={}..{} [{}]",
             chrome_only,

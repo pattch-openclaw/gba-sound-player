@@ -373,8 +373,17 @@ pub mod arm {
     const DMA3_GO: u16 = 0x8000 | (1 << 10);
 
     /// The range shadow. `.data` in EWRAM (its initial value is "every entry hidden", not zero) —
-    /// ruling 3: nothing in this change belongs in IWRAM until an A/B says so.
+    /// ruling 3: nothing in this change belongs in IWRAM until an A/B says so. The `obj-shadow-iwram`
+    /// measurement arm places it in `.iwram` for that A/B and is never a product image.
+    #[cfg_attr(feature = "obj-shadow-iwram", unsafe(link_section = ".iwram"))]
     static mut SHADOW: ObjShadow = ObjShadow::new();
+
+    /// Where the shadow was placed, for the `obj:` row: an A/B log has to say which arm it is.
+    pub const SHADOW_REGION: &str = if cfg!(feature = "obj-shadow-iwram") {
+        "iwram"
+    } else {
+        "ewram"
+    };
 
     const ACTIVE: u32 = 1;
     const DIRTY: u32 = 2;
@@ -502,21 +511,23 @@ pub mod arm {
     }
 
     /// The vblank half: copy the range if it changed and nothing is writing it. Waits on nothing.
-    pub fn present() {
+    /// Returns whether it copied, so the handler can time the copies it made and nothing else.
+    pub fn present() -> bool {
         let f = flags();
         if f & ACTIVE == 0 || f & DIRTY == 0 {
-            return;
+            return false;
         }
         // SAFETY: handler-owned counters (`deferred`, `presents`); the main loop reads them only
         // after `stop`.
         let s = unsafe { &mut *core::ptr::addr_of_mut!(STATS) };
         if f & BUSY != 0 || dma3_busy() {
             s.deferred = s.deferred.saturating_add(1);
-            return;
+            return false;
         }
         copy_range();
         set_flags(f & !DIRTY);
         s.presents = s.presents.saturating_add(1);
+        true
     }
 
     /// The post-commit half: agb's commit has just disabled every slot it did not write, so put the

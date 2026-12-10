@@ -1739,6 +1739,26 @@ more than 128 OAM entries).
 3. **Nothing in this change belongs in IWRAM.** The shadow defaults to `.bss` (EWRAM). Owed: the A/B
    with the shadow in `.iwram`, reading the `obj:` VBlank cost and the pass and producer-frame worsts,
    and the memory gate re-run. Move the data only if the pair says to (§10.3).
+   **The A/B, 2026-12-10: the shadow stays in EWRAM.** Same image (`make album-test`'s ULI2 gate build),
+   one arm with the `obj-shadow-iwram` measurement feature. The `obj: present cost` row times each copy to
+   the cycle in the vblank handler (`audio_cycles_now`; a bracket a period boundary landed in is counted
+   as `preempted`, not timed):
+
+   | | EWRAM (default) | `.iwram` |
+   |---|---|---|
+   | present, mean / worst | 973 c / 1,030 c | 434 c / 535 c |
+   | vblank handler worst | 5 samples | 4 samples (grace 16) |
+   | producer frame worst | 235,520 c | 235,520 c |
+   | pass worst | 498,176 c | 497,664 c |
+   | `.iwram` / stack under 0x03007F00 | 26,120 B / 6,392 B | 26,552 B / 5,960 B |
+
+   Both arms `PASSED`, `underflows=0`, `deferred=0`, 555 presents. IWRAM saves ~540 c per present —
+   about once a displayed second, 0.2 % of a video frame — and moves neither worst that the period or
+   the pass bounds are written against; the handler's bracket keeps 11 of its 16 samples free in EWRAM.
+   What it costs is 432 B of the stack, the budget gotcha 13 names as the tight one on this arm. The pair
+   does not say to move it. The first measured present cost replaces the ~864 c arithmetic above (EWRAM's
+   16-bit bus reads each word in two halves); revisit if a per-frame OBJ consumer (R5) presents every
+   vblank, where ~1 k c a frame is the number to weigh.
 4. **The OBJ reservation is derived from the spec, and the bake refuses what does not fit.** As it was
    ruled, `obj_chrome_entries = 56` / `obj_chrome_tiles = 206` were typed by hand and `obj-over-budget`
    audited that
@@ -1920,9 +1940,8 @@ more than 128 OAM entries).
      `main`; the ULI2 arm's script and expectation are unchanged, and no gate term moved.
      **Found, not caused:** `album-list-test` is red on `main` too — the same run, number for number
      (`underflows=2` on the `→track 3` skip after the 960-cell list window, `FAILED LEDGER`) — so it is
-     recorded here and left for its own fix. **Still owed:** ruling 3's A/B
-     with the shadow in `.iwram` (the handler's +2 samples is the number it would move), and (c)'s
-     hardware legs.
+     recorded here and left for its own fix. **Ruling 3's A/B ran 2026-12-10** (results under ruling
+     3). **Still owed:** (c)'s hardware legs.
    - *(c)* **AP-7a's legs**: the bus contention in §5.7's cost list, the ring's placement re-baselined
      with the 16 × 16 icons, and whether a bar that moves at most once a displayed second still reads as
      playing.
