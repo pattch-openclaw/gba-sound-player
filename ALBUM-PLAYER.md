@@ -1725,7 +1725,7 @@ it. W3.3's decision (the ULI2 arm is an adapter) is in §4.2b.
 
 The ladder's specification is [`ALBUM-UI.md`](ALBUM-UI.md) §9. Landed: UI-0…UI-4 (the focus model
 and the ring), UI-5 (the paint budget, §10.6), `LIST`, `BOOT`. Remaining, and each is a v1 row in
-§17.1: **`CHROME-OBJ`** (note (5) below), **`CHROME-ART`** (note (5a)), **`PAUSED-SEEK`** and
+§17.1: **`CHROME-OBJ`** (note (5) below), **`CHROME-ART`** (note (5a)), **`PAUSED-SEEK`** (landed 2026-12-10, cart leg owed) and
 **`BADGE`**. `VIZ` closed for v1 on 2026-12-09 (§8). `PRODUCTION` (V1-U10) was delivered by RB-1. `CHROME-ART-1` (the palette) landed on
 2026-12-09, and `CHROME-ART-2` (the patterns and skins) the same day; it left the BG chrome term at 8, so `CHROME-OBJ`, landing after it, derives its pool terms
 (ruling 4) against an unchanged BG term.
@@ -2481,7 +2481,7 @@ table only records where they stand.
 | V1-U4 | A track list that plays any track | ✅ | `LIST`, `album-list-test`; confirmed working 2026-12-08. #237's cursor lag is not a blocker |
 | V1-U5 | The chrome never moves on a scene change | ✅ | `CHROME-OBJ` (the module landed 2026-12-10, §11 note (5)). Witnessed on a GBA 001 and a GBA SP on 2026-12-10 (AP-7a): no visible movement or redraw of the chrome on any `L`/`R` scene change |
 | V1-U6 | Something animates in time with the music | ✅ | `VIZ` (§8.1): the meter scene and the cover pulse (`[viz] cover_pulse`), configured per album and through `make album-generate`; `make album-viz-test` on both codecs; the with/without A/B (2026-12-09) leaves the audio path unchanged; **the meter witnessed in real time on a GBA 001 and a GBA SP** (2026-12-09, AP-7a). R3–R6 are PV-14 |
-| V1-U7 | Retarget while paused | ❌ | `PAUSED-SEEK` |
+| V1-U7 | Retarget while paused | ⚠️ | `PAUSED-SEEK` landed 2026-12-10 (`ALBUM-UI.md` §4.5 "As landed"): `next`, `previous` and a list row while paused move the displayed track to `0:00`, and the resume plays it. `make album-seek-test` (nine presses, two pairs, a 10 ms target, the content proof) and `album-test` (`seeks=1 applied=1`). Open: the AP-7a cart run |
 | V1-U8 | The `PAUSED` badge | ❌ | `BADGE` |
 | V1-U9 | Chrome art from the tracked `.aseprite` sources | ✅ | `CHROME-ART`: steps 1 (the palette) and 2 (the patterns and skins) landed 2026-12-09; step 3 (the 16 × 16 item drawings) landed 2026-12-10, and the focus ring joined the theme the same day (#275). The hardware look (AP-7a) was witnessed on both units on 2026-12-10: the drawings are correct |
 | V1-U10 | The 2b close-out | ✅ | `PRODUCTION` (2b's note (7)) asked for per-album configs, `make album-rom ALBUM=…`, an output path that does not overwrite the test album, and docs for adding an album. RB-1 delivered all of it (§9.2). The remainder, an album directory anywhere in the tree, is PV-2 |

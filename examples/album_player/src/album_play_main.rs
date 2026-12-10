@@ -2652,6 +2652,55 @@ mod rom {
         (1002, 0),
     ];
 
+    /// **`PAUSED-SEEK`'s witness (ALBUM-UI.md §4.5, U14/U16, F14): track presses while `Paused`.** On the
+    /// six-track short album (3 s, 2 s, 1 s, 0.5 s, 0.25 s, 10 ms; `make album-seek-test`):
+    ///
+    /// - **Pair 1**, paused ~0.6 s into track 0. `Right` focuses `previous` (the chrome's first item),
+    ///   then `previous` twice: the first reads the playing visit (under two seconds) and wraps to track 5,
+    ///   the second reads the displayed `0:00` and goes back one more, to 4 — property (ii). `Left` wraps
+    ///   the focus to `next`, and `next` twice goes 4 → 5 → 0. The resume applies track 0: a retarget onto
+    ///   the track that was paused is a restart from `0:00`.
+    /// - **Pair 2**, paused early in that restarted track 0. `next` five times walks the displayed track
+    ///   to 5, the 10 ms track, which is shorter than the prefill's depth: the refill ends when the visit
+    ///   has nothing left to push, the album's last track plays, and the run ends on its verdict.
+    #[cfg(all(feature = "input-replay", feature = "replay-script-seek"))]
+    const REPLAY_SCRIPT_SEEK: &[(u32, u16)] = &[
+        (2, keys::BTN_START),
+        (4, 0),
+        // Pair 1.
+        (40, keys::BTN_START),
+        (42, 0),
+        (60, keys::BTN_RIGHT),
+        (62, 0),
+        (70, keys::BTN_A),
+        (72, 0),
+        (80, keys::BTN_A),
+        (82, 0),
+        (90, keys::BTN_LEFT),
+        (92, 0),
+        (100, keys::BTN_A),
+        (102, 0),
+        (110, keys::BTN_A),
+        (112, 0),
+        (130, keys::BTN_START),
+        (132, 0),
+        // Pair 2.
+        (170, keys::BTN_START),
+        (172, 0),
+        (190, keys::BTN_A),
+        (192, 0),
+        (200, keys::BTN_A),
+        (202, 0),
+        (210, keys::BTN_A),
+        (212, 0),
+        (220, keys::BTN_A),
+        (222, 0),
+        (230, keys::BTN_A),
+        (232, 0),
+        (250, keys::BTN_START),
+        (252, 0),
+    ];
+
     /// How many album ends a REPLAY run plays before its verdict. One, except on `END`'s witness,
     /// whose script plays the album twice. A hardware build has no such bound: under
     /// `at_end = "restart"` it comes back to the prompt for as long as the cart is on.
@@ -2815,6 +2864,8 @@ mod rom {
     const REPLAY_SCRIPT: &[(u32, u16)] = REPLAY_SCRIPT_C;
     #[cfg(all(feature = "input-replay", feature = "replay-script-end"))]
     const REPLAY_SCRIPT: &[(u32, u16)] = REPLAY_SCRIPT_END;
+    #[cfg(all(feature = "input-replay", feature = "replay-script-seek"))]
+    const REPLAY_SCRIPT: &[(u32, u16)] = REPLAY_SCRIPT_SEEK;
     #[cfg(all(
         feature = "input-replay",
         not(any(
@@ -2824,10 +2875,24 @@ mod rom {
             feature = "replay-script-card",
             feature = "replay-script-act3",
             feature = "replay-script-list",
-            feature = "replay-script-end"
+            feature = "replay-script-end",
+            feature = "replay-script-seek"
         ))
     ))]
     const REPLAY_SCRIPT: &[(u32, u16)] = &GATE_REPLAY_SCRIPT;
+    #[cfg(all(
+        feature = "replay-script-seek",
+        any(
+            feature = "replay-script-a",
+            feature = "replay-script-b",
+            feature = "replay-script-c",
+            feature = "replay-script-card",
+            feature = "replay-script-act3",
+            feature = "replay-script-list",
+            feature = "replay-script-end"
+        )
+    ))]
+    compile_error!("replay-script-seek and another script are two different key scripts; pick one");
     #[cfg(all(
         feature = "replay-script-end",
         any(
@@ -3248,6 +3313,43 @@ mod rom {
         }
         pauses.resumed(press_frame, frame_latch(), at_resume, refilled);
         Ok(())
+    }
+
+    /// **`PAUSED-SEEK`'s application** (ALBUM-UI.md §4.5, U14/U16): the resume of a pair that took a
+    /// track press while `Paused`. Called with the chain still frozen and before the toggle, and returns
+    /// the samples the truncate stepped over.
+    ///
+    /// It is the deferred option the ruling chose, and it needs no state the transport does not have:
+    /// the ring is emptied (the paused track's queued audio is the skip's stale span, booked in
+    /// `dropped` the same way), the visit is closed on the session clock and the target opened, and the
+    /// new visit starts on the **same** clock reading, because nothing was played in between. No silence
+    /// cover: a frozen chain cannot starve, so the toggle that follows finds an empty ring and takes PR-3c's
+    /// refill route — decode to the prefill's depth, then the same prime a resume always arms with, with
+    /// the gain ramping in on the new track's first chunk. Out of line, like [`reset_session`], so its
+    /// temporaries stay out of `main`'s frame.
+    #[inline(never)]
+    fn apply_paused_seek(
+        producer: &mut Producer<'_>,
+        visits: &mut Visits,
+        paint: &mut Paint,
+        target: usize,
+    ) -> Result<u32, SourceError> {
+        let committed = position::committed_samples();
+        let dropped = critical_section::with(|cs| {
+            let mut feed = FEED.borrow_ref_mut(cs);
+            let mut stats = STATS.borrow_ref_mut(cs);
+            let dropped = feed.truncate() as u32;
+            stats.dropped_samples = stats.dropped_samples.saturating_add(dropped);
+            // The new visit has pushed nothing: a `finished` left from the paused track's last frame
+            // would make the prime treat the new track's first chunk as a tail.
+            stats.finished = false;
+            dropped
+        });
+        visits.close(producer.pushed as u32, committed);
+        producer.open_track(target)?;
+        visits.begin(target, committed);
+        paint.start(assets::TRACKS[target].n_samples as u32, committed);
+        Ok(dropped)
     }
 
     // ----------------------------------------------------- §4.4's skip, from both sides
@@ -4304,6 +4406,31 @@ mod rom {
     /// an `agb::println!` (a semihosting trap) is forbidden, and printed after the teardown.
     const PAUSE_LOG: usize = 4;
 
+    /// How many `PAUSED-SEEK` presses the pause ledger keeps for its end-of-run log (F14's rows). A press
+    /// past it is still counted in [`Pauses::seeks`]; only its row is lost.
+    const SEEK_LOG: usize = 12;
+
+    /// One `PAUSED-SEEK` press (ALBUM-UI.md §4.5, U14/U16): what the target rule read, and what it chose.
+    /// The transport stays `Paused`; the screen moves to `to` at `0:00`, and the resume applies it.
+    #[derive(Clone, Copy)]
+    struct SeekPress {
+        frame: u32,
+        /// The displayed track and visit the rule read: the playing track and its position on the first
+        /// press of a pause, the previous press's target at `0:00` after it.
+        from: usize,
+        visit: u32,
+        to: usize,
+    }
+
+    impl SeekPress {
+        const ZERO: Self = Self {
+            frame: 0,
+            from: 0,
+            visit: 0,
+            to: 0,
+        };
+    }
+
     /// One pause/resume pair as the main loop observed it.
     ///
     /// `resumed_committed − frozen_committed` is the whole claim — **0**, because the ring is never
@@ -4330,6 +4457,16 @@ mod rom {
         /// `resumed_committed` is the no-seek invariant seen from the other side: the refill's frames
         /// of decode moved nothing, because a frozen chain consumes nothing.
         head_at_press: u32,
+        /// **`PAUSED-SEEK`.** The track presses made while this pair was frozen, and the target the
+        /// resume applied (`None`: the pair resumed the track it paused). A retarget empties the ring,
+        /// so it always resumes by the refill route, and the session clock still does not move across
+        /// the pair: the old visit ends and the new one starts on the sample the freeze stopped on.
+        seek_presses: u32,
+        seek_from: usize,
+        seek_to: Option<usize>,
+        /// Samples of the paused track the retarget's truncate stepped over (also in `dropped=` on the
+        /// `feed:` row, beside every skip's).
+        seek_dropped: u32,
     }
 
     /// The pause ledger: totals for the verdict, and the first [`PAUSE_LOG`] pairs in full.
@@ -4352,6 +4489,11 @@ mod rom {
         resume_press_head: u32,
         records: [PauseRecord; PAUSE_LOG],
         recorded: usize,
+        /// **`PAUSED-SEEK`.** Track presses taken while `Paused`, and resumes that applied one.
+        seeks: u32,
+        applied: u32,
+        seek_log: [SeekPress; SEEK_LOG],
+        seek_logged: usize,
     }
 
     impl PauseRecord {
@@ -4366,6 +4508,10 @@ mod rom {
             armed_frame: 0,
             refilled: false,
             head_at_press: 0,
+            seek_presses: 0,
+            seek_from: 0,
+            seek_to: None,
+            seek_dropped: 0,
         };
     }
 
@@ -4382,6 +4528,48 @@ mod rom {
                 resume_press_head: 0,
                 records: [PauseRecord::ZERO; PAUSE_LOG],
                 recorded: 0,
+                seeks: 0,
+                applied: 0,
+                seek_log: [SeekPress::ZERO; SEEK_LOG],
+                seek_logged: 0,
+            }
+        }
+
+        /// The pair still frozen, if the log kept it: the record a `PAUSED-SEEK` press or its resume
+        /// writes to.
+        fn open_record(&mut self) -> Option<&mut PauseRecord> {
+            let recorded = self.recorded;
+            self.records[..recorded]
+                .last_mut()
+                .filter(|record| record.resumed_frame == 0)
+        }
+
+        /// A track press while `Paused` (`PAUSED-SEEK`): the screen moved to `to` at `0:00` and the
+        /// transport did not move. Counted on the open pair and logged for F14's rows.
+        fn seek_press(&mut self, frame: u32, from: usize, visit: u32, to: usize) {
+            self.seeks = self.seeks.saturating_add(1);
+            if let Some(record) = self.open_record() {
+                record.seek_presses = record.seek_presses.saturating_add(1);
+            }
+            if self.seek_logged < SEEK_LOG {
+                self.seek_log[self.seek_logged] = SeekPress {
+                    frame,
+                    from,
+                    visit,
+                    to,
+                };
+                self.seek_logged += 1;
+            }
+        }
+
+        /// The resume applied the pair's target: the ring was emptied and `to` opened, before the
+        /// refill route that arms it.
+        fn seek_applied(&mut self, from: usize, to: usize, dropped: u32) {
+            self.applied = self.applied.saturating_add(1);
+            if let Some(record) = self.open_record() {
+                record.seek_from = from;
+                record.seek_to = Some(to);
+                record.seek_dropped = dropped;
             }
         }
 
@@ -4405,6 +4593,10 @@ mod rom {
                 armed_frame: 0,
                 refilled: false,
                 head_at_press: 0,
+                seek_presses: 0,
+                seek_from: 0,
+                seek_to: None,
+                seek_dropped: 0,
             };
             if self.recorded < PAUSE_LOG {
                 self.records[self.recorded] = record;
@@ -4416,8 +4608,14 @@ mod rom {
         /// pair's take frame and the ring head at that instant are recorded **now** — this is the pass
         /// that served the press, and the row's `resume@frame=` has to keep naming the take rather than
         /// the arm — and the chain stays frozen until the ring holds the prefill's depth again.
-        fn starved_resume(&mut self, frame: u32, head: u32) {
-            self.refills += 1;
+        ///
+        /// `seek` is a `PAUSED-SEEK` resume, which takes the same route because the retarget emptied the
+        /// ring: it is not a *starved* ring, so it is not counted in `refills`, and its record says
+        /// `retarget=` instead.
+        fn starved_resume(&mut self, frame: u32, head: u32, seek: bool) {
+            if !seek {
+                self.refills += 1;
+            }
             self.resume_press_frame = frame;
             self.resume_press_head = head;
         }
@@ -4487,6 +4685,11 @@ mod rom {
                 && record.armed_frame >= record.resumed_frame
                 && (!record.refilled || record.head_at_press == record.resumed_committed)
                 && resume_bound.is_none_or(|bound| Self::resume_leg(record) <= bound)
+                // `PAUSED-SEEK`: a pair either took no track press and resumed its own track, or took
+                // at least one and resumed onto its target — and a target always resumes by the refill
+                // route, because applying it empties the ring.
+                && (record.seek_presses == 0) == record.seek_to.is_none()
+                && (record.seek_to.is_none() || record.refilled)
         }
 
         /// Every pair kept the position exactly, every fade reached silence before the chain stopped and
@@ -4499,7 +4702,7 @@ mod rom {
                     && record.frozen_frame >= record.action_frame
                     && record.resumed_frame >= record.frozen_frame;
             }
-            clean && self.pairs * 2 + self.ignored == self.toggles
+            clean && self.pairs * 2 + self.ignored == self.toggles && self.applied <= self.seeks
         }
 
         /// The end-of-run lines: one summary, then one line per pair (the first [`PAUSE_LOG`]). The
@@ -4516,11 +4719,13 @@ mod rom {
                 None => "not measured on this arm".into(),
             };
             agb::println!(
-                "[album-rom] pause: pairs={} toggles={} ignored={} refills={} limit={} bound={} resume bound={} [{}]",
+                "[album-rom] pause: pairs={} toggles={} ignored={} refills={} seeks={} applied={} limit={} bound={} resume bound={} [{}]",
                 self.pairs,
                 self.toggles,
                 self.ignored,
                 self.refills,
+                self.seeks,
+                self.applied,
                 PAUSE_LOG,
                 freeze_bound,
                 resume_bound_text,
@@ -4552,10 +4757,44 @@ mod rom {
                         "FAIL"
                     }
                 );
+                // `PAUSED-SEEK`'s half of the pair, on a row of its own because the pause row is already
+                // near the runner's 256-byte line: which track the pair paused on, which it resumed onto,
+                // after how many presses, and what the retarget's truncate stepped over. Its pass/fail is
+                // the pause row's, whose `record_ok` holds the seek terms.
+                if record.seek_presses > 0 || record.seek_to.is_some() {
+                    match record.seek_to {
+                        Some(to) => agb::println!(
+                            "[album-rom] pause-seek {}: track {}→{} presses={} truncated={} route={}",
+                            index + 1,
+                            record.seek_from,
+                            to,
+                            record.seek_presses,
+                            record.seek_dropped,
+                            if record.refilled { "refill" } else { "direct" }
+                        ),
+                        None => agb::println!(
+                            "[album-rom] pause-seek {}: presses={} and no target applied",
+                            index + 1,
+                            record.seek_presses
+                        ),
+                    }
+                }
+            }
+            // F14's rows: each press while `Paused`, as the target rule read it. The screen showed `to`
+            // at `0:00` from that frame, with the transport still `Paused`.
+            for (index, press) in self.seek_log[..self.seek_logged].iter().enumerate() {
+                agb::println!(
+                    "[album-rom] paused-seek: press={} frame={} read track={} visit={} → track={} visit=0 state=Paused",
+                    index + 1,
+                    press.frame,
+                    press.from,
+                    press.visit,
+                    press.to
+                );
             }
             if !self.ok(freeze_bound, resume_bound) {
                 agb::println!(
-                    "[album-rom] FAIL a pause did not hold: every pair must freeze at gain 0 within this run's bound ({freeze_bound} periods), resume on the sample it stopped on (dropped=0, and a refill's ring head unchanged across the burst), re-arm inside its own bound ({resume_bound_text} frames), and account for its toggles"
+                    "[album-rom] FAIL a pause did not hold: every pair must freeze at gain 0 within this run's bound ({freeze_bound} periods), resume on the sample it stopped on (dropped=0, and a refill's ring head unchanged across the burst), re-arm inside its own bound ({resume_bound_text} frames), account for its toggles, and resume onto its PAUSED-SEEK target by the refill route if it took a track press"
                 );
             }
         }
@@ -5800,6 +6039,11 @@ mod rom {
             // the transport because the target is the caller's arithmetic (§5.3's wrap for a press,
             // `i + 1` for a track's end), not the machine's.
             let mut pending: Option<usize> = None;
+            // **`PAUSED-SEEK`** (ALBUM-UI.md §4.5, U14/U16): the track a press chose while `Paused`. The
+            // transport stays `Paused`; the screen shows this track at `0:00` (the title, the clock, the
+            // bar and the list's now-playing mark all read `shown_track`), and the resume applies it. One
+            // `Option`, not a queue: a later press replaces it. `Some` only while `Paused`.
+            let mut paused_target: Option<usize> = None;
             // Whether that transition is a track's end rather than a press (PR-3b-iii-A). It is the
             // one difference at the hand-off: there is no truncate, because the ring was drained when
             // the transition started. It has a row of its own all the same (PR-3b-iii-B): the
@@ -5929,7 +6173,14 @@ mod rom {
                 // The head is read inside `complete_resume`, **before** the prime, and `record_ok` compares
                 // it to the one latched at the press: that equality is this run's own witness that the
                 // burst's frames of decode delivered no sample of the paused track.
-                if transport_state() == State::Buffering && ring_refilled() {
+                //
+                // **Or the visit has nothing left to push** (`PAUSED-SEEK`): a target shorter than the
+                // prefill's depth — the short fixture's 10 ms track — can never reach it, and a refill
+                // waiting for it would hold the chain frozen for ever (the wedge bound only counts while
+                // `Playing`). The whole track is then in the ring, and the prime takes it as the tail it is.
+                if transport_state() == State::Buffering
+                    && (ring_refilled() || producer.frames >= producer.total_frames)
+                {
                     match critical_section::with(|cs| TRANSPORT.borrow_ref_mut(cs).end_buffer()) {
                         Step::Prime => {
                             let press = pauses.resume_press_frame;
@@ -5973,7 +6224,7 @@ mod rom {
                     Some(event) => panes.dispatch_event(
                         event.pressed,
                         event.repeated,
-                        &ui::Context::for_scene(scene, producer.track),
+                        &ui::Context::for_scene(scene, paused_target.unwrap_or(producer.track)),
                     ),
                     None => ui::Dispatched::NONE,
                 };
@@ -6031,24 +6282,41 @@ mod rom {
                     // chrome simply stays there (§1.5); the list installs its rows (`LIST`).
                     panes.show_scene(scene_state_for(scene, &album));
                 }
-                if let ui::Command::Transport(verb) = command
-                    && !matches!(verb, ui::Verb::TransportToggle)
+                // A track command's target, read against the **displayed** track and visit: the playing
+                // track and its position, or — after a press while `Paused` — that press's target at `0:00`.
+                // `TrackNext` is the next track (wrapping); `TrackPrev` is F12's rule (restart past two
+                // seconds, back one before), one function, host-tested; a list row's `A` names its track.
+                // Reading the displayed pair is what makes two `previous` presses while paused go back two
+                // tracks, with no second rule (§4.5's property (ii)).
+                let shown_track = paused_target.unwrap_or(producer.track);
+                let retarget = match command {
+                    ui::Command::Transport(verb @ ui::Verb::TrackNext) => {
+                        Some(neighbour(shown_track, verb, n_tracks))
+                    }
+                    ui::Command::Transport(ui::Verb::TrackPrev) => {
+                        Some(ui::previous_target(shown_track, paint.visit, n_tracks))
+                    }
+                    ui::Command::Track(index) => Some(index),
+                    _ => None,
+                };
+                if let Some(target) = retarget
+                    && transport_state() == State::Paused
                 {
+                    // **`PAUSED-SEEK`** (U14/U16): the press moves the screen and nothing else. The
+                    // transport stays `Paused` — its contract refuses a re-target, because the ring's
+                    // head is the sample the freeze stopped on — so the target waits for the resume,
+                    // which applies it (`apply_paused_seek`). The painted visit restarts at the frozen
+                    // clock, so the clock reads `0:00` and the bar is empty until the resume.
+                    pauses.seek_press(frame_latch(), shown_track, paint.visit, target);
+                    paused_target = Some(target);
+                    paint.start(
+                        assets::TRACKS[target].n_samples as u32,
+                        position::committed_samples(),
+                    );
+                } else if let Some(target) = retarget {
                     // A skip's first step only: the transport issues the ramp-out and the track's
-                    // arithmetic is kept here. A command the state machine will not take (paused, or a
-                    // transition already in flight) is counted rather than dropped in silence.
-                    //
-                    // **F12's target rule is `previous`'s and only its.** `TrackNext` is the next track
-                    // (wrapping); `TrackPrev` restarts the current track when the visit has already played
-                    // two seconds, and goes back one track otherwise — one function, host-tested, so the
-                    // "restart" and "previous" cases cannot disagree.
-                    let target = match verb {
-                        ui::Verb::TrackNext => neighbour(producer.track, verb, n_tracks),
-                        ui::Verb::TrackPrev => {
-                            ui::previous_target(producer.track, paint.visit, n_tracks)
-                        }
-                        ui::Verb::TransportToggle => producer.track,
-                    };
+                    // arithmetic is kept here. A command the state machine will not take (a transition
+                    // already in flight) is counted rather than dropped in silence.
                     match critical_section::with(|cs| TRANSPORT.borrow_ref_mut(cs).skip()) {
                         Step::FadeOut => {
                             pending = Some(target);
@@ -6066,22 +6334,33 @@ mod rom {
                     // with a backdrop.
                     album_player::viz::arm::publish(|shadow| shadow.backdrop.toggle());
                 }
-                if let ui::Command::Track(index) = command {
-                    // `LIST`'s row activation: retarget the transport to an absolute track. While playing
-                    // this is the ordinary skip hand-off with a different index; while paused the target
-                    // is deferred to the resume, and that shell half is `PAUSED-SEEK` (F14's application;
-                    // the choice is `previous_target`'s and lands here). A refused press is counted.
-                    match critical_section::with(|cs| TRANSPORT.borrow_ref_mut(cs).skip()) {
-                        Step::FadeOut => {
-                            pending = Some(index);
-                            pending_auto = false;
-                            pending_at = handler_entries();
-                        }
-                        Step::Ignored => skips.ignored = skips.ignored.saturating_add(1),
-                        _ => {}
-                    }
-                }
                 if let ui::Command::Transport(ui::Verb::TransportToggle) = command {
+                    // The pass that served the press: a `PAUSED-SEEK` resume's leg to the arm starts
+                    // here, so the track open below is inside the measured wait, not before it.
+                    let take = frame_latch();
+                    // **`PAUSED-SEEK`'s application.** A resume of a pair that took a track press opens
+                    // the target first, with the chain still frozen; the ring is then empty, so the
+                    // toggle below answers `Buffer` and the refill route arms the new track. `take_if`
+                    // leaves a target alone in any other state (a toggle then is not this pair's resume).
+                    let seeking = match paused_target
+                        .take_if(|_| transport_state() == State::Paused)
+                    {
+                        Some(target) => {
+                            let from = producer.track;
+                            match apply_paused_seek(&mut producer, visits, &mut paint, target) {
+                                Ok(dropped) => pauses.seek_applied(from, target, dropped),
+                                Err(error) => {
+                                    agb::println!(
+                                        "[album-rom] FAIL the paused seek to track {target} could not start it: {error}"
+                                    );
+                                    halt = Some("paused seek");
+                                    break 'frames;
+                                }
+                            }
+                            true
+                        }
+                        None => false,
+                    };
                     // The ring's answer, read before the state machine's: PR-3c routes a resume by it, and
                     // `Transport::toggle`'s doc says why the caller cannot ask afterwards.
                     let primable = ring_primable();
@@ -6129,16 +6408,18 @@ mod rom {
                             // `resume@frame=` keeps naming the press and the leg to the arm is its own
                             // number — and the head is latched here as the pair's no-seek witness: the same
                             // value has to be read at the re-arm, with nothing delivered in between.
-                            pauses.starved_resume(frame_latch(), position::committed_samples());
+                            pauses.starved_resume(take, position::committed_samples(), seeking);
                         }
                         Step::Ignored => pauses.ignored(),
                         _ => {}
                     }
                 }
                 // A track change while the list is up repaints its now-playing mark (the mark is a scene
-                // cell, so it rides the same scene paint as a cursor move).
-                if scene == surface::SceneId::List && producer.track != list_track {
-                    list_track = producer.track;
+                // cell, so it rides the same scene paint as a cursor move). The mark follows the
+                // **displayed** track, so a `PAUSED-SEEK` press moves it while the transport stays put.
+                let shown_track = paused_target.unwrap_or(producer.track);
+                if scene == surface::SceneId::List && shown_track != list_track {
+                    list_track = shown_track;
                     pending_scene = Some(scene);
                     scene_pending_at = frame_latch();
                     scene_job = None;
@@ -6166,7 +6447,7 @@ mod rom {
                                 ListPaint {
                                     scroll: panes.scene_scroll(),
                                     cursor: panes.scene_item(),
-                                    now_playing: producer.track,
+                                    now_playing: paused_target.unwrap_or(producer.track),
                                     focused: matches!(
                                         panes.focus(),
                                         Some(ui::Focus {
@@ -6225,7 +6506,7 @@ mod rom {
                     let latch = frame_latch();
                     if let Some(frames) = viz_feed.due(latch) {
                         let entry = audio_cycles_now();
-                        let track = album.track(producer.track as u32);
+                        let track = album.track(paused_target.unwrap_or(producer.track) as u32);
                         let in_track = position::committed_samples()
                             .saturating_sub(paint.base)
                             .min(track.n_samples.saturating_sub(1));
@@ -6267,7 +6548,7 @@ mod rom {
                     refreshed = refresh_surface(
                         &paint,
                         &album,
-                        producer.track,
+                        paused_target.unwrap_or(producer.track),
                         transport_state(),
                         panes.focus_item(),
                         &mut *screen,
@@ -6282,7 +6563,7 @@ mod rom {
                     refreshed = refresh_surface(
                         &paint,
                         &album,
-                        producer.track,
+                        paused_target.unwrap_or(producer.track),
                         transport_state(),
                         panes.focus_item(),
                         &mut *screen,
