@@ -3623,7 +3623,7 @@ class VariantSpec:
 class LayoutSpec:
     """The tracked spec, parsed and self-consistent (§5.0)."""
 
-    KEYS = ("meta", "face", "variant", "chrome_palette", "chrome_pattern", "chrome_icon")
+    KEYS = ("meta", "face", "variant", "chrome_palette", "chrome_pattern", "chrome_icon", "chrome_ring")
     META_KEYS = ("screen_tiles", "map_tiles", "tile_px", "pool_slots", "resident_scene_max")
 
     def __init__(self, path: Path) -> None:
@@ -3666,8 +3666,15 @@ class LayoutSpec:
         # CHROME-ART-3: the item drawings, from the tracked 16 x 16 .aseprite sources, remapped onto the
         # same roles. Optional at the spec level (a measurement spec draws no items); a variant that
         # declares items needs them (`VariantFacts._items`).
+        # #275: the focus ring, themed like the rest of the chrome. Read first, because its clear
+        # window is what the drawings' ink is measured against.
+        self.chrome_ring = (
+            chrome_icons.FocusRing(doc.get("chrome_ring"), self.chrome_palette, str(path))
+            if doc.get("chrome_ring") is not None
+            else None
+        )
         self.chrome_icons = (
-            chrome_icons.IconSet(doc.get("chrome_icon"), self.chrome_palette, str(path))
+            chrome_icons.IconSet(doc.get("chrome_icon"), self.chrome_palette, str(path), self.chrome_ring)
             if doc.get("chrome_icon") is not None
             else None
         )
@@ -3688,6 +3695,24 @@ class LayoutSpec:
                     f"{where}: chrome_art_tiles = {variant.chrome_art_tiles} prices the chrome's fills, and "
                     "the variant declares no [[variant.chrome.skin]] to say which patterns they are",
                 )
+            # #275: the ring is drawn on the items, and every item sits in a band whose fill the skin
+            # chooses. The ring's stroke was judged only against `[chrome_ring] over`, so a skin whose
+            # fill under an item draws another role would put the ring on an unjudged surface.
+            ring = self.chrome_ring
+            if ring is not None:
+                item_bands = {item.band for item in variant.item_list}
+                for skin in variant.skins:
+                    for band in sorted(item_bands & set(skin.fills)):
+                        pattern = self.chrome_patterns.by_id[skin.fills[band]]
+                        unjudged = sorted(set(pattern.roles) - set(ring.over))
+                        if unjudged:
+                            raise Refusal(
+                                "palette-contrast-below-floor",
+                                f"{where} [[variant.chrome.skin]] {skin.id}: the {band} band's fill "
+                                f"{pattern.id} draws {', '.join(unjudged)}, which [chrome_ring] over does not "
+                                f"list ({', '.join(ring.over)}), so the focus ring's stroke {ring.stroke} was "
+                                "never held to the contrast floor on it (§5.6)",
+                            )
         if len({face.id for face in self.faces}) != len(self.faces):
             raise Refusal("spec", f"{path}: duplicate [[face]] id")
 
@@ -5501,6 +5526,10 @@ def report_text(spec: LayoutSpec, facts_list: list[VariantFacts],
         lines.append("")
         lines.append("[chrome icons]")
         lines.extend(spec.chrome_icons.report_lines())
+    if spec.chrome_ring is not None:
+        lines.append("")
+        lines.append("[chrome ring]")
+        lines.extend(spec.chrome_ring.report_lines())
     lines.append("")
     lines.append("[measurement render]")
     lines.extend(measurement_block())
@@ -6359,6 +6388,8 @@ def layout_rs_text(facts: VariantFacts) -> str:
         out.extend(chrome_patterns.rust_lines(spec.chrome_patterns, variant.skins, facts.skin))
     if spec.chrome_icons is not None:
         out.extend(spec.chrome_icons.rust_lines())
+    if spec.chrome_ring is not None:
+        out.extend(spec.chrome_ring.rust_lines())
     add("")
     return "\n".join(out) + "\n"
 
@@ -6418,6 +6449,12 @@ roles = ["ink"]
 id = "next"
 source = "assets/sprites/next-icon.aseprite"
 roles = ["ink"]
+
+[chrome_ring]
+source = "assets/sprites/focus-ring.aseprite"
+roles = ["chrome_dark", "ink_dim", "accent"]
+stroke = "accent"
+over = ["chrome_dark", "chrome_mid", "chrome_light"]
 """
 
 #: Fixture variant F's skins (CHROME-ART-2): a line of its own so a leg can remove it whole.
@@ -7325,6 +7362,14 @@ def layout_self_test() -> int:
     icon_shape_legs = (
         ("a [[chrome_icon]] set missing a drawing chrome.rs names", "spec",
          ('[[chrome_icon]]\nid = "next"\nsource = "assets/sprites/next-icon.aseprite"\nroles = ["ink"]\n', "")),
+        # #275: the themed ring. Its stroke is held to the floor on what it is drawn over, a skin may
+        # not put it on anything else, and its colours are mapped like an icon's.
+        ("the ring's stroke on a role below the contrast floor", "palette-contrast-below-floor",
+         ('stroke = "accent"', 'stroke = "ink_dim"')),
+        ("a skin whose chrome fill draws a role the ring's `over` omits", "palette-contrast-below-floor",
+         ('over = ["chrome_dark", "chrome_mid", "chrome_light"]', 'over = ["chrome_dark", "chrome_light"]')),
+        ("the ring's three colours mapped onto two roles", "chrome-icon-unmapped",
+         ('roles = ["chrome_dark", "ink_dim", "accent"]', 'roles = ["chrome_dark", "accent"]')),
     )
     for how, rule, mutation in icon_shape_legs:
         try:

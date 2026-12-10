@@ -2206,8 +2206,8 @@ album-layout-test: toolchain-check
 	    || { echo "album-layout-test: CHROME-ART-1's palette refusals (unreadable, roles x2, contrast floor, slot 0) and its quantisation warning did not all fire by id — see $(ALBUM_LAYOUT_GATE_LOG)"; exit 1; }; \
 	  grep -q '^  chrome pattern legs passed: 8 of 8$$' $(abspath $(ALBUM_LAYOUT_GATE_LOG)) \
 	    || { echo "album-layout-test: CHROME-ART-2's pattern legs (five spec refusals, both variants' default skin byte-identical to the pre-skin fills, rounded-tile's ruled remap) did not all hold — see $(ALBUM_LAYOUT_GATE_LOG)"; exit 1; }; \
-	  grep -q '^  chrome icon legs passed: 3 of 3$$' $(abspath $(ALBUM_LAYOUT_GATE_LOG)) \
-	    || { echo "album-layout-test: CHROME-ART-3's icon legs (a missing drawing refused, every ink pixel inside the focus ring's clear window, the four drawings distinct) did not all hold — see $(ALBUM_LAYOUT_GATE_LOG)"; exit 1; }; \
+	  grep -q '^  chrome icon legs passed: 6 of 6$$' $(abspath $(ALBUM_LAYOUT_GATE_LOG)) \
+	    || { echo "album-layout-test: CHROME-ART-3's icon legs (a missing drawing refused, every ink pixel inside the focus ring's clear window, the four drawings distinct) and #275's themed-ring legs (stroke below the floor, a skin fill outside the ring's over, unmapped ring colours) did not all hold — see $(ALBUM_LAYOUT_GATE_LOG)"; exit 1; }; \
 	  ! grep -q 'SELF-TEST FAILED' $(abspath $(ALBUM_LAYOUT_GATE_LOG)) \
 	    || { echo "album-layout-test: a reproduction leg failed — see $(ALBUM_LAYOUT_GATE_LOG)"; exit 1; }; \
 	  n=$$(grep -c '  ok   <-' $(abspath $(ALBUM_LAYOUT_GATE_LOG))); \

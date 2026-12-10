@@ -1,8 +1,12 @@
 # Tracked sprite sources
 
-`*.aseprite` files here are **tracked inputs**, read at compile time by
-`agb::include_aseprite!` (Path A). They are not build output: the generated
-`static`s live in the ROM and the crate keeps no copy.
+`*.aseprite` files here are **tracked inputs**. They are not build output.
+**Today every one of them is read by the bake** (`scripts/album_bake.py`), which
+remaps its colours onto the chrome palette's roles: the fill patterns, the item
+drawings and, since #275, the focus ring. No `include_aseprite!` call site
+remains in the album player. The `include_aseprite!` path (Path A) below is
+still how a sprite with its **own** palette would be added, and
+`album-sprites-check` still audits for it.
 
 They sit at the repository root, beside `assets/fonts/` and `assets/images/`,
 because `examples/album_player/assets/` is gitignored build output (`make
@@ -19,8 +23,9 @@ include_aseprite!(pub mod art, "../../assets/sprites/focus-ring.aseprite");
 // art::RING is a Tag; RING.sprite(0) is the sprite
 ```
 
-`src/focus_ring.rs` is the working example, and it is ARM-only because `agb` is
-declared under `[target.'cfg(target_arch = "arm")'.dependencies]`.
+`src/focus_ring.rs` was the working example until #275 themed the ring; the
+`include_aseprite!` call is ARM-only because `agb` is declared under
+`[target.'cfg(target_arch = "arm")'.dependencies]`.
 
 ## The rules the file must satisfy
 
@@ -74,7 +79,21 @@ ring's clear centre, which the layout self-test checks.
 The ring **is** the focus indicator from UI-4: `surface::Painted` shows it on
 the item the chrome's focus names, at the item box's own origin (since
 `CHROME-ART-3` the box and the ring are both 16×16), on every present, and it
-is not shown at all in R8's zero state. `src/focus_ring.rs` is
-the only reader of the file, and its `ENTRIES`/`TILES`/`BANKS` consts are
-asserted against the variant's `obj_focus_*` terms — so a sprite that grows a
-tile without the spec moving is a build failure, not a budget surprise.
+is not shown at all in R8's zero state. `src/focus_ring.rs` builds it, and its
+`ENTRIES`/`TILES`/`BANKS` consts are asserted against the variant's
+`obj_focus_*` terms — so a sprite that grows a tile without the spec moving is a
+build failure, not a budget surprise.
+
+## The ring is themed (#275)
+
+The layout spec's `[chrome_ring]` table reads `focus-ring.aseprite` and maps
+its three colours, dark to light, onto chrome palette roles (`chrome_dark`,
+`ink_dim`, `accent`). `stroke` names the role the indicator is seen by, and
+`over` lists the roles it is drawn on (the chrome band's fills). The bake holds
+the stroke to the theme's contrast floor on each of them, and refuses a skin
+whose chrome-band fill draws a role `over` does not list
+(`palette-contrast-below-floor`). The bake emits `layout::CHROME_RING_TILES`,
+and `focus_ring.rs` loads those tiles through agb's allocator with
+`layout::CHROME_PALETTE`. Editing `assets/palettes/chrome.aseprite` therefore
+re-colours the ring along with the rest of the chrome. `album-sprites-check`
+audits the file as role `chrome-ring`: 4 OBJ tiles and 1 bank.

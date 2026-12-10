@@ -511,6 +511,10 @@ def spec_sources(spec: Path) -> dict[Path, str]:
         for row in doc.get(table, []):
             if "source" in row:
                 roles[(repo / row["source"]).resolve()] = role
+    # #275: the focus ring, baked with role pixels and loaded by `focus_ring.rs` with the chrome palette.
+    ring = doc.get("chrome_ring")
+    if isinstance(ring, dict) and "source" in ring:
+        roles[(repo / ring["source"]).resolve()] = "chrome-ring"
     return roles
 
 
@@ -607,7 +611,7 @@ def audit(path: Path, role: str = "obj") -> SpriteReport:
             f"{a} and {b} both become {to_rgb15(a):#06x} after 5-bit truncation — "
             "identical on screen, and one wasted palette entry",
         ))
-    if role in ("bg", "chrome-obj"):
+    if role in ("bg", "chrome-obj", "chrome-ring"):
         pass  # no `include_aseprite!` call: tags generate nothing; the bake reads the pixels itself
     elif not sprite.tags:
         findings.append(Finding(
@@ -674,7 +678,7 @@ def greedy_banks(palettes: list[frozenset[int]]) -> int:
 
 def report_lines(reports: list[SpriteReport], strict: bool) -> tuple[list[str], int]:
     lines: list[str] = []
-    refusals = warnings = tiles = 0
+    refusals = warnings = tiles = ring_banks = 0
     palettes: list[frozenset[int]] = []
     union: set[int] = set()
 
@@ -701,6 +705,11 @@ def report_lines(reports: list[SpriteReport], strict: bool) -> tuple[list[str], 
                     f"  obj      {report.tiles} of {OBJ_TILES_TOTAL} tiles, 0 banks: an item drawing "
                     "the bake emits into the chrome's OBJ atlas (the derived OBJ term), in the chrome's "
                     "palette bank"
+                )
+            elif report.role == "chrome-ring":
+                lines.append(
+                    f"  obj      {report.tiles} of {OBJ_TILES_TOTAL} tiles, 1 bank: the focus ring, baked "
+                    "with role pixels and loaded through agb's allocator with the chrome palette (#275)"
                 )
             else:
                 lines.append(
@@ -730,12 +739,18 @@ def report_lines(reports: list[SpriteReport], strict: bool) -> tuple[list[str], 
             # so it joins neither agb's bank packing nor the colour union.
             lines.append("")
             continue
+        if report.role == "chrome-ring":
+            # Its colours are roles too (#275); the one bank agb allocates for it holds the chrome
+            # palette, so it is counted as one bank and joins no colour union.
+            ring_banks += 1
+            lines.append("")
+            continue
         palettes.extend(report.palettes)
         for palette in report.palettes:
             union |= palette
         lines.append("")
 
-    banks = greedy_banks(palettes) if palettes else 0
+    banks = (greedy_banks(palettes) if palettes else 0) + ring_banks
     if len(union) > MAX_COLOURS_PER_CALL:
         refusals += 1
         lines.append(
@@ -937,6 +952,12 @@ def self_test() -> int:
         leg("a chrome-obj source needs no tag, spends its OBJ tiles and no bank",
             icon_status == 0 and any("1 OBJ tile(s)" in line and "0 palette bank(s)" in line
                                      for line in icon_lines), icon_lines[-2:])
+        # #275: the themed ring needs no tag, spends its tiles, and one bank (the chrome palette).
+        as_ring = audit(untagged, "chrome-ring")
+        ring_lines, ring_status = report_lines([as_ring], strict=False)
+        leg("a chrome-ring source needs no tag, spends its OBJ tiles and one bank",
+            ring_status == 0 and any("1 OBJ tile(s)" in line and "1 palette bank(s)" in line
+                                     for line in ring_lines), ring_lines[-2:])
 
         for chunks_form in ("04", "11", "04+2019"):
             report = audit(_build_fixture(tmp, indexed=True, palette_chunks=chunks_form))
@@ -1109,6 +1130,12 @@ def main(argv: list[str] | None = None) -> int:
                     "note", "sprite-chrome-icon",
                     f"read by the bake as a [[chrome_icon]] in {args.bg_spec}: OBJ tiles in the chrome's "
                     "atlas, not an include_aseprite! sprite",
+                ))
+            elif report.role == "chrome-ring":
+                report.findings.append(Finding(
+                    "note", "sprite-chrome-ring",
+                    f"read by the bake as [chrome_ring] in {args.bg_spec}: the focus ring in role pixels, "
+                    "loaded with the chrome palette, not an include_aseprite! sprite",
                 ))
             elif report.path.resolve() not in wired:
                 report.findings.append(Finding(

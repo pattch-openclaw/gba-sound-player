@@ -155,6 +155,21 @@ id = "next"
 source = "assets/sprites/next-icon.aseprite"
 roles = ["ink"]
 
+# --- the focus ring, themed (#275) ---------------------------------------------
+# The ring is the chrome's focus indicator (ALBUM-UI.md §4.2), drawn on the focused
+# item's 16 x 16 box. Its pixels become roles like every chrome drawing, and the ROM
+# loads it with the chrome palette, so a theme change in chrome.aseprite re-colours
+# it too. The source's three colours, dark to light: the outer edge (34,32,52) ->
+# chrome_dark, the inner line (63,63,116) -> ink_dim, the stroke (251,242,54) ->
+# accent, the role the indicator is seen by. `over` is what the ring is drawn on:
+# the chrome band's fill roles. The stroke must reach the contrast floor on each,
+# and a skin whose fill under an item draws any other role is refused.
+[chrome_ring]
+source = "assets/sprites/focus-ring.aseprite"
+roles = ["chrome_dark", "ink_dim", "accent"]
+stroke = "accent"
+over = ["chrome_dark", "chrome_mid", "chrome_light"]
+
 # --- declared faces ---------------------------------------------------------
 # §5.5: the unit of a font decision is a *cut*, not a family; the ROM carries one
 # declared face compiled into one atlas. A face entry is a tracked .ttf, the raster
