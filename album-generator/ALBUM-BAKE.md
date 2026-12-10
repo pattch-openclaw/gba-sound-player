@@ -32,7 +32,7 @@ flags (`--help`).
 ```
 album-generator/assets/   album.toml (title, cover, tracks in order), your cover, your audio
         │
-        ▼  ./generate.sh [--backend uli2|flac] [--variant ID] [--audited]
+        ▼  ./generate.sh [--backend uli2|flac] [--variant ID] [--verdict] [--audited]
 examples/album_player/album-generated.toml     derived and gitignored
         │
         ▼  album_bake.py --check-only          every refusal, before any encoding
@@ -52,6 +52,16 @@ builds the image the test runs use instead. It checks every decoded sample again
 reference while it plays, and prints `verdict PASSED` when played to the end in mGBA. It boots
 more slowly, it opens on the **second** track, and so it needs at least two
 (`audited-one-track`).
+
+**When the album ends.** The player image goes back to the "press Start" screen: the first
+track's title, `0:00`, no focus ring, and nothing playing. Press Start and the album plays again.
+The backdrop stays as you left it: if you hid it with Select, it is still hidden. If a check fails
+quietly during play (a ledger mismatch, for example), the ROM writes it to the emulator's log and
+restarts anyway; it never shows a listener a test result. Only a failure the player cannot continue
+from takes the screen. `--verdict` ends the album on the PASSED/FAILED screen the test runs use
+instead, and `--audited` always does, because its checks are only meaningful at a verdict
+(`ALBUM-UI.md` §7.5). The derived config records the choice as `[play] at_end`, and the generator
+prints it as `end: …`.
 
 **The start screen.** Today both images open on the album art with "press Start", and nothing plays
 until you press it. That screen is going to be configurable, and a generated album will skip it

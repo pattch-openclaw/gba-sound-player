@@ -53,3 +53,8 @@ file         = "assets/sound/bioluminescent.wav"
 title        = "Bioluminescent Clip 2"
 start_sample = 5472000        # t = 57.0 s at the master's 96,000 Hz
 end_sample   = 8352000        # + 30 s
+
+# `END` (ALBUM-UI.md §7.5): a test album ends on the PASSED/FAILED verdict, which every gate
+# reads. A listener's album leaves this table out and returns to the boot screen (`restart`).
+[play]
+at_end = "verdict"

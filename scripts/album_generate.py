@@ -233,7 +233,7 @@ def rom_name(config: dict, audited: bool) -> str:
 
 
 def derive(assets: Path, backend: str = "uli2", variant: str = "",
-           audited: bool = False) -> tuple[dict, list[str]]:
+           audited: bool = False, verdict: bool = False) -> tuple[dict, list[str]]:
     """The full config for the bake, and the decisions to print."""
     if backend not in BACKENDS:
         raise Refusal("backend", f"--backend {backend!r}; this tree builds {', '.join(BACKENDS)}")
@@ -279,6 +279,12 @@ def derive(assets: Path, backend: str = "uli2", variant: str = "",
     streams = viz.get("streams", [])
     if streams or set(viz) - {"streams"}:
         config["viz"] = dict(viz)
+    # `END` (ALBUM-UI.md §7.5): a listener's ROM returns to the boot screen when the record ends.
+    # The PASSED/FAILED verdict is asked for (`--verdict`), and the audited image always ends on it,
+    # because a `deep-audit` build refuses `restart`. Written either way, so the derived config says
+    # which end the ROM has.
+    at_end = "verdict" if (verdict or audited) else "restart"
+    config["play"] = {"at_end": at_end}
     config["track"] = tracks
 
     notes = [f"album: {meta['title']!r} by {meta['artist']!r}"
@@ -287,6 +293,9 @@ def derive(assets: Path, backend: str = "uli2", variant: str = "",
     notes += [cover_note]
     notes.append(f"viz: {'+'.join(streams)} (from [viz])" if streams
                  else "viz: none (no [viz] streams: no analysis, no ALVZ1 bytes)")
+    notes.append("end: back to the PRESS START screen when the album ends" if at_end == "restart"
+                 else "end: the PASSED/FAILED verdict screen when the album ends"
+                 + (" (--audited)" if audited and not verdict else " (--verdict)"))
     notes += track_notes
     return config, notes
 
@@ -317,7 +326,7 @@ def to_toml(config: dict, source: Path) -> str:
         "# examples/album_player/album.toml. Removed by `make album-clean`; never tracked.",
         "",
     ]
-    for section in ("album", "art", "out", "layout", "viz"):
+    for section in ("album", "art", "out", "layout", "viz", "play"):
         if section in config:
             lines.append(f"[{section}]")
             lines += [f"{_toml_key(k)} = {_toml_value(v)}" for k, v in config[section].items()]
@@ -339,11 +348,12 @@ def write_config(config: dict, path: Path, source: Path) -> None:
     tmp.replace(path)
 
 
-def run_derive(assets: Path, backend: str, variant: str, out: Path, audited: bool = False) -> int:
+def run_derive(assets: Path, backend: str, variant: str, out: Path, audited: bool = False,
+               verdict: bool = False) -> int:
     assets = Path(os.path.abspath(assets))
     if not assets.is_dir():
         raise Refusal("album-file-missing", f"{assets} is not a directory")
-    config, notes = derive(assets, backend, variant, audited)
+    config, notes = derive(assets, backend, variant, audited, verdict)
     write_config(config, out, assets / ALBUM_FILE)
     print(f"album_generate: {assets / ALBUM_FILE}")
     for note in notes:
@@ -448,6 +458,11 @@ def self_test() -> int:
             assert "layout" not in config, "no [layout] unless the test album or --variant names one"
             # [viz] is the album's own choice: the test album opts in, and that is never copied.
             assert "viz" not in config, "an album file without [viz] must bake no analysis"
+            # `END`: a listener's album restarts; --verdict and --audited end on the verdict. The test
+            # album's own [play] is never copied.
+            assert config["play"] == {"at_end": "restart"}, "a generated album returns to the boot screen"
+            assert derive(assets, verdict=True)[0]["play"] == {"at_end": "verdict"}, "--verdict asks for it"
+            assert derive(assets, audited=False, verdict=False)[0]["play"]["at_end"] == "restart"
             out = root / "copied.toml"
             write_config(config, out, assets / ALBUM_FILE)
             assert "[viz]" not in out.read_text(encoding="utf-8")
@@ -701,7 +716,9 @@ def witness() -> int:
             assets.mkdir()
             shutil.copyfile(tracked_cover, assets / "cover.jpg")
             (assets / ALBUM_FILE).write_text(_fixture_album_file("cover.jpg"), encoding="utf-8")
-            proc = run([str(GENERATE), "--assets", str(assets)], root / "generate.log")
+            # `--verdict`: the tracked album declares `[play] at_end = "verdict"`, and `assets.rs`
+            # carries it, so only a verdict build reproduces it byte for byte.
+            proc = run([str(GENERATE), "--assets", str(assets), "--verdict"], root / "generate.log")
             assert proc.returncode == 0, f"generate.sh failed:\n    {tail(proc)}"
             for rel in WITNESS_FILES:
                 assert (CRATE / rel).read_bytes() == (ref / rel).read_bytes(), \
@@ -790,6 +807,8 @@ def main(argv: list[str] | None = None) -> int:
     d.add_argument("--backend", default="uli2", choices=BACKENDS)
     d.add_argument("--variant", default="")
     d.add_argument("--audited", action="store_true", help="the audited image will be built (needs two tracks)")
+    d.add_argument("--verdict", action="store_true",
+                   help="end on the PASSED/FAILED verdict instead of returning to the boot screen")
     d.add_argument("--out", type=Path, default=DERIVED)
     r = sub.add_parser("rom-name", help="print the ROM's file name in build/ for the derived config")
     r.add_argument("--config", type=Path, default=DERIVED)
@@ -800,7 +819,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.self_test:
             return self_test()
         if args.command == "derive":
-            return run_derive(args.assets, args.backend, args.variant, args.out.resolve(), args.audited)
+            return run_derive(args.assets, args.backend, args.variant, args.out.resolve(), args.audited,
+                              args.verdict)
         if args.command == "rom-name":
             config = tomllib.loads(args.config.read_text(encoding="utf-8"))
             print(rom_name(config, args.audited))

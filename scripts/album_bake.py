@@ -272,6 +272,9 @@ def config_int(path: Path, field: str, value) -> int:
     return value
 
 
+#: `[play] at_end`'s values (ALBUM-UI.md §7.5, `END`). The first is the default.
+AT_END_VALUES = ("restart", "verdict")
+
 #: `[viz]`'s fields (ALBUM-PLAYER.md §8.1). `cover_pulse` is `viz::Pulse` in the ROM, by name.
 VIZ_KEYS = ("streams", "cover_pulse")
 VIZ_PULSES = ("off", "subtle", "medium", "strong")
@@ -334,7 +337,7 @@ class Config:
                 doc = tomllib.load(handle)
             except tomllib.TOMLDecodeError as exc:
                 raise Refusal("config", f"{path}: {exc}") from exc
-        unknown = sorted(set(doc) - {"album", "track", "out", "layout", "art", "viz"})
+        unknown = sorted(set(doc) - {"album", "track", "out", "layout", "art", "viz", "play"})
         if unknown:
             # D2: the bake reads these sections and no others. Ignoring the rest would make
             # `album.toml` a config that lies about what it controls. `[ui]` and `[game]` are
@@ -496,6 +499,22 @@ class Config:
         if not isinstance(fixture, bool):
             raise Refusal("config", f"{path}: [album] fixture is true or false, not {fixture!r}")
         self.fixture = fixture
+
+        # `END` (ALBUM-UI.md §7.5, ruled 2026-12-10): what the ROM does when the record ends.
+        # `restart` (the default) returns a listener to the boot screen; `verdict` is the gate
+        # ROMs' PASSED/FAILED screen, and the tracked test albums declare it.
+        play = doc.get("play") or {}
+        if not isinstance(play, dict):
+            raise Refusal("config", f"{path}: [play] is a table")
+        unknown_play = sorted(set(play) - {"at_end"})
+        if unknown_play:
+            raise Refusal("config", f"{path}: [play] key(s) {', '.join(unknown_play)} are not read; "
+                          "the table has one key, at_end")
+        self.at_end = play.get("at_end", "restart")
+        if self.at_end not in AT_END_VALUES:
+            raise Refusal("play-at-end-unknown",
+                          f"{path}: [play] at_end {self.at_end!r} is not one of {', '.join(AT_END_VALUES)} "
+                          "(restart returns to the boot screen; verdict shows PASSED/FAILED)")
 
         # RB-1.2(b), RB-γ: `[out] rom` was read and then dropped, and since W3.5 one config writes a
         # different ROM per codec, so no single string could be true. The artifact's name is the
@@ -1822,6 +1841,11 @@ pub const ALBUM_ARTIST: &str = {rust_str(config.artist)};
 
 /// `[album]` year (`0` when the config carries none).
 pub const YEAR: u16 = {config.year};
+
+/// `[play] at_end` (`END`, ALBUM-UI.md §7.5): `true` when the record's natural end returns the
+/// player to the boot screen (`restart`, the default), `false` when it ends on the PASSED/FAILED
+/// verdict (`verdict`, the gate ROMs' and test albums'). A `deep-audit` build refuses `true`.
+pub const AT_END_RESTART: bool = {str(config.at_end == "restart").lower()};
 
 /// The layout variant this ROM's geometry comes from. `layout::LAYOUT_ID` is the
 /// same string from the other generator, and
@@ -8461,6 +8485,28 @@ def self_test() -> int:
             else:
                 raise AssertionError("[out] rate_hz was accepted as a clock declaration")
 
+        def play_at_end_is_declared() -> None:
+            # `END` (ALBUM-UI.md §7.5): `restart` unless the config asks for the verdict, and any
+            # other value or key is refused by name rather than read as the default.
+            plain = _write_config(root / "atend" / "plain" / "album.toml")
+            assert Config(plain).at_end == "restart", "an album with no [play] restarts"
+            verdict = _write_config(root / "atend" / "verdict" / "album.toml",
+                                    sections='[play]\nat_end = "verdict"\n')
+            assert Config(verdict).at_end == "verdict", "[play] at_end = \"verdict\" is read"
+            cases = [
+                ('[play]\nat_end = "repeat"\n', "play-at-end-unknown"),
+                ('[play]\nat_end = "verdict"\nloop = true\n', "config"),
+            ]
+            for index, (section, rule) in enumerate(cases):
+                album = _write_config(root / "atend" / f"{index}" / "album.toml", sections=section)
+                try:
+                    Config(album)
+                except Refusal as exc:
+                    assert exc.rule == rule, f"{section.strip()!r}: expected {rule!r}, got {exc.rule!r}"
+                    print(f"  refused — {exc.rule}: {exc.detail}")
+                else:
+                    raise AssertionError(f"{section.strip()!r} was accepted")
+
         def out_rom_key_refused() -> None:
             # RB-1.2(b), RB-γ: one config writes a different ROM per codec, so `[out] rom` cannot be
             # true; it is refused by name rather than read and dropped.
@@ -8845,6 +8891,7 @@ def self_test() -> int:
         check("(a) [out] rate_hz refused: the clock is a name, not a number", rate_hz_key_refused)
         check("(a) one album, a clock per codec: --backend selects, an unnamed codec is refused", per_codec_clock_table)
         check("RB-1.2(b) [out] rom refused by name", out_rom_key_refused)
+        check("END [play] at_end: restart by default, verdict on request, anything else refused", play_at_end_is_declared)
         check("RB-1.2(a) an untracked cover: refused for a test album, accepted otherwise",
               cover_tracking_is_a_fixture_rule)
         check("RB-1.2(c) --check-only checks every source and writes nothing",

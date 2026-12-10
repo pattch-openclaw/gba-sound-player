@@ -118,3 +118,8 @@ start_sample = 4032000        # t = 42.0 s
 end_sample   = 4032960        # + 10 ms — one padded period, an empty bar by clause 4, and the closer:
                               # an album's final track publishes no end frame, so no track with a second
                               # in it belongs last
+
+# `END` (ALBUM-UI.md §7.5): a test album ends on the PASSED/FAILED verdict, which every gate
+# reads. A listener's album leaves this table out and returns to the boot screen (`restart`).
+[play]
+at_end = "verdict"
