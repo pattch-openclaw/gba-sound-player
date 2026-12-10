@@ -605,6 +605,22 @@ mod rom {
     /// couple of EWRAM wait states — 0.001% of the frame it paces.
     static mut FRAME_LATCH: u32 = 0;
 
+    /// `CHROME-OBJ`'s present, timed by the vblank handler to the cycle (§11 note (5), ruling 3's
+    /// A/B reads it). Handler-owned; read once after the run.
+    struct PresentTiming {
+        timed: u32,
+        preempted: u32,
+        sum: u64,
+        worst: u32,
+    }
+
+    static mut OBJ_PRESENT_TIMING: PresentTiming = PresentTiming {
+        timed: 0,
+        preempted: 0,
+        sum: 0,
+        worst: 0,
+    };
+
     /// The ROM main's single cold paint batch (W3.4a). Const-initialised in `.ewram` rather than
     /// `Box::new(Writes::new())`: the box form constructs a full 3,608 B `Writes` in the caller's
     /// frame before moving it to the heap, and that temporary is what made the boot frame large.
@@ -730,8 +746,34 @@ mod rom {
             FRAME_LATCH = FRAME_LATCH.wrapping_add(1);
             FRAME_LATCH
         };
+        // `CHROME-OBJ` (§5.7, §11 note (5)): copy the chrome's OAM range if it changed and the main
+        // loop is not writing it — one DMA3 of 108 words, or a counted deferral, never a wait. Ahead of
+        // the seam's check so a boot-time change is never stranded; inside the bracket once the run's
+        // seam exists, so the grace term prices it like the keypad read.
+        //
+        // Timed to the cycle (`audio_cycles_now`, timer0 inside the sample) when it copies: the
+        // handler's own bracket is whole samples (512 c at the ULI2 rate), too coarse for a ~900 c
+        // transfer, and ruling 3's IWRAM/EWRAM A/B is decided by this number. A bracket a period
+        // boundary landed in is counted, not timed — the same rule as `VIZ`'s `update_worst`.
+        let before = audio_cycles_now();
+        // Only once the run's seam exists: before it the audio clock is not running, and a reading
+        // there would be a zero, not a cost.
+        let copied = album_player::chrome_obj::arm::present();
+        let after = audio_cycles_now();
+        if copied && INPUT.borrow_ref(cs).is_some() {
+            // SAFETY: handler-owned; the main loop reads it after the run.
+            let t = unsafe { &mut *core::ptr::addr_of_mut!(OBJ_PRESENT_TIMING) };
+            if after.0.1 == before.0.1 {
+                let c = audio_cycles_between(before, after);
+                t.timed = t.timed.saturating_add(1);
+                t.sum = t.sum.saturating_add(u64::from(c));
+                t.worst = t.worst.max(c);
+            } else {
+                t.preempted = t.preempted.saturating_add(1);
+            }
+        }
         let mut slot = INPUT.borrow_ref_mut(cs);
-        // Boot, and after the run: the latch above is the whole job.
+        // Boot, and after the run: the latch above and the chrome's present are the whole job.
         let Some(input) = slot.as_mut() else {
             return;
         };
@@ -1678,9 +1720,15 @@ mod rom {
         }
     }
 
-    /// One frame's surface update: build the view, and apply and commit **only if a cell changed**
-    /// (§5.1's rule 2 — "partial map rewrites, changed cells only" — and §5.2's cadence rule, which
-    /// is why there is no timer here: a frame that changed nothing writes nothing).
+    /// One frame's surface update: build the view, and apply **only if a cell changed** (§5.1's rule 2
+    /// — "partial map rewrites, changed cells only" — and §5.2's cadence rule, which is why there is no
+    /// timer here: a frame that changed nothing writes nothing).
+    ///
+    /// **`CHROME-OBJ` retired the exception below for the chrome (§11 note (5), ladder step (b)).** The
+    /// cells now go to the OAM range shadow (`chrome_obj`), which the vblank handler presents with one
+    /// DMA3, so the caller commits only when [`Refresh::bg`] says a write was left on the map — none on
+    /// the product variant. The rest of this comment is the reasoning that made the exception an
+    /// exception; it still describes what a **scene** paint's commit costs, and it is kept for that.
     ///
     /// "Changed cells only" bounds the `set_tile`/map work, not the VRAM copy: agb 0.25's
     /// `RegularBackground::show` includes a background's map only when it is dirty, but a dirty map
@@ -1871,7 +1919,7 @@ mod rom {
         ui_bg: &mut surface::Painted,
         tiles: &surface::Tilesets,
         bar: &mut BarLedger,
-    ) -> usize {
+    ) -> Refresh {
         let track_info = album.track(track as u32);
         // §9.3: the published cell is the cell of the **displayed second**. The cap is a derivation at
         // this one site, not a latch: a move can only land on a pass where the displayed second
@@ -1905,12 +1953,25 @@ mod rom {
             focus,
         };
         if screen.update(&view, writes) {
-            ui_bg.apply(writes, tiles);
-            // The **cells**, not the commit: the pass presents once (ALBUM-UI.md §4.2, F6).
-            writes.len()
+            let applied = ui_bg.apply(writes, tiles);
+            // The **cells**, not the commit: the pass presents once (ALBUM-UI.md §4.2, F6), and since
+            // `CHROME-OBJ` only a cell the OBJ path left on the map asks it to (`bg`).
+            Refresh {
+                cells: writes.len(),
+                bg: applied.bg,
+            }
         } else {
-            0
+            Refresh { cells: 0, bg: 0 }
         }
+    }
+
+    /// One `refresh_surface`: the cells the chrome's diff wrote, and how many of them the OBJ path
+    /// left on the foreground map. `bg == 0` is a **chrome-only** change — every cell went to the range
+    /// shadow the vblank handler presents — and that pass takes no `commit` (§5.7, `CHROME-OBJ`).
+    #[derive(Clone, Copy)]
+    struct Refresh {
+        cells: usize,
+        bg: usize,
     }
 
     /// The pass's **one** commit site (ALBUM-UI.md §4.2's invariant; F6's `commits=`).
@@ -2406,7 +2467,21 @@ mod rom {
     /// `spread>0` and `underflows=0` from the `paint:` and `feed:` lines. The insert sits between the
     /// first skip's release (236) and the next gate press (260) — a few frames after the hand-off,
     /// inside the refill window, and far enough from the next press for the debounce.
-    #[cfg(feature = "replay-script-act3")]
+    ///
+    /// **Re-timed on the FLAC arm (2026-12-10, `CHROME-OBJ`): the `R` at 240, not 248.** The witness
+    /// needs the ring to stay below its prefill for the whole 20-frame paint deadline, so the entry is
+    /// *forced* onto a shallow ring and must spread. Until `CHROME-OBJ` the chrome's per-second commits
+    /// (each a VBlank wait) slowed the post-skip refill enough for that to happen from 248; with the
+    /// chrome presented from VBlank the refill finished ~9 frames after that `R`, and the entry painted
+    /// whole on a healthy ring — the rule working, with nothing left to witness. Eight frames earlier
+    /// the deadline falls inside the refill again. The gate's terms are unchanged.
+    ///
+    /// **The ULI2 arm keeps 248.** Its leg already expects the other outcome (deferred, then painted
+    /// whole on a healthy ring inside the deadline — its short producer frames refill first), so it has
+    /// nothing to re-time.
+    #[cfg(all(feature = "replay-script-act3", feature = "backend-flac"))]
+    const ACT3_REPLAY_INSET: [(u32, u16); 2] = [(240u32, keys::BTN_R), (246, 0)];
+    #[cfg(all(feature = "replay-script-act3", not(feature = "backend-flac")))]
     const ACT3_REPLAY_INSET: [(u32, u16); 2] = [(248u32, keys::BTN_R), (254, 0)];
 
     #[cfg(feature = "replay-script-act3")]
@@ -4952,6 +5027,9 @@ mod rom {
     /// itself stays in the log — the screen carries the two-word verdict only.
     fn refuse(gfx: &mut Graphics<'_>, what: &str) -> ! {
         agb::println!("[album-rom] FAIL {what}");
+        // The takeover owns the screen: the chrome's sprites come down and the handler stops copying
+        // them, or a dirty range would be re-presented over the verdict.
+        let _ = album_player::chrome_obj::arm::stop();
         // Every exit path emits a verdict: `make album-rom`'s echo tells a human to judge by the
         // `verdict` line, so a refusal that printed only `FAIL` would leave the log with no verdict
         // to read at all.
@@ -5057,6 +5135,10 @@ mod rom {
         let mut focus_cells_max = 0usize;
         let mut focus_dirty = false;
         let mut commits = 0u32;
+        // `CHROME-OBJ`'s witness: passes whose chrome changed and that took **no** commit, because
+        // every cell went to the OBJ range the vblank handler presents (§5.7). Before `CHROME-OBJ`
+        // each of these was a main-loop commit and its VBlank wait.
+        let mut chrome_only = 0u32;
         // §9.3's witness, updated wherever the shell publishes a bar cell — see [`BarLedger`].
         let mut bar = BarLedger::new();
         ui_bg.commit(&mut gfx, None);
@@ -5973,15 +6055,18 @@ mod rom {
             // a scene entry and a focus move all only *apply* cells, and this pass presents them at
             // most once. The scene pass suppresses the chrome refresh — its latch stays due — so a
             // pass never carries two paints.
-            let mut cells = 0usize;
             let mut rendered = scene_committed;
+            // A chrome change reaches the screen through the OBJ range (`CHROME-OBJ`), so it renders
+            // nothing here unless a cell was left on the map (`Refresh::bg`). What still commits: a
+            // scene paint, a focus move (the ring is on agb's object path), and that fallback.
+            let mut refreshed = Refresh { cells: 0, bg: 0 };
             if paint.due() && !scene_committed {
                 paint.sample();
                 idle = 0;
                 // §5.1's rule 2: only the cells that changed, and only when something changed. A
                 // still frame writes nothing and does not commit, which is what keeps the surface off
                 // this loop's critical path (§5.2's cadence rule).
-                cells = refresh_surface(
+                refreshed = refresh_surface(
                     &paint,
                     &album,
                     producer.track,
@@ -5993,11 +6078,10 @@ mod rom {
                     &tilesets,
                     &mut bar,
                 );
-                rendered |= cells != 0;
             } else if focus_dirty && !scene_committed {
                 // A focus move lands on the next pass, not on the audio clock (§5.3: a `Nav` is not
                 // period-bound). The clock's tick stays due, so the next latch services it.
-                cells = refresh_surface(
+                refreshed = refresh_surface(
                     &paint,
                     &album,
                     producer.track,
@@ -6009,13 +6093,17 @@ mod rom {
                     &tilesets,
                     &mut bar,
                 );
-                rendered |= cells != 0;
             }
-            // The focus indicator is an OAM entry, not a cell: a move writes nothing to the
-            // map, so it does not raise `cells` — but it still needs this pass's one present,
-            // or the ring would stay where the previous frame drew it (UI-4).
+            let cells = refreshed.cells;
+            rendered |= refreshed.bg != 0;
+            // The focus indicator is an OAM entry on agb's path, not a cell: a move writes nothing to
+            // the map, so it does not raise `cells` — but it still needs this pass's one present, or
+            // the ring would stay where the previous frame drew it (UI-4).
             if focus_dirty && !scene_committed {
                 rendered = true;
+            }
+            if refreshed.cells != 0 && !rendered {
+                chrome_only = chrome_only.saturating_add(1);
             }
             if rendered {
                 present(&mut ui_bg, &mut gfx, panes.focus_item());
@@ -6227,8 +6315,9 @@ mod rom {
                 paint.sample();
                 // The last ~1.2 s of a track are served here, so the clock and the bar keep moving
                 // through a track's ending instead of freezing one second early. The drain has no
-                // focus moves (nothing dispatches here), so the same one commit site serves it.
-                if refresh_surface(
+                // focus moves (nothing dispatches here), so the same one commit site serves it — and,
+                // since `CHROME-OBJ`, only for a cell the OBJ path left on the map.
+                let refreshed = refresh_surface(
                     &paint,
                     &album,
                     producer.track,
@@ -6239,10 +6328,12 @@ mod rom {
                     &mut ui_bg,
                     &tilesets,
                     &mut bar,
-                ) != 0
-                {
+                );
+                if refreshed.bg != 0 {
                     present(&mut ui_bg, &mut gfx, panes.focus_item());
                     commits = commits.saturating_add(1);
+                } else if refreshed.cells != 0 {
+                    chrome_only = chrome_only.saturating_add(1);
                 }
             }
             let (done, seen) = critical_section::with(|cs| {
@@ -6450,6 +6541,50 @@ mod rom {
         // feed's counts and cost are the main loop's; `presents`/`kicks` are the vblank half's. AP-6's gate
         // reads this row beside the feed ledger and the handler's worst bracket.
         let (viz_presents, viz_kicks) = album_player::viz::arm::stop();
+        // `CHROME-OBJ` (§5.7, §11 note (5)): stop presenting the chrome's range too, then say what the
+        // OBJ path carried. `chrome_only=` is the passes whose chrome changed and that took no commit —
+        // each was a main-loop commit and its VBlank wait before this path existed; `deferred=` is
+        // ruling 2's witness (vblanks that found the shadow mid-write and waited one frame rather than
+        // tearing an entry), the number that decides whether a per-frame consumer needs a second buffer;
+        // `bg=` is the writes the OBJ path could not take (0 on the product variant, and each would have
+        // forced a commit). The row passes when nothing fell back to the map and a changed range was
+        // presented at least once.
+        let obj_shown = album_player::chrome_obj::arm::shown();
+        let obj = album_player::chrome_obj::arm::stop();
+        let obj_ok = obj.bg == 0 && (chrome_only == 0 || obj.presents > 0);
+        // SAFETY: the handler stopped presenting at `stop` above, so this read has no writer.
+        let timing = unsafe { &*core::ptr::addr_of!(OBJ_PRESENT_TIMING) };
+        // Ruling 3's A/B term: the present's own cost to the cycle, in the region the shadow is in.
+        agb::println!(
+            "[album-rom] obj: present cost shadow_in={} timed={} preempted={} worst={}c mean={}c (one DMA3 of {} words)",
+            album_player::chrome_obj::arm::SHADOW_REGION,
+            timing.timed,
+            timing.preempted,
+            timing.worst,
+            if timing.timed == 0 {
+                0
+            } else {
+                (timing.sum / u64::from(timing.timed)) as u32
+            },
+            album_player::chrome_obj::BYTES / 4
+        );
+        agb::println!(
+            "[album-rom] obj: present chrome_only={} commits={} presents={} deferred={} republishes={} batches={} entries={} max_entries={} shown={} bg={} shadow={}B range={}..{} [{}]",
+            chrome_only,
+            commits,
+            obj.presents,
+            obj.deferred,
+            obj.republishes,
+            obj.batches,
+            obj.entries,
+            obj.max_entries,
+            obj_shown,
+            obj.bg,
+            album_player::chrome_obj::BYTES,
+            layout::OBJ_ENTRY_FIRST,
+            layout::OBJ_ENTRY_LIMIT,
+            if obj_ok { "PASS" } else { "FAIL" }
+        );
         let (backdrop_shown, backdrop_toggles) = album_player::viz::arm::backdrop_state();
         match &viz_data {
             Ok(Some(blob)) => agb::println!(

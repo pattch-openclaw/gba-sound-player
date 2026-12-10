@@ -14,6 +14,7 @@
 //! | [`nodiv`] | `crates/gba-playback` (path dependency) — §6's no-divide arithmetic, the same implementation the probe and its host gate paint from |
 //! | [`text`] | the verdict screen — two words, the tracked OFL font, one commit (§4.1) |
 //! | [`chrome`] | §5.1's BG0: the band fills, §5.3's authored control art, §6's bar patterns |
+//! | [`chrome_obj`] | `CHROME-OBJ` (§5.7, §11 note (5)): the chrome's hot set as OBJ — each foreground write routed to the OAM entry the derived plan gives its cell, one range shadow, and its DMA3 present from the vblank handler, so a chrome-only change takes no `commit` |
 //! | [`focus_ring`] | the focus indicator's sprite (ALBUM-UI.md §4.2 option C): the tracked 16×16 `.aseprite` as one OAM entry / four OBJ tiles, ARM-only |
 //! | [`surface`] | the one surface (§5.2): the band stack, element-addressed redraw, the `blank` scene, and the generic row primitives — [`surface::TextRow`], [`surface::Mark`] — that a scene with items draws itself through |
 //! | [`preview`] | host-only: the surface's map as a 30×20 character grid and a PNG (§5.6's witness) |
@@ -93,6 +94,7 @@ pub mod assets;
 // profile is an input to `geometry`, and neither is an input to a backend.
 pub mod backend;
 pub mod chrome;
+pub mod chrome_obj;
 pub mod clock_profiles;
 pub mod focus_ring;
 pub mod geometry;

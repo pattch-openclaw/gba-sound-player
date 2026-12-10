@@ -157,8 +157,18 @@ fn view<'a>(
     }
 }
 
-/// The fixture album's length in samples: 576 s at 16,384 Hz, which is the `9:36` the clock prints.
+/// A synthetic track length in samples: 576 s at the build's own `geometry::RATE_HZ`, which is the
+/// `9:36` the clock prints. It is not the baked album's length (`assets::TOTAL_SAMPLES`): these legs
+/// draw frames from values they choose, so they read nothing from whichever album was baked.
 const TOTAL: u32 = 576 * geometry::RATE_HZ;
+
+/// The title the legs use when they need *a* title and nothing more particular about it. Synthetic
+/// input, invented for these legs: it names no track or album, and a different baked album changes
+/// neither it nor what the legs prove. It fits the title box with room to spare.
+const TITLE_SYNTHETIC: &str = "Synthetic Song";
+
+/// A synthetic title far wider than any title box, for the legs about cutting a line to its box.
+const TITLE_TOO_LONG: &str = "Synthetic Song: An Unreasonably Long Title for Any Box";
 
 /// The three static layers, in the order `Painted::new` composes them: the scene's backing into the
 /// scene background, the band fills into the art background, and the icons into the foreground.
@@ -206,7 +216,7 @@ fn the_boot_frame_is_the_declared_band_stack_with_a_title_in_it() {
     assert_eq!(writes.dropped(), 0);
 
     paint_static(&mut ui, &mut canvas);
-    assert!(ui.update(&view("Bioluminescent", 0, TOTAL, 0, "PLAYING"), &mut writes));
+    assert!(ui.update(&view(TITLE_SYNTHETIC, 0, TOTAL, 0, "PLAYING"), &mut writes));
     canvas.apply_stacked(&writes);
 
     // The bands: the region on top, the title band with a title and a bar, the chrome beneath.
@@ -225,7 +235,8 @@ fn the_boot_frame_is_the_declared_band_stack_with_a_title_in_it() {
     let title_element = surface::TITLE.expect("variant B declares title_text");
     let title_cells = (layout::ELEMENTS[title_element].w / chrome::TILE_PX) as usize;
     let bar_cells = (layout::ELEMENTS[surface::BAR].w / chrome::TILE_PX) as usize;
-    let title = "Bioluminescent";
+    // A space draws no glyph, so its cell shows the band's fill — `-` in this grid, like the padding.
+    let title = TITLE_SYNTHETIC.replace(' ', "-");
     assert_eq!(
         canvas.row(title_row),
         format!(
@@ -300,9 +311,9 @@ fn a_still_frame_writes_nothing_and_a_track_change_writes_one_element() {
     let mut canvas = Canvas::new();
     paint_static(&mut ui, &mut canvas);
 
-    assert!(ui.update(&view("Bioluminescent", 0, TOTAL, 0, "PLAYING"), &mut writes));
+    assert!(ui.update(&view(TITLE_SYNTHETIC, 0, TOTAL, 0, "PLAYING"), &mut writes));
     assert!(
-        !ui.update(&view("Bioluminescent", 0, TOTAL, 0, "PLAYING"), &mut writes),
+        !ui.update(&view(TITLE_SYNTHETIC, 0, TOTAL, 0, "PLAYING"), &mut writes),
         "a frame that changed nothing asked for {} writes",
         writes.len()
     );
@@ -662,7 +673,7 @@ fn a_drawn_line_never_exceeds_its_box_and_the_marker_is_three_periods() {
         for text in [
             "",
             "i",
-            "Bioluminescent",
+            TITLE_SYNTHETIC,
             "The Lengthening Day (Remastered)",
             "iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii",
         ] {
@@ -700,8 +711,8 @@ fn the_drawing_bound_is_the_stricter_of_the_two_fit_bounds() {
     let cols = (title.w / chrome::TILE_PX) as usize;
     let mut cell_bound_won = 0;
     for text in [
-        "Bioluminescent",
-        "Bioluminescent Overdriven: An Unreasonably Long Album Title",
+        TITLE_SYNTHETIC,
+        TITLE_TOO_LONG,
         "iiiiiiiiiiiiiiiiiiiiiiiiiiii",
         "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW",
     ] {
@@ -835,9 +846,9 @@ fn a_pause_swaps_the_start_slot_and_writes_one_cell() {
     let mut writes = surface::Writes::new();
     paint_static(&mut ui, &mut canvas);
 
-    let mut running = view("Bioluminescent", 0, TOTAL, 0, "PLAYING");
+    let mut running = view(TITLE_SYNTHETIC, 0, TOTAL, 0, "PLAYING");
     running.shows_play = false;
-    let mut paused = view("Bioluminescent", 0, TOTAL, 0, "PLAYING");
+    let mut paused = view(TITLE_SYNTHETIC, 0, TOTAL, 0, "PLAYING");
     paused.shows_play = true;
 
     assert!(ui.update(&running, &mut writes));
@@ -912,7 +923,7 @@ fn the_boot_prompt_shows_the_play_triangle_and_only_the_bit_moves_it() {
     // with content in it, so this leg starts from the authored band — the thing the firmware actually diffs
     // against. The authored `play_pause` drawing is the triangle too, which is why the claim here is about
     // what ends up on the map and about the negative case, not about a cell count for the first frame.
-    let mut prompt = view("Bioluminescent", 0, TOTAL, 0, "IDLE");
+    let mut prompt = view(TITLE_SYNTHETIC, 0, TOTAL, 0, "IDLE");
     prompt.shows_play = true;
     assert!(
         ui.update(&prompt, &mut writes),
@@ -938,7 +949,7 @@ fn the_boot_prompt_shows_the_play_triangle_and_only_the_bit_moves_it() {
     // The negative half, which is the part that makes the one above mean anything: the triangle is there
     // because the shell asked for it. The same frame with the bit the firmware does **not** pass moves
     // exactly one cell — the start slot, to the pause bar.
-    let mut started = view("Bioluminescent", 0, TOTAL, 0, "IDLE");
+    let mut started = view(TITLE_SYNTHETIC, 0, TOTAL, 0, "IDLE");
     started.shows_play = false;
     assert!(
         ui.update(&started, &mut writes),
@@ -999,20 +1010,20 @@ fn the_focus_ring_is_centred_on_the_item_and_the_map_carries_no_indicator() {
     let mut writes = surface::Writes::new();
     paint_static(&mut ui, &mut canvas);
 
-    let zero = view("Bioluminescent", 0, TOTAL, 0, "PLAYING");
+    let zero = view(TITLE_SYNTHETIC, 0, TOTAL, 0, "PLAYING");
     // The first update paints the clock, the title and the bar; a second identical frame is the
     // still-frame case, and that is the baseline a focus move must not change.
     ui.update(&zero, &mut writes);
     assert!(!ui.update(&zero, &mut writes), "a still frame repainted");
 
-    let mut first = view("Bioluminescent", 0, TOTAL, 0, "PLAYING");
+    let mut first = view(TITLE_SYNTHETIC, 0, TOTAL, 0, "PLAYING");
     first.focus = Some(0);
     assert!(
         !ui.update(&first, &mut writes),
         "entering the focus wrote map cells; the indicator is an OBJ (R6/UI-4)"
     );
 
-    let mut second = view("Bioluminescent", 0, TOTAL, 0, "PLAYING");
+    let mut second = view(TITLE_SYNTHETIC, 0, TOTAL, 0, "PLAYING");
     second.focus = Some(1);
     assert!(
         !ui.update(&second, &mut writes),
@@ -1203,18 +1214,12 @@ fn the_composite_is_printable_for_a_human() {
     let mut canvas = Canvas::new();
     paint_static(&mut ui, &mut canvas);
     let mut writes = surface::Writes::new();
-    ui.update(&view("Bioluminescent", 0, TOTAL, 0, "PLAYING"), &mut writes);
+    ui.update(&view(TITLE_SYNTHETIC, 0, TOTAL, 0, "PLAYING"), &mut writes);
     canvas.apply_stacked(&writes);
     canvas.print("0:00, playing");
 
     ui.update(
-        &view(
-            "Bioluminescent",
-            61 * geometry::RATE_HZ,
-            TOTAL,
-            30,
-            "PAUSED",
-        ),
+        &view(TITLE_SYNTHETIC, 61 * geometry::RATE_HZ, TOTAL, 30, "PAUSED"),
         &mut writes,
     );
     canvas.apply_stacked(&writes);
@@ -1226,13 +1231,7 @@ fn the_composite_is_printable_for_a_human() {
     let mut focused_ui = surface::Surface::new();
     let mut focused = Canvas::new();
     paint_static(&mut focused_ui, &mut focused);
-    let mut framed = view(
-        "Bioluminescent",
-        61 * geometry::RATE_HZ,
-        TOTAL,
-        30,
-        "PAUSED",
-    );
+    let mut framed = view(TITLE_SYNTHETIC, 61 * geometry::RATE_HZ, TOTAL, 30, "PAUSED");
     framed.focus = Some(1);
     focused_ui.update(&framed, &mut writes);
     focused.apply_stacked(&writes);
@@ -1301,11 +1300,8 @@ fn every_write_names_a_tile_that_exists_in_the_tileset_it_names() {
     // A boot frame, a long title, every second of a minute, every bar cell, and every state word: the
     // four things whose tile indices are computed rather than declared.
     for (title, word) in [
-        ("Bioluminescent", "PLAYING"),
-        (
-            "Bioluminescent Overdriven: An Unreasonably Long Album Title",
-            "PAUSED",
-        ),
+        (TITLE_SYNTHETIC, "PLAYING"),
+        (TITLE_TOO_LONG, "PAUSED"),
         ("iiiiiiiiiiiiiiiiiiiiiiiiiiii", "BUFFER"),
         ("", "SKIP"),
     ] {
@@ -1495,7 +1491,7 @@ fn the_foreground_padding_shows_the_band_art_beneath() {
     ui.paint_icons(&mut writes);
     canvas.apply_layer(album_player::preview::LAYER_TEXT, &writes);
 
-    ui.update(&view("Bioluminescent", 0, TOTAL, 0, "PLAYING"), &mut writes);
+    ui.update(&view(TITLE_SYNTHETIC, 0, TOTAL, 0, "PLAYING"), &mut writes);
     canvas.apply_layer(album_player::preview::LAYER_TEXT, &writes);
 
     // The clock is 9 characters in a 12-cell box; its 10th cell (x = 80, y = 144) is padding. The
@@ -1514,10 +1510,11 @@ fn the_foreground_padding_shows_the_band_art_beneath() {
 // 2b PR-(3): the title card (A12) and the scene registry
 // ---------------------------------------------------------------------------------------------
 
-/// The card the app builds for this fixture's album: 3 tracks, 9:37 (rounded up to 10 min).
+/// A synthetic title card: 3 tracks, 9:37 (rounded up to 10 min). Every field is invented for these
+/// legs, not read from the baked album, so the card legs prove the same thing whichever album is baked.
 fn fixture_card() -> surface::Card<'static> {
     surface::Card {
-        title: "Bioluminescent",
+        title: TITLE_SYNTHETIC,
         artist: "unknown",
         year: 2026,
         n_tracks: 3,
@@ -2605,4 +2602,304 @@ fn the_obj_plan_takes_its_palette_bank_from_the_top_of_obj_palette_memory() {
     // and `OBJ_BANKS_NEEDED` is no longer the right answer.
     assert_eq!(chrome::PALETTE_TEXT, chrome::PALETTE_CHROME);
     assert_eq!(chrome::PALETTE_TEXT, layout::CHROME_PALETTE);
+}
+
+// ---------------------------------------------------------------------------------------------
+// CHROME-OBJ (§5.7, §11 note (5)): the presentation module. The legs above hold the *plan* (which
+// entry a cell owns, which OBJ tile a glyph is); these hold the module that consumes it — every write
+// a chrome update makes lands on its entry, the entry's attributes draw what the BG cell drew, and the
+// composite through the OBJ path is the composite through the map.
+// ---------------------------------------------------------------------------------------------
+
+use album_player::chrome_obj::{self, ObjShadow, Route};
+use album_player::preview;
+
+/// A batch's writes in a batch of their own (`Writes` is not `Clone`: the ROM never copies one).
+fn copy(writes: &surface::Writes) -> surface::Writes {
+    let mut out = surface::Writes::new();
+    for w in writes.as_slice() {
+        assert!(out.push(*w));
+    }
+    out
+}
+
+/// The OBJ legs' two titles. They are **synthetic input** to the title renderer, invented for these
+/// legs: they name no track of any album, and nothing here reads the baked album, so a different album
+/// changes neither the titles nor what the legs prove. What the legs need is a shape, not a name:
+///
+/// * `TITLE_FILLS_BOX` draws a glyph in **every** column of the title box, the last included, so the
+///   last column's object is shown;
+/// * `TITLE_SHORT` is shorter, so the columns it leaves blank must **hide** their objects.
+///
+/// `fixture_titles` asserts both shapes against the declared title box, so a layout that widens the
+/// box fails here by name instead of quietly weakening the legs that use them.
+const TITLE_FILLS_BOX: &str = "Synthetic long title";
+const TITLE_SHORT: &str = "Short";
+
+/// The title box's width in cells, with the two synthetic titles held to the shapes the legs need.
+fn fixture_titles() -> u32 {
+    let title = surface::TITLE.expect("the product variant declares a title");
+    let columns = layout::ELEMENTS[title].w / chrome::TILE_PX;
+    assert_eq!(
+        TITLE_FILLS_BOX.chars().count() as u32,
+        columns,
+        "TITLE_FILLS_BOX must be exactly as many characters as the title box has columns"
+    );
+    assert!(
+        (TITLE_SHORT.chars().count() as u32) < columns,
+        "TITLE_SHORT must leave columns of the title box blank"
+    );
+    columns
+}
+
+/// The chrome batches one run makes, in order: the boot icons, the boot frame, a second in, a minute
+/// in and paused, a track change to a shorter title, and the bar walked across every one of its cells.
+fn chrome_batches() -> Vec<surface::Writes> {
+    fixture_titles();
+    let mut ui = surface::Surface::new();
+    let mut out = Vec::new();
+    let mut writes = surface::Writes::new();
+    ui.paint_icons(&mut writes);
+    out.push(copy(&writes));
+    let frames = [
+        view(TITLE_FILLS_BOX, 0, TOTAL, 0, "IDLE"),
+        view(TITLE_FILLS_BOX, geometry::RATE_HZ, TOTAL, 1, "PLAYING"),
+        view(TITLE_FILLS_BOX, 61 * geometry::RATE_HZ, TOTAL, 9, "PAUSED"),
+        view(TITLE_SHORT, 0, TOTAL / 3, 0, "PLAYING"),
+    ];
+    for v in &frames {
+        ui.update(v, &mut writes);
+        out.push(copy(&writes));
+    }
+    for cell in 0..=layout::BAR_CELLS {
+        ui.update(
+            &view(TITLE_SHORT, 5, TOTAL / 3, cell, "PLAYING"),
+            &mut writes,
+        );
+        out.push(copy(&writes));
+    }
+    out
+}
+
+/// Every write a chrome update makes is taken by the OBJ path: an entry in the chrome's range, or the
+/// lower row of a tall object above it. None is left on the foreground map — which is what lets a
+/// chrome-only pass take no `commit` — and every entry the run names is inside `OBJ_ENTRY_FIRST..
+/// OBJ_ENTRY_LIMIT`, the slots agb's object path does not own.
+#[test]
+fn every_chrome_write_lands_on_an_obj_entry_and_none_stays_on_the_map() {
+    let mut shadow = ObjShadow::new();
+    let mut entries = 0usize;
+    let mut seen = std::collections::BTreeSet::new();
+    for (i, batch) in chrome_batches().iter().enumerate() {
+        for w in batch.as_slice() {
+            match chrome_obj::route(w) {
+                Route::Entry { entry, .. } => {
+                    assert!(
+                        (layout::OBJ_ENTRY_FIRST..layout::OBJ_ENTRY_LIMIT)
+                            .contains(&u32::from(entry)),
+                        "batch {i}: entry {entry} is outside the chrome's range"
+                    );
+                    seen.insert(entry);
+                }
+                Route::Covered => {}
+                Route::Bg => panic!(
+                    "batch {i}: the write at ({}, {}) was left on the foreground map",
+                    w.x, w.y
+                ),
+            }
+        }
+        let applied = shadow.apply(batch, |w| {
+            panic!("batch {i}: ({}, {}) fell back to the map", w.x, w.y)
+        });
+        assert_eq!(applied.bg, 0);
+        entries += applied.entries;
+    }
+    assert!(entries > 0, "the run changed no entry");
+    // The run draws every item, the clock, the title and the bar: at least that many entries were named.
+    assert!(
+        seen.len() >= layout::ITEM_SLOTS.len() + layout::ELEMENTS[surface::BAR].w as usize / 8,
+        "only {} entries were named",
+        seen.len()
+    );
+}
+
+/// The composite through the OBJ path is the composite through the map, pixel for pixel and cell for
+/// cell. This is the claim the preview snapshots rest on: `CHROME-OBJ` changes how the chrome reaches
+/// the screen and not what it shows, so the same batches drawn both ways must make one picture.
+#[test]
+fn the_obj_composite_is_the_bg_composite_pixel_for_pixel() {
+    let mut via_map = preview::Canvas::new();
+    let mut via_obj = preview::Canvas::new();
+    let mut ui = surface::Surface::new();
+    let mut writes = surface::Writes::new();
+    for canvas in [&mut via_map, &mut via_obj] {
+        surface::Surface::paint_page(&mut writes);
+        canvas.apply_layer(preview::LAYER_SCENE, &writes);
+        surface::Surface::paint_blank(&mut writes);
+        canvas.apply_layer(preview::LAYER_SCENE, &writes);
+        surface::Surface::paint_page(&mut writes);
+        canvas.apply_layer(preview::LAYER_CHROME, &writes);
+        ui.paint_static(&mut writes);
+        canvas.apply_layer(preview::LAYER_CHROME, &writes);
+        surface::Surface::paint_page(&mut writes);
+        canvas.apply_layer(preview::LAYER_TEXT, &writes);
+    }
+    for batch in chrome_batches() {
+        via_map.apply_layer(preview::LAYER_TEXT, &batch);
+        assert_eq!(via_obj.apply_chrome(&batch).bg, 0);
+        assert_eq!(
+            via_map.ascii(),
+            via_obj.ascii(),
+            "the character grid differs between the map and the OBJ path"
+        );
+        for py in 0..layout::SCREEN_ROWS * 8 {
+            for px in 0..layout::SCREEN_COLS * 8 {
+                let (mv, mb) = via_map.pixel(px, py);
+                let (ov, ob) = via_obj.pixel(px, py);
+                assert_eq!(
+                    preview::palette_rgb(mb, mv),
+                    preview::palette_rgb(ob, ov),
+                    "pixel ({px}, {py}) differs: map index {mv} bank {mb}, obj index {ov} bank {ob}"
+                );
+            }
+        }
+    }
+    // And the OBJ side really drew it: the chrome's ink comes from objects, not from the map.
+    assert!(via_obj.objects().shown() > 0);
+}
+
+/// One 8×16 object per glyph column is sound only because the atlas stores a glyph's two rows as
+/// consecutive tiles — what a 1D-mapped tall object reads. Held for every glyph the atlas carries, and
+/// the router's half of it: the lower row's write is `Covered`, the top row's is a tall object.
+#[test]
+fn a_glyph_column_is_one_tall_object_whose_lower_half_is_the_next_tile() {
+    for code in 0x20u32..=0x7e {
+        let c = char::from_u32(code).unwrap();
+        let (Some(top), Some(bottom)) = (glyphs::tile_for(c, 0), glyphs::tile_for(c, 1)) else {
+            continue;
+        };
+        if top == glyphs::BLANK_TILE {
+            continue;
+        }
+        assert_eq!(
+            bottom,
+            top + 1,
+            "{c:?}: the lower row is not the next atlas tile"
+        );
+    }
+    let e = &layout::ELEMENTS[surface::CLOCK];
+    let (x, y) = ((e.x / 8) as u8, (e.y / 8) as u8);
+    let tile = glyphs::tile_for('1', 0).unwrap();
+    let top = surface::Write {
+        x,
+        y,
+        tile,
+        bank: chrome::BANK_TEXT,
+        source: surface::Source::Glyph,
+    };
+    let lower = surface::Write {
+        y: y + 1,
+        tile: tile + 1,
+        ..top
+    };
+    assert_eq!(chrome_obj::route(&lower), Route::Covered);
+    let Route::Entry { entry, attrs } = chrome_obj::route(&top) else {
+        panic!("the clock's first cell did not route to an entry");
+    };
+    assert_eq!(Some(entry), surface::obj_entry(surface::CLOCK, 0, 0, 0));
+    assert_eq!(
+        attrs[0] >> 14,
+        0b10,
+        "a glyph column is not a tall (8×16) object"
+    );
+    assert_eq!((attrs[1] >> 14) & 0b11, 0, "a glyph column is not size 0");
+    assert_eq!(
+        u32::from(attrs[0] & 0xFF),
+        e.y,
+        "the object's y is not the cell's"
+    );
+    assert_eq!(
+        u32::from(attrs[1] & 0x1FF),
+        e.x,
+        "the object's x is not the cell's"
+    );
+    assert_eq!(Some(attrs[2] & 0x3FF), surface::obj_tile_for_glyph(tile));
+    assert_eq!(
+        (attrs[2] >> 12) as u8,
+        surface::obj_palette_bank(),
+        "the object does not name the chrome's OBJ bank"
+    );
+    assert_eq!((attrs[2] >> 10) & 0b11, 0, "the chrome is not priority 0");
+    assert_eq!(attrs[3], 0, "a regular object's affine word is not 0");
+}
+
+/// The shadow is written sparsely: a batch that re-states what an entry holds changes nothing (so a
+/// still frame presents nothing), and a column that loses its glyph **hides** its object rather than
+/// drawing a transparent one, which would spend the per-line budget on nothing.
+#[test]
+fn the_shadow_is_sparse_and_a_blank_column_hides_its_object() {
+    let columns = fixture_titles();
+    let mut ui = surface::Surface::new();
+    let mut shadow = ObjShadow::new();
+    let mut writes = surface::Writes::new();
+    ui.update(&view(TITLE_FILLS_BOX, 0, TOTAL, 0, "PLAYING"), &mut writes);
+    let first = shadow.apply(&writes, |_| {});
+    assert!(first.entries > 0);
+    assert_eq!(
+        shadow.apply(&writes, |_| {}).entries,
+        0,
+        "re-applying the same batch changed an entry"
+    );
+    let title = surface::TITLE.expect("the product variant declares a title");
+    let last = surface::obj_entry(title, 0, columns - 1, 0).unwrap();
+    assert!(
+        !chrome_obj::is_hidden(&shadow.entry(last)),
+        "the title box's last column draws no glyph"
+    );
+    ui.update(&view(TITLE_SHORT, 0, TOTAL, 0, "PLAYING"), &mut writes);
+    shadow.apply(&writes, |_| {});
+    assert!(
+        chrome_obj::is_hidden(&shadow.entry(last)),
+        "a column a shorter title left blank still shows an object"
+    );
+    assert_eq!(
+        shadow.entry(0),
+        chrome_obj::HIDDEN,
+        "slot 0 is the ring's, not the shadow's"
+    );
+    assert_eq!(
+        chrome_obj::BYTES,
+        layout::OBJ_CHROME_ENTRIES as usize * 8,
+        "the shadow is not the derived entry term × 8 B"
+    );
+}
+
+/// The three OBJ tile blocks the boot upload writes are the plan's, end to end: each starts where the
+/// plan put it, is as long as the term it counts, and is a verbatim run of the table it copies.
+#[test]
+fn the_obj_tile_upload_is_the_plans_three_blocks_verbatim() {
+    let blocks = chrome_obj::tile_blocks();
+    let expect = [
+        (layout::OBJ_GLYPH_BASE, layout::OBJ_GLYPH_TILES),
+        (layout::OBJ_ICON_BASE, layout::OBJ_ICON_TILES),
+        (layout::OBJ_BAR_BASE, layout::OBJ_BAR_TILES),
+    ];
+    let mut total = 0;
+    for ((base, words), (want_base, want_tiles)) in blocks.iter().zip(expect) {
+        assert_eq!(*base, want_base);
+        assert_eq!(words.len() as u32, want_tiles * 8);
+        total += want_tiles;
+    }
+    assert_eq!(total, layout::OBJ_CHROME_TILES);
+    assert_eq!(
+        blocks[2].0 + layout::OBJ_BAR_TILES,
+        layout::OBJ_TILES_BUDGET
+    );
+    // Verbatim: the OBJ copy of the play drawing is the BG tile's bytes.
+    let play = surface::obj_tile_for_icon(chrome::ICON_PLAY).unwrap();
+    let words = chrome_obj::obj_tile_words(play).unwrap();
+    for row in 0..8 {
+        let b = &chrome::TILES[chrome::ICON_PLAY as usize][row * 4..row * 4 + 4];
+        assert_eq!(words[row], u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    }
 }

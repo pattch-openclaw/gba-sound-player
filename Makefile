@@ -2271,7 +2271,7 @@ album-layout-test: toolchain-check
 	  [ $$status -eq 0 ] \
 	    || { tail -n 60 $(abspath $(ALBUM_LAYOUT_GATE_LOG)); echo "album-layout-test: the surface's host legs did not pass — see $(ALBUM_LAYOUT_GATE_LOG)"; exit 1; }; \
 	  s=$$(sed -n 's/^test result: ok\. \([0-9][0-9]*\) passed.*/\1/p' $(abspath $(ALBUM_LAYOUT_GATE_LOG)) | tail -1); \
-	  [ -n "$$s" ] && [ "$$s" -ge 44 ] || { echo "album-layout-test: collected '$$s' surface tests, needs >= 44 — the boot frame, the redraw rule, the clock, the bar, the line cut, the tile indices, the tiles, the palettes, the selected skin's fills (CHROME-ART-2), the two rectangles, the bar-cell conversion, the bar's three §9.3 legs — follows the song and is full at the end of its track, at most one move per displayed second at every stride and length, and the uncapped control that names the defect the cap exists to stop (ALBUM-UI.md §9.3), the icon packing, the source-aware composite, the batch's overflow count, the page fill, the layered fall-through, the focus ring's placement leg (ALBUM-UI.md §4.2 option C, UI-4: a 16x16 OBJ centred on the item's cell, with no map cells for the indicator), the list scene drawing its own window through the generic text row with marks placed by kind (ALBUM-UI.md §5.2), the boot screen painting the card composition plus a prompt that fits its declared box (§6.1, §7.2), and the boot prompt drawing the play triangle with no pause bar anywhere on the frame (§7.2's inert chrome) are the whole of what 2a draws, and the chrome's OBJ index plan is six more legs (§11 note (5), ruling 4b): every hot cell owns exactly one OAM entry and the entries are the derived count, nothing outside a declared box owns one, an element's object heights add up to its declared pitch, every OBJ tile the plan reserves comes from a table that already exists, and the atlas is the top of OBJ tile memory where the loader's allocator cannot reach, and the chrome's OBJ palette bank is the top of OBJ palette memory with exactly one bank because every block indexes the same role table"; exit 1; }
+	  [ -n "$$s" ] && [ "$$s" -ge 49 ] || { echo "album-layout-test: collected '$$s' surface tests, needs >= 49 — the boot frame, the redraw rule, the clock, the bar, the line cut, the tile indices, the tiles, the palettes, the selected skin's fills (CHROME-ART-2), the two rectangles, the bar-cell conversion, the bar's three §9.3 legs — follows the song and is full at the end of its track, at most one move per displayed second at every stride and length, and the uncapped control that names the defect the cap exists to stop (ALBUM-UI.md §9.3), the icon packing, the source-aware composite, the batch's overflow count, the page fill, the layered fall-through, the focus ring's placement leg (ALBUM-UI.md §4.2 option C, UI-4: a 16x16 OBJ centred on the item's cell, with no map cells for the indicator), the list scene drawing its own window through the generic text row with marks placed by kind (ALBUM-UI.md §5.2), the boot screen painting the card composition plus a prompt that fits its declared box (§6.1, §7.2), and the boot prompt drawing the play triangle with no pause bar anywhere on the frame (§7.2's inert chrome) are the whole of what 2a draws, and the chrome's OBJ index plan is six more legs (§11 note (5), ruling 4b): every hot cell owns exactly one OAM entry and the entries are the derived count, nothing outside a declared box owns one, an element's object heights add up to its declared pitch, every OBJ tile the plan reserves comes from a table that already exists, and the atlas is the top of OBJ tile memory where the loader's allocator cannot reach, and the chrome's OBJ palette bank is the top of OBJ palette memory with exactly one bank because every block indexes the same role table; and CHROME-OBJ's presentation module is five more (§11 note (5), ladder step (b)): every chrome write a run makes lands on an OAM entry in the chrome's range and none stays on the map, the composite through the OBJ path is the composite through the map pixel for pixel, a glyph column is one 8x16 object whose lower half is the next atlas tile with its attributes encoding the plan, the shadow is sparse and a blank column hides its object, and the boot upload is the plan's three tile blocks verbatim"; exit 1; }
 	@echo "album-layout-test passed: §9.0's nine fireable 2a refusals each fired by id on a spec written"
 	@echo "  to be wrong about it, the measured face/interaction geometry reproduces from the tracked files"
 	@echo "  with every expected number labelled by its source, the declared bar grid reaches the ALBM1 header"
@@ -2601,6 +2601,26 @@ album-short-bake: toolchain-check format uli-enc-build uli-pin-tool
 #     have them (3 s → 2, 2 s → 1, 1 s → 0), so a bar that froze at zero is a red gate too.
 #     `final_cell=` is printed and not bounded — with the fixture closing on a 2 s track it is the end of
 #     the grid, but the completion claim above is the one the target holds.
+# `CHROME-OBJ` (ALBUM-PLAYER.md §5.7, §11 note (5)): the run's `obj: present` row, read by every ROM
+# gate that plays the album. A chrome change reaches the screen through the OBJ range the vblank
+# handler presents, so: at least one pass changed the chrome and took no commit (`chrome_only`), the
+# handler presented a changed range (`presents`), nothing fell back to the foreground map (`bg=0`),
+# the shadow is the derived entry term × 8 B, and the chrome no longer drives the commit count — what
+# still commits (focus moves, scene paints) is fewer passes than the chrome-only ones. `deferred=` is
+# printed, not bounded: it is ruling 2's witness for whether a per-frame consumer needs a second buffer.
+# $(1) = the log, $(2) = the target's name.
+album_obj_check = grep -Eq '^\[album-rom\] obj: present chrome_only=[1-9][0-9]* commits=[0-9]+ presents=[1-9][0-9]* deferred=[0-9]+ republishes=[1-9][0-9]* batches=[0-9]+ entries=[0-9]+ max_entries=[0-9]+ shown=[1-9][0-9]* bg=0 shadow=[0-9]+B range=[0-9]+\.\.[0-9]+ \[PASS\]$$' $(1) \
+	    || { echo "$(2): the 'obj: present' row is missing, not [PASS], or shows a chrome write left on the map (bg!=0), no chrome-only pass, or no present — CHROME-OBJ's path did not carry the chrome; see $(1)"; exit 1; }; \
+	  ochrome=$$(sed -n 's/^\[album-rom\] obj: present chrome_only=\([0-9][0-9]*\) .*/\1/p' $(1)); \
+	  ocommits=$$(sed -n 's/^\[album-rom\] obj: present chrome_only=[0-9]* commits=\([0-9][0-9]*\) .*/\1/p' $(1)); \
+	  oshadow=$$(sed -n 's/^\[album-rom\] obj: present .* shadow=\([0-9][0-9]*\)B .*/\1/p' $(1)); \
+	  oentries=$$(sed -n 's/^\[album-rom\] obj: focus .* chrome derived [0-9]*\/\([0-9][0-9]*\) of ceiling.*/\1/p' $(1)); \
+	  [ -n "$$oentries" ] && [ "$$oshadow" -eq $$((oentries * 8)) ] \
+	    || { echo "$(2): the OBJ shadow is $$oshadow B, not the derived entry term ($$oentries) × 8 B (§11 note (5), ruling 2)"; exit 1; }; \
+	  [ "$$ocommits" -lt "$$ochrome" ] \
+	    || { echo "$(2): $$ocommits commits against $$ochrome chrome-only passes — the chrome is still driving the commit count"; exit 1; }; \
+	  sed -n 's/^\[album-rom\] obj: present /  obj: present /p' $(1)
+
 album-short-test: album-short-bake toolchain-check
 	cd $(ALBUM_CRATE_DIR) && $(CARGO) build --release --target $(TARGET_SPEC) --bin album-play \
 	  $(call album_uli2_features,$(ALBUM_SHORT)),replay-script-a,product-start
@@ -2635,7 +2655,8 @@ album-short-test: album-short-bake toolchain-check
 	  [ "$$moves" = 3 ] \
 	    || { echo "album-short-test: moves='$$moves', needs exactly 3 — one move per interior displayed second (3 s → 2, 2 s → 1, 1 s → 0); a bar that never moves has not met §9.3 clause 1's other half"; exit 1; }; \
 	  grep -q '^\[album-rom\] traversal: visits=6 ' $(ALBUM_SHORT_LOG) \
-	    || { echo "album-short-test: the run did not visit all six tracks of the fixture — check 'product-start', which is what makes track 0 playable"; exit 1; }
+	    || { echo "album-short-test: the run did not visit all six tracks of the fixture — check 'product-start', which is what makes track 0 playable"; exit 1; }; \
+	  $(call album_obj_check,$(ALBUM_SHORT_LOG),album-short-test)
 	@echo "album-short-test passed: six tracks of three seconds or less played to the album's end with zero"
 	@echo "  underflows; the bar followed the song and ended full on each of the three visits long enough"
 	@echo "  to have a displayed second, and moved at most once per second doing it (§9.3, both claims)."
@@ -2675,7 +2696,8 @@ album-card-test: toolchain-check album-bake
 	  [ -n "$$cwait" ] && [ "$$cwait" -le 20 ] \
 	    || { echo "album-card-test: ACT-2 failed — a pending paint waited '$$cwait' video frames, past the 20-frame deadline"; exit 1; }; \
 	  [ -n "$$ccells" ] && [ "$$ccells" -ge 1 ] \
-	    || { echo "album-card-test: the paint line names no painted cells — the card did not go through the budget path"; exit 1; }
+	    || { echo "album-card-test: the paint line names no painted cells — the card did not go through the budget path"; exit 1; }; \
+	  $(call album_obj_check,$(ALBUM_CARD_LOG),album-card-test)
 	@echo "album-card-test passed: the R edges painted the title card, the verdict holds, the ring never underflowed, and ACT-1/ACT-2 hold"
 
 # `VIZ`'s runtime witness (AP-6, ALBUM-PLAYER.md §8): the card arm's walk plus one more `R`, onto the
@@ -2745,7 +2767,8 @@ album-viz-test: toolchain-check album-bake
 	      || { echo "album-viz-test: the script's two Select presses did not hide and bring back the backdrop (want 'shown=true backdrop_toggles=2')"; exit 1; }; \
 	  fi; \
 	  echo "  $$vizline"; \
-	  grep '^\[album-rom\] input: \(vblank\|steady\)' $$log | sed 's/^/  /'
+	  grep '^\[album-rom\] input: \(vblank\|steady\)' $$log | sed 's/^/  /'; \
+	  $(call album_obj_check,$$log,album-viz-test)
 	@echo "album-viz-test passed: the meter was reached and drawn, the reactors ran every frame from VBlank, and the audio ledger, the handler's grace, the producer frame, the visualiser's own per-frame share and the paint budget all held"
 
 # UI-5's ACT-3: the gate script plus one `Select` edge **immediately after a skip**, so the entry is
@@ -3228,7 +3251,8 @@ album-test: toolchain-check album-bake
 	  done; \
 	  n=$$(grep -c '^\[album-rom\]' $(ALBUM_TEST_LOG) || true); \
 	  [ "$$n" -ge 60 ] \
-	    || { echo "album-test: the log holds $$n '[album-rom]' lines, needs >= 60 — an empty or truncated log is not a pass"; exit 1; }
+	    || { echo "album-test: the log holds $$n '[album-rom]' lines, needs >= 60 — an empty or truncated log is not a pass"; exit 1; }; \
+	  $(call album_obj_check,$(ALBUM_TEST_LOG),album-test)
 	@grep -E '^\[album-rom\] (traversal|visits: |skip: skips|skips: |pause: pairs|pause [0-9]|advance: |advances: |input: edges|input: pass|input: take_latency|latency: |input: vblank ISR)' $(ALBUM_TEST_LOG)
 	@echo "album-test passed: the album played through to its end with every gated term true — underflows=0,"
 	@echo "  coalesced=0, late=0, every skip's cover 5 periods with old=0 (the weaker witness: at zero gain"

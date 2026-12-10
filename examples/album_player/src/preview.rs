@@ -16,9 +16,15 @@
 //! Host-only (`#[cfg(not(target_arch = "arm"))]`): it allocates, and the ROM never needs it.
 
 use crate::chrome;
+use crate::chrome_obj::{self, ObjShadow};
 use crate::glyphs;
 use crate::layout;
 use crate::surface::{Source, Write, Writes};
+
+/// The bank [`Canvas::pixel`] reports for an object's pixel: the OBJ palette bank the plan derived,
+/// with this bit set so it cannot be mistaken for the BG bank of the same number (OBJ palette memory
+/// is a separate address space).
+pub const OBJ_PALETTE: u8 = 0x80;
 
 /// Words per 4bpp tile in the atlas. `glyphs.rs` asserts `GLYPHS.len() == ATLAS_TILES * 8`, so this
 /// is a fact the generated module already guarantees rather than a number this file chose.
@@ -36,10 +42,14 @@ const GLYPH_WORDS_PER_TILE: usize = 8;
 /// keeps those two questions apart for exactly this reason; a compositor that quietly merged them is
 /// how a layer bug becomes a comment bug.
 ///
-/// All three layers here are **backgrounds**, which is what the ROM draws today: no cell of any
-/// product image is an OBJ, and the chrome-as-OBJ path is `CHROME-OBJ`'s work (§5.7, §11's note (5));
-/// AP-3c's arms measure the alternatives, they do not land them. So a picture from this canvas is evidence about the map path — the whole-screenblock
-/// copy, the transparent fall-through — and none about sprites.
+/// The three layers are **backgrounds**. Since `CHROME-OBJ` the chrome's hot set (clock, state word,
+/// title, bar, item drawings) is not on any of them: [`Canvas::apply_chrome`] routes a chrome batch
+/// through [`chrome_obj::route`] exactly as the ROM's `Painted::apply` does, into the same
+/// [`ObjShadow`] the vblank handler presents, and [`Canvas::pixel`] composites those objects above
+/// the backgrounds — priority 0, over the priority-0 foreground, lower OAM index on top, the order the
+/// hardware uses. The foreground layer keeps its page fill and whatever the OBJ path left there (none on
+/// the product variant), so a picture from this canvas is the OBJ path's picture, not a BG stand-in for
+/// it.
 pub const LAYER_SCENE: usize = 0;
 pub const LAYER_CHROME: usize = 1;
 pub const LAYER_TEXT: usize = 2;
@@ -49,6 +59,8 @@ pub const LAYERS: usize = 3;
 /// in a top layer falls through to the layer below, exactly as a GBA background does.
 pub struct Canvas {
     cells: [[[Option<Write>; layout::SCREEN_COLS as usize]; layout::SCREEN_ROWS as usize]; LAYERS],
+    /// The chrome's OAM range, as the ROM's shadow holds it.
+    objects: ObjShadow,
 }
 
 impl Canvas {
@@ -56,7 +68,85 @@ impl Canvas {
     pub fn new() -> Self {
         Self {
             cells: [[[None; layout::SCREEN_COLS as usize]; layout::SCREEN_ROWS as usize]; LAYERS],
+            objects: ObjShadow::new(),
         }
+    }
+
+    /// Apply a **chrome** batch the way the ROM's `Painted::apply` does: each write to the OAM entry
+    /// the derived plan gives its cell, and only what the OBJ path cannot take to the foreground layer.
+    pub fn apply_chrome(&mut self, writes: &Writes) -> chrome_obj::Applied {
+        let mut fallback = Writes::new();
+        let applied = self.objects.apply(writes, |w| {
+            let _ = fallback.push(*w);
+        });
+        self.apply_layer(LAYER_TEXT, &fallback);
+        applied
+    }
+
+    /// The chrome's object range as this canvas holds it — the shadow the ROM would present.
+    #[must_use]
+    pub fn objects(&self) -> &ObjShadow {
+        &self.objects
+    }
+
+    /// The topmost shown chrome object covering pixel `(px, py)`, as `(attrs, row inside it)`. Lower
+    /// OAM index wins, as on the hardware.
+    fn object_at(&self, px: u32, py: u32) -> Option<([u16; 4], u32, u32)> {
+        let mut entry = layout::OBJ_ENTRY_FIRST as u16;
+        while u32::from(entry) < layout::OBJ_ENTRY_LIMIT {
+            let a = self.objects.entry(entry);
+            entry += 1;
+            if chrome_obj::is_hidden(&a) {
+                continue;
+            }
+            let x = u32::from(a[1] & 0x1FF);
+            let y = u32::from(a[0] & 0xFF);
+            let height = if a[0] >> 14 == 0b10 { 16 } else { 8 };
+            if px >= x && px < x + 8 && py >= y && py < y + height {
+                return Some((a, px - x, py - y));
+            }
+        }
+        None
+    }
+
+    /// One pixel of the chrome's objects: its colour index, or 0 where no object draws ink.
+    fn object_pixel(&self, px: u32, py: u32) -> u8 {
+        let Some((a, tx, ty)) = self.object_at(px, py) else {
+            return 0;
+        };
+        // An 8×16 object in 1D mapping reads its lower half from the next tile.
+        let tile = (a[2] & 0x3FF) + (ty / 8) as u16;
+        match chrome_obj::obj_tile_words(tile) {
+            Some(words) => ((words[(ty % 8) as usize] >> (4 * tx)) & 0x0F) as u8,
+            None => 0,
+        }
+    }
+
+    /// The cell an object draws at screen cell `(x, y)`, as the BG write that would draw the same
+    /// tile — so the character grid names a sprite exactly as it named the map cell it replaced.
+    fn object_cell(&self, x: usize, y: usize) -> Option<Write> {
+        let (a, _, ty) = self.object_at(x as u32 * 8, y as u32 * 8)?;
+        let tile = u32::from((a[2] & 0x3FF) + (ty / 8) as u16);
+        let (source, tile) = if tile >= layout::OBJ_BAR_BASE {
+            (
+                Source::Chrome,
+                chrome::BAR_FIRST as u32 + tile - layout::OBJ_BAR_BASE,
+            )
+        } else if tile >= layout::OBJ_ICON_BASE {
+            (
+                Source::Chrome,
+                chrome::FILL_TILES as u32 + tile - layout::OBJ_ICON_BASE,
+            )
+        } else {
+            (Source::Glyph, tile - layout::OBJ_GLYPH_BASE)
+        };
+        Some(Write {
+            x: x as u8,
+            y: y as u8,
+            tile: tile as u16,
+            bank: OBJ_PALETTE,
+            source,
+        })
     }
 
     /// Apply a batch of writes to one layer, exactly as the ROM's map for that background would take
@@ -93,7 +183,10 @@ impl Canvas {
         (0..layout::SCREEN_ROWS as usize)
             .map(|y| {
                 (0..layout::SCREEN_COLS as usize)
-                    .map(|x| cell_char(self.cell_at(y, x)))
+                    .map(|x| match self.object_cell(x, y) {
+                        Some(object) => cell_char(Some(&object)),
+                        None => cell_char(self.cell_at(y, x)),
+                    })
                     .collect()
             })
             .collect()
@@ -127,6 +220,12 @@ impl Canvas {
     /// the backdrop. This is the composition the hardware performs, per pixel.
     #[must_use]
     pub fn pixel(&self, px: u32, py: u32) -> (u8, u8) {
+        // The chrome's objects: priority 0, above every background (an OBJ sorts over a BG of the same
+        // priority). A transparent object pixel falls through to the layers below.
+        let value = self.object_pixel(px, py);
+        if value != 0 {
+            return (value, OBJ_PALETTE | surface_obj_bank());
+        }
         let cell_x = (px / chrome::TILE_PX) as usize;
         let cell_y = (py / chrome::TILE_PX) as usize;
         let tx = px % chrome::TILE_PX;
@@ -259,6 +358,11 @@ fn tile_pixel(source: Source, tile: u16, tx: u32, ty: u32) -> u8 {
     }
 }
 
+/// The chrome's OBJ palette bank, from the one place it is named.
+fn surface_obj_bank() -> u8 {
+    crate::surface::obj_palette_bank()
+}
+
 /// One pixel of a backdrop map entry: its tile from `assets::BACKDROP_WORDS` (one `u32` per row, pixel
 /// `x` at bit `4x`), read through the entry's H and V flips as the hardware does.
 fn backdrop_pixel(entry: u16, tx: u32, ty: u32) -> u8 {
@@ -272,13 +376,19 @@ fn backdrop_pixel(entry: u16, tx: u32, ty: u32) -> u8 {
 /// bits into the low ones so `0x1F` becomes `255` rather than `248`.
 #[must_use]
 pub fn palette_rgb(bank: u8, value: u8) -> [u8; 3] {
-    let table = if bank == chrome::BANK_CHROME {
+    // OBJ palette memory: the chrome's one bank holds `CHROME_PALETTE` (ruling 4b), the same table the
+    // two BG banks load — so a sprite and the map cell it replaced are the same colour by construction.
+    let table = if bank & OBJ_PALETTE != 0 {
+        &layout::CHROME_PALETTE
+    } else if bank == chrome::BANK_CHROME {
         &chrome::PALETTE_CHROME
     } else {
         &chrome::PALETTE_TEXT
     };
     // The meter at rest: each segment's unlit colour (the ROM animates the bank from there).
-    let raw = if bank == crate::ui::scene::meter::BANK {
+    let raw = if bank & OBJ_PALETTE != 0 {
+        table[value as usize & 0x0F]
+    } else if bank == crate::ui::scene::meter::BANK {
         crate::ui::scene::meter::dim(value & 0x0F)
     } else if crate::viz::BACKDROP && bank == crate::viz::backdrop::BANK {
         crate::assets::BACKDROP_PALETTE[value as usize & 0x0F]

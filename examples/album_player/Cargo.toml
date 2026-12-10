@@ -173,6 +173,11 @@ state-word = []
 # uninitialised shows whatever was there. `make album-diff-rom` builds the pair so the two can be
 # flashed side by side. Off by default; a default build always includes the fill.
 no-page-fill = []
+# Measurement arm, never a product image: place `CHROME-OBJ`'s range shadow in `.iwram` instead of
+# EWRAM. It exists for ALBUM-PLAYER.md §11 note (5) ruling 3's A/B — the shadow defaults to EWRAM, and
+# it moves only if the pair (the `obj:` row's present cost, the pass and producer-frame worsts, and
+# the memory gate) says to. Off by default.
+obj-shadow-iwram = []
 
 [[test]]
 name = "album_pack_host"
