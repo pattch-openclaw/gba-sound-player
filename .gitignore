@@ -218,6 +218,10 @@ __pycache__/
 # accident (§9.1's amended note, Q23). The page and the script beside it are tracked.
 /album-generator/assets/*
 !/album-generator/assets/README.md
+# RB-2's album folders (`album-generator/albums/<folder>/`, one album each, scanned into an
+# album.toml): a person's music, never tracked. Its README is the only tracked member.
+/album-generator/albums/*
+!/album-generator/albums/README.md
 # The generator's ROMs (RB-γ, ruled 2026-12-07): production output, never tracked.
 /album-generator/build/
 # The generator's derived config (OQ-4): an intermediate beside the test albums, removed by
