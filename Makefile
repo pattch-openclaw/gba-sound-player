@@ -2674,7 +2674,9 @@ album-short-test: album-short-bake toolchain-check
 #     the feeder and the model (`transport=IDLE periods=0 focus=none icon=play`);
 #   * the first end was logged, not shown (`end: session=1 verdict PASSED`), and the second ends PASSED;
 #   * both sessions reach `end=ALBUM_END` over all six tracks with `underflows=0` and a clean audit;
-#   * the same heap address at both prompts (`heap_probe`): the session left no block behind;
+#   * the same heap address at both prompts (`heap_probe`) and the same five producer buffer
+#     addresses in both sessions (`heap: session=`): the session left no block behind, and the
+#     buffers, which are allocated after everything else the session puts on the heap, did not move;
 #   * the backdrop is still hidden in session 2 (`shown=false backdrop_toggles=1`): the listener's
 #     Select survived the restart.
 ALBUM_END_CONFIG := examples/album_player/album-end.toml
@@ -2706,6 +2708,10 @@ album-end-test: album-end-bake toolchain-check
 	  [ "$$n" = 2 ] || { echo "album-end-test: $$n session rows, needs 2 — the album did not come back to the prompt (see $$log)"; exit 1; }; \
 	  heaps=$$(sed -n 's/^\[album-rom\] session: n=[12] at_end=restart heap=\(0x[0-9A-F]*\).*/\1/p' $$log | sort -u | wc -l); \
 	  [ "$$heaps" = 1 ] || { echo "album-end-test: the heap probe moved between sessions — a session left a block behind (see $$log)"; exit 1; }; \
+	  bufs=$$(grep -c '^\[album-rom\] heap: session=[12] producer=' $$log); \
+	  [ "$$bufs" = 2 ] || { echo "album-end-test: $$bufs producer buffer rows, needs 2 (see $$log)"; exit 1; }; \
+	  layouts=$$(sed -n 's/^\[album-rom\] heap: session=[12] producer=\([0-9a-fx,]*\)$$/\1/p' $$log | sort -u | wc -l); \
+	  [ "$$layouts" = 1 ] || { echo "album-end-test: the producer's buffers moved between sessions — the heap did not come back to its first layout (see $$log)"; exit 1; }; \
 	  zero=$$(grep -c '^\[album-rom\] boot: screen=boot cells=[0-9]* transport=IDLE periods=0 focus=none icon=play ' $$log); \
 	  [ "$$zero" = 2 ] || { echo "album-end-test: $$zero prompts read the zero state, needs 2 — the restart did not return to the unstarted state (see $$log)"; exit 1; }; \
 	  grep -q '^\[album-rom\] end: session=1 verdict PASSED .*back to the boot screen' $$log \
@@ -2721,6 +2727,7 @@ album-end-test: album-end-bake toolchain-check
 	  grep '^\[album-rom\] viz: on ' $$log | tail -1 | grep -q ' shown=false backdrop_toggles=1$$' \
 	    || { echo "album-end-test: the backdrop the listener hid in session 1 was not still hidden in session 2 (see $$log)"; exit 1; }; \
 	  grep '^\[album-rom\] session: ' $$log | sed 's/^\[album-rom\] /  /'; \
+	  grep '^\[album-rom\] heap: ' $$log | sed 's/^\[album-rom\] /  /'; \
 	  grep '^\[album-rom\] end: ' $$log | sed 's/^\[album-rom\] /  /'
 	@echo "album-end-test passed: the album ended, the cart came back to PRESS START with no focus and the"
 	@echo "  backdrop as the listener left it, and a second session played to the end as cleanly as the first,"

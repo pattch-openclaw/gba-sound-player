@@ -215,15 +215,20 @@ impl PlatformState {
     /// tables and the hot transform buffers in IWRAM (the split is measured at −897 mean cycles in
     /// `crates/uli-lite-gba/src/decoder.rs`'s own docs). **One decoder state per image**, as in that
     /// player: `get` is called once per album open, and a build holding two live `UliSource`s would
-    /// alias these statics. `backend::Source` is one value, and this arm never replaces one once it
-    /// exists (a cold start re-seeks — see [`PcmSource::reset_decoder_state`]).
+    /// alias these statics. `backend::Source` is one value, and this arm never replaces one while it
+    /// is live (a cold start re-seeks — see [`PcmSource::reset_decoder_state`]). Since `END`
+    /// (`ALBUM-UI.md` §7.5) the ROM opens the album **once per session**: the previous session's
+    /// source is dropped before the next is opened, so there is still one live source, and the new one
+    /// inherits these statics as they were left. That is the state a mid-album skip back to the first
+    /// track starts from too, and `start_track` takes the stream from there.
     ///
     /// `unsafe` for the statics only, on the arm that is allowed to use it (`src/lib.rs` forbids
     /// unsafe on the host). The borrow is `'static` because the storage is a static.
     fn get() -> Self {
         Self {
             // SAFETY: single-threaded, no other borrower of these statics — this type is the only
-            // way any of them is reached in this crate, and `Uli2Source` is constructed once.
+            // way any of them is reached in this crate, and only one `Uli2Source` is live at a time
+            // (one per session under `END`, each dropped before the next is opened).
             tables: unsafe { &mut *core::ptr::addr_of_mut!(TABLES) },
             // SAFETY: as above.
             class: unsafe { &mut *core::ptr::addr_of_mut!(CLASS) },

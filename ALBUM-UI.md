@@ -1090,8 +1090,35 @@ down for good. `restart` needs:
 - **The prompt's row reads its terms.** `boot: … transport= periods= focus=` are read from the
   transport, the feeder's served periods and the model, no longer printed as literals. That row is the
   restart's zero-state witness.
-- **The leak witness.** `session: n=… heap=0x…` prints, at each prompt, the address of a fresh
-  one-word allocation (`heap_probe`).
+- **The leak witnesses.** `session: n=… heap=0x…` prints, at each prompt, the address of a fresh
+  one-word allocation (`heap_probe`). `heap: session=… producer=…` prints the addresses of the
+  producer's five buffers, which are the largest blocks a session allocates and the last ones it
+  allocates, so a block the previous session left behind moves at least one of them. It reads their
+  own addresses and allocates nothing, so it cannot fail on a full heap. It is out of line,
+  `log_producer_heap`.
+- **What a session puts in each memory (the memory profile across a restart, AGENTS.md gotcha 13).**
+  Nothing moves between memories, and a restart places nothing the first session did not:
+  - *Heap (EWRAM), per session, all freed at the restart:* the producer's five buffers (about 7 KB),
+    the Timer1 interrupt handler (agb allocates two small blocks for it; dropping it unregisters it),
+    and the verdict and input-report strings, which are freed as soon as they are printed.
+  - *Stack (IWRAM), per session:* the `Uli2Source` (1,384 B), the producer, the focus model and the
+    bar ledger. They are locals of the one `main` frame, which each turn of the loop reuses, so the
+    stack does not grow.
+  - *Statics, reset in place:* the ring, `Stats`, the transport, the session clock and the run
+    ledgers (`reset_session`). The ULI2 decoder's tables (`TABLES`, `CLASS`, `HOT`) are **not** reset.
+    The next session's source inherits them as the previous one left them, which is the state a
+    mid-album skip back to track 1 starts from too; `start_track` takes the stream from there. One
+    source is live at a time, because the previous session's source is dropped before the next is
+    opened.
+  - *Built once at power-on, never again:* the backgrounds, the tilesets, the focus ring's sprite (in
+    VRAM), the chrome's OBJ range, the backdrop, the album, the input source and the VBlank handler.
+    A restart re-loads the chrome's OBJ range with what it already holds, and allocates no VRAM.
+  - *CPU, not memory:* each session re-runs `open_source`'s pin cross-check and the first track's
+    gate before the prompt. Nothing from them stays allocated, and the listener is still reaching for
+    Start.
+  - *Fixed with this record:* the codec-free (`backend-stub`) arm leaked its synthetic track list on
+    every `open_source`, i.e. once per restart. No gate or listener's ROM builds that arm, but it now
+    leaks the list once and reuses it.
 - **Build rules.** `deep-audit` and every replay script except `replay-script-end` refuse
   `AT_END_RESTART` at compile time.
 - **Measured:**
@@ -1099,8 +1126,21 @@ down for good. `restart` needs:
     and both heap probes are `0x02021608`. Both sessions play six tracks to `end=ALBUM_END` with
     `underflows=0` and a clean audit. Session 1's verdict is logged and session 2 ends `PASSED`. The
     `viz:` row reads `shown=false backdrop_toggles=1` in session 2.
-  - `main`'s frame is **2,624 B**, from 2,840 B on the base commit with the same features: the loop
-    costs no stack.
+  - The producer's buffers are at the same five addresses in both sessions:
+    `0x2025268, 0x2025a68, 0x2026268, 0x2026a68, 0x2026c68`. A one-off run that also allocated a
+    16 KB block after them put it at `0x2029be8` in both sessions. The heap comes back to the layout
+    the first session found.
+  - `main`'s frame, read from the ELF's prologue, on three builds. Each is unchanged by the
+    `heap:` row, which is out of line:
+
+    | build | frame |
+    |---|---|
+    | `album-test` (`input-replay deep-audit`) | **2,624 B**, from 2,840 B on the base commit with the same features: the loop costs no stack |
+    | the product image (`make album-rom`) | 2,520 B |
+    | `album-end-test` (`replay-script-end`, no `deep-audit`) | 2,816 B |
+
+    EWRAM on the product image is 129,948 B of 262,144 B and `.iwram` is 26,120 B. Both are the same
+    before and after the `heap:` row and the stub fix.
   - `album-test` (ULI2) is unchanged: producer frame 235,520 c, `.iwram` 26,120 B.
 - **Witnessed on hardware (AP-7a, 2026-12-10):** a `generate.sh` player image at the defaults (three clips, ~17 s, with a backdrop) on a GBA 001 and a GBA SP. Over several restarts on both units, the focus ring came back to the zero state each time, the backdrop stayed shown when it was shown and hidden when it was hidden, and no problem appeared.
 

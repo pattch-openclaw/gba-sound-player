@@ -734,6 +734,24 @@ mod rom {
         core::ptr::from_ref::<u32>(&probe) as usize
     }
 
+    /// `END`'s second leak witness (§7.5): the producer's five buffers are the largest blocks a
+    /// session allocates, and they come after everything else the session puts on the heap, so a block
+    /// the previous session left behind moves at least one of them. Reading their own addresses costs
+    /// no allocation, unlike a wide probe, which could fail on a full heap. Out of line because the
+    /// formatting arguments cost `main`'s frame 192 B when the row was written in place.
+    #[inline(never)]
+    fn log_producer_heap(session: u32, producer: &Producer<'_>) {
+        agb::println!(
+            "[album-rom] heap: session={} producer={:p},{:p},{:p},{:p},{:p}",
+            session,
+            producer.interleaved.as_ptr(),
+            producer.left.as_ptr(),
+            producer.right.as_ptr(),
+            producer.bytes_l.as_ptr(),
+            producer.bytes_r.as_ptr()
+        );
+    }
+
     /// The shipped arm samples the keypad; `input-replay` swaps the compiled-in script in.
     #[cfg(not(feature = "input-replay"))]
     type RomSource = keys::Hardware;
@@ -5081,10 +5099,20 @@ mod rom {
 
     /// [`open_source`]'s codec-free arm: the same pin cross-check, then a synthetic track list
     /// derived from the manifest (no second copy of the album's numbers lives in this file).
+    ///
+    /// The list is leaked because `StubSource` borrows it for `'static`, and it is leaked **once**:
+    /// `END` opens the source again every session, and a leak per open would grow the heap by one
+    /// track list per restart. The manifest is the same album every time, so the first list serves
+    /// every later session.
     #[cfg(not(any(feature = "backend-flac", feature = "backend-uli2")))]
     fn open_source(album: &Album<'static>) -> Result<backend::Source, SourceError> {
         use album_player::backend::stub::{StubSource, StubTrack};
+        static mut TRACKS: Option<&'static [StubTrack]> = None;
         backend::verify_pins(album)?;
+        // SAFETY: single-threaded, and `main` is this static's only user, once per session.
+        if let Some(tracks) = unsafe { *core::ptr::addr_of!(TRACKS) } {
+            return Ok(StubSource::new(tracks));
+        }
         let tracks: Vec<StubTrack> = (0..album.n_tracks())
             .map(|index| {
                 let track = album.track(index);
@@ -5096,7 +5124,10 @@ mod rom {
                 }
             })
             .collect();
-        Ok(StubSource::new(Vec::leak(tracks)))
+        let tracks: &'static [StubTrack] = Vec::leak(tracks);
+        // SAFETY: as above.
+        unsafe { core::ptr::addr_of_mut!(TRACKS).write(Some(tracks)) };
+        Ok(StubSource::new(tracks))
     }
 
     // ---------------------------------------------------------- the verdict terms
@@ -5580,6 +5611,7 @@ mod rom {
             let mut producer = Producer::new(&mut source, START_TRACK);
             #[cfg(not(feature = "backend-uli2"))]
             let mut producer = Producer::new(source, START_TRACK);
+            log_producer_heap(session, &producer);
 
             // ---- prefill (ring only; the consumer does not exist yet)
             let prefilled = match producer.prefill(PREFILL_SAMPLES) {
