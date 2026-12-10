@@ -1,0 +1,55 @@
+# A short album for **hand-run hardware checks** (AP-7a; ALBUM-PLAYER.md §11 note (5), step (c)).
+#
+# The product album (`album.toml`) with only its two 30 s clips: the same cover, visualiser, backdrop,
+# layout and per-codec clocks, so the screen and the audio path are the product's, but a playthrough
+# reaches its verdict in about a minute instead of the product album's ~10. The tracks are the same
+# windows of the same master under the same titles as `album.toml`'s clips 1 and 2: nothing here is
+# invented metadata.
+#
+# Build it without the content proofs, which add ~75 s of CPU after the music and prove decoder
+# bit-exactness rather than anything a person checks by eye or ear:
+#
+#   make album-player-rom ALBUM=examples/album_player/album_hardware.toml              # ULI2
+#   make album-player-rom ALBUM=examples/album_player/album_hardware.toml BACKEND=flac # FLAC
+#
+# Both write `album-player-fast.gba`; copy each one aside before building the other. Bake the product
+# album again afterwards (`make album-bake`): every bake writes the same generated files.
+
+[art]
+cover       = "assets/images/bioluminescent.jpeg"
+mode        = "cover"
+box         = "128x128"
+palette_max = 15
+bit_depth   = 4
+bleed       = false
+dither      = "bayer2"
+
+[viz]
+streams = ["loud", "beat"]
+cover_pulse = "medium"
+backdrop = "pirate-bg"
+backdrop_speed = "normal"
+backdrop_pulse = "subtle"
+
+[album]
+title  = "Bioluminescent"
+artist = "unknown"
+year   = 2026
+fixture = true
+
+[out]
+backend    = "uli2"
+clock      = { uli2 = "c32768", flac = "c16384" }  # the codecs' defaults, as album.toml declares
+cart_bytes = 33554432
+
+[[track]]
+file         = "assets/sound/bioluminescent.wav"
+title        = "Bioluminescent Clip 1"
+start_sample = 96000          # t = 1.0 s at the master's 96,000 Hz
+end_sample   = 2976000        # + 30 s
+
+[[track]]
+file         = "assets/sound/bioluminescent.wav"
+title        = "Bioluminescent Clip 2"
+start_sample = 5472000        # t = 57.0 s at the master's 96,000 Hz
+end_sample   = 8352000        # + 30 s
