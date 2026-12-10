@@ -320,6 +320,15 @@ impl<const RING: usize> RingFeed<RING> {
         }
     }
 
+    /// Back to [`RingFeed::new`]'s state, in place: both ledgers at zero. The bytes are left as
+    /// they are, because a position is a residue of the ledgers and nothing reads a slot before
+    /// the producer writes it. In place, because a ring is too large to rebuild as a temporary on
+    /// the GBA's stack.
+    pub fn reset(&mut self) {
+        self.pushed = 0;
+        self.consumed = 0;
+    }
+
     /// Samples appended so far (monotonic) — the producer's ledger.
     #[must_use]
     pub fn pushed(&self) -> usize {
@@ -682,6 +691,27 @@ mod tests {
         // Empty queue: nothing left to drop, still no ledger movement.
         assert_eq!(ring.truncate(), 0);
         assert_eq!(ring.pushed(), pushed);
+    }
+
+    #[test]
+    fn reset_is_a_new_ring_and_delivers_the_next_frame_whole() {
+        // `END`'s restart: a ring that played a session goes back to the ledgers of a new one, and
+        // the first frame after it lands at position 0 and comes out whole, residue or not.
+        let mut ring = RingFeed::<4>::new();
+        let mut hl = Fnv1a64::new();
+        let mut hr = Fnv1a64::new();
+        ring.push_frame(&[256, 512, 768], &[256, 512, 768], &mut hl, &mut hr)
+            .unwrap();
+        let mut dl = [0u8; 2];
+        let mut dr = [0u8; 2];
+        assert_eq!(ring.take_chunk(&mut dl, &mut dr, 2, false), Chunk::Full);
+        ring.reset();
+        assert_eq!((ring.pushed(), ring.consumed(), ring.ready()), (0, 0, 0));
+        assert_eq!(ring.free_samples(), 4);
+        ring.push_frame(&[1024, 1280], &[1024, 1280], &mut hl, &mut hr)
+            .unwrap();
+        assert_eq!(ring.take_chunk(&mut dl, &mut dr, 2, false), Chunk::Full);
+        assert_eq!(dl, [4u8, 5]);
     }
 
     #[test]

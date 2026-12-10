@@ -17,7 +17,7 @@
         uli-overlay-test uli-kernel-twin \
         album-probe-art album-probe-test album-probe-rom album-probe \
         album-bake album-flac-bake album-clean album-pack-check album-seam-test album-geometry-test album-layout-test album-glyphs-test album-rom album-rom-test album-player-rom album-print-rom album-generate album-generate-clean album-generate-check album-test album-card-test album-viz-test album-paint-test album-list-test album-art-check album-viz-check album-sprites-check \
-        album-refusal-test album-uli2-bake album-uli2-pack-check album-uli2-seam-test album-uli2-rom-test album-uli2-test album-short-bake album-short-test \
+        album-refusal-test album-uli2-bake album-uli2-pack-check album-uli2-seam-test album-uli2-rom-test album-uli2-test album-short-bake album-short-test album-end-bake album-end-test \
         album-preview album-snapshots album-preview-check album-diff-rom \
         clean clean-cache check help toolchain-check target-spec-check
 
@@ -2663,6 +2663,76 @@ album-short-test: album-short-bake toolchain-check
 	@echo "  underflows; the bar followed the song and ended full on each of the three visits long enough"
 	@echo "  to have a displayed second, and moved at most once per second doing it (§9.3, both claims)."
 
+# **`END`'s witness (ALBUM-UI.md §7.5, V1-U12): a listener's ROM comes back to the boot screen.** The
+# fixture is the short album with the two things a listener's album has and the test album's do not:
+# `[play] at_end = "restart"` and a backdrop to toggle. It is derived from the tracked
+# `album_short.toml` beside it (a bake writes beside its config), never tracked, so the short album stays the one
+# source. `replay-script-end` presses Start, Right (the chrome takes the focus) and Select (the
+# backdrop is hidden), lets the album end, and presses Start again at the second prompt; the second
+# session ends on the verdict, so the run terminates. The legs:
+#   * two sessions, and the session's `boot:` row both times reads the zero state from the transport,
+#     the feeder and the model (`transport=IDLE periods=0 focus=none icon=play`);
+#   * the first end was logged, not shown (`end: session=1 verdict PASSED`), and the second ends PASSED;
+#   * both sessions reach `end=ALBUM_END` over all six tracks with `underflows=0` and a clean audit;
+#   * the same heap address at both prompts (`heap_probe`) and the same five producer buffer
+#     addresses in both sessions (`heap: session=`): the session left no block behind, and the
+#     buffers, which are allocated after everything else the session puts on the heap, did not move;
+#   * the backdrop is still hidden in session 2 (`shown=false backdrop_toggles=1`): the listener's
+#     Select survived the restart.
+ALBUM_END_CONFIG := examples/album_player/album-end.toml
+ALBUM_END_ROM := album-end.gba
+ALBUM_END_LOG := album-end-test.log
+album-end-bake: toolchain-check format uli-enc-build uli-pin-tool
+	@test -f "$(ALBUM_SHORT)" || { echo "album-end-bake: $(ALBUM_SHORT) does not exist"; exit 1; }
+	@mkdir -p $(dir $(ALBUM_END_CONFIG))
+	@sed 's/^at_end = "verdict"$$/at_end = "restart"/' $(ALBUM_SHORT) > $(ALBUM_END_CONFIG)
+	@printf '\n[viz]\nstreams = ["loud", "beat"]\nbackdrop = "pirate-bg"\n' >> $(ALBUM_END_CONFIG)
+	@grep -q '^at_end = "restart"$$' $(ALBUM_END_CONFIG) \
+	  || { echo "album-end-bake: $(ALBUM_SHORT) no longer declares at_end = \"verdict\", so the derived fixture does not restart"; exit 1; }
+	$(ALBUM_ULI2_TOOL_ENV) python3 scripts/album_bake.py "$(ALBUM_END_CONFIG)"
+	$(call album_glyph_step,$(ALBUM_END_CONFIG),,)
+
+album-end-test: album-end-bake toolchain-check
+	cd $(ALBUM_CRATE_DIR) && $(CARGO) build --release --target $(TARGET_SPEC) --bin album-play \
+	  $(call album_uli2_features,$(ALBUM_END_CONFIG)),replay-script-end,product-start
+	agb-gbafix $(ALBUM_ROM_BIN) -o $(ALBUM_END_ROM)
+	@status=0; \
+	  timeout -k 5 240 $(GBA_TEST_RUNNER) $(ALBUM_END_ROM) > $(ALBUM_END_LOG) 2>&1 || status=$$?; \
+	  [ $$status -eq 124 ] \
+	    && echo "album-end-test: the runner ended at the leash (exit 124), which is the pass path" \
+	    || echo "album-end-test: the runner exited $$status; the log is still the verdict"; \
+	  log=$(ALBUM_END_LOG); \
+	  grep -q '^\[album-rom\] FAIL' $$log \
+	    && { grep '^\[album-rom\] FAIL' $$log; echo "album-end-test: a FAIL line — see $$log"; exit 1; } || true; \
+	  n=$$(grep -c '^\[album-rom\] session: n=[12] at_end=restart heap=' $$log); \
+	  [ "$$n" = 2 ] || { echo "album-end-test: $$n session rows, needs 2 — the album did not come back to the prompt (see $$log)"; exit 1; }; \
+	  heaps=$$(sed -n 's/^\[album-rom\] session: n=[12] at_end=restart heap=\(0x[0-9A-F]*\).*/\1/p' $$log | sort -u | wc -l); \
+	  [ "$$heaps" = 1 ] || { echo "album-end-test: the heap probe moved between sessions — a session left a block behind (see $$log)"; exit 1; }; \
+	  bufs=$$(grep -c '^\[album-rom\] heap: session=[12] producer=' $$log); \
+	  [ "$$bufs" = 2 ] || { echo "album-end-test: $$bufs producer buffer rows, needs 2 (see $$log)"; exit 1; }; \
+	  layouts=$$(sed -n 's/^\[album-rom\] heap: session=[12] producer=\([0-9a-fx,]*\)$$/\1/p' $$log | sort -u | wc -l); \
+	  [ "$$layouts" = 1 ] || { echo "album-end-test: the producer's buffers moved between sessions — the heap did not come back to its first layout (see $$log)"; exit 1; }; \
+	  zero=$$(grep -c '^\[album-rom\] boot: screen=boot cells=[0-9]* transport=IDLE periods=0 focus=none icon=play ' $$log); \
+	  [ "$$zero" = 2 ] || { echo "album-end-test: $$zero prompts read the zero state, needs 2 — the restart did not return to the unstarted state (see $$log)"; exit 1; }; \
+	  grep -q '^\[album-rom\] end: session=1 verdict PASSED .*back to the boot screen' $$log \
+	    || { echo "album-end-test: session 1 did not end by logging its verdict and restarting (see $$log)"; exit 1; }; \
+	  grep -q '^\[album-rom\] verdict PASSED' $$log \
+	    || { echo "album-end-test: the second session did not end on 'verdict PASSED' (see $$log)"; exit 1; }; \
+	  ends=$$(grep -c '^\[album-rom\] traversal: visits=6 .*end=ALBUM_END' $$log); \
+	  [ "$$ends" = 2 ] || { echo "album-end-test: $$ends sessions played all six tracks to end=ALBUM_END, needs 2"; exit 1; }; \
+	  feeds=$$(grep -c '^\[album-rom\] feed: pushed=.* underflows=0 ' $$log); \
+	  [ "$$feeds" = 2 ] || { echo "album-end-test: $$feeds sessions with underflows=0, needs 2"; exit 1; }; \
+	  audits=$$(grep -c 'audit: .*coalesced=0 late=0' $$log); \
+	  [ "$$audits" = 2 ] || { echo "album-end-test: $$audits sessions with a clean period audit, needs 2"; exit 1; }; \
+	  grep '^\[album-rom\] viz: on ' $$log | tail -1 | grep -q ' shown=false backdrop_toggles=1$$' \
+	    || { echo "album-end-test: the backdrop the listener hid in session 1 was not still hidden in session 2 (see $$log)"; exit 1; }; \
+	  grep '^\[album-rom\] session: ' $$log | sed 's/^\[album-rom\] /  /'; \
+	  grep '^\[album-rom\] heap: ' $$log | sed 's/^\[album-rom\] /  /'; \
+	  grep '^\[album-rom\] end: ' $$log | sed 's/^\[album-rom\] /  /'
+	@echo "album-end-test passed: the album ended, the cart came back to PRESS START with no focus and the"
+	@echo "  backdrop as the listener left it, and a second session played to the end as cleanly as the first,"
+	@echo "  with no heap growth (ALBUM-UI.md §7.5, V1-U12)."
+
 # 2b PR-(3)'s card arm: the gate script plus three `R` edges that walk
 # blank -> art -> list -> title_card (`LIST` put the list into the cycle), so the card's paint
 # path runs with live audio: a scene-map write into the region background, its own commit, and
@@ -3398,7 +3468,7 @@ clean-outputs: album-clean
 album-clean:
 	@rm -f $(ALBUM_BLOB) $(ALBUM_ULI2_BLOB) $(ALBUM_ASSETS_DIR)/art1.bin $(ALBUM_ASSETS_DIR)/alvz1.bin $(ALBUM_ASSETS_DIR)/*.gfp
 	@rm -f $(ALBUM_ASSETS_RS) $(ALBUM_LAYOUT_RS) $(ALBUM_LAYOUT_REPORT) $(ALBUM_GLYPHS_RS)
-	@rm -f $(ALBUM_CRATE_DIR)/album-generated.toml
+	@rm -f $(ALBUM_CRATE_DIR)/album-generated.toml $(ALBUM_CRATE_DIR)/album-end.toml
 	@rm -f album-*.gba
 	@echo "album-clean: the album bake's generated files, the derived config and the album ROMs are removed"
 

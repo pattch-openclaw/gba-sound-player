@@ -534,7 +534,10 @@ mod rom {
         content_pushed: u32,
     }
 
-    static STATS: Mutex<RefCell<Stats>> = Mutex::new(RefCell::new(Stats {
+    static STATS: Mutex<RefCell<Stats>> = Mutex::new(RefCell::new(STATS_ZERO));
+
+    /// The power-on [`Stats`], and what a restart puts back (`END`, [`reset_session`]).
+    const STATS_ZERO: Stats = Stats {
         finished: false,
         underflows: 0,
         handler_entries: 0,
@@ -553,7 +556,7 @@ mod rom {
         dropped_samples: 0,
         cover_samples: 0,
         content_pushed: 0,
-    }));
+    };
 
     /// The playback transport (§4.4, PR-3b-ii-B2a): the state the main loop drives and the hand-off
     /// gain the feeder applies, in one cell — so "is the hand-off faded?" has exactly one answer.
@@ -689,6 +692,65 @@ mod rom {
     /// run (nothing may keep sampling into a stopped timer, and the numbers the log prints must be
     /// the ones the run produced).
     static INPUT: Mutex<RefCell<Option<Input<RomSource>>>> = Mutex::new(RefCell::new(None));
+
+    /// `END` (ALBUM-UI.md §7.5): put every per-session static back to its power-on value, so the
+    /// next session's boot starts from the state a power-on does. Called with the chain stopped and
+    /// the seam removed, so neither interrupt half can see a field mid-reset.
+    ///
+    /// **Out of line on purpose.** `Visits` and its siblings are rebuilt from their `const`
+    /// constructors, and those temporaries must live in this frame for the length of the call, not
+    /// join `main`'s frame for the whole run: the ULI2 arm's stack is 6,392 B (`AGENTS.md` gotcha
+    /// 13). The ring is reset in place for the same reason; at 2 × `RING_SAMPLES` bytes it cannot be
+    /// a temporary at all.
+    ///
+    /// **Kept, on purpose:** `FRAME_LATCH` (the video clock is the cart's, not the session's), the
+    /// OBJ present counters (whole-cart totals), and `viz::arm::SHADOW`, which holds the backdrop's
+    /// `Select` state that §7.5 rules survives a restart.
+    #[inline(never)]
+    fn reset_session() {
+        critical_section::with(|cs| {
+            FEED.borrow_ref_mut(cs).reset();
+            BUFS.borrow_ref_mut(cs).next = 0;
+            *STATS.borrow_ref_mut(cs) = STATS_ZERO;
+            *TRANSPORT.borrow_ref_mut(cs) = Transport::new();
+        });
+        position::reset();
+        // SAFETY: the main thread is these statics' only user, and the session that borrowed them
+        // has ended; the next borrow is taken after this returns.
+        unsafe {
+            core::ptr::addr_of_mut!(VISITS).write(Visits::new());
+            core::ptr::addr_of_mut!(SKIPS).write(Skips::new());
+            core::ptr::addr_of_mut!(ADVANCES).write(Advances::new());
+            core::ptr::addr_of_mut!(PAUSES).write(Pauses::new());
+        }
+    }
+
+    /// `END`'s leak witness: the address of a fresh one-word heap block, printed at each session's
+    /// prompt. agb's allocator reuses freed blocks, so a session that left a block behind moves this
+    /// address; equal addresses across sessions are the "no heap growth" reading (§7.5).
+    #[inline(never)]
+    fn heap_probe() -> usize {
+        let probe = alloc::boxed::Box::new(0u32);
+        core::ptr::from_ref::<u32>(&probe) as usize
+    }
+
+    /// `END`'s second leak witness (§7.5): the producer's five buffers are the largest blocks a
+    /// session allocates, and they come after everything else the session puts on the heap, so a block
+    /// the previous session left behind moves at least one of them. Reading their own addresses costs
+    /// no allocation, unlike a wide probe, which could fail on a full heap. Out of line because the
+    /// formatting arguments cost `main`'s frame 192 B when the row was written in place.
+    #[inline(never)]
+    fn log_producer_heap(session: u32, producer: &Producer<'_>) {
+        agb::println!(
+            "[album-rom] heap: session={} producer={:p},{:p},{:p},{:p},{:p}",
+            session,
+            producer.interleaved.as_ptr(),
+            producer.left.as_ptr(),
+            producer.right.as_ptr(),
+            producer.bytes_l.as_ptr(),
+            producer.bytes_r.as_ptr()
+        );
+    }
 
     /// The shipped arm samples the keypad; `input-replay` swaps the compiled-in script in.
     #[cfg(not(feature = "input-replay"))]
@@ -2569,6 +2631,49 @@ mod rom {
     #[cfg(all(feature = "input-replay", feature = "replay-script-a"))]
     const REPLAY_SCRIPT_A: &[(u32, u16)] = &[(2, keys::BTN_START), (4, 0)];
 
+    /// **`END`'s witness (ALBUM-UI.md §7.5): two sessions of an `at_end = "restart"` album.** `Start`
+    /// begins session 1, `Right` gives the chrome the focus (the ring is shown) and `Select` hides the
+    /// backdrop. The album then plays to its end, and the cart must come back to the prompt with no
+    /// focus and the backdrop still hidden. The second `Start` begins session 2, which plays to the end
+    /// and, being the script's last ([`REPLAY_SESSIONS`]), ends on the verdict, so the run terminates.
+    ///
+    /// The frames are the replay's own sampled frames, and nothing samples between a session's drain
+    /// and the next prompt, so frame 1000 is the second prompt on any album shorter than ~15 s. The
+    /// fixture (`make album-end-test`) is the six-track short album, ~7 s.
+    #[cfg(all(feature = "input-replay", feature = "replay-script-end"))]
+    const REPLAY_SCRIPT_END: &[(u32, u16)] = &[
+        (2, keys::BTN_START),
+        (4, 0),
+        (60, keys::BTN_RIGHT),
+        (62, 0),
+        (100, keys::BTN_SELECT),
+        (102, 0),
+        (1000, keys::BTN_START),
+        (1002, 0),
+    ];
+
+    /// How many album ends a REPLAY run plays before its verdict. One, except on `END`'s witness,
+    /// whose script plays the album twice. A hardware build has no such bound: under
+    /// `at_end = "restart"` it comes back to the prompt for as long as the cart is on.
+    #[cfg(all(feature = "input-replay", feature = "replay-script-end"))]
+    const REPLAY_SESSIONS: u32 = 2;
+    #[cfg(all(feature = "input-replay", not(feature = "replay-script-end")))]
+    const REPLAY_SESSIONS: u32 = 1;
+
+    // `END`'s two build rules. The content proofs (`deep-audit`) mean something only at a verdict, so
+    // an audited image cannot restart; and a REPLAY arm whose script stops pressing at one prompt would
+    // wait at the next one forever, so only `END`'s own script may replay a restarting album.
+    #[cfg(feature = "deep-audit")]
+    const _: () = assert!(
+        !assets::AT_END_RESTART,
+        "a deep-audit build ends on its verdict: bake the album with [play] at_end = \"verdict\" (ALBUM-UI.md §7.5)"
+    );
+    #[cfg(all(feature = "input-replay", not(feature = "replay-script-end")))]
+    const _: () = assert!(
+        !assets::AT_END_RESTART,
+        "this replay script plays one session; a restarting album needs replay-script-end (ALBUM-UI.md §7.5)"
+    );
+
     /// **B — Right, Right, then play the third track out.** The human's second leg. Two presses a
     /// few hundred ms apart (0.6 s here), each strictly after the previous transition settled, then
     /// nothing: track 3 plays to the album's end.
@@ -2708,6 +2813,8 @@ mod rom {
         not(feature = "replay-script-list")
     ))]
     const REPLAY_SCRIPT: &[(u32, u16)] = REPLAY_SCRIPT_C;
+    #[cfg(all(feature = "input-replay", feature = "replay-script-end"))]
+    const REPLAY_SCRIPT: &[(u32, u16)] = REPLAY_SCRIPT_END;
     #[cfg(all(
         feature = "input-replay",
         not(any(
@@ -2716,10 +2823,23 @@ mod rom {
             feature = "replay-script-c",
             feature = "replay-script-card",
             feature = "replay-script-act3",
-            feature = "replay-script-list"
+            feature = "replay-script-list",
+            feature = "replay-script-end"
         ))
     ))]
     const REPLAY_SCRIPT: &[(u32, u16)] = &GATE_REPLAY_SCRIPT;
+    #[cfg(all(
+        feature = "replay-script-end",
+        any(
+            feature = "replay-script-a",
+            feature = "replay-script-b",
+            feature = "replay-script-c",
+            feature = "replay-script-card",
+            feature = "replay-script-act3",
+            feature = "replay-script-list"
+        )
+    ))]
+    compile_error!("replay-script-end and another script are two different key scripts; pick one");
 
     // One script per build: two scenario features would silently pick one of them by `cfg` order.
     #[cfg(all(feature = "replay-script-a", feature = "replay-script-b"))]
@@ -4979,10 +5099,20 @@ mod rom {
 
     /// [`open_source`]'s codec-free arm: the same pin cross-check, then a synthetic track list
     /// derived from the manifest (no second copy of the album's numbers lives in this file).
+    ///
+    /// The list is leaked because `StubSource` borrows it for `'static`, and it is leaked **once**:
+    /// `END` opens the source again every session, and a leak per open would grow the heap by one
+    /// track list per restart. The manifest is the same album every time, so the first list serves
+    /// every later session.
     #[cfg(not(any(feature = "backend-flac", feature = "backend-uli2")))]
     fn open_source(album: &Album<'static>) -> Result<backend::Source, SourceError> {
         use album_player::backend::stub::{StubSource, StubTrack};
+        static mut TRACKS: Option<&'static [StubTrack]> = None;
         backend::verify_pins(album)?;
+        // SAFETY: single-threaded, and `main` is this static's only user, once per session.
+        if let Some(tracks) = unsafe { *core::ptr::addr_of!(TRACKS) } {
+            return Ok(StubSource::new(tracks));
+        }
         let tracks: Vec<StubTrack> = (0..album.n_tracks())
             .map(|index| {
                 let track = album.track(index);
@@ -4994,7 +5124,10 @@ mod rom {
                 }
             })
             .collect();
-        Ok(StubSource::new(Vec::leak(tracks)))
+        let tracks: &'static [StubTrack] = Vec::leak(tracks);
+        // SAFETY: as above.
+        unsafe { core::ptr::addr_of_mut!(TRACKS).write(Some(tracks)) };
+        Ok(StubSource::new(tracks))
     }
 
     // ---------------------------------------------------------- the verdict terms
@@ -5123,24 +5256,6 @@ mod rom {
         // (same access class, and the heap never freed the leaks anyway) with no construction temp.
         let mut ui_writes: &'static mut surface::Writes =
             unsafe { &mut *core::ptr::addr_of_mut!(UI_WRITES) };
-        // UI-1d-b: the focus model, and the accounting the gate reads. `BOOT`: the model starts
-        // **unstarted** (`ui::Boot::Unstarted`), so every action but `Start` is refused by the model
-        // itself and the refusals are counted there — a runtime that implemented the gate but forgot the
-        // witness would not pass F10 (ALBUM-UI.md §7.2).
-        let mut panes = ui::Ui::at(ui::Boot::Unstarted);
-        let focus_log: &'static mut [FocusEvent; FOCUS_LOG] =
-            unsafe { &mut *core::ptr::addr_of_mut!(FOCUS_EVENTS) };
-        let mut focus_logged = 0usize;
-        let mut focus_moves = 0u32;
-        let mut focus_cells_max = 0usize;
-        let mut focus_dirty = false;
-        let mut commits = 0u32;
-        // `CHROME-OBJ`'s witness: passes whose chrome changed and that took **no** commit, because
-        // every cell went to the OBJ range the vblank handler presents (§5.7). Before `CHROME-OBJ`
-        // each of these was a main-loop commit and its VBlank wait.
-        let mut chrome_only = 0u32;
-        // §9.3's witness, updated wherever the shell publishes a bar cell — see [`BarLedger`].
-        let mut bar = BarLedger::new();
         ui_bg.commit(&mut gfx, None);
         let after_surface = clock.read();
 
@@ -5236,1809 +5351,1913 @@ mod rom {
             chrome::TILE_COUNT,
             glyphs::ATLAS_TILES
         );
-        // The first frame with content in it: the gate's start track's title, the clock at 0:00 and
-        // the bar at its first cell. Written here rather than through `refresh_surface` because
-        // `paint` does not exist yet — the visit it tracks starts below — and this is the one frame
-        // whose view is a constant rather than a reading. Element-addressed like every other frame,
-        // so it is about forty cells rather than a screen: the title's 20 columns and the clock's 10.
-        let boot_view = surface::View {
-            title: album.track_title(START_TRACK as u32),
-            elapsed_samples: 0,
-            total_samples: assets::TRACKS[START_TRACK].n_samples,
-            bar_cell: surface::BarCell::new(0),
-            // `BOOT`: the chrome is up and **inert** at the prompt (§7.2) — clock at 0:00, bar at its first
-            // cell, and the play triangle, because the press that follows starts audio. `Idle` is not
-            // `Paused`, but the icon's rule is the action a press performs, not the state's name.
-            shows_play: chrome_shows_play(transport_state()),
-            state_word: transport_word(transport_state()),
-            // The same zero state as every other frame: R8, and UI-1d is what supplies a real index.
-            focus: None,
-        };
-        if screen.update(&boot_view, &mut *ui_writes) {
-            ui_bg.apply(&*ui_writes, &tilesets);
-            ui_bg.commit(&mut gfx, None);
-        }
-        let after_ui = clock.read();
-        agb::println!(
-            "[album-rom] start_track={} (the gate arms start at track 1; a product build starts at the record's first track)",
-            START_TRACK
-        );
-        // §14 R5's gap, stated rather than implied: R5 promises a named `DATA ERROR`, a skip forward
-        // and a stop at the end when a mid-album decode fails. PR-3b builds none of that — a decode
-        // failure aborts `FAILED` — so the omission is printed in every run's log and cannot be read
-        // as an implemented path. Building it is a later PR's work; this line is the whole of it here.
-        agb::println!(
-            "[album-rom] error path: not implemented in PR-3b; a mid-album decode failure aborts FAILED (R5 open)"
-        );
-
-        // §D-C rule 2: the generated pins against the manifest, then the arm's own constructor.
-        // `open()` cross-checks every pin (including each track's bounded content tripwire); the
-        // gate track's own container gate runs at `start_track` below, so a container this image
-        // cannot play is a boot refusal, not a first-frame surprise.
-        let mut source = match open_source(&album) {
-            Ok(source) => source,
-            Err(error) => refuse(&mut gfx, &format!("the backend refused the album: {error}")),
-        };
-        let after_open = clock.read();
-
-        // The gate track's own entry against its bake pin, field by field. `verify_pins` has
-        // already swept every track; this is the pair the rest of `main` reads numbers from.
-        let track: Track<'static> = album.track(START_TRACK as u32);
-        let pin = &assets::TRACKS[START_TRACK];
-        if track.frames != pin.frames {
-            refuse(
-                &mut gfx,
-                "the gate track's frame count disagrees with the bake's pin",
-            );
-        }
-        if track.n_samples != pin.n_samples {
-            refuse(
-                &mut gfx,
-                "the gate track's sample count disagrees with the bake's pin",
-            );
-        }
-        agb::println!(
-            "[album-rom] track {}: \"{}\" {} frames, {} samples, {} asset bytes",
-            START_TRACK,
-            track.title,
-            pin.frames,
-            pin.n_samples,
-            pin.asset_len
-        );
-
-        // The FLAC boot gate for the gate track (§D-C rule 3): profile, stereo, rate identity and
-        // the container's pins, all inside `start_track`.
-        if let Err(error) = source.start_track(START_TRACK) {
-            refuse(
-                &mut gfx,
-                &format!("track {START_TRACK} failed its boot gate: {error}"),
-            );
-        }
-        let after_gate = clock.read();
-
-        agb::println!(
-            "[album-rom] geometry: chunk={} ring={}x{}={} prefill={}x{}={} dma_words={} frame={}",
-            CHUNK,
-            RING_CHUNKS,
-            CHUNK,
-            RING_SAMPLES,
-            PREFILL_CHUNKS,
-            CHUNK,
-            PREFILL_SAMPLES,
-            CHAIN.dma_words,
-            FRAME_SAMPLES
-        );
-
-        // ---- BOOT: the screen between validation and audio (ALBUM-UI.md §7.1's placement C, §7.2;
-        // U15, U26, F10, F11, F13).
-        //
-        // Everything above this line is validation: the manifest parsed, the generated pins checked, the
-        // backend opened, the gate track's container gate passed. Everything below it is audio: the
-        // prefill, the prime, the arm. The boot screen is the difference between the two halves, and the
-        // ruling is about which side each piece of work falls on — an album that will be refused has to be
-        // refused **before** the prompt (a `PRESS START` that then refuses is the worst case §7.1 names),
-        // and an album that is accepted has to have decoded **nothing** before it.
-        //
-        // The scene is the declared one: `layout::SCENE_BOOT`, the first entry of the registry, with
-        // `cycle = false`, `focus = "none"` and `shares_image = "art"`, so its own tile term is the art
-        // scene's. It is never in the `L`/`R` ring — `surface::SceneId::cycles` reads that flag, which is
-        // why the ring is unchanged by its existing. The transport stays [`State::Idle`]: no period served,
-        // no clock moving, no gain ramp, no position to paint. The model stays at `Boot::Unstarted`: every
-        // action but `Start` is refused *by the model*, and counted there.
-        //
-        // The prompt is painted whole, here, rather than through the loop's paint scheduler: that one
-        // exists to be preempted by a producer frame, and there is no producer frame yet.
-        let boot_cells = paint_scene_whole(
-            surface::SceneId::Boot,
-            &album,
-            &mut ui_bg,
-            &mut gfx,
-            &mut ui_writes,
-            &tilesets,
-        );
-        agb::println!(
-            "[album-rom] boot: screen=boot cells={} transport=IDLE periods=0 focus=none icon={} — waiting for Start",
-            boot_cells,
-            if chrome_shows_play(transport_state()) {
-                "play"
-            } else {
-                "pause"
-            }
-        );
         // The seam, built before the prompt because building it is boot work (`keys::Replay` seeds a
-        // `ButtonController`, which allocates), and sampled from here by [`Input::boot_frame`] — from the
-        // main thread, not from the vblank handler, whose cost accounting reads the audio clock that does
-        // not exist yet. It is nevertheless **this** machine the run goes on to use: that is F13's
-        // requirement, that a key held at the prompt is a key held on the run's first pass.
+        // `ButtonController`, which allocates), and sampled at the prompt by [`Input::boot_frame`] — from
+        // the main thread, not from the vblank handler, whose cost accounting reads the audio clock that
+        // does not exist yet. It is nevertheless **this** machine the run goes on to use: that is F13's
+        // requirement, that a key held at the prompt is a key held on the run's first pass. Built once
+        // for the cart: a restart (`END`) hands the same one back to the next session's prompt.
         let mut input = Input::new(input_source);
-        let boot_ctx = ui::Context::for_scene(surface::SceneId::Boot, START_TRACK);
-        let prompt_at = clock.read();
-        let mut boot_frames = 0u32;
-        loop {
-            wait_frame();
-            boot_frames = boot_frames.saturating_add(1);
-            if input.boot_frame(&mut panes, &boot_ctx) {
-                break;
-            }
-        }
-        // The press the boot accepted is the album's first press, and it is not also its first pause: the
-        // transition it names is the arm, and the arm is the shell's work (prefill, prime, then
-        // [`Transport::arm`]), not the transport machine's — there is no `Step` for starting an album that
-        // has never run. Then F13's other half: the autorepeat burst is **held off**, not released. A
-        // direction held through the prompt must not move a row the listener never asked for, and clearing
-        // `held` would invent a release edge the keypad did not produce.
-        panes.start();
-        input.reset_repeat();
-        let boot_wait = clock.read().wrapping_sub(prompt_at);
-        agb::println!(
-            "[album-rom] boot: started frames={} refused={} — the album begins at track {}",
-            boot_frames,
-            panes.boot_refused(),
-            START_TRACK
-        );
-        // And the started screen, painted for the mirror-image reason: the loop repaints the region only
-        // when a scene *changes*, so if this line were missing the boot screen would stay on the map for
-        // the whole run. `blank` is the scene this firmware begins a run on (§5.2's option (c)); `boot`
-        // is out of the ring and is never painted again.
-        let _ = paint_scene_whole(
-            surface::SceneId::Blank,
-            &album,
-            &mut ui_bg,
-            &mut gfx,
-            &mut ui_writes,
-            &tilesets,
-        );
 
-        // The producer **borrows** the one source. Holding it by value makes the compiler copy a
-        // 1,384 B `Uli2Source` at least twice (the `open_source` result and the `Producer::new`
-        // argument) before it lands in the producer's field. The source is per-frame live data and
-        // stays on the stack exactly once; the producer is its metadata plus five `Vec` headers.
-        #[cfg(feature = "backend-uli2")]
-        let mut producer = Producer::new(&mut source, START_TRACK);
-        #[cfg(not(feature = "backend-uli2"))]
-        let mut producer = Producer::new(source, START_TRACK);
-
-        // ---- prefill (ring only; the consumer does not exist yet)
-        let prefilled = match producer.prefill(PREFILL_SAMPLES) {
-            Ok(n) => n,
-            Err(_) => refuse(&mut gfx, "the prefill did not complete"),
-        };
-        agb::println!(
-            "[album-rom] prefilled {} samples in {} frames (target {})",
-            prefilled,
-            producer.frames,
-            PREFILL_SAMPLES
-        );
-        let after_prefill = clock.read();
-
-        // ---- prime: the first chunk is handed to the DMA before the first period boundary can ask
-        // for one, so audio begins at arming rather than one period late
-        // (`product_play_main.rs:1492-1530`). In repeat mode `rearm_dma` starts playing the moment it
-        // is written, and the first boundary is then a re-arm like any other. A resume runs this
-        // same function: the ring's head is the sample the freeze stopped on, which is why no seek
-        // is needed.
-        if !prime_hand_off() {
-            refuse(
-                &mut gfx,
-                "the prime could not fill a whole chunk (the prefill is shorter than one)",
-            );
-        }
-
-        enable_sound();
-        // Clear a stale Timer1 `IF` *before* the source is enabled: registering the handler sets the
-        // `IE` bit, and a pending bit left by the boot path would enter the feeder before the chain
-        // has a period to serve. The first real overflow is a whole chunk away, so installing the
-        // handler before arming loses no period (`product_play_main.rs:1548-1558`).
-        clear_timer1_if();
-        // SAFETY: the handler allocates nothing, logs nothing and touches only the statics above —
-        // agb's interrupt-handler contract.
-        let _handler = unsafe { add_interrupt_handler(Interrupt::Timer1, feeder) };
-
-        // The boot total is read with the pair still owned by `clock`, i.e. before the line that
-        // reprograms them. Everything from `boot_start` to here is what a human waits through
-        // before audio; `enable_sound` and the IF clear are part of it.
-        let boot_total = clock.read().wrapping_sub(boot_start);
+        // ---- `END` (ALBUM-UI.md §7.5): one turn of this loop is one session, from the boot screen to
+        // the album's end. Everything above is the cart's and is built once; everything below is the
+        // session's. Under `[play] at_end = "restart"` a natural end puts the session statics back
+        // (`reset_session`) and comes round to the prompt; otherwise, and on any halt, the session ends
+        // on the verdict screen, which never returns.
+        //
+        // The boot clock borrows the timers, and each session's arm needs them back, so each session
+        // runs its own clock. The first one carries over what the cart spent before the loop — the
+        // surface, the manifest, the lines above — so its `boot:` row is the whole power-on boot, as
+        // before; only the few instructions between the stop and the restart go uncounted.
+        let pre_surface = after_surface.wrapping_sub(boot_start);
+        let pre_parse = after_parse.wrapping_sub(after_surface);
+        let pre_total = clock.read().wrapping_sub(boot_start);
         clock.stop();
         drop(clock);
-        // AP-6's data, on every run: the ring's spend against the variant's declared OBJ
-        // budget and the hardware pool. A sprite is invisible to every BG-side refusal, so a
-        // hardware report has to carry this line or the OBJ side is unattributed. The chrome
-        // half of the line is the DERIVED term (note (5) ruling 4), printed beside the
-        // ceiling the variant declared: the bake refuses the gap, so seeing both numbers here
-        // is the same claim from the running side, and `worst line` is the scanline two boxes
-        // share without touching. The palette clause is ruling 4b's placement: the bank the
-        // chrome's objects own, and what the layout needs (one table, because the atlas blocks
-        // are verbatim copies). `bg bank ids` is the separate BG-map count — it says nothing
-        // about palette memory, and one generated table is loaded into more than one of them.
-        agb::println!(
-            "[album-rom] obj: focus {} tiles/{} entries/{} banks of budget {}/{}/{} (pool 1024/128/16); chrome derived {}/{} of ceiling {}/{} (glyph {} + icons {} + bar {}); obj palette bank {}+{} of {} needs {}; bg bank ids {}; worst line {}/{}",
-            focus_ring::TILES,
-            focus_ring::ENTRIES,
-            focus_ring::BANKS,
-            layout::OBJ_TILES_BUDGET,
-            layout::OBJ_ENTRIES_BUDGET,
-            layout::OBJ_BANKS_BUDGET,
-            layout::OBJ_CHROME_TILES,
-            layout::OBJ_CHROME_ENTRIES,
-            layout::OBJ_CHROME_TILES_CEILING,
-            layout::OBJ_CHROME_ENTRIES_CEILING,
-            layout::OBJ_GLYPH_TILES,
-            layout::OBJ_ICON_TILES,
-            layout::OBJ_BAR_TILES,
-            layout::OBJ_BANK_BASE,
-            layout::OBJ_CHROME_BANKS,
-            layout::OBJ_BANKS_BUDGET,
-            layout::OBJ_BANKS_NEEDED,
-            layout::OBJ_CHROME_BG_BANK_IDS,
-            layout::OBJ_CHROME_LINE_MAX,
-            layout::OBJ_PER_LINE_BUDGET
-        );
-        agb::println!(
-            "[album-rom] boot: surface={}c parse={}c ui={}c open={}c gate={}c prompt={}c wait={}c prefill={}c total={}c",
-            after_surface.wrapping_sub(boot_start),
-            after_parse.wrapping_sub(after_surface),
-            after_ui.wrapping_sub(after_parse),
-            after_open.wrapping_sub(after_ui),
-            after_gate.wrapping_sub(after_open),
-            prompt_at.wrapping_sub(after_gate),
-            boot_wait,
-            after_prefill.wrapping_sub(after_gate),
-            boot_total
-        );
-        agb::println!(
-            "[album-rom] boot takes {} ms of CPU at 16.78 MHz — `wait` is the listener's, not the cart's, and audio begins at the arm after `Start`",
-            u64::from(boot_total) * 1_000 / 16_777_216
-        );
-
-        // The timers were handed out before the manifest was read (the boot clock), because taking
-        // all four is `unsafe` only where a `Mixer` would own timer0/1 and this crate never
-        // constructs one — which is what makes the raw DMA path legal here
-        // (`product_play_main.rs:1836-1839`).
-        arm_audio_chain(&mut timers, &CHAIN);
-        // The transport's one transition that is not a [`Step`]: the album validated, the ring prefilled,
-        // the hand-off primed, and the chain is now running — so the state the boot screen ran in
-        // ([`State::Idle`]) is over, and `Playing` begins at the arming rather than one period late, which
-        // is the same reason the prime exists. Not [`Transport::toggle`]: a toggle is a pause pressed onto a
-        // chain that is running or frozen on a sample, and this chain has never run.
-        critical_section::with(|cs| TRANSPORT.borrow_ref_mut(cs).arm());
-        agb::println!(
-            "[album-rom] armed: {} ticks/sample x {} samples = {} cycles/period, {} DMA words",
-            CHAIN.ticks_per_sample,
-            CHAIN.chunk_samples,
-            PERIOD_CYCLES,
-            CHAIN.dma_words
-        );
-        // ---- the seam goes live with the chain: the handler samples the keypad once per vblank and
-        // measures itself from `REG_TM1_DATA` only from here, so the scripted frames of the REPLAY
-        // arm are video frames of the audio window and the cost is read from a free-running audio
-        // clock rather than from the boot counter. It is the same `Input` the boot screen sampled
-        // (F13) — which is also why [`Input::open_window`] runs at this line: the boot's frames are not
-        // part of the run's cadence claim.
-        // The latch at install is read in the same critical section, so no vblank can fall between
-        // the two: every frame after it is one the handler sampled for the seam (`Paint::new`).
-        input.open_window();
-        let installed = critical_section::with(|cs| {
-            *INPUT.borrow_ref_mut(cs) = Some(input);
-            frame_latch()
-        });
-
-        // ---- §4.5's frame loop. No logging inside: one `agb::println!` is a semihosting trap,
-        // which on hardware is a syscall into a host that may not exist.
-        //
-        // Two clocks meet here and this loop is the whole of their arbitration. The producer is the
-        // thief of leftover time: it runs only while the ring has room for another whole frame, it
-        // stops the moment a video frame is due, and it does not run at all while the transport is
-        // mid-transition — a pause that is being applied must not be fed another frame. A latched
-        // frame is then served before any more decode — the action the vblank handler posted, and
-        // one position read — which is everything §4.5 gives the video clock today. The key *sample*
-        // is the handler's (PR-3b-ii-B1), so it keeps happening while the decoder is inside a
-        // producer frame; this loop only reads what it left. The audio path is untouched by the
-        // restructure: the period IRQ takes a chunk, applies the hand-off gain, re-arms the DMA and
-        // counts, and the producer's flow control is the same predicate it always was, asked once
-        // per pass.
-        // 2b PR-(3): the implemented scene registry, starting on `blank` (2a's boot
-        // scene, option (c)). `Select` advances `scene` and parks the target in
-        // `pending_scene`; the frame slice below paints it, so the card's map write and
-        // the chrome's share one commit (§5.7's at-most-one-commit rule).
-        let mut scene = surface::SceneId::Blank;
-        // The pane's kind comes from the **same rule** as a scene change (D9). `Ui::new()` cannot know
-        // the row count, and a pane installed only on `Command::Scene` happens to work today because
-        // `blank` declares no items — which is an assumption about the boot scene, not a rule.
-        panes.show_scene(scene_state_for(scene, &album));
-        let mut pending_scene: Option<surface::SceneId> = None;
-        // 2b PR-(3): the scene change is **recorded** here and printed after the drain, never
-        // from inside the loop. `agb::println!` is a semihosting trap, and this file's own
-        // rule (and the audit at the end of this module) is that no print may sit in a pass
-        // that is feeding the DMA.
-        let mut scene_changes = 0u32;
-        let mut last_scene = surface::SceneId::Blank;
-        // `VIZ` (§8): the album's visualiser timeline, held to the manifest's clock and length before
-        // anything reads it. A refusal turns the reactors off and is printed after the run; it never
-        // stops the audio, because a visualiser is not what the listener came for.
-        let viz_data: Result<Option<gba_viz::Alvz1<'static>>, gba_viz::Refusal> =
-            if album_player::viz::ENABLED {
-                gba_viz::Alvz1::parse(assets::ALVZ1)
-                    .and_then(|v| {
-                        v.agrees_with(assets::RATE_HZ, assets::TOTAL_SAMPLES)
-                            .map(|()| v)
-                    })
-                    .map(Some)
+        let mut session: u32 = 0;
+        'session: loop {
+            session += 1;
+            let mut clock = CycleCounter::start(&mut timers);
+            let now = clock.read();
+            // A later session rebuilds no surface and parses no manifest, so those spans are zero in
+            // its `boot:` row and `total` is that session's own boot work.
+            let (boot_start, after_surface, after_parse) = if session == 1 {
+                let start = now.wrapping_sub(pre_total);
+                let surface = start.wrapping_add(pre_surface);
+                (start, surface, surface.wrapping_add(pre_parse))
             } else {
-                Ok(None)
+                (now, now, now)
             };
-        let viz_blob = viz_data.as_ref().ok().copied().flatten();
-        // SAFETY: the main loop is these statics' only user (the vblank half reads `viz::arm::SHADOW`).
-        let viz_feed: &'static mut album_player::viz::feed::Feed =
-            unsafe { &mut *core::ptr::addr_of_mut!(VIZ_FEED) };
-        let viz_live: &'static mut album_player::ui::scene::live::Live =
-            unsafe { &mut *core::ptr::addr_of_mut!(VIZ_LIVE) };
-        viz_feed.begin(frame_latch());
-        let mut paint = Paint::new(installed);
-        paint.start(producer.total_samples as u32, 0);
-        let mut visits: &'static mut Visits = unsafe { &mut *core::ptr::addr_of_mut!(VISITS) };
-        visits.begin(START_TRACK, 0);
-        let mut skips: &'static mut Skips = unsafe { &mut *core::ptr::addr_of_mut!(SKIPS) };
-        let mut advances: &'static mut Advances =
-            unsafe { &mut *core::ptr::addr_of_mut!(ADVANCES) };
-        let mut pauses: &'static mut Pauses = unsafe { &mut *core::ptr::addr_of_mut!(PAUSES) };
-        // A transition whose fade is in flight: the track its hand-off must go to. Kept apart from
-        // the transport because the target is the caller's arithmetic (§5.3's wrap for a press,
-        // `i + 1` for a track's end), not the machine's.
-        let mut pending: Option<usize> = None;
-        // Whether that transition is a track's end rather than a press (PR-3b-iii-A). It is the
-        // one difference at the hand-off: there is no truncate, because the ring was drained when
-        // the transition started. It has a row of its own all the same (PR-3b-iii-B): the
-        // `/advance:` ledger reads the same wire watch a skip's does.
-        let mut pending_auto = false;
-        // The album reached its last track's end: the loop stops there instead of wrapping (§1).
-        let mut album_end = false;
-        // The period the loop took that post on — the start of the one wait this app owns. See
-        // `SkipRecord::take_to_handoff`.
-        let mut pending_at: u32 = 0;
-        let n_tracks = album.n_tracks() as usize;
-        let mut halt: Option<&'static str> = None;
-        // Passes in a row with a full ring and no frame due — the wedge bound ([`WEDGE_PASSES`]).
-        let mut idle: u32 = 0;
-        // UI-5's counters (ALBUM-UI.md §9.2's ACT-1..4), kept here because they are the loop's own
-        // actions and no library needs them: a pass is one turn of this loop, a push is one producer
-        // frame, and `pushed` is whether *this* pass carried one — the boolean the paint decision and
-        // ACT-1 read. They are printed after the drain, never from inside the loop.
-        let mut passes: u32 = 0;
-        let mut pushes: u32 = 0;
-        let mut pushes_with_paint: u32 = 0;
-        let mut paint_passes: u32 = 0;
-        let mut paint_max_cells: usize = 0;
-        let mut paint_mixed_over: u32 = 0;
-        let mut paint_wait_max: u32 = 0;
-        let mut paint_spread: u32 = 0;
-        let mut paint_forced: u32 = 0;
-        // The entry in flight (UI-5): a scene command parks `pending_scene`, and a paint that must
-        // spread keeps this job until both batches are on the map. `scene_pending_at` is the video
-        // frame the entry was latched on — the deadline's origin, kept apart from a skip's
-        // `pending_at` below because the two waits are different quantities.
-        let mut scene_job: Option<ScenePaint> = None;
-        let mut scene_pending_at: u32 = 0;
-        let mut list_track = producer.track;
-        // The previous pass's span in video frames, so the paint deadline can be applied one pass
-        // early: a pass cannot be preempted, and forcing on the first pass *at* 20 can land the paint
-        // at 21–24 on a run whose passes are a producer frame long.
-        let mut last_pass_frames: u32 = 0;
-        let loop_start_frame = frame_latch();
-        'frames: loop {
-            // Where this pass starts on the video clock. The reaction gate's bound is the widest pass
-            // the run shows ([`Input::pass_max`]): a take happens at the top of a pass and drains a
-            // slot filled during the pass before, so no take can wait longer than one pass. Only the
-            // REPLAY arm measures it — it is the arm with a scripted press to time.
-            let pass_top = frame_latch();
-            #[cfg(feature = "input-replay")]
-            let pass_start = pass_top;
-            // The pass's cost in cycles of the audio clock, for the bound both the `reaction` term
-            // and the skip rows are gated against (R13: the pass's length belongs to the machine, so
-            // the run measures it rather than borrowing an emulator's). A frozen chain has no clock
-            // to read, so only a pass the transport was feeding from start to end is timed — and
-            // `pass_timeable` is `feeds()` without `Buffering`, because PR-3c's refill pass *is* a pass
-            // and *is* bounded, but its cost is decode rather than a share of an audio period that is
-            // not running: timing it against a stopped counter would book the pass at a few cycles and
-            // lower the very bound the refill's own wait is gated against.
-            let pass_clock = if transport_state().pass_timeable() {
-                Some(audio_clock())
-            } else {
-                None
-            };
-            // Whether *this* pass pushes a producer frame — UI-5's "or", and ACT-1's other input.
-            let mut pushed = false;
-            // The producer runs while the transport is a feeding state — `Playing`, or `Repriming`,
-            // where the new track's audio has to reach the ring behind the skip's silence cover.
-            if transport_state().feeds() {
-                // PR-3c: a starved resume's refill is a burst with the chain frozen, so the loop's own
-                // yield points do not apply to it — there is no audio to keep fed, and the ring is short
-                // by definition. It is held to **one frame per pass** instead, for two reasons this
-                // loop's structure pays for: the burst's price is then one ordinary pass's decode, which
-                // is the quantity this run already measures (`producer frame worst`) and which
-                // [`resume_to_audio_bound`] is written in; and a burst that ran to completion inside one
-                // pass would be `PREFILL_FRAMES` frames of decode with no vblank service in it — the
-                // frame slice below is the loop's only paint sample, its only input poll, and the only
-                // thing that keeps the watchdog fed.
-                //
-                // Read once per pass, not per frame: the state is another decision's to move, and a
-                // burst that stopped mid-way because a `tick()` changed the answer underneath it would
-                // be a wait with no bound at all. The refill's frames are ordinary producer frames and
-                // are timed as such, so the pass bound the wait is gated against includes them.
-                let refilling = transport_state() == State::Buffering;
-                while !paint.due() && producer.frames < producer.total_frames && producer.has_room()
-                {
-                    idle = 0;
-                    #[cfg(feature = "input-replay")]
-                    let frame_clock = audio_clock();
-                    match producer.push_one() {
-                        Ok(_) => {
-                            pushed = true;
-                            pushes = pushes.saturating_add(1);
-                        }
-                        Err(Halt::Ended) => {
-                            agb::println!(
-                                "[album-rom] FAIL the stream ended at frame {} of {}",
-                                producer.frames,
-                                producer.total_frames
-                            );
-                            halt = Some("stream ended early");
-                            break 'frames;
-                        }
-                        Err(Halt::Failed) => {
-                            halt = Some("producer");
-                            break 'frames;
-                        }
-                    }
-                    // One producer frame on the audio clock: the decode half of the pass bound, read
-                    // around the push itself so the edges are the frame's and not the pass's.
-                    #[cfg(feature = "input-replay")]
-                    note_producer_cycles(
-                        handler_samples(frame_clock, audio_clock())
-                            .saturating_mul(geometry::TICKS_PER_SAMPLE),
-                    );
-                    if refilling {
-                        // One frame per pass: the pass ends, the frame slice runs, and the next pass
-                        // continues the burst from the ring's new depth.
-                        break;
-                    }
-                }
+            if session > 1 {
+                // The chrome's OBJ range was stopped (hidden) with the previous session's ledgers; its
+                // shadow still holds the chrome it last showed, which is what `screen` believes is drawn.
+                album_player::chrome_obj::arm::load();
             }
-            // PR-3c: the refill ends where the plan says audio may start — the ring holding
-            // `PREFILL_SAMPLES` again, §4.2b's figure — and `end_buffer` owns the other half: the state,
-            // and the ramp that starts here rather than at the press because a ramp is spent on whatever
-            // the feeder hands over next, and a frozen chain hands over nothing. Its `Prime` is the
-            // direct resume's `Prime` on the same ring head, so the arm below *is* the same arm.
+            // UI-1d-b: the focus model, and the accounting the gate reads. `BOOT`: the model starts
+            // **unstarted** (`ui::Boot::Unstarted`), so every action but `Start` is refused by the model
+            // itself and the refusals are counted there — a runtime that implemented the gate but forgot the
+            // witness would not pass F10 (ALBUM-UI.md §7.2). A new session starts a new model: no focus.
+            let mut panes = ui::Ui::at(ui::Boot::Unstarted);
+            let focus_log: &'static mut [FocusEvent; FOCUS_LOG] =
+                unsafe { &mut *core::ptr::addr_of_mut!(FOCUS_EVENTS) };
+            let mut focus_logged = 0usize;
+            let mut focus_moves = 0u32;
+            let mut focus_cells_max = 0usize;
+            let mut focus_dirty = false;
+            let mut commits = 0u32;
+            // `CHROME-OBJ`'s witness: passes whose chrome changed and that took **no** commit, because
+            // every cell went to the OBJ range the vblank handler presents (§5.7). Before `CHROME-OBJ`
+            // each of these was a main-loop commit and its VBlank wait.
+            let mut chrome_only = 0u32;
+            // §9.3's witness, updated wherever the shell publishes a bar cell — see [`BarLedger`].
+            let mut bar = BarLedger::new();
+            // The first frame with content in it: the gate's start track's title, the clock at 0:00 and
+            // the bar at its first cell. Written here rather than through `refresh_surface` because
+            // `paint` does not exist yet — the visit it tracks starts below — and this is the one frame
+            // whose view is a constant rather than a reading. Element-addressed like every other frame,
+            // so it is about forty cells rather than a screen: the title's 20 columns and the clock's 10.
+            let boot_view = surface::View {
+                title: album.track_title(START_TRACK as u32),
+                elapsed_samples: 0,
+                total_samples: assets::TRACKS[START_TRACK].n_samples,
+                bar_cell: surface::BarCell::new(0),
+                // `BOOT`: the chrome is up and **inert** at the prompt (§7.2) — clock at 0:00, bar at its first
+                // cell, and the play triangle, because the press that follows starts audio. `Idle` is not
+                // `Paused`, but the icon's rule is the action a press performs, not the state's name.
+                shows_play: chrome_shows_play(transport_state()),
+                state_word: transport_word(transport_state()),
+                // The same zero state as every other frame: R8, and UI-1d is what supplies a real index.
+                focus: None,
+            };
+            if screen.update(&boot_view, &mut *ui_writes) {
+                ui_bg.apply(&*ui_writes, &tilesets);
+                ui_bg.commit(&mut gfx, None);
+            }
+            let after_ui = clock.read();
+            agb::println!(
+                "[album-rom] start_track={} (the gate arms start at track 1; a product build starts at the record's first track)",
+                START_TRACK
+            );
+            // §14 R5's gap, stated rather than implied: R5 promises a named `DATA ERROR`, a skip forward
+            // and a stop at the end when a mid-album decode fails. PR-3b builds none of that — a decode
+            // failure aborts `FAILED` — so the omission is printed in every run's log and cannot be read
+            // as an implemented path. Building it is a later PR's work; this line is the whole of it here.
+            agb::println!(
+                "[album-rom] error path: not implemented in PR-3b; a mid-album decode failure aborts FAILED (R5 open)"
+            );
+
+            // §D-C rule 2: the generated pins against the manifest, then the arm's own constructor.
+            // `open()` cross-checks every pin (including each track's bounded content tripwire); the
+            // gate track's own container gate runs at `start_track` below, so a container this image
+            // cannot play is a boot refusal, not a first-frame surprise.
+            let mut source = match open_source(&album) {
+                Ok(source) => source,
+                Err(error) => refuse(&mut gfx, &format!("the backend refused the album: {error}")),
+            };
+            let after_open = clock.read();
+
+            // The gate track's own entry against its bake pin, field by field. `verify_pins` has
+            // already swept every track; this is the pair the rest of `main` reads numbers from.
+            let track: Track<'static> = album.track(START_TRACK as u32);
+            let pin = &assets::TRACKS[START_TRACK];
+            if track.frames != pin.frames {
+                refuse(
+                    &mut gfx,
+                    "the gate track's frame count disagrees with the bake's pin",
+                );
+            }
+            if track.n_samples != pin.n_samples {
+                refuse(
+                    &mut gfx,
+                    "the gate track's sample count disagrees with the bake's pin",
+                );
+            }
+            agb::println!(
+                "[album-rom] track {}: \"{}\" {} frames, {} samples, {} asset bytes",
+                START_TRACK,
+                track.title,
+                pin.frames,
+                pin.n_samples,
+                pin.asset_len
+            );
+
+            // The FLAC boot gate for the gate track (§D-C rule 3): profile, stereo, rate identity and
+            // the container's pins, all inside `start_track`.
+            if let Err(error) = source.start_track(START_TRACK) {
+                refuse(
+                    &mut gfx,
+                    &format!("track {START_TRACK} failed its boot gate: {error}"),
+                );
+            }
+            let after_gate = clock.read();
+
+            agb::println!(
+                "[album-rom] geometry: chunk={} ring={}x{}={} prefill={}x{}={} dma_words={} frame={}",
+                CHUNK,
+                RING_CHUNKS,
+                CHUNK,
+                RING_SAMPLES,
+                PREFILL_CHUNKS,
+                CHUNK,
+                PREFILL_SAMPLES,
+                CHAIN.dma_words,
+                FRAME_SAMPLES
+            );
+
+            // ---- BOOT: the screen between validation and audio (ALBUM-UI.md §7.1's placement C, §7.2;
+            // U15, U26, F10, F11, F13).
             //
-            // The head is read inside `complete_resume`, **before** the prime, and `record_ok` compares
-            // it to the one latched at the press: that equality is this run's own witness that the
-            // burst's frames of decode delivered no sample of the paused track.
-            if transport_state() == State::Buffering && ring_refilled() {
-                match critical_section::with(|cs| TRANSPORT.borrow_ref_mut(cs).end_buffer()) {
-                    Step::Prime => {
-                        let press = pauses.resume_press_frame;
-                        if let Err(why) = complete_resume(&mut timers, &mut pauses, press, true) {
-                            agb::println!("[album-rom] FAIL {why}");
-                            halt = Some("resume");
+            // Everything above this line is validation: the manifest parsed, the generated pins checked, the
+            // backend opened, the gate track's container gate passed. Everything below it is audio: the
+            // prefill, the prime, the arm. The boot screen is the difference between the two halves, and the
+            // ruling is about which side each piece of work falls on — an album that will be refused has to be
+            // refused **before** the prompt (a `PRESS START` that then refuses is the worst case §7.1 names),
+            // and an album that is accepted has to have decoded **nothing** before it.
+            //
+            // The scene is the declared one: `layout::SCENE_BOOT`, the first entry of the registry, with
+            // `cycle = false`, `focus = "none"` and `shares_image = "art"`, so its own tile term is the art
+            // scene's. It is never in the `L`/`R` ring — `surface::SceneId::cycles` reads that flag, which is
+            // why the ring is unchanged by its existing. The transport stays [`State::Idle`]: no period served,
+            // no clock moving, no gain ramp, no position to paint. The model stays at `Boot::Unstarted`: every
+            // action but `Start` is refused *by the model*, and counted there.
+            //
+            // The prompt is painted whole, here, rather than through the loop's paint scheduler: that one
+            // exists to be preempted by a producer frame, and there is no producer frame yet.
+            let boot_cells = paint_scene_whole(
+                surface::SceneId::Boot,
+                &album,
+                &mut ui_bg,
+                &mut gfx,
+                &mut ui_writes,
+                &tilesets,
+            );
+            // Each term is read, not written: the transport, the periods the feeder has served, and the
+            // model's focus. On a restart (`END`) this line is the witness that the session came back to
+            // the zero state rather than printing it.
+            agb::println!(
+                "[album-rom] boot: screen=boot cells={} transport={} periods={} focus={} icon={} — waiting for Start",
+                boot_cells,
+                if transport_state() == State::Idle {
+                    "IDLE"
+                } else {
+                    "NOT-IDLE"
+                },
+                critical_section::with(|cs| STATS.borrow_ref(cs).handler_entries),
+                if panes.focus_item().is_none() {
+                    "none"
+                } else {
+                    "SET"
+                },
+                if chrome_shows_play(transport_state()) {
+                    "play"
+                } else {
+                    "pause"
+                }
+            );
+            // `heap=` is `END`'s leak witness (`heap_probe`): the same address at every session's prompt.
+            agb::println!(
+                "[album-rom] session: n={} at_end={} heap=0x{:08X}",
+                session,
+                if assets::AT_END_RESTART {
+                    "restart"
+                } else {
+                    "verdict"
+                },
+                heap_probe()
+            );
+            let boot_ctx = ui::Context::for_scene(surface::SceneId::Boot, START_TRACK);
+            let prompt_at = clock.read();
+            let mut boot_frames = 0u32;
+            loop {
+                wait_frame();
+                boot_frames = boot_frames.saturating_add(1);
+                if input.boot_frame(&mut panes, &boot_ctx) {
+                    break;
+                }
+            }
+            // The press the boot accepted is the album's first press, and it is not also its first pause: the
+            // transition it names is the arm, and the arm is the shell's work (prefill, prime, then
+            // [`Transport::arm`]), not the transport machine's — there is no `Step` for starting an album that
+            // has never run. Then F13's other half: the autorepeat burst is **held off**, not released. A
+            // direction held through the prompt must not move a row the listener never asked for, and clearing
+            // `held` would invent a release edge the keypad did not produce.
+            panes.start();
+            input.reset_repeat();
+            let boot_wait = clock.read().wrapping_sub(prompt_at);
+            agb::println!(
+                "[album-rom] boot: started frames={} refused={} — the album begins at track {}",
+                boot_frames,
+                panes.boot_refused(),
+                START_TRACK
+            );
+            // And the started screen, painted for the mirror-image reason: the loop repaints the region only
+            // when a scene *changes*, so if this line were missing the boot screen would stay on the map for
+            // the whole run. `blank` is the scene this firmware begins a run on (§5.2's option (c)); `boot`
+            // is out of the ring and is never painted again.
+            let _ = paint_scene_whole(
+                surface::SceneId::Blank,
+                &album,
+                &mut ui_bg,
+                &mut gfx,
+                &mut ui_writes,
+                &tilesets,
+            );
+
+            // The producer **borrows** the one source. Holding it by value makes the compiler copy a
+            // 1,384 B `Uli2Source` at least twice (the `open_source` result and the `Producer::new`
+            // argument) before it lands in the producer's field. The source is per-frame live data and
+            // stays on the stack exactly once; the producer is its metadata plus five `Vec` headers.
+            #[cfg(feature = "backend-uli2")]
+            let mut producer = Producer::new(&mut source, START_TRACK);
+            #[cfg(not(feature = "backend-uli2"))]
+            let mut producer = Producer::new(source, START_TRACK);
+            log_producer_heap(session, &producer);
+
+            // ---- prefill (ring only; the consumer does not exist yet)
+            let prefilled = match producer.prefill(PREFILL_SAMPLES) {
+                Ok(n) => n,
+                Err(_) => refuse(&mut gfx, "the prefill did not complete"),
+            };
+            agb::println!(
+                "[album-rom] prefilled {} samples in {} frames (target {})",
+                prefilled,
+                producer.frames,
+                PREFILL_SAMPLES
+            );
+            let after_prefill = clock.read();
+
+            // ---- prime: the first chunk is handed to the DMA before the first period boundary can ask
+            // for one, so audio begins at arming rather than one period late
+            // (`product_play_main.rs:1492-1530`). In repeat mode `rearm_dma` starts playing the moment it
+            // is written, and the first boundary is then a re-arm like any other. A resume runs this
+            // same function: the ring's head is the sample the freeze stopped on, which is why no seek
+            // is needed.
+            if !prime_hand_off() {
+                refuse(
+                    &mut gfx,
+                    "the prime could not fill a whole chunk (the prefill is shorter than one)",
+                );
+            }
+
+            enable_sound();
+            // Clear a stale Timer1 `IF` *before* the source is enabled: registering the handler sets the
+            // `IE` bit, and a pending bit left by the boot path would enter the feeder before the chain
+            // has a period to serve. The first real overflow is a whole chunk away, so installing the
+            // handler before arming loses no period (`product_play_main.rs:1548-1558`).
+            clear_timer1_if();
+            // SAFETY: the handler allocates nothing, logs nothing and touches only the statics above —
+            // agb's interrupt-handler contract.
+            let _handler = unsafe { add_interrupt_handler(Interrupt::Timer1, feeder) };
+
+            // The boot total is read with the pair still owned by `clock`, i.e. before the line that
+            // reprograms them. Everything from `boot_start` to here is what a human waits through
+            // before audio; `enable_sound` and the IF clear are part of it.
+            let boot_total = clock.read().wrapping_sub(boot_start);
+            clock.stop();
+            drop(clock);
+            // AP-6's data, on every run: the ring's spend against the variant's declared OBJ
+            // budget and the hardware pool. A sprite is invisible to every BG-side refusal, so a
+            // hardware report has to carry this line or the OBJ side is unattributed. The chrome
+            // half of the line is the DERIVED term (note (5) ruling 4), printed beside the
+            // ceiling the variant declared: the bake refuses the gap, so seeing both numbers here
+            // is the same claim from the running side, and `worst line` is the scanline two boxes
+            // share without touching. The palette clause is ruling 4b's placement: the bank the
+            // chrome's objects own, and what the layout needs (one table, because the atlas blocks
+            // are verbatim copies). `bg bank ids` is the separate BG-map count — it says nothing
+            // about palette memory, and one generated table is loaded into more than one of them.
+            agb::println!(
+                "[album-rom] obj: focus {} tiles/{} entries/{} banks of budget {}/{}/{} (pool 1024/128/16); chrome derived {}/{} of ceiling {}/{} (glyph {} + icons {} + bar {}); obj palette bank {}+{} of {} needs {}; bg bank ids {}; worst line {}/{}",
+                focus_ring::TILES,
+                focus_ring::ENTRIES,
+                focus_ring::BANKS,
+                layout::OBJ_TILES_BUDGET,
+                layout::OBJ_ENTRIES_BUDGET,
+                layout::OBJ_BANKS_BUDGET,
+                layout::OBJ_CHROME_TILES,
+                layout::OBJ_CHROME_ENTRIES,
+                layout::OBJ_CHROME_TILES_CEILING,
+                layout::OBJ_CHROME_ENTRIES_CEILING,
+                layout::OBJ_GLYPH_TILES,
+                layout::OBJ_ICON_TILES,
+                layout::OBJ_BAR_TILES,
+                layout::OBJ_BANK_BASE,
+                layout::OBJ_CHROME_BANKS,
+                layout::OBJ_BANKS_BUDGET,
+                layout::OBJ_BANKS_NEEDED,
+                layout::OBJ_CHROME_BG_BANK_IDS,
+                layout::OBJ_CHROME_LINE_MAX,
+                layout::OBJ_PER_LINE_BUDGET
+            );
+            agb::println!(
+                "[album-rom] boot: surface={}c parse={}c ui={}c open={}c gate={}c prompt={}c wait={}c prefill={}c total={}c",
+                after_surface.wrapping_sub(boot_start),
+                after_parse.wrapping_sub(after_surface),
+                after_ui.wrapping_sub(after_parse),
+                after_open.wrapping_sub(after_ui),
+                after_gate.wrapping_sub(after_open),
+                prompt_at.wrapping_sub(after_gate),
+                boot_wait,
+                after_prefill.wrapping_sub(after_gate),
+                boot_total
+            );
+            agb::println!(
+                "[album-rom] boot takes {} ms of CPU at 16.78 MHz — `wait` is the listener's, not the cart's, and audio begins at the arm after `Start`",
+                u64::from(boot_total) * 1_000 / 16_777_216
+            );
+
+            // The timers were handed out before the manifest was read (the boot clock), because taking
+            // all four is `unsafe` only where a `Mixer` would own timer0/1 and this crate never
+            // constructs one — which is what makes the raw DMA path legal here
+            // (`product_play_main.rs:1836-1839`).
+            arm_audio_chain(&mut timers, &CHAIN);
+            // The transport's one transition that is not a [`Step`]: the album validated, the ring prefilled,
+            // the hand-off primed, and the chain is now running — so the state the boot screen ran in
+            // ([`State::Idle`]) is over, and `Playing` begins at the arming rather than one period late, which
+            // is the same reason the prime exists. Not [`Transport::toggle`]: a toggle is a pause pressed onto a
+            // chain that is running or frozen on a sample, and this chain has never run.
+            critical_section::with(|cs| TRANSPORT.borrow_ref_mut(cs).arm());
+            agb::println!(
+                "[album-rom] armed: {} ticks/sample x {} samples = {} cycles/period, {} DMA words",
+                CHAIN.ticks_per_sample,
+                CHAIN.chunk_samples,
+                PERIOD_CYCLES,
+                CHAIN.dma_words
+            );
+            // ---- the seam goes live with the chain: the handler samples the keypad once per vblank and
+            // measures itself from `REG_TM1_DATA` only from here, so the scripted frames of the REPLAY
+            // arm are video frames of the audio window and the cost is read from a free-running audio
+            // clock rather than from the boot counter. It is the same `Input` the boot screen sampled
+            // (F13) — which is also why [`Input::open_window`] runs at this line: the boot's frames are not
+            // part of the run's cadence claim.
+            // The latch at install is read in the same critical section, so no vblank can fall between
+            // the two: every frame after it is one the handler sampled for the seam (`Paint::new`).
+            input.open_window();
+            let installed = critical_section::with(|cs| {
+                *INPUT.borrow_ref_mut(cs) = Some(input);
+                frame_latch()
+            });
+
+            // ---- §4.5's frame loop. No logging inside: one `agb::println!` is a semihosting trap,
+            // which on hardware is a syscall into a host that may not exist.
+            //
+            // Two clocks meet here and this loop is the whole of their arbitration. The producer is the
+            // thief of leftover time: it runs only while the ring has room for another whole frame, it
+            // stops the moment a video frame is due, and it does not run at all while the transport is
+            // mid-transition — a pause that is being applied must not be fed another frame. A latched
+            // frame is then served before any more decode — the action the vblank handler posted, and
+            // one position read — which is everything §4.5 gives the video clock today. The key *sample*
+            // is the handler's (PR-3b-ii-B1), so it keeps happening while the decoder is inside a
+            // producer frame; this loop only reads what it left. The audio path is untouched by the
+            // restructure: the period IRQ takes a chunk, applies the hand-off gain, re-arms the DMA and
+            // counts, and the producer's flow control is the same predicate it always was, asked once
+            // per pass.
+            // 2b PR-(3): the implemented scene registry, starting on `blank` (2a's boot
+            // scene, option (c)). `Select` advances `scene` and parks the target in
+            // `pending_scene`; the frame slice below paints it, so the card's map write and
+            // the chrome's share one commit (§5.7's at-most-one-commit rule).
+            let mut scene = surface::SceneId::Blank;
+            // The pane's kind comes from the **same rule** as a scene change (D9). `Ui::new()` cannot know
+            // the row count, and a pane installed only on `Command::Scene` happens to work today because
+            // `blank` declares no items — which is an assumption about the boot scene, not a rule.
+            panes.show_scene(scene_state_for(scene, &album));
+            let mut pending_scene: Option<surface::SceneId> = None;
+            // 2b PR-(3): the scene change is **recorded** here and printed after the drain, never
+            // from inside the loop. `agb::println!` is a semihosting trap, and this file's own
+            // rule (and the audit at the end of this module) is that no print may sit in a pass
+            // that is feeding the DMA.
+            let mut scene_changes = 0u32;
+            let mut last_scene = surface::SceneId::Blank;
+            // `VIZ` (§8): the album's visualiser timeline, held to the manifest's clock and length before
+            // anything reads it. A refusal turns the reactors off and is printed after the run; it never
+            // stops the audio, because a visualiser is not what the listener came for.
+            let viz_data: Result<Option<gba_viz::Alvz1<'static>>, gba_viz::Refusal> =
+                if album_player::viz::ENABLED {
+                    gba_viz::Alvz1::parse(assets::ALVZ1)
+                        .and_then(|v| {
+                            v.agrees_with(assets::RATE_HZ, assets::TOTAL_SAMPLES)
+                                .map(|()| v)
+                        })
+                        .map(Some)
+                } else {
+                    Ok(None)
+                };
+            let viz_blob = viz_data.as_ref().ok().copied().flatten();
+            // SAFETY: the main loop is these statics' only user (the vblank half reads `viz::arm::SHADOW`).
+            let viz_feed: &'static mut album_player::viz::feed::Feed =
+                unsafe { &mut *core::ptr::addr_of_mut!(VIZ_FEED) };
+            let viz_live: &'static mut album_player::ui::scene::live::Live =
+                unsafe { &mut *core::ptr::addr_of_mut!(VIZ_LIVE) };
+            viz_feed.begin(frame_latch());
+            let mut paint = Paint::new(installed);
+            paint.start(producer.total_samples as u32, 0);
+            let mut visits: &'static mut Visits = unsafe { &mut *core::ptr::addr_of_mut!(VISITS) };
+            visits.begin(START_TRACK, 0);
+            let mut skips: &'static mut Skips = unsafe { &mut *core::ptr::addr_of_mut!(SKIPS) };
+            let mut advances: &'static mut Advances =
+                unsafe { &mut *core::ptr::addr_of_mut!(ADVANCES) };
+            let mut pauses: &'static mut Pauses = unsafe { &mut *core::ptr::addr_of_mut!(PAUSES) };
+            // A transition whose fade is in flight: the track its hand-off must go to. Kept apart from
+            // the transport because the target is the caller's arithmetic (§5.3's wrap for a press,
+            // `i + 1` for a track's end), not the machine's.
+            let mut pending: Option<usize> = None;
+            // Whether that transition is a track's end rather than a press (PR-3b-iii-A). It is the
+            // one difference at the hand-off: there is no truncate, because the ring was drained when
+            // the transition started. It has a row of its own all the same (PR-3b-iii-B): the
+            // `/advance:` ledger reads the same wire watch a skip's does.
+            let mut pending_auto = false;
+            // The album reached its last track's end: the loop stops there instead of wrapping (§1).
+            let mut album_end = false;
+            // The period the loop took that post on — the start of the one wait this app owns. See
+            // `SkipRecord::take_to_handoff`.
+            let mut pending_at: u32 = 0;
+            let n_tracks = album.n_tracks() as usize;
+            let mut halt: Option<&'static str> = None;
+            // Passes in a row with a full ring and no frame due — the wedge bound ([`WEDGE_PASSES`]).
+            let mut idle: u32 = 0;
+            // UI-5's counters (ALBUM-UI.md §9.2's ACT-1..4), kept here because they are the loop's own
+            // actions and no library needs them: a pass is one turn of this loop, a push is one producer
+            // frame, and `pushed` is whether *this* pass carried one — the boolean the paint decision and
+            // ACT-1 read. They are printed after the drain, never from inside the loop.
+            let mut passes: u32 = 0;
+            let mut pushes: u32 = 0;
+            let mut pushes_with_paint: u32 = 0;
+            let mut paint_passes: u32 = 0;
+            let mut paint_max_cells: usize = 0;
+            let mut paint_mixed_over: u32 = 0;
+            let mut paint_wait_max: u32 = 0;
+            let mut paint_spread: u32 = 0;
+            let mut paint_forced: u32 = 0;
+            // The entry in flight (UI-5): a scene command parks `pending_scene`, and a paint that must
+            // spread keeps this job until both batches are on the map. `scene_pending_at` is the video
+            // frame the entry was latched on — the deadline's origin, kept apart from a skip's
+            // `pending_at` below because the two waits are different quantities.
+            let mut scene_job: Option<ScenePaint> = None;
+            let mut scene_pending_at: u32 = 0;
+            let mut list_track = producer.track;
+            // The previous pass's span in video frames, so the paint deadline can be applied one pass
+            // early: a pass cannot be preempted, and forcing on the first pass *at* 20 can land the paint
+            // at 21–24 on a run whose passes are a producer frame long.
+            let mut last_pass_frames: u32 = 0;
+            let loop_start_frame = frame_latch();
+            'frames: loop {
+                // Where this pass starts on the video clock. The reaction gate's bound is the widest pass
+                // the run shows ([`Input::pass_max`]): a take happens at the top of a pass and drains a
+                // slot filled during the pass before, so no take can wait longer than one pass. Only the
+                // REPLAY arm measures it — it is the arm with a scripted press to time.
+                let pass_top = frame_latch();
+                #[cfg(feature = "input-replay")]
+                let pass_start = pass_top;
+                // The pass's cost in cycles of the audio clock, for the bound both the `reaction` term
+                // and the skip rows are gated against (R13: the pass's length belongs to the machine, so
+                // the run measures it rather than borrowing an emulator's). A frozen chain has no clock
+                // to read, so only a pass the transport was feeding from start to end is timed — and
+                // `pass_timeable` is `feeds()` without `Buffering`, because PR-3c's refill pass *is* a pass
+                // and *is* bounded, but its cost is decode rather than a share of an audio period that is
+                // not running: timing it against a stopped counter would book the pass at a few cycles and
+                // lower the very bound the refill's own wait is gated against.
+                let pass_clock = if transport_state().pass_timeable() {
+                    Some(audio_clock())
+                } else {
+                    None
+                };
+                // Whether *this* pass pushes a producer frame — UI-5's "or", and ACT-1's other input.
+                let mut pushed = false;
+                // The producer runs while the transport is a feeding state — `Playing`, or `Repriming`,
+                // where the new track's audio has to reach the ring behind the skip's silence cover.
+                if transport_state().feeds() {
+                    // PR-3c: a starved resume's refill is a burst with the chain frozen, so the loop's own
+                    // yield points do not apply to it — there is no audio to keep fed, and the ring is short
+                    // by definition. It is held to **one frame per pass** instead, for two reasons this
+                    // loop's structure pays for: the burst's price is then one ordinary pass's decode, which
+                    // is the quantity this run already measures (`producer frame worst`) and which
+                    // [`resume_to_audio_bound`] is written in; and a burst that ran to completion inside one
+                    // pass would be `PREFILL_FRAMES` frames of decode with no vblank service in it — the
+                    // frame slice below is the loop's only paint sample, its only input poll, and the only
+                    // thing that keeps the watchdog fed.
+                    //
+                    // Read once per pass, not per frame: the state is another decision's to move, and a
+                    // burst that stopped mid-way because a `tick()` changed the answer underneath it would
+                    // be a wait with no bound at all. The refill's frames are ordinary producer frames and
+                    // are timed as such, so the pass bound the wait is gated against includes them.
+                    let refilling = transport_state() == State::Buffering;
+                    while !paint.due()
+                        && producer.frames < producer.total_frames
+                        && producer.has_room()
+                    {
+                        idle = 0;
+                        #[cfg(feature = "input-replay")]
+                        let frame_clock = audio_clock();
+                        match producer.push_one() {
+                            Ok(_) => {
+                                pushed = true;
+                                pushes = pushes.saturating_add(1);
+                            }
+                            Err(Halt::Ended) => {
+                                agb::println!(
+                                    "[album-rom] FAIL the stream ended at frame {} of {}",
+                                    producer.frames,
+                                    producer.total_frames
+                                );
+                                halt = Some("stream ended early");
+                                break 'frames;
+                            }
+                            Err(Halt::Failed) => {
+                                halt = Some("producer");
+                                break 'frames;
+                            }
+                        }
+                        // One producer frame on the audio clock: the decode half of the pass bound, read
+                        // around the push itself so the edges are the frame's and not the pass's.
+                        #[cfg(feature = "input-replay")]
+                        note_producer_cycles(
+                            handler_samples(frame_clock, audio_clock())
+                                .saturating_mul(geometry::TICKS_PER_SAMPLE),
+                        );
+                        if refilling {
+                            // One frame per pass: the pass ends, the frame slice runs, and the next pass
+                            // continues the burst from the ring's new depth.
+                            break;
+                        }
+                    }
+                }
+                // PR-3c: the refill ends where the plan says audio may start — the ring holding
+                // `PREFILL_SAMPLES` again, §4.2b's figure — and `end_buffer` owns the other half: the state,
+                // and the ramp that starts here rather than at the press because a ramp is spent on whatever
+                // the feeder hands over next, and a frozen chain hands over nothing. Its `Prime` is the
+                // direct resume's `Prime` on the same ring head, so the arm below *is* the same arm.
+                //
+                // The head is read inside `complete_resume`, **before** the prime, and `record_ok` compares
+                // it to the one latched at the press: that equality is this run's own witness that the
+                // burst's frames of decode delivered no sample of the paused track.
+                if transport_state() == State::Buffering && ring_refilled() {
+                    match critical_section::with(|cs| TRANSPORT.borrow_ref_mut(cs).end_buffer()) {
+                        Step::Prime => {
+                            let press = pauses.resume_press_frame;
+                            if let Err(why) = complete_resume(&mut timers, &mut pauses, press, true)
+                            {
+                                agb::println!("[album-rom] FAIL {why}");
+                                halt = Some("resume");
+                                break 'frames;
+                            }
+                        }
+                        // Only reachable if the state moved underneath this pass, which only `tick()` can
+                        // do — and only out of `Resuming`, so it would mean the arm had already been taken:
+                        // a second prime in one pair is the bug, not a case to handle.
+                        Step::Idle => {}
+                        other => {
+                            agb::println!(
+                                "[album-rom] FAIL a starved resume answered {other:?} instead of re-arming"
+                            );
+                            halt = Some("resume refill");
                             break 'frames;
                         }
                     }
-                    // Only reachable if the state moved underneath this pass, which only `tick()` can
-                    // do — and only out of `Resuming`, so it would mean the arm had already been taken:
-                    // a second prime in one pair is the bug, not a case to handle.
-                    Step::Idle => {}
-                    other => {
-                        agb::println!(
-                            "[album-rom] FAIL a starved resume answered {other:?} instead of re-arming"
-                        );
-                        halt = Some("resume refill");
-                        break 'frames;
+                }
+                // The frame slice: the vblank handler detected the edge, stamped it with the frame it
+                // landed on and posted it. Every action §5.3 maps acts here and only here, on the next
+                // period boundary, because changing what the DMA is mid-buffer is the splice §4.4
+                // forbids: Start/A is the pause (PR-3b-ii-B2a), Right/R, Left/L and Down are the skip,
+                // the skip and the restart (ii-B2b).
+                let event = take_action();
+                if event.is_some() {
+                    idle = 0;
+                }
+                // **The map flip (UI-1d-b).** The ISR posts masks; the model decides. The shell performs
+                // what the model returned, and nothing below here maps a button.
+                // **The map flip (UI-1d-b).** The ISR posts masks; the model decides. `dispatch_event`
+                // applies §2.2's order (edge, then repeat) and "a scene change takes the frame" — both
+                // are the model's rules and both are host legs, so the shell only performs what it is
+                // handed.
+                let focus_before = panes.focus();
+                let dispatched = match event {
+                    Some(event) => panes.dispatch_event(
+                        event.pressed,
+                        event.repeated,
+                        &ui::Context::for_scene(scene, producer.track),
+                    ),
+                    None => ui::Dispatched::NONE,
+                };
+                if dispatched.moves != 0 {
+                    focus_moves = focus_moves.saturating_add(u32::from(dispatched.moves));
+                    focus_dirty = true;
+                    // The list's cursor lives in the **scene** background, so every focus move that
+                    // touches the scene pane re-requests a paint with the model's new state: entering it
+                    // (draw the cursor), moving within it (move the cursor), and **leaving it** (clear
+                    // the cursor — otherwise a `>`, which is not the chrome's ring, stays on the map
+                    // while the chrome is focused). The chrome's own ring is the foreground's and needs
+                    // no scene paint. UI-5 schedules the paint; a move on a shallow ring spreads.
+                    let was_scene = matches!(
+                        focus_before,
+                        Some(ui::Focus {
+                            pane: ui::Pane::Scene,
+                            ..
+                        })
+                    );
+                    let is_scene = matches!(
+                        panes.focus(),
+                        Some(ui::Focus {
+                            pane: ui::Pane::Scene,
+                            ..
+                        })
+                    );
+                    if scene == surface::SceneId::List && (was_scene || is_scene) {
+                        pending_scene = Some(scene);
+                        scene_pending_at = frame_latch();
+                        scene_job = None;
                     }
                 }
-            }
-            // The frame slice: the vblank handler detected the edge, stamped it with the frame it
-            // landed on and posted it. Every action §5.3 maps acts here and only here, on the next
-            // period boundary, because changing what the DMA is mid-buffer is the splice §4.4
-            // forbids: Start/A is the pause (PR-3b-ii-B2a), Right/R, Left/L and Down are the skip,
-            // the skip and the restart (ii-B2b).
-            let event = take_action();
-            if event.is_some() {
-                idle = 0;
-            }
-            // **The map flip (UI-1d-b).** The ISR posts masks; the model decides. The shell performs
-            // what the model returned, and nothing below here maps a button.
-            // **The map flip (UI-1d-b).** The ISR posts masks; the model decides. `dispatch_event`
-            // applies §2.2's order (edge, then repeat) and "a scene change takes the frame" — both
-            // are the model's rules and both are host legs, so the shell only performs what it is
-            // handed.
-            let focus_before = panes.focus();
-            let dispatched = match event {
-                Some(event) => panes.dispatch_event(
-                    event.pressed,
-                    event.repeated,
-                    &ui::Context::for_scene(scene, producer.track),
-                ),
-                None => ui::Dispatched::NONE,
-            };
-            if dispatched.moves != 0 {
-                focus_moves = focus_moves.saturating_add(u32::from(dispatched.moves));
-                focus_dirty = true;
-                // The list's cursor lives in the **scene** background, so every focus move that
-                // touches the scene pane re-requests a paint with the model's new state: entering it
-                // (draw the cursor), moving within it (move the cursor), and **leaving it** (clear
-                // the cursor — otherwise a `>`, which is not the chrome's ring, stays on the map
-                // while the chrome is focused). The chrome's own ring is the foreground's and needs
-                // no scene paint. UI-5 schedules the paint; a move on a shallow ring spreads.
-                let was_scene = matches!(
-                    focus_before,
-                    Some(ui::Focus {
-                        pane: ui::Pane::Scene,
-                        ..
-                    })
-                );
-                let is_scene = matches!(
-                    panes.focus(),
-                    Some(ui::Focus {
-                        pane: ui::Pane::Scene,
-                        ..
-                    })
-                );
-                if scene == surface::SceneId::List && (was_scene || is_scene) {
+                // At most one non-`None` command per frame: an edge and a repeat that both move the focus
+                // return `None`, and the two that reach the transport or the registry are edge-only.
+                let command = dispatched
+                    .commands
+                    .iter()
+                    .copied()
+                    .find(|command| !matches!(command, ui::Command::None))
+                    .unwrap_or(ui::Command::None);
+                if let ui::Command::Scene(next) = command {
+                    // §5.3's Select (now the `R` shoulder): one step through the implemented scenes, in
+                    // the order the generated registry declares them (§5.2). The paint is deferred to
+                    // the paint-budget block below; audio keeps playing, because a scene is not a
+                    // transport state. A new edge resets any entry still in flight: the one-slot latch
+                    // keeps the *newest* target, and its blank fill covers whatever the abandoned entry
+                    // had already written.
+                    scene = next;
+                    pending_scene = Some(scene);
+                    scene_pending_at = frame_latch();
+                    scene_job = None;
+                    scene_changes = scene_changes.wrapping_add(1);
+                    last_scene = scene;
+                    // Every `focus = "none"` scene leaves the pane item-less, so a focus that was in the
+                    // chrome simply stays there (§1.5); the list installs its rows (`LIST`).
+                    panes.show_scene(scene_state_for(scene, &album));
+                }
+                if let ui::Command::Transport(verb) = command
+                    && !matches!(verb, ui::Verb::TransportToggle)
+                {
+                    // A skip's first step only: the transport issues the ramp-out and the track's
+                    // arithmetic is kept here. A command the state machine will not take (paused, or a
+                    // transition already in flight) is counted rather than dropped in silence.
+                    //
+                    // **F12's target rule is `previous`'s and only its.** `TrackNext` is the next track
+                    // (wrapping); `TrackPrev` restarts the current track when the visit has already played
+                    // two seconds, and goes back one track otherwise — one function, host-tested, so the
+                    // "restart" and "previous" cases cannot disagree.
+                    let target = match verb {
+                        ui::Verb::TrackNext => neighbour(producer.track, verb, n_tracks),
+                        ui::Verb::TrackPrev => {
+                            ui::previous_target(producer.track, paint.visit, n_tracks)
+                        }
+                        ui::Verb::TransportToggle => producer.track,
+                    };
+                    match critical_section::with(|cs| TRANSPORT.borrow_ref_mut(cs).skip()) {
+                        Step::FadeOut => {
+                            pending = Some(target);
+                            pending_auto = false;
+                            pending_at = handler_entries();
+                        }
+                        Step::Ignored => skips.ignored = skips.ignored.saturating_add(1),
+                        _ => {}
+                    }
+                }
+                if let ui::Command::Backdrop = command {
+                    // `Select` (§8.1 R3): one bit in the vblank half's shadow. The handler rewrites the
+                    // backdrop's bank next frame (the picture, or `chrome_light` while hidden); nothing is
+                    // painted and the transport is untouched. The model answers this only in an album
+                    // with a backdrop.
+                    album_player::viz::arm::publish(|shadow| shadow.backdrop.toggle());
+                }
+                if let ui::Command::Track(index) = command {
+                    // `LIST`'s row activation: retarget the transport to an absolute track. While playing
+                    // this is the ordinary skip hand-off with a different index; while paused the target
+                    // is deferred to the resume, and that shell half is `PAUSED-SEEK` (F14's application;
+                    // the choice is `previous_target`'s and lands here). A refused press is counted.
+                    match critical_section::with(|cs| TRANSPORT.borrow_ref_mut(cs).skip()) {
+                        Step::FadeOut => {
+                            pending = Some(index);
+                            pending_auto = false;
+                            pending_at = handler_entries();
+                        }
+                        Step::Ignored => skips.ignored = skips.ignored.saturating_add(1),
+                        _ => {}
+                    }
+                }
+                if let ui::Command::Transport(ui::Verb::TransportToggle) = command {
+                    // The ring's answer, read before the state machine's: PR-3c routes a resume by it, and
+                    // `Transport::toggle`'s doc says why the caller cannot ask afterwards.
+                    let primable = ring_primable();
+                    match critical_section::with(|cs| {
+                        TRANSPORT.borrow_ref_mut(cs).toggle(true, primable)
+                    }) {
+                        Step::FadeOut => pauses.begin(frame_latch(), handler_entries()),
+                        Step::Prime => {
+                            // §4.4's resume, in the boot path's order: the ring's head is the sample the
+                            // freeze stopped on, so this is a prime and not a seek. The transport has
+                            // already set the gain ramping in, and the primed chunk is the ramp's first.
+                            if let Err(why) =
+                                complete_resume(&mut timers, &mut pauses, frame_latch(), false)
+                            {
+                                agb::println!("[album-rom] FAIL {why}");
+                                halt = Some("resume");
+                                break 'frames;
+                            }
+                        }
+                        Step::Buffer => {
+                            // The one wait this route cannot wait out, and the case it is not: a stream that
+                            // has ended *and* a ring that is empty means there is nothing left to hear, so no
+                            // pass will ever push the frame the target needs. That is §15 Q13's truly-empty
+                            // album, which §11's PR-3c item keeps out of scope on purpose — and PR-3c must not
+                            // make it worse, which is what it would do by default: an empty ring cannot reach
+                            // PREFILL_SAMPLES, so the run would sit in `Buffering` with a frozen chain and
+                            // never print its end lines. The old halt at least terminated. So the press is
+                            // ended where it stands, with the reason naming whose case it is — which is also
+                            // what makes the `State::Buffering` entry claim true: having passed this gate, the
+                            // producer still has work, so the target is reachable from here by construction.
+                            let exhausted = critical_section::with(|cs| {
+                                STATS.borrow_ref(cs).finished && FEED.borrow_ref(cs).ready() == 0
+                            });
+                            if exhausted {
+                                agb::println!(
+                                    "[album-rom] pause: the ring was empty and the stream had ended — nothing is left to hear, so this is the album's end and not a starved resume (Q13's case, out of PR-3c's scope)"
+                                );
+                                halt = Some("resume");
+                                break 'frames;
+                            }
+                            // Q18's ruling, not a stop: the listener asked to hear the track again and the
+                            // ring cannot give the prime's chunk, so the chain stays frozen, the head stays
+                            // where it was (§4.4's no-seek invariant), and the producer refills the ring to
+                            // the prefill's depth one frame per pass. This pass *is* the take — the row's
+                            // `resume@frame=` keeps naming the press and the leg to the arm is its own
+                            // number — and the head is latched here as the pair's no-seek witness: the same
+                            // value has to be read at the re-arm, with nothing delivered in between.
+                            pauses.starved_resume(frame_latch(), position::committed_samples());
+                        }
+                        Step::Ignored => pauses.ignored(),
+                        _ => {}
+                    }
+                }
+                // A track change while the list is up repaints its now-playing mark (the mark is a scene
+                // cell, so it rides the same scene paint as a cursor move).
+                if scene == surface::SceneId::List && producer.track != list_track {
+                    list_track = producer.track;
                     pending_scene = Some(scene);
                     scene_pending_at = frame_latch();
                     scene_job = None;
                 }
-            }
-            // At most one non-`None` command per frame: an edge and a repeat that both move the focus
-            // return `None`, and the two that reach the transport or the registry are edge-only.
-            let command = dispatched
-                .commands
-                .iter()
-                .copied()
-                .find(|command| !matches!(command, ui::Command::None))
-                .unwrap_or(ui::Command::None);
-            if let ui::Command::Scene(next) = command {
-                // §5.3's Select (now the `R` shoulder): one step through the implemented scenes, in
-                // the order the generated registry declares them (§5.2). The paint is deferred to
-                // the paint-budget block below; audio keeps playing, because a scene is not a
-                // transport state. A new edge resets any entry still in flight: the one-slot latch
-                // keeps the *newest* target, and its blank fill covers whatever the abandoned entry
-                // had already written.
-                scene = next;
-                pending_scene = Some(scene);
-                scene_pending_at = frame_latch();
-                scene_job = None;
-                scene_changes = scene_changes.wrapping_add(1);
-                last_scene = scene;
-                // Every `focus = "none"` scene leaves the pane item-less, so a focus that was in the
-                // chrome simply stays there (§1.5); the list installs its rows (`LIST`).
-                panes.show_scene(scene_state_for(scene, &album));
-            }
-            if let ui::Command::Transport(verb) = command
-                && !matches!(verb, ui::Verb::TransportToggle)
-            {
-                // A skip's first step only: the transport issues the ramp-out and the track's
-                // arithmetic is kept here. A command the state machine will not take (paused, or a
-                // transition already in flight) is counted rather than dropped in silence.
+                // ---- UI-5: the paint budget (ALBUM-UI.md §9.2, ALBUM-PLAYER.md §10.6).
                 //
-                // **F12's target rule is `previous`'s and only its.** `TrackNext` is the next track
-                // (wrapping); `TrackPrev` restarts the current track when the visit has already played
-                // two seconds, and goes back one track otherwise — one function, host-tested, so the
-                // "restart" and "previous" cases cannot disagree.
-                let target = match verb {
-                    ui::Verb::TrackNext => neighbour(producer.track, verb, n_tracks),
-                    ui::Verb::TrackPrev => {
-                        ui::previous_target(producer.track, paint.visit, n_tracks)
-                    }
-                    ui::Verb::TransportToggle => producer.track,
-                };
-                match critical_section::with(|cs| TRANSPORT.borrow_ref_mut(cs).skip()) {
-                    Step::FadeOut => {
-                        pending = Some(target);
-                        pending_auto = false;
-                        pending_at = handler_entries();
-                    }
-                    Step::Ignored => skips.ignored = skips.ignored.saturating_add(1),
-                    _ => {}
-                }
-            }
-            if let ui::Command::Backdrop = command {
-                // `Select` (§8.1 R3): one bit in the vblank half's shadow. The handler rewrites the
-                // backdrop's bank next frame (the picture, or `chrome_light` while hidden); nothing is
-                // painted and the transport is untouched. The model answers this only in an album
-                // with a backdrop.
-                album_player::viz::arm::publish(|shadow| shadow.backdrop.toggle());
-            }
-            if let ui::Command::Track(index) = command {
-                // `LIST`'s row activation: retarget the transport to an absolute track. While playing
-                // this is the ordinary skip hand-off with a different index; while paused the target
-                // is deferred to the resume, and that shell half is `PAUSED-SEEK` (F14's application;
-                // the choice is `previous_target`'s and lands here). A refused press is counted.
-                match critical_section::with(|cs| TRANSPORT.borrow_ref_mut(cs).skip()) {
-                    Step::FadeOut => {
-                        pending = Some(index);
-                        pending_auto = false;
-                        pending_at = handler_entries();
-                    }
-                    Step::Ignored => skips.ignored = skips.ignored.saturating_add(1),
-                    _ => {}
-                }
-            }
-            if let ui::Command::Transport(ui::Verb::TransportToggle) = command {
-                // The ring's answer, read before the state machine's: PR-3c routes a resume by it, and
-                // `Transport::toggle`'s doc says why the caller cannot ask afterwards.
-                let primable = ring_primable();
-                match critical_section::with(|cs| {
-                    TRANSPORT.borrow_ref_mut(cs).toggle(true, primable)
-                }) {
-                    Step::FadeOut => pauses.begin(frame_latch(), handler_entries()),
-                    Step::Prime => {
-                        // §4.4's resume, in the boot path's order: the ring's head is the sample the
-                        // freeze stopped on, so this is a prime and not a seek. The transport has
-                        // already set the gain ramping in, and the primed chunk is the ramp's first.
-                        if let Err(why) =
-                            complete_resume(&mut timers, &mut pauses, frame_latch(), false)
-                        {
-                            agb::println!("[album-rom] FAIL {why}");
-                            halt = Some("resume");
-                            break 'frames;
-                        }
-                    }
-                    Step::Buffer => {
-                        // The one wait this route cannot wait out, and the case it is not: a stream that
-                        // has ended *and* a ring that is empty means there is nothing left to hear, so no
-                        // pass will ever push the frame the target needs. That is §15 Q13's truly-empty
-                        // album, which §11's PR-3c item keeps out of scope on purpose — and PR-3c must not
-                        // make it worse, which is what it would do by default: an empty ring cannot reach
-                        // PREFILL_SAMPLES, so the run would sit in `Buffering` with a frozen chain and
-                        // never print its end lines. The old halt at least terminated. So the press is
-                        // ended where it stands, with the reason naming whose case it is — which is also
-                        // what makes the `State::Buffering` entry claim true: having passed this gate, the
-                        // producer still has work, so the target is reachable from here by construction.
-                        let exhausted = critical_section::with(|cs| {
-                            STATS.borrow_ref(cs).finished && FEED.borrow_ref(cs).ready() == 0
+                // A pass carries a producer frame **or** a large scene paint, never both: a scene entry
+                // paints only on a pass whose producer block pushed nothing. Liveness is the deadline —
+                // a pending paint is forced after `PAINT_DEADLINE_FRAMES` video frames whatever the
+                // producer is doing — and while the ring is below its prefill depth the entry is spread
+                // under `surface::PAINT_CELLS_PER_PASS`, so a paint never blocks the producer on the
+                // shallowest ring. An idle pass on a healthy ring paints the entry whole; a pushed pass
+                // (a forced paint) and every pass on a shallow ring are held to the cell budget.
+                let mut scene_committed = false;
+                if let Some(next) = pending_scene {
+                    let waited = frame_latch().wrapping_sub(scene_pending_at);
+                    // Force on the pass whose wait plus the previous pass's span reaches the deadline:
+                    // the pass cannot be preempted mid-frame, so waiting for `waited >= 20` alone can
+                    // paint at 21–24 and overshoot the liveness bound by one pass.
+                    let forced = waited.saturating_add(last_pass_frames) >= PAINT_DEADLINE_FRAMES;
+                    if !pushed || forced {
+                        let job = scene_job.get_or_insert_with(|| {
+                            ScenePaint::new(
+                                next,
+                                ListPaint {
+                                    scroll: panes.scene_scroll(),
+                                    cursor: panes.scene_item(),
+                                    now_playing: producer.track,
+                                    focused: matches!(
+                                        panes.focus(),
+                                        Some(ui::Focus {
+                                            pane: ui::Pane::Scene,
+                                            ..
+                                        })
+                                    ),
+                                },
+                            )
                         });
-                        if exhausted {
-                            agb::println!(
-                                "[album-rom] pause: the ring was empty and the stream had ended — nothing is left to hear, so this is the album's end and not a starved resume (Q13's case, out of PR-3c's scope)"
-                            );
-                            halt = Some("resume");
-                            break 'frames;
-                        }
-                        // Q18's ruling, not a stop: the listener asked to hear the track again and the
-                        // ring cannot give the prime's chunk, so the chain stays frozen, the head stays
-                        // where it was (§4.4's no-seek invariant), and the producer refills the ring to
-                        // the prefill's depth one frame per pass. This pass *is* the take — the row's
-                        // `resume@frame=` keeps naming the press and the leg to the arm is its own
-                        // number — and the head is latched here as the pair's no-seek witness: the same
-                        // value has to be read at the re-arm, with nothing delivered in between.
-                        pauses.starved_resume(frame_latch(), position::committed_samples());
-                    }
-                    Step::Ignored => pauses.ignored(),
-                    _ => {}
-                }
-            }
-            // A track change while the list is up repaints its now-playing mark (the mark is a scene
-            // cell, so it rides the same scene paint as a cursor move).
-            if scene == surface::SceneId::List && producer.track != list_track {
-                list_track = producer.track;
-                pending_scene = Some(scene);
-                scene_pending_at = frame_latch();
-                scene_job = None;
-            }
-            // ---- UI-5: the paint budget (ALBUM-UI.md §9.2, ALBUM-PLAYER.md §10.6).
-            //
-            // A pass carries a producer frame **or** a large scene paint, never both: a scene entry
-            // paints only on a pass whose producer block pushed nothing. Liveness is the deadline —
-            // a pending paint is forced after `PAINT_DEADLINE_FRAMES` video frames whatever the
-            // producer is doing — and while the ring is below its prefill depth the entry is spread
-            // under `surface::PAINT_CELLS_PER_PASS`, so a paint never blocks the producer on the
-            // shallowest ring. An idle pass on a healthy ring paints the entry whole; a pushed pass
-            // (a forced paint) and every pass on a shallow ring are held to the cell budget.
-            let mut scene_committed = false;
-            if let Some(next) = pending_scene {
-                let waited = frame_latch().wrapping_sub(scene_pending_at);
-                // Force on the pass whose wait plus the previous pass's span reaches the deadline:
-                // the pass cannot be preempted mid-frame, so waiting for `waited >= 20` alone can
-                // paint at 21–24 and overshoot the liveness bound by one pass.
-                let forced = waited.saturating_add(last_pass_frames) >= PAINT_DEADLINE_FRAMES;
-                if !pushed || forced {
-                    let job = scene_job.get_or_insert_with(|| {
-                        ScenePaint::new(
-                            next,
-                            ListPaint {
-                                scroll: panes.scene_scroll(),
-                                cursor: panes.scene_item(),
-                                now_playing: producer.track,
-                                focused: matches!(
-                                    panes.focus(),
-                                    Some(ui::Focus {
-                                        pane: ui::Pane::Scene,
-                                        ..
-                                    })
-                                ),
-                            },
-                        )
-                    });
-                    let budget = if pushed || !ring_refilled() {
-                        surface::PAINT_CELLS_PER_PASS
-                    } else {
-                        usize::MAX
-                    };
-                    let scene_cells =
-                        job.apply(budget, &album, &mut *ui_writes, &mut ui_bg, &tilesets);
-                    if scene_cells != 0 {
-                        scene_committed = true;
-                        paint_passes = paint_passes.saturating_add(1);
-                        paint_max_cells = paint_max_cells.max(scene_cells);
-                        if pushed {
-                            pushes_with_paint = pushes_with_paint.saturating_add(1);
-                            // ACT-1: a pass that pushed must not also write more than the budget.
-                            // The clamp above makes this unreachable; counting it is how a
-                            // regression that removed the clamp would show up.
-                            if scene_cells > surface::PAINT_CELLS_PER_PASS {
-                                paint_mixed_over = paint_mixed_over.saturating_add(1);
+                        let budget = if pushed || !ring_refilled() {
+                            surface::PAINT_CELLS_PER_PASS
+                        } else {
+                            usize::MAX
+                        };
+                        let scene_cells =
+                            job.apply(budget, &album, &mut *ui_writes, &mut ui_bg, &tilesets);
+                        if scene_cells != 0 {
+                            scene_committed = true;
+                            paint_passes = paint_passes.saturating_add(1);
+                            paint_max_cells = paint_max_cells.max(scene_cells);
+                            if pushed {
+                                pushes_with_paint = pushes_with_paint.saturating_add(1);
+                                // ACT-1: a pass that pushed must not also write more than the budget.
+                                // The clamp above makes this unreachable; counting it is how a
+                                // regression that removed the clamp would show up.
+                                if scene_cells > surface::PAINT_CELLS_PER_PASS {
+                                    paint_mixed_over = paint_mixed_over.saturating_add(1);
+                                }
+                            }
+                            if forced {
+                                paint_forced = paint_forced.saturating_add(1);
+                            }
+                            // ACT-2 reads the wait to an entry's *first* paint; the later passes of a
+                            // spread entry are bounded by the budget, not by the deadline.
+                            if job.passes == 1 && waited > paint_wait_max {
+                                paint_wait_max = waited;
                             }
                         }
-                        if forced {
-                            paint_forced = paint_forced.saturating_add(1);
-                        }
-                        // ACT-2 reads the wait to an entry's *first* paint; the later passes of a
-                        // spread entry are bounded by the budget, not by the deadline.
-                        if job.passes == 1 && waited > paint_wait_max {
-                            paint_wait_max = waited;
+                        if job.done() {
+                            if job.passes > 1 {
+                                paint_spread = paint_spread.saturating_add(1);
+                            }
+                            scene_job = None;
+                            pending_scene = None;
                         }
                     }
-                    if job.done() {
-                        if job.passes > 1 {
-                            paint_spread = paint_spread.saturating_add(1);
-                        }
-                        scene_job = None;
-                        pending_scene = None;
-                    }
                 }
-            }
-            // `VIZ` (§8): once per video frame, the feed reads the album position into one
-            // `Reading`, and `Live` hands it to the visualiser scene on screen and the cover pulse,
-            // which write the shadow the vblank handler presents. No cell, no commit. This loop
-            // supplies only what it alone knows — the frame, the transport, the position, the scene —
-            // and times the work on the audio clock (`update_worst=` on the `viz:` row): a bracket an
-            // interrupt landed in (a period boundary, or the frame latch moving) is counted, not timed.
-            if let Some(viz) = viz_blob.as_ref() {
-                let latch = frame_latch();
-                if let Some(frames) = viz_feed.due(latch) {
-                    let entry = audio_cycles_now();
-                    let track = album.track(producer.track as u32);
-                    let in_track = position::committed_samples()
-                        .saturating_sub(paint.base)
-                        .min(track.n_samples.saturating_sub(1));
-                    let cover_shown =
-                        matches!(scene, surface::SceneId::Art | surface::SceneId::TitleCard)
-                            && tilesets.art_image.is_some();
-                    viz_update(
-                        viz,
-                        viz_feed,
-                        viz_live,
-                        frames,
-                        matches!(transport_state(), State::Playing),
-                        track.start_sample.saturating_add(in_track),
-                        scene,
-                        cover_shown,
-                    );
-                    let exit = audio_cycles_now();
-                    viz_feed.cost.note(
-                        (exit.0.1 == entry.0.1 && frame_latch() == latch)
-                            .then(|| audio_cycles_between(entry, exit)),
-                    );
-                }
-            }
-            // **One commit site per pass** (ALBUM-UI.md §4.2, F6's `commits=`): the clock/bar reader,
-            // a scene entry and a focus move all only *apply* cells, and this pass presents them at
-            // most once. The scene pass suppresses the chrome refresh — its latch stays due — so a
-            // pass never carries two paints.
-            let mut rendered = scene_committed;
-            // A chrome change reaches the screen through the OBJ range (`CHROME-OBJ`), so it renders
-            // nothing here unless a cell was left on the map (`Refresh::bg`). What still commits: a
-            // scene paint, a focus move (the ring is on agb's object path), and that fallback.
-            let mut refreshed = Refresh { cells: 0, bg: 0 };
-            if paint.due() && !scene_committed {
-                paint.sample();
-                idle = 0;
-                // §5.1's rule 2: only the cells that changed, and only when something changed. A
-                // still frame writes nothing and does not commit, which is what keeps the surface off
-                // this loop's critical path (§5.2's cadence rule).
-                refreshed = refresh_surface(
-                    &paint,
-                    &album,
-                    producer.track,
-                    transport_state(),
-                    panes.focus_item(),
-                    &mut *screen,
-                    &mut *ui_writes,
-                    &mut ui_bg,
-                    &tilesets,
-                    &mut bar,
-                );
-            } else if focus_dirty && !scene_committed {
-                // A focus move lands on the next pass, not on the audio clock (§5.3: a `Nav` is not
-                // period-bound). The clock's tick stays due, so the next latch services it.
-                refreshed = refresh_surface(
-                    &paint,
-                    &album,
-                    producer.track,
-                    transport_state(),
-                    panes.focus_item(),
-                    &mut *screen,
-                    &mut *ui_writes,
-                    &mut ui_bg,
-                    &tilesets,
-                    &mut bar,
-                );
-            }
-            let cells = refreshed.cells;
-            rendered |= refreshed.bg != 0;
-            // The focus indicator is an OAM entry on agb's path, not a cell: a move writes nothing to
-            // the map, so it does not raise `cells` — but it still needs this pass's one present, or
-            // the ring would stay where the previous frame drew it (UI-4).
-            if focus_dirty && !scene_committed {
-                rendered = true;
-            }
-            if refreshed.cells != 0 && !rendered {
-                chrome_only = chrome_only.saturating_add(1);
-            }
-            if rendered {
-                present(&mut ui_bg, &mut gfx, panes.focus_item());
-                commits = commits.saturating_add(1);
-            }
-            if focus_dirty && rendered && !scene_committed {
-                // The move is on the map now: record what it cost, which is the figure F6 reads
-                // ("a focus move is 1–3 cells + at most one commit"). `focus_dirty` stays set if the
-                // scene pass owned this pass's commit; the next pass draws and records it.
-                focus_dirty = false;
-                focus_cells_max = focus_cells_max.max(cells);
-                if let Some(focus) = panes.focus()
-                    && focus_logged < FOCUS_LOG
-                {
-                    focus_log[focus_logged] = FocusEvent {
-                        frame: frame_latch(),
-                        pane: focus.pane,
-                        item: focus.item,
-                        cells,
-                    };
-                    focus_logged += 1;
-                }
-            }
-            // A skip's or an advance's measurement closes as soon as the wire has carried **its own** new
-            // track: every open record's own slot is read here, and each resolved one frees its slot, so
-            // the scan stops costing the feeder its pass over the DMA slots once nothing is armed. The
-            // newest record is not special: a second hand-off can be behind the first (R13's second
-            // defect, where resolving only the newest left the earlier one open with `content_at = 0`).
-            skips.resolve();
-            advances.resolve();
-            // One main-loop pass's transport decision, independent of commands: has the fade
-            // finished (freeze the chain), is a skip ready to hand off, or has the ramp back returned
-            // (Playing again)?
-            match critical_section::with(|cs| TRANSPORT.borrow_ref_mut(cs).tick()) {
-                Step::Freeze => {
-                    freeze_chain(&mut timers);
-                    pauses.frozen(
-                        frame_latch(),
-                        position::committed_samples(),
-                        handoff_gain(),
-                        handler_entries(),
-                    );
-                }
-                Step::SkipHandOff => {
-                    // §4.4's steps 2-6, in one main-loop pass: the hand-off's critical section, the
-                    // rest of the cover, the seam call, and the bookkeeping that keeps both ledgers
-                    // and the painted position per track.
-                    let Some(next) = pending.take() else {
-                        agb::println!(
-                            "[album-rom] FAIL a transition reached its hand-off with no target track"
+                // `VIZ` (§8): once per video frame, the feed reads the album position into one
+                // `Reading`, and `Live` hands it to the visualiser scene on screen and the cover pulse,
+                // which write the shadow the vblank handler presents. No cell, no commit. This loop
+                // supplies only what it alone knows — the frame, the transport, the position, the scene —
+                // and times the work on the audio clock (`update_worst=` on the `viz:` row): a bracket an
+                // interrupt landed in (a period boundary, or the frame latch moving) is counted, not timed.
+                if let Some(viz) = viz_blob.as_ref() {
+                    let latch = frame_latch();
+                    if let Some(frames) = viz_feed.due(latch) {
+                        let entry = audio_cycles_now();
+                        let track = album.track(producer.track as u32);
+                        let in_track = position::committed_samples()
+                            .saturating_sub(paint.base)
+                            .min(track.n_samples.saturating_sub(1));
+                        let cover_shown =
+                            matches!(scene, surface::SceneId::Art | surface::SceneId::TitleCard)
+                                && tilesets.art_image.is_some();
+                        viz_update(
+                            viz,
+                            viz_feed,
+                            viz_live,
+                            frames,
+                            matches!(transport_state(), State::Playing),
+                            track.start_sample.saturating_add(in_track),
+                            scene,
+                            cover_shown,
                         );
-                        halt = Some("skip target");
-                        break 'frames;
-                    };
-                    let auto = pending_auto;
-                    pending_auto = false;
-                    let hand_off = match transition_hand_off(!auto) {
-                        Ok(hand_off) => hand_off,
-                        Err(why) => {
-                            agb::println!("[album-rom] FAIL the hand-off: {why}");
-                            halt = Some("skip hand-off");
-                            break 'frames;
-                        }
-                    };
-                    // Step 4: the rest of the cover, one whole chunk per push. Every push is whole
-                    // for `take_chunk`'s reason (`push_cover_chunk`).
-                    let mut covered = 1;
-                    while covered < SKIP_PRIME_CHUNKS {
-                        if !push_cover_chunk() {
-                            agb::println!(
-                                "[album-rom] FAIL the skip's cover was refused after {covered} chunks"
-                            );
-                            halt = Some("skip cover");
-                            break 'frames;
-                        }
-                        covered += 1;
-                    }
-                    let from = producer.track;
-                    visits.close(producer.pushed as u32, hand_off.committed);
-                    let watch = watch_state(hand_off.watch);
-                    if !auto {
-                        skips.begin(from, next, pending_at, &hand_off, &watch);
-                    } else {
-                        advances.begin(from, next, &hand_off, &watch);
-                    }
-                    // Step 3: the seam call. Its cost is a container parse plus the first frame's
-                    // decode, and it is spent behind `SKIP_PRIME_CHUNKS` periods of silence cover.
-                    if let Err(error) = producer.open_track(next) {
-                        agb::println!(
-                            "[album-rom] FAIL the skip to track {next} could not start it: {error}"
+                        let exit = audio_cycles_now();
+                        viz_feed.cost.note(
+                            (exit.0.1 == entry.0.1 && frame_latch() == latch)
+                                .then(|| audio_cycles_between(entry, exit)),
                         );
-                        halt = Some("skip seam");
-                        break 'frames;
                     }
-                    // The cover is committed to the session clock (it is handed to the DMA) but it is
-                    // not part of any track, so the visit's timeline starts *after* it: that is what
-                    // makes §4.4's "0 at a track start" true again with a skip in the run.
-                    let base = hand_off
-                        .committed
-                        .saturating_add(SKIP_PRIME_CHUNKS * CHUNK as u32);
-                    visits.begin(next, base);
-                    paint.start(assets::TRACKS[next].n_samples as u32, base);
-                    idle = 0;
                 }
-                _ => {}
-            }
-            if transport_state() != State::Playing {
-                idle = 0;
-            }
-            // A visit's producer finishing is not the album's end (PR-3b-iii-A): its last samples
-            // are still in the ring, and the feeder has to hand them over before the listener has
-            // heard the track. So wait for the drain here, then either post the advance through the
-            // same transport entry a press uses or stop at the album's last track.
-            if producer.frames >= producer.total_frames && transport_state() == State::Playing {
-                if !visit_drained() {
-                    // Draining is the feeder's job, not the wedge the bound above is for: the ring
-                    // is *emptying*, and no frame is due only because this visit is over.
+                // **One commit site per pass** (ALBUM-UI.md §4.2, F6's `commits=`): the clock/bar reader,
+                // a scene entry and a focus move all only *apply* cells, and this pass presents them at
+                // most once. The scene pass suppresses the chrome refresh — its latch stays due — so a
+                // pass never carries two paints.
+                let mut rendered = scene_committed;
+                // A chrome change reaches the screen through the OBJ range (`CHROME-OBJ`), so it renders
+                // nothing here unless a cell was left on the map (`Refresh::bg`). What still commits: a
+                // scene paint, a focus move (the ring is on agb's object path), and that fallback.
+                let mut refreshed = Refresh { cells: 0, bg: 0 };
+                if paint.due() && !scene_committed {
+                    paint.sample();
                     idle = 0;
-                } else if producer.track + 1 == n_tracks {
-                    // §1 plays the record start to finish, so there is no wrap here: §5.3's wrap is
-                    // the buttons' rule, not the album's.
-                    album_end = true;
-                    break;
-                } else {
-                    // §12.2's admission rule: the ring has just drained, so it has the whole
-                    // transition's headroom. The fade is the press path's — the one omission is the
-                    // truncate, which the hand-off makes because there is nothing stale left. The
-                    // starved baseline is latched here, before the fade spends its period, so the
-                    // advance's row counts every period the boundary carried nothing.
-                    note_advance_start();
-                    match critical_section::with(|cs| TRANSPORT.borrow_ref_mut(cs).skip()) {
-                        Step::FadeOut => {
-                            pending = Some(producer.track + 1);
-                            pending_auto = true;
-                        }
-                        _ => {
-                            agb::println!(
-                                "[album-rom] FAIL a track end could not start its transition"
-                            );
-                            halt = Some("track end");
-                            break 'frames;
-                        }
-                    }
-                    idle = 0;
+                    // §5.1's rule 2: only the cells that changed, and only when something changed. A
+                    // still frame writes nothing and does not commit, which is what keeps the surface off
+                    // this loop's critical path (§5.2's cadence rule).
+                    refreshed = refresh_surface(
+                        &paint,
+                        &album,
+                        producer.track,
+                        transport_state(),
+                        panes.focus_item(),
+                        &mut *screen,
+                        &mut *ui_writes,
+                        &mut ui_bg,
+                        &tilesets,
+                        &mut bar,
+                    );
+                } else if focus_dirty && !scene_committed {
+                    // A focus move lands on the next pass, not on the audio clock (§5.3: a `Nav` is not
+                    // period-bound). The clock's tick stays due, so the next latch services it.
+                    refreshed = refresh_surface(
+                        &paint,
+                        &album,
+                        producer.track,
+                        transport_state(),
+                        panes.focus_item(),
+                        &mut *screen,
+                        &mut *ui_writes,
+                        &mut ui_bg,
+                        &tilesets,
+                        &mut bar,
+                    );
                 }
-            }
-            // Only reachable with a full ring and no frame served, i.e. §4.5's leftover time spent
-            // waiting for the consumer. Bounded so a wedge fails visibly instead of at the harness
-            // timeout.
-            idle += 1;
-            if idle > WEDGE_PASSES {
-                agb::println!(
-                    "[album-rom] FAIL the ring wedged at frame {}; the consumer stopped advancing",
-                    producer.frames
-                );
-                halt = Some("ring wedged");
-                break;
-            }
-            #[cfg(feature = "input-replay")]
-            note_pass(frame_latch().wrapping_sub(pass_start));
-            passes = passes.saturating_add(1);
-            last_pass_frames = frame_latch().wrapping_sub(pass_top);
-            if let Some(entry) = pass_clock
-                && transport_state().pass_timeable()
-            {
-                // `scene_committed` marks the pass that painted a scene entry, which is the one
-                // class the steady bound does not model — see `Input::note_pass_cycles`.
-                note_pass_cycles(
-                    handler_samples(entry, audio_clock())
-                        .saturating_mul(geometry::TICKS_PER_SAMPLE),
-                    scene_committed,
-                );
-            }
-        }
-        // The loop's own video-frame span, read before the drain serves its last frames: ACT-4's
-        // idle duty cycle is this loop's pushes over the frames it ran, not the drain's.
-        let loop_video_frames = frame_latch().wrapping_sub(loop_start_frame);
-        if halt.is_none() && producer.frames != producer.total_frames {
-            agb::println!(
-                "[album-rom] FAIL frame count {} does not match the pin's {}",
-                producer.frames,
-                producer.total_frames
-            );
-            halt = Some("frame count");
-        }
-        // Take the last skip's (or advance's) reading before the drain: the wire watch resolves on the
-        // new track's first chunk, long before the ring empties, so this is not the drain's business.
-        skips.resolve();
-        advances.resolve();
-
-        // Belt and braces: `push_one` already sets this in the same critical section as the final
-        // push; this covers a producer that stopped on an error path and is idempotent otherwise.
-        critical_section::with(|cs| STATS.borrow_ref_mut(cs).finished = true);
-        agb::println!("[album-rom] producer finished ({} frames)", producer.frames);
-
-        // ---- drain: whole periods take full chunks, the residue lands as one zero-padded tail, and
-        // the ledger advances by real samples only — so `consumed` reaches `pushed` exactly when the
-        // last real sample has been handed to the DMA (`product_play_main.rs:1626-1650`). Bounded in
-        // periods so a wedged consumer fails visibly rather than at the harness timeout.
-        let max_polls = (RING_CHUNKS + 2) as u64 * 8192;
-        let mut polls = 0u64;
-        let (drained, observed) = loop {
-            // The drain spins for the ring's last 1.2 s, so it is a second place a frame is
-            // served: the same pair as the loop above, on the same latch comparison. The posted
-            // action is taken here too, so an edge that arrived after the producer finished cannot
-            // leave the slot occupied when the seam is removed.
-            let _ = take_action();
-            if paint.due() {
-                paint.sample();
-                // The last ~1.2 s of a track are served here, so the clock and the bar keep moving
-                // through a track's ending instead of freezing one second early. The drain has no
-                // focus moves (nothing dispatches here), so the same one commit site serves it — and,
-                // since `CHROME-OBJ`, only for a cell the OBJ path left on the map.
-                let refreshed = refresh_surface(
-                    &paint,
-                    &album,
-                    producer.track,
-                    transport_state(),
-                    panes.focus_item(),
-                    &mut *screen,
-                    &mut *ui_writes,
-                    &mut ui_bg,
-                    &tilesets,
-                    &mut bar,
-                );
-                if refreshed.bg != 0 {
-                    present(&mut ui_bg, &mut gfx, panes.focus_item());
-                    commits = commits.saturating_add(1);
-                } else if refreshed.cells != 0 {
+                let cells = refreshed.cells;
+                rendered |= refreshed.bg != 0;
+                // The focus indicator is an OAM entry on agb's path, not a cell: a move writes nothing to
+                // the map, so it does not raise `cells` — but it still needs this pass's one present, or
+                // the ring would stay where the previous frame drew it (UI-4).
+                if focus_dirty && !scene_committed {
+                    rendered = true;
+                }
+                if refreshed.cells != 0 && !rendered {
                     chrome_only = chrome_only.saturating_add(1);
                 }
+                if rendered {
+                    present(&mut ui_bg, &mut gfx, panes.focus_item());
+                    commits = commits.saturating_add(1);
+                }
+                if focus_dirty && rendered && !scene_committed {
+                    // The move is on the map now: record what it cost, which is the figure F6 reads
+                    // ("a focus move is 1–3 cells + at most one commit"). `focus_dirty` stays set if the
+                    // scene pass owned this pass's commit; the next pass draws and records it.
+                    focus_dirty = false;
+                    focus_cells_max = focus_cells_max.max(cells);
+                    if let Some(focus) = panes.focus()
+                        && focus_logged < FOCUS_LOG
+                    {
+                        focus_log[focus_logged] = FocusEvent {
+                            frame: frame_latch(),
+                            pane: focus.pane,
+                            item: focus.item,
+                            cells,
+                        };
+                        focus_logged += 1;
+                    }
+                }
+                // A skip's or an advance's measurement closes as soon as the wire has carried **its own** new
+                // track: every open record's own slot is read here, and each resolved one frees its slot, so
+                // the scan stops costing the feeder its pass over the DMA slots once nothing is armed. The
+                // newest record is not special: a second hand-off can be behind the first (R13's second
+                // defect, where resolving only the newest left the earlier one open with `content_at = 0`).
+                skips.resolve();
+                advances.resolve();
+                // One main-loop pass's transport decision, independent of commands: has the fade
+                // finished (freeze the chain), is a skip ready to hand off, or has the ramp back returned
+                // (Playing again)?
+                match critical_section::with(|cs| TRANSPORT.borrow_ref_mut(cs).tick()) {
+                    Step::Freeze => {
+                        freeze_chain(&mut timers);
+                        pauses.frozen(
+                            frame_latch(),
+                            position::committed_samples(),
+                            handoff_gain(),
+                            handler_entries(),
+                        );
+                    }
+                    Step::SkipHandOff => {
+                        // §4.4's steps 2-6, in one main-loop pass: the hand-off's critical section, the
+                        // rest of the cover, the seam call, and the bookkeeping that keeps both ledgers
+                        // and the painted position per track.
+                        let Some(next) = pending.take() else {
+                            agb::println!(
+                                "[album-rom] FAIL a transition reached its hand-off with no target track"
+                            );
+                            halt = Some("skip target");
+                            break 'frames;
+                        };
+                        let auto = pending_auto;
+                        pending_auto = false;
+                        let hand_off = match transition_hand_off(!auto) {
+                            Ok(hand_off) => hand_off,
+                            Err(why) => {
+                                agb::println!("[album-rom] FAIL the hand-off: {why}");
+                                halt = Some("skip hand-off");
+                                break 'frames;
+                            }
+                        };
+                        // Step 4: the rest of the cover, one whole chunk per push. Every push is whole
+                        // for `take_chunk`'s reason (`push_cover_chunk`).
+                        let mut covered = 1;
+                        while covered < SKIP_PRIME_CHUNKS {
+                            if !push_cover_chunk() {
+                                agb::println!(
+                                    "[album-rom] FAIL the skip's cover was refused after {covered} chunks"
+                                );
+                                halt = Some("skip cover");
+                                break 'frames;
+                            }
+                            covered += 1;
+                        }
+                        let from = producer.track;
+                        visits.close(producer.pushed as u32, hand_off.committed);
+                        let watch = watch_state(hand_off.watch);
+                        if !auto {
+                            skips.begin(from, next, pending_at, &hand_off, &watch);
+                        } else {
+                            advances.begin(from, next, &hand_off, &watch);
+                        }
+                        // Step 3: the seam call. Its cost is a container parse plus the first frame's
+                        // decode, and it is spent behind `SKIP_PRIME_CHUNKS` periods of silence cover.
+                        if let Err(error) = producer.open_track(next) {
+                            agb::println!(
+                                "[album-rom] FAIL the skip to track {next} could not start it: {error}"
+                            );
+                            halt = Some("skip seam");
+                            break 'frames;
+                        }
+                        // The cover is committed to the session clock (it is handed to the DMA) but it is
+                        // not part of any track, so the visit's timeline starts *after* it: that is what
+                        // makes §4.4's "0 at a track start" true again with a skip in the run.
+                        let base = hand_off
+                            .committed
+                            .saturating_add(SKIP_PRIME_CHUNKS * CHUNK as u32);
+                        visits.begin(next, base);
+                        paint.start(assets::TRACKS[next].n_samples as u32, base);
+                        idle = 0;
+                    }
+                    _ => {}
+                }
+                if transport_state() != State::Playing {
+                    idle = 0;
+                }
+                // A visit's producer finishing is not the album's end (PR-3b-iii-A): its last samples
+                // are still in the ring, and the feeder has to hand them over before the listener has
+                // heard the track. So wait for the drain here, then either post the advance through the
+                // same transport entry a press uses or stop at the album's last track.
+                if producer.frames >= producer.total_frames && transport_state() == State::Playing {
+                    if !visit_drained() {
+                        // Draining is the feeder's job, not the wedge the bound above is for: the ring
+                        // is *emptying*, and no frame is due only because this visit is over.
+                        idle = 0;
+                    } else if producer.track + 1 == n_tracks {
+                        // §1 plays the record start to finish, so there is no wrap here: §5.3's wrap is
+                        // the buttons' rule, not the album's.
+                        album_end = true;
+                        break;
+                    } else {
+                        // §12.2's admission rule: the ring has just drained, so it has the whole
+                        // transition's headroom. The fade is the press path's — the one omission is the
+                        // truncate, which the hand-off makes because there is nothing stale left. The
+                        // starved baseline is latched here, before the fade spends its period, so the
+                        // advance's row counts every period the boundary carried nothing.
+                        note_advance_start();
+                        match critical_section::with(|cs| TRANSPORT.borrow_ref_mut(cs).skip()) {
+                            Step::FadeOut => {
+                                pending = Some(producer.track + 1);
+                                pending_auto = true;
+                            }
+                            _ => {
+                                agb::println!(
+                                    "[album-rom] FAIL a track end could not start its transition"
+                                );
+                                halt = Some("track end");
+                                break 'frames;
+                            }
+                        }
+                        idle = 0;
+                    }
+                }
+                // Only reachable with a full ring and no frame served, i.e. §4.5's leftover time spent
+                // waiting for the consumer. Bounded so a wedge fails visibly instead of at the harness
+                // timeout.
+                idle += 1;
+                if idle > WEDGE_PASSES {
+                    agb::println!(
+                        "[album-rom] FAIL the ring wedged at frame {}; the consumer stopped advancing",
+                        producer.frames
+                    );
+                    halt = Some("ring wedged");
+                    break;
+                }
+                #[cfg(feature = "input-replay")]
+                note_pass(frame_latch().wrapping_sub(pass_start));
+                passes = passes.saturating_add(1);
+                last_pass_frames = frame_latch().wrapping_sub(pass_top);
+                if let Some(entry) = pass_clock
+                    && transport_state().pass_timeable()
+                {
+                    // `scene_committed` marks the pass that painted a scene entry, which is the one
+                    // class the steady bound does not model — see `Input::note_pass_cycles`.
+                    note_pass_cycles(
+                        handler_samples(entry, audio_clock())
+                            .saturating_mul(geometry::TICKS_PER_SAMPLE),
+                        scene_committed,
+                    );
+                }
             }
-            let (done, seen) = critical_section::with(|cs| {
-                let feed = FEED.borrow_ref(cs);
-                let stats = STATS.borrow_ref(cs);
-                (
-                    feed.consumed() >= feed.pushed(),
-                    Observed {
-                        pushed: feed.pushed(),
-                        consumed: feed.consumed(),
-                        underflows: stats.underflows,
-                        handler_entries: stats.handler_entries,
-                        tail_periods: stats.tail_periods,
-                        starved_periods: stats.starved_periods,
-                        primes: stats.primes,
-                        hw_periods: stats
-                            .periods_before
-                            .saturating_add(u32::from(stats.last_period)),
-                        coalesced: stats.coalesced,
-                        late_servicings: stats.late_servicings,
-                        max_delay_samples: stats.max_delay_samples,
-                        dropped_samples: stats.dropped_samples,
-                        cover_samples: stats.cover_samples,
-                        content_pushed: stats.content_pushed,
-                    },
-                )
-            });
-            polls += 1;
-            if done || polls > max_polls {
-                break (done, seen);
+            // The loop's own video-frame span, read before the drain serves its last frames: ACT-4's
+            // idle duty cycle is this loop's pushes over the frames it ran, not the drain's.
+            let loop_video_frames = frame_latch().wrapping_sub(loop_start_frame);
+            if halt.is_none() && producer.frames != producer.total_frames {
+                agb::println!(
+                    "[album-rom] FAIL frame count {} does not match the pin's {}",
+                    producer.frames,
+                    producer.total_frames
+                );
+                halt = Some("frame count");
             }
-        };
-        agb::println!("[album-rom] drain: {} polls", polls);
-        if !drained {
-            agb::println!("[album-rom] FAIL the drain never finished");
-        }
-        // Close the open visit **after** the drain: its `end` is the session clock when its audio
-        // finished reaching the DMA, and the hand-off ledger below reads each visit's consumed span
-        // as `end - base`. Closing it when the producer stopped (as a single-track run could) would
-        // leave the last visit's queued span out of its own row.
-        visits.close(producer.pushed as u32, position::committed_samples());
+            // Take the last skip's (or advance's) reading before the drain: the wire watch resolves on the
+            // new track's first chunk, long before the ring empties, so this is not the drain's business.
+            skips.resolve();
+            advances.resolve();
 
-        // ---- the seam comes out with the chain, before the timer stop: the handler must not sample
-        // into a stopped audio clock, and the counts printed below have to be the run's. The local
-        // owns them from here.
-        let Some(input) = critical_section::with(|cs| INPUT.borrow_ref_mut(cs).take()) else {
-            refuse(&mut gfx, "the input seam was never installed");
-        };
+            // Belt and braces: `push_one` already sets this in the same critical section as the final
+            // push; this covers a producer that stopped on an error path and is idempotent otherwise.
+            critical_section::with(|cs| STATS.borrow_ref_mut(cs).finished = true);
+            agb::println!("[album-rom] producer finished ({} frames)", producer.frames);
 
-        // ---- silence and teardown, in the order the harness settled on
-        // (`product_play_main.rs:1844-1846`): the timer chain first (through the handle this
-        // function still holds), then the sound hardware.
-        timers.timer1.set_interrupt(false).set_enabled(false);
-        timers.timer0.set_enabled(false);
-        timers.timer2.set_enabled(false);
-        teardown_audio();
+            // ---- drain: whole periods take full chunks, the residue lands as one zero-padded tail, and
+            // the ledger advances by real samples only — so `consumed` reaches `pushed` exactly when the
+            // last real sample has been handed to the DMA (`product_play_main.rs:1626-1650`). Bounded in
+            // periods so a wedged consumer fails visibly rather than at the harness timeout.
+            let max_polls = (RING_CHUNKS + 2) as u64 * 8192;
+            let mut polls = 0u64;
+            let (drained, observed) = loop {
+                // The drain spins for the ring's last 1.2 s, so it is a second place a frame is
+                // served: the same pair as the loop above, on the same latch comparison. The posted
+                // action is taken here too, so an edge that arrived after the producer finished cannot
+                // leave the slot occupied when the seam is removed.
+                let _ = take_action();
+                if paint.due() {
+                    paint.sample();
+                    // The last ~1.2 s of a track are served here, so the clock and the bar keep moving
+                    // through a track's ending instead of freezing one second early. The drain has no
+                    // focus moves (nothing dispatches here), so the same one commit site serves it — and,
+                    // since `CHROME-OBJ`, only for a cell the OBJ path left on the map.
+                    let refreshed = refresh_surface(
+                        &paint,
+                        &album,
+                        producer.track,
+                        transport_state(),
+                        panes.focus_item(),
+                        &mut *screen,
+                        &mut *ui_writes,
+                        &mut ui_bg,
+                        &tilesets,
+                        &mut bar,
+                    );
+                    if refreshed.bg != 0 {
+                        present(&mut ui_bg, &mut gfx, panes.focus_item());
+                        commits = commits.saturating_add(1);
+                    } else if refreshed.cells != 0 {
+                        chrome_only = chrome_only.saturating_add(1);
+                    }
+                }
+                let (done, seen) = critical_section::with(|cs| {
+                    let feed = FEED.borrow_ref(cs);
+                    let stats = STATS.borrow_ref(cs);
+                    (
+                        feed.consumed() >= feed.pushed(),
+                        Observed {
+                            pushed: feed.pushed(),
+                            consumed: feed.consumed(),
+                            underflows: stats.underflows,
+                            handler_entries: stats.handler_entries,
+                            tail_periods: stats.tail_periods,
+                            starved_periods: stats.starved_periods,
+                            primes: stats.primes,
+                            hw_periods: stats
+                                .periods_before
+                                .saturating_add(u32::from(stats.last_period)),
+                            coalesced: stats.coalesced,
+                            late_servicings: stats.late_servicings,
+                            max_delay_samples: stats.max_delay_samples,
+                            dropped_samples: stats.dropped_samples,
+                            cover_samples: stats.cover_samples,
+                            content_pushed: stats.content_pushed,
+                        },
+                    )
+                });
+                polls += 1;
+                if done || polls > max_polls {
+                    break (done, seen);
+                }
+            };
+            agb::println!("[album-rom] drain: {} polls", polls);
+            if !drained {
+                agb::println!("[album-rom] FAIL the drain never finished");
+            }
+            // Close the open visit **after** the drain: its `end` is the session clock when its audio
+            // finished reaching the DMA, and the hand-off ledger below reads each visit's consumed span
+            // as `end - base`. Closing it when the producer stopped (as a single-track run could) would
+            // leave the last visit's queued span out of its own row.
+            visits.close(producer.pushed as u32, position::committed_samples());
 
-        let Observed {
-            pushed,
-            consumed,
-            underflows,
-            handler_entries,
-            tail_periods: tails,
-            starved_periods: starved,
-            primes,
-            hw_periods,
-            coalesced,
-            late_servicings: late,
-            max_delay_samples: late_max,
-            dropped_samples: dropped,
-            cover_samples: cover,
-            content_pushed: content,
-        } = observed;
-        // The per-track ledger, one row per visit: what the run actually did with each track. This is
-        // what makes "the album played track by track" visible per track rather than as one total
-        // (PR-3b-ii-B2b), and its `pushed` column is the figure the content proof and the run's
-        // arithmetic below are stated on.
-        let visits_pushed = visits.pushed_total();
-        for (index, visit) in visits.list().iter().enumerate() {
-            let pin = &assets::TRACKS[visit.track];
+            // ---- the seam comes out with the chain, before the timer stop: the handler must not sample
+            // into a stopped audio clock, and the counts printed below have to be the run's. The local
+            // owns them from here.
+            let Some(taken) = critical_section::with(|cs| INPUT.borrow_ref_mut(cs).take()) else {
+                refuse(&mut gfx, "the input seam was never installed");
+            };
+            input = taken;
+
+            // ---- silence and teardown, in the order the harness settled on
+            // (`product_play_main.rs:1844-1846`): the timer chain first (through the handle this
+            // function still holds), then the sound hardware.
+            timers.timer1.set_interrupt(false).set_enabled(false);
+            timers.timer0.set_enabled(false);
+            timers.timer2.set_enabled(false);
+            teardown_audio();
+
+            let Observed {
+                pushed,
+                consumed,
+                underflows,
+                handler_entries,
+                tail_periods: tails,
+                starved_periods: starved,
+                primes,
+                hw_periods,
+                coalesced,
+                late_servicings: late,
+                max_delay_samples: late_max,
+                dropped_samples: dropped,
+                cover_samples: cover,
+                content_pushed: content,
+            } = observed;
+            // The per-track ledger, one row per visit: what the run actually did with each track. This is
+            // what makes "the album played track by track" visible per track rather than as one total
+            // (PR-3b-ii-B2b), and its `pushed` column is the figure the content proof and the run's
+            // arithmetic below are stated on.
+            let visits_pushed = visits.pushed_total();
+            for (index, visit) in visits.list().iter().enumerate() {
+                let pin = &assets::TRACKS[visit.track];
+                agb::println!(
+                    "[album-rom] feed: visit={} track={} \"{}\" pushed={} of {} samples base={} end={} [{}]",
+                    index + 1,
+                    visit.track,
+                    album.track(visit.track as u32).title,
+                    visit.pushed,
+                    pin.n_samples,
+                    visit.base,
+                    visit.end,
+                    if visit.pushed <= pin.n_samples {
+                        "ok"
+                    } else {
+                        "OVER-PUSHED"
+                    }
+                );
+            }
+            // The ring's arithmetic, in the terms a skip adds. Every pushed sample is either track content
+            // or the skip's silence cover, so those two must add up to the producer's frontier exactly;
+            // and after the final drain every pushed sample has been taken except the ones a truncate
+            // stepped over, so `consumed == pushed` and `taken == pushed - dropped`. The per-track sum is
+            // checked against the ring-wide counter so the two bookkeepings cannot part.
+            let visits_ok = visits_pushed == content;
             agb::println!(
-                "[album-rom] feed: visit={} track={} \"{}\" pushed={} of {} samples base={} end={} [{}]",
-                index + 1,
-                visit.track,
-                album.track(visit.track as u32).title,
-                visit.pushed,
-                pin.n_samples,
-                visit.base,
-                visit.end,
-                if visit.pushed <= pin.n_samples {
-                    "ok"
+                "[album-rom] feed: pushed={} content={} cover={} consumed={} dropped={} taken={} frames={}/{} underflows={} handler_entries={} tails={} primes={} visits={} [{}]",
+                pushed,
+                content,
+                cover,
+                consumed,
+                dropped,
+                pushed.saturating_sub(dropped as usize),
+                producer.frames,
+                producer.total_frames,
+                underflows,
+                handler_entries,
+                tails,
+                primes,
+                visits.len,
+                if visits_ok { "MATCH" } else { "MISMATCH" }
+            );
+            // The census, not a verdict (R13): the sums above are running totals over every visit, so a
+            // session with more visits than the log holds still closes them. `printed` is also the content
+            // proof's work list, so this is how the log says how much the proof could have covered.
+            agb::println!(
+                "[album-rom] visits: occurred={} printed={} (VISIT_LOG={} bounds the print log and the proof's work list, not the sums)",
+                visits.len + visits.overflow as usize,
+                visits.len,
+                VISIT_LOG
+            );
+            if visits_pushed != content {
+                agb::println!(
+                    "[album-rom] FAIL the per-track ledger disagrees with the ring's: visits sum {} vs content {}",
+                    visits_pushed,
+                    content
+                );
+            }
+            // D5's one-line statement of the traversal: how many visits, which track it stopped on, and
+            // whether that was the album's last. `NOT_REACHED` is the honest reading of a run that
+            // stopped for a halt or a frame-count mismatch, so a short run cannot read as an album end.
+            let last_track = visits.last_track;
+            agb::println!(
+                "[album-rom] traversal: visits={} last_track={} end={}",
+                visits.len,
+                last_track,
+                if album_end {
+                    "ALBUM_END"
                 } else {
-                    "OVER-PUSHED"
+                    "NOT_REACHED"
                 }
             );
-        }
-        // The ring's arithmetic, in the terms a skip adds. Every pushed sample is either track content
-        // or the skip's silence cover, so those two must add up to the producer's frontier exactly;
-        // and after the final drain every pushed sample has been taken except the ones a truncate
-        // stepped over, so `consumed == pushed` and `taken == pushed - dropped`. The per-track sum is
-        // checked against the ring-wide counter so the two bookkeepings cannot part.
-        let visits_ok = visits_pushed == content;
-        agb::println!(
-            "[album-rom] feed: pushed={} content={} cover={} consumed={} dropped={} taken={} frames={}/{} underflows={} handler_entries={} tails={} primes={} visits={} [{}]",
-            pushed,
-            content,
-            cover,
-            consumed,
-            dropped,
-            pushed.saturating_sub(dropped as usize),
-            producer.frames,
-            producer.total_frames,
-            underflows,
-            handler_entries,
-            tails,
-            primes,
-            visits.len,
-            if visits_ok { "MATCH" } else { "MISMATCH" }
-        );
-        // The census, not a verdict (R13): the sums above are running totals over every visit, so a
-        // session with more visits than the log holds still closes them. `printed` is also the content
-        // proof's work list, so this is how the log says how much the proof could have covered.
-        agb::println!(
-            "[album-rom] visits: occurred={} printed={} (VISIT_LOG={} bounds the print log and the proof's work list, not the sums)",
-            visits.len + visits.overflow as usize,
-            visits.len,
-            VISIT_LOG
-        );
-        if visits_pushed != content {
+            // The hand-off ledger, restated for a run that visits tracks, can skip, and advances at a
+            // track's end: a chunk reaches the DMA either through the feeder (a handler entry) or
+            // through the main loop's prime (the boot one, and one per resume). Per visit, the content
+            // that actually reached the DMA is `end - base` — both are session-clock readings, and the
+            // cover between two visits is committed but belongs to neither — and that span is handed
+            // over in whole chunks plus at most one classified tail, so it needs `ceil(span / chunk)`
+            // hand-offs. Add the cover's own whole chunks and the periods that carried nothing (a
+            // track end's fade is starved with `finished` set: not an underflow, but a hand-off the DMA
+            // was re-armed on). `handler_entries` alone would look short by one per resume and long by
+            // one per truncated queue, which is the shape of a dishonest comparison.
+            //
+            // The per-visit half of it is the running total `Visits::close` keeps, not a sum over the rows
+            // the log could hold: a visit past `VISIT_LOG` still hands its chunks over. One divide per
+            // visit, computed at its close and never on the audio path.
+            let expected_hand_offs = cover as usize / CHUNK + visits.hand_offs + starved as usize;
+            let hand_offs = handler_entries as usize + primes as usize;
+            let hand_offs_ok = hand_offs == expected_hand_offs;
             agb::println!(
-                "[album-rom] FAIL the per-track ledger disagrees with the ring's: visits sum {} vs content {}",
-                visits_pushed,
-                content
-            );
-        }
-        // D5's one-line statement of the traversal: how many visits, which track it stopped on, and
-        // whether that was the album's last. `NOT_REACHED` is the honest reading of a run that
-        // stopped for a halt or a frame-count mismatch, so a short run cannot read as an album end.
-        let last_track = visits.last_track;
-        agb::println!(
-            "[album-rom] traversal: visits={} last_track={} end={}",
-            visits.len,
-            last_track,
-            if album_end {
-                "ALBUM_END"
-            } else {
-                "NOT_REACHED"
-            }
-        );
-        // The hand-off ledger, restated for a run that visits tracks, can skip, and advances at a
-        // track's end: a chunk reaches the DMA either through the feeder (a handler entry) or
-        // through the main loop's prime (the boot one, and one per resume). Per visit, the content
-        // that actually reached the DMA is `end - base` — both are session-clock readings, and the
-        // cover between two visits is committed but belongs to neither — and that span is handed
-        // over in whole chunks plus at most one classified tail, so it needs `ceil(span / chunk)`
-        // hand-offs. Add the cover's own whole chunks and the periods that carried nothing (a
-        // track end's fade is starved with `finished` set: not an underflow, but a hand-off the DMA
-        // was re-armed on). `handler_entries` alone would look short by one per resume and long by
-        // one per truncated queue, which is the shape of a dishonest comparison.
-        //
-        // The per-visit half of it is the running total `Visits::close` keeps, not a sum over the rows
-        // the log could hold: a visit past `VISIT_LOG` still hands its chunks over. One divide per
-        // visit, computed at its close and never on the audio path.
-        let expected_hand_offs = cover as usize / CHUNK + visits.hand_offs + starved as usize;
-        let hand_offs = handler_entries as usize + primes as usize;
-        let hand_offs_ok = hand_offs == expected_hand_offs;
-        agb::println!(
-            "[album-rom] handoffs: handler_entries+primes={} expected={} [{}]",
-            hand_offs,
-            expected_hand_offs,
-            if hand_offs_ok { "MATCH" } else { "MISMATCH" }
-        );
-        if !hand_offs_ok {
-            agb::println!(
-                "[album-rom] FAIL the hand-off ledger is short: {} chunks reached the DMA, {} were expected",
+                "[album-rom] handoffs: handler_entries+primes={} expected={} [{}]",
                 hand_offs,
-                expected_hand_offs
+                expected_hand_offs,
+                if hand_offs_ok { "MATCH" } else { "MISMATCH" }
             );
-        }
-        // The audit, in the units it is measured in: `late_max` is in **samples** (timer1's counter
-        // is a sample counter), the grace is 16 of them and one period is `CHUNK` of them. Printed
-        // so a regression has numbers to diff instead of a claim. `late_max` is the worst *late*
-        // lateness, so `late=0 late_max=0` reads "nothing exceeded the grace", not "the worst
-        // service was on time": a re-arm inside the grace is harmless and is not recorded, which is
-        // the reference's choice (`product_play_main.rs:407-412`, `:793-799`).
-        agb::println!(
-            "[album-rom] audit: hw_periods={} coalesced={} late={} late_max={} samples grace={}",
-            hw_periods,
-            coalesced,
-            late,
-            late_max,
-            REARM_GRACE_SAMPLES
-        );
-        // 2b PR-(3)'s scene summary, printed only with the audio stopped (see the note at the
-        // loop's state): which scenes `Select` walked, and how many times. `implemented` and
-        // `declared` are the registry's own counts, so the line is attributable to a spec.
-        agb::println!(
-            "[album-rom] scene: last={} changes={} implemented={} declared={} (printed after the drain; a print in the loop is a semihosting trap)",
-            last_scene.id(),
-            scene_changes,
-            surface::SceneId::IMPLEMENTED.len(),
-            layout::SCENES.len()
-        );
-        // `VIZ` (§8): stop presenting before anything else takes the screen, then say what ran. The
-        // feed's counts and cost are the main loop's; `presents`/`kicks` are the vblank half's. AP-6's gate
-        // reads this row beside the feed ledger and the handler's worst bracket.
-        let (viz_presents, viz_kicks) = album_player::viz::arm::stop();
-        // `CHROME-OBJ` (§5.7, §11 note (5)): stop presenting the chrome's range too, then say what the
-        // OBJ path carried. `chrome_only=` is the passes whose chrome changed and that took no commit —
-        // each was a main-loop commit and its VBlank wait before this path existed; `deferred=` is
-        // ruling 2's witness (vblanks that found the shadow mid-write and waited one frame rather than
-        // tearing an entry), the number that decides whether a per-frame consumer needs a second buffer;
-        // `bg=` is the writes the OBJ path could not take (0 on the product variant, and each would have
-        // forced a commit). The row passes when nothing fell back to the map and a changed range was
-        // presented at least once.
-        let obj_shown = album_player::chrome_obj::arm::shown();
-        let obj = album_player::chrome_obj::arm::stop();
-        let obj_ok = obj.bg == 0 && (chrome_only == 0 || obj.presents > 0);
-        // SAFETY: the handler stopped presenting at `stop` above, so this read has no writer.
-        let timing = unsafe { &*core::ptr::addr_of!(OBJ_PRESENT_TIMING) };
-        // Ruling 3's A/B term: the present's own cost to the cycle, in the region the shadow is in.
-        agb::println!(
-            "[album-rom] obj: present cost shadow_in={} timed={} preempted={} worst={}c mean={}c (one DMA3 of {} words)",
-            album_player::chrome_obj::arm::SHADOW_REGION,
-            timing.timed,
-            timing.preempted,
-            timing.worst,
-            if timing.timed == 0 {
-                0
-            } else {
-                (timing.sum / u64::from(timing.timed)) as u32
-            },
-            album_player::chrome_obj::BYTES / 4
-        );
-        agb::println!(
-            "[album-rom] obj: present chrome_only={} commits={} presents={} deferred={} republishes={} batches={} entries={} max_entries={} shown={} bg={} shadow={}B range={}..{} [{}]",
-            chrome_only,
-            commits,
-            obj.presents,
-            obj.deferred,
-            obj.republishes,
-            obj.batches,
-            obj.entries,
-            obj.max_entries,
-            obj_shown,
-            obj.bg,
-            album_player::chrome_obj::BYTES,
-            layout::OBJ_ENTRY_FIRST,
-            layout::OBJ_ENTRY_LIMIT,
-            if obj_ok { "PASS" } else { "FAIL" }
-        );
-        let (backdrop_shown, backdrop_toggles) = album_player::viz::arm::backdrop_state();
-        match &viz_data {
-            Ok(Some(blob)) => agb::println!(
-                "[album-rom] viz: on cover_pulse={} ticks={} loud={} beat={} updates={} onsets={} kicks={} presents={} max_level={} update_worst={}c update_mean={}c preempted={} period={}c backdrop={} shown={} backdrop_toggles={}",
-                album_player::viz::STYLE.cover_pulse.name(),
-                blob.n_ticks(),
-                blob.has_loud(),
-                blob.has_beat(),
-                viz_feed.updates,
-                viz_feed.onsets,
-                viz_kicks,
-                viz_presents,
-                viz_feed.max_level,
-                viz_feed.cost.worst,
-                viz_feed.cost.mean(),
-                viz_feed.cost.preempted,
-                PERIOD_CYCLES,
-                assets::BACKDROP_NAME,
-                backdrop_shown,
-                backdrop_toggles
-            ),
-            Ok(None) => agb::println!("[album-rom] viz: off (the album has no [viz])"),
-            Err(refusal) => agb::println!("[album-rom] viz: refused ({refusal})"),
-        }
-        // The backdrop's baked choices, on a row of their own: the `viz:` row above is at the
-        // 256-character print limit, and a key added there truncates the terms the gate reads.
-        if album_player::viz::BACKDROP {
-            let style = album_player::viz::STYLE;
-            agb::println!(
-                "[album-rom] viz: backdrop motion={} speed={} pulse={}",
-                style.backdrop_motion.name(),
-                style.backdrop_speed.name(),
-                style.backdrop_pulse.name()
-            );
-        }
-        // UI-1d-b's witness: the focus the run actually walked, what each move cost, and how many
-        // passes presented. §8.1's F6/F7 read this row; `cells=` is the "1–3 cells" figure, and
-        // `commits=` is the one-commit-site invariant's own total.
-        agb::println!(
-            "[album-rom] focus: moves={} printed={} commits={} max_cells={} entries={} limit={}",
-            focus_moves,
-            focus_logged,
-            commits,
-            focus_cells_max,
-            if focus_moves > 0 { 1 } else { 0 },
-            FOCUS_LOG
-        );
-        for event in &focus_log[..focus_logged] {
-            agb::println!(
-                "[album-rom] focus: frame={} pane={} item={} cells={}",
-                event.frame,
-                pane_name(event.pane),
-                event.item,
-                event.cells
-            );
-        }
-        // §9.3's witness, in the same place as the other display ledgers, and in both directions: what
-        // the rule forbids (`max_per_second=` is clause 1 as a number — the largest number of moves of
-        // the bar's own rate any one displayed second carried) and what it exists to keep true
-        // (`fills=`/`ends_short=` — every visit of a track with a second in it ended with the bar at its
-        // end cell). `moves=` is the anti-freeze control a cap could otherwise hide behind, and
-        // `final_cell=` is what the last published frame showed.
-        agb::println!(
-            "[album-rom] bar: moves={} max_per_second={} fills={} ends_short={} final_cell={} [{}]",
-            bar.moves,
-            bar.max_per_second,
-            bar.fills,
-            bar.ends_short,
-            bar.final_cell,
-            if bar.within_terms() { "PASS" } else { "FAIL" }
-        );
-        if !bar.capped_ok() {
-            agb::println!(
-                "[album-rom] FAIL one displayed second carried {} bar moves — ALBUM-UI.md §9.3 caps the published cell at one per second, whatever the track's length",
-                bar.max_per_second
-            );
-        }
-        if bar.ends_short != 0 {
-            agb::println!(
-                "[album-rom] FAIL {} visits of a track of a second or more ended short of the end of the bar — the bar tracks the song and is full when the track ends (ALBUM-UI.md §9.3)",
-                bar.ends_short
-            );
-        }
-        // UI-5's witness (ALBUM-UI.md §9.2's ACT-1..4), in this run's own numbers. `mixed_over=` is
-        // ACT-1 (a pass that pushed a frame *and* wrote more than the budget — structurally 0 because
-        // the budget is clamped on a pushed pass, and printed so a regression that removed the clamp
-        // is visible); `wait_max <= deadline` is ACT-2; `pushes / video_frames` is ACT-4's idle duty
-        // cycle; `spread=` is ACT-3's witness when a shallow ring forces an entry across passes.
-        agb::println!(
-            "[album-rom] paint: passes={} pushes={} video_frames={} paint_passes={} pushes_with_paint={} max_cells={} budget={} wait_max={} deadline={} spread={} forced={} mixed_over={} [{}]",
-            passes,
-            pushes,
-            loop_video_frames,
-            paint_passes,
-            pushes_with_paint,
-            paint_max_cells,
-            surface::PAINT_CELLS_PER_PASS,
-            paint_wait_max,
-            PAINT_DEADLINE_FRAMES,
-            paint_spread,
-            paint_forced,
-            paint_mixed_over,
-            if paint_mixed_over == 0 && paint_wait_max <= PAINT_DEADLINE_FRAMES {
-                "PASS"
-            } else {
-                "FAIL"
+            if !hand_offs_ok {
+                agb::println!(
+                    "[album-rom] FAIL the hand-off ledger is short: {} chunks reached the DMA, {} were expected",
+                    hand_offs,
+                    expected_hand_offs
+                );
             }
-        );
-        // The skip rows' take→hand-off bound is this run's own: the worst main-loop pass it measured,
-        // in feeder periods, plus the deferral (`take_to_handoff_bound`). A cart's slower pass raises
-        // the bound instead of failing a correct run (R13).
-        let hand_off_bound = take_to_handoff_bound(input.pass_periods());
-        // The pause rows' action→freeze bound is the same run's measurement (`pause_to_freeze_bound`):
-        // the deferral's own period count, one period of boundary alignment, and one more pass — a
-        // pause's transition is performed by the main loop rather than by the period ISR, so the loop's
-        // next turn lies inside this leg. The ROM has recorded `fade_periods` since PR-3b-ii-B2a and
-        // compared it to nothing: §4.4's fourth leg, and the one left unbounded.
-        let pause_freeze_bound = pause_to_freeze_bound(input.pass_periods());
-        // PR-3c's counterpart for the resume rows. The refill is `PREFILL_FRAMES` producer frames of
-        // decode, and the loop takes one of them per pass, so the wait costs that many of *this run's*
-        // passes: the same pass ceiling the `reaction` term gates against, in frames, plus the boundary
-        // allowance every other leg of §4.4's chain is allowed (`MAX_BOUNDARY_FRAMES`, derived from the
-        // period and the vblank — not chosen). `resume_to_audio_bound` carries the argument; the number
-        // is not a constant because a cart's pass is not this emulator's (R13).
-        //
-        // `None` on the shipped arm: that arm measures no pass (`producer_max_cycles` is the replay
-        // arm's, and a shipped run has no scripted press to time), so the rows print
-        // `bound=not measured on this arm` and `record_ok` keeps only the structural terms — the same
-        // honesty `reaction`'s `SKIPPED` reaches on that arm.
-        #[cfg(feature = "input-replay")]
-        let resume_bound: Option<u32> = Some(resume_to_audio_bound(
-            frames_of(pass_bound_cycles(input.producer_max_cycles)),
-            MAX_BOUNDARY_FRAMES,
-        ));
-        #[cfg(not(feature = "input-replay"))]
-        let resume_bound: Option<u32> = None;
-
-        // ---- the input seam's end-of-run lines (PR-3b-i, extended by PR-3b-ii-B1). The counts are
-        // what a gate reads: a REPLAY build's script has a known number of edges and repeats, and a
-        // HARDWARE build's `presses=0` is the honest reading of a headless run rather than a failure.
-        // Which source it was is in the line, always.
-        #[cfg(not(feature = "input-replay"))]
-        input.report("HARDWARE (REG_KEYINPUT) — no physical press was observed by this run");
-        #[cfg(feature = "input-replay")]
-        input.report(&format!(
-            "REPLAY ({} entries, {} edges delivered) — scripted, not a physical press",
-            input.source.entries(),
-            input.source.edges()
-        ));
-
-        // ---- §4.4's pause ledger (PR-3b-ii-B2a): the pairs, and the one line each that says the
-        // position did not move. Printed here, after the teardown, for the reason the key edges are:
-        // `agb::println!` is a semihosting trap and the record is filled on the audio path.
-        pauses.report(pause_freeze_bound, resume_bound);
-
-        // ---- §4.4's skip ledger (PR-3b-ii-B2b): one row per skip, in the probe's own units, so these
-        // lines can be read against its table ("The deep arm": `to_new = prime + 1`, and 5 periods at
-        // prime 4 is 171 ms of silence). Printed after the teardown for the same reason every other
-        // record is: `agb::println!` is a semihosting trap and the rows are filled on the audio path.
-        skips.report(hand_off_bound);
-
-        // ---- the listener's whole wait, term by term and then summed. The reaction line above prints
-        // the audio clock's phase at detection and the ISR seam's two frame legs; the skip rows print
-        // the two period legs. None of them is the press→audible number on its own, and reading any
-        // one of them as it is what made the earlier "≤ 3 video frames" claim: the physical floor is
-        // the debounce frame, plus one producer frame of decode the take cannot interrupt, plus the
-        // period boundary the transition cannot straddle, plus the cover. This line is the sum of the
-        // worst of each term, not the worst of the sum — it is an upper bound, and it is what a
-        // listener's worst press actually costs.
-        #[cfg(feature = "input-replay")]
-        {
-            let (worst_hand_off, worst_audible) = skips.worst_legs();
-            let seam_frames = input.detect_max + input.take_max;
-            // One u64 divide in the report path, after the teardown, never on a measured path.
-            let cycles = u64::from(seam_frames) * u64::from(VIDEO_PERIOD_CYCLES)
-                + u64::from(worst_hand_off + worst_audible) * u64::from(PERIOD_CYCLES);
+            // The audit, in the units it is measured in: `late_max` is in **samples** (timer1's counter
+            // is a sample counter), the grace is 16 of them and one period is `CHUNK` of them. Printed
+            // so a regression has numbers to diff instead of a claim. `late_max` is the worst *late*
+            // lateness, so `late=0 late_max=0` reads "nothing exceeded the grace", not "the worst
+            // service was on time": a re-arm inside the grace is harmless and is not recorded, which is
+            // the reference's choice (`product_play_main.rs:407-412`, `:793-799`).
             agb::println!(
-                "[album-rom] latency: press→detect={}f + detect→take={}f + take→hand-off={}p + hand-off→audible={}p (cover) = press→audible {} frames = {} ms (worst per term; gated by reaction + skip rows; +the new track's own head_silence if it opens silent)",
-                input.detect_max,
-                input.take_max,
-                worst_hand_off,
-                worst_audible,
-                cycles / u64::from(VIDEO_PERIOD_CYCLES),
-                cycles * 1_000 / 16_777_216
-            );
-        }
-
-        // ---- the track boundaries (PR-3b-iii-B): one row per auto-advance, read off the same wire
-        // watch a skip's row is, with the boundary's audible gap in periods, samples and ms. This is
-        // the derived form of Q4's ruling — the lossless path has inter-track gaps and says so.
-        advances.report();
-
-        // ---- the session clock (§10.4), printed where the ledger it mirrors was printed. The
-        // equality is structural — the clock is incremented by exactly what `take_chunk` returned —
-        // so a MISMATCH means the increment and the ledger have come apart, which is why it is part
-        // of the verdict rather than a remark.
-        let committed = position::committed_samples();
-        // The **last visit's** own base and track, from the running fields rather than the last row:
-        // a session past `VISIT_LOG` has no row for it, and reading row 24 as "the last visit" made
-        // both this comparison and `last_played` depend on the log's depth (R13's suspect (b) in its
-        // last hiding place).
-        let last_total = assets::TRACKS[last_track].n_samples;
-        let painted = position::paint_position(committed.saturating_sub(visits.base), last_total);
-        // The arithmetic the session clock owes once a skip can truncate: the clock is incremented by
-        // exactly what `take_chunk` returned, `consumed` by that *plus* what a truncate stepped over,
-        // so `consumed == committed + dropped` is the identity — and `taken == committed` says the
-        // clock saw every sample the DMA was given and nothing else.
-        let position_ok = committed.saturating_add(dropped) == consumed as u32
-            && painted == last_total
-            && paint.frames <= input.seam_sampled()
-            && paint.regressions == 0;
-        agb::println!(
-            "[album-rom] position: committed={} dropped={} ledger={} lead={} paint={}/{} of track {} frames={} of {} regressions={} [{}]",
-            committed,
-            dropped,
-            consumed,
-            position::LEAD_SAMPLES,
-            painted,
-            last_total,
-            last_track,
-            paint.frames,
-            input.seam_sampled(),
-            paint.regressions,
-            if position_ok { "MATCH" } else { "MISMATCH" }
-        );
-        if !position_ok {
-            agb::println!(
-                "[album-rom] FAIL the session clock, the ring ledger and the per-frame position reads disagree — one increment per committed period and no regression in what was painted is the contract"
-            );
-        }
-
-        // At most one tail period per visit: a skip truncates the queued span instead of draining
-        // it, and a track end drains it, so each visit can leave at most its own residue. The latter
-        // is why the bound is the visit count and not 1 any more.
-        let last_played = visits.last_pushed == assets::TRACKS[last_track].n_samples;
-        let ledger_ok = pushed == content as usize + cover as usize
-            && consumed == pushed
-            && producer.frames == producer.total_frames
-            && last_played
-            && underflows == 0
-            && tails as usize <= visits.len
-            && halt.is_none()
-            && pushed != 0
-            && position_ok
-            && visits_ok;
-        // The audit is part of the verdict, not supporting evidence (`product_play_main.rs:1865-1894`):
-        // a coalesced overflow is a full-buffer replay, a late service is a mid-waveform splice, and
-        // both are exactly what `product-play.gba` refuses — so this image's PASS cannot be weaker
-        // than that one's.
-        let audit_ok = coalesced == 0 && late == 0;
-        // The frame loop's own term: every sample serves exactly one video frame, and the worst gap
-        // is one frame — the sample is the vblank handler's (PR-3b-ii-B1). Its numbers are printed by
-        // `Input::report` above, beside this gate's limit.
-        let cadence_ok = input.cadence_ok();
-        // The two terms this step is accepted or rejected on: the handler's measured cost against
-        // the sound FIFO's re-arm grace, and — on the REPLAY arm, the only one where an edge's
-        // scripted frame is known — the reaction's two latencies. Both are printed by
-        // `Input::report` with their limits.
-        let handler_ok = input.handler_ok();
-        #[cfg(feature = "input-replay")]
-        let reaction_ok: Option<bool> = Some(input.reaction_ok());
-        #[cfg(not(feature = "input-replay"))]
-        let reaction_ok: Option<bool> = None;
-        if !ledger_ok {
-            // Name the terms: `ledger_ok` is an AND of ten, and a single "short" sentence sent the
-            // 2026-12-07 investigation after the sample ledger when only the position term had failed.
-            agb::println!(
-                "[album-rom] FAIL the ledger — the verdict cannot pass (pushed={} consumed={} frames={} last_played={} underflows={} tails={} halt={} nonempty={} position={} visits={})",
-                pushed == content as usize + cover as usize,
-                consumed == pushed,
-                producer.frames == producer.total_frames,
-                last_played,
-                underflows == 0,
-                tails as usize <= visits.len,
-                halt.is_none(),
-                pushed != 0,
-                position_ok,
-                visits_ok
-            );
-        }
-        if !audit_ok {
-            agb::println!(
-                "[album-rom] FAIL the period audit: coalesced={} late={} late_max={} samples (grace {}) — the DMA replayed or spliced",
+                "[album-rom] audit: hw_periods={} coalesced={} late={} late_max={} samples grace={}",
+                hw_periods,
                 coalesced,
                 late,
                 late_max,
                 REARM_GRACE_SAMPLES
             );
-        }
-
-        // ---- the two content proofs (feature `deep-audit`), after the audio and over a cold
-        // restart of the gate track (see `Producer::proof`); the pins are the bake's, not this run's
-        // own output. The counter is restarted here so the proof's own cost is measured: it is off
-        // the audio deadline, which is why it is a second pass at all. Without the feature the terms
-        // are `None` — *SKIPPED*, and named as such in the verdict rather than quietly `true`.
-        #[cfg(feature = "deep-audit")]
-        let (pcm_ok, fifo_ok, proof_tracks) = {
-            let mut proof_clock = CycleCounter::start(&mut timers);
-            let visits: Vec<usize> = visits.list().iter().map(|visit| visit.track).collect();
-            let proof = producer.proof(&mut proof_clock, &*visits);
-            proof_clock.stop();
-            drop(proof_clock);
-            (
-                Some(proof.pcm_ok),
-                Some(proof.fifo_ok),
-                Some((proof.folded, proof.skipped)),
-            )
-        };
-        #[cfg(not(feature = "deep-audit"))]
-        let (pcm_ok, fifo_ok, _proof_tracks): (
-            Option<bool>,
-            Option<bool>,
-            Option<(u32, u32)>,
-        ) = (None, None, None);
-
-        // ---- the asset audit (feature `deep-audit`): the O(asset-region) fold, moved off the
-        // pre-audio path in ALBM1 v2. Boot verifies the structure fold and each track's bounded
-        // tripwire; this is the fold that still covers every byte, and after the audio nothing is
-        // waiting on it. Measured, because its whole reason for moving is its cost.
-        #[cfg(feature = "deep-audit")]
-        let assets_ok: Option<bool> = {
-            let mut audit_clock = CycleCounter::start(&mut timers);
-            let assets = album.verify_assets();
-            let audit_cycles = audit_clock.read();
-            audit_clock.stop();
-            drop(audit_clock);
+            // 2b PR-(3)'s scene summary, printed only with the audio stopped (see the note at the
+            // loop's state): which scenes `Select` walked, and how many times. `implemented` and
+            // `declared` are the registry's own counts, so the line is attributable to a spec.
             agb::println!(
-                "[album-rom] audit: assets={audit_cycles}c [{}]",
-                if assets.is_ok() { "MATCH" } else { "MISMATCH" }
+                "[album-rom] scene: last={} changes={} implemented={} declared={} (printed after the drain; a print in the loop is a semihosting trap)",
+                last_scene.id(),
+                scene_changes,
+                surface::SceneId::IMPLEMENTED.len(),
+                layout::SCENES.len()
             );
-            if let Err(refusal) = assets {
-                agb::println!("[album-rom] FAIL the asset fold refuses: {refusal}");
+            // `VIZ` (§8): stop presenting before anything else takes the screen, then say what ran. The
+            // feed's counts and cost are the main loop's; `presents`/`kicks` are the vblank half's. AP-6's gate
+            // reads this row beside the feed ledger and the handler's worst bracket.
+            let (viz_presents, viz_kicks) = album_player::viz::arm::stop();
+            // `CHROME-OBJ` (§5.7, §11 note (5)): stop presenting the chrome's range too, then say what the
+            // OBJ path carried. `chrome_only=` is the passes whose chrome changed and that took no commit —
+            // each was a main-loop commit and its VBlank wait before this path existed; `deferred=` is
+            // ruling 2's witness (vblanks that found the shadow mid-write and waited one frame rather than
+            // tearing an entry), the number that decides whether a per-frame consumer needs a second buffer;
+            // `bg=` is the writes the OBJ path could not take (0 on the product variant, and each would have
+            // forced a commit). The row passes when nothing fell back to the map and a changed range was
+            // presented at least once.
+            let obj_shown = album_player::chrome_obj::arm::shown();
+            let obj = album_player::chrome_obj::arm::stop();
+            let obj_ok = obj.bg == 0 && (chrome_only == 0 || obj.presents > 0);
+            // SAFETY: the handler stopped presenting at `stop` above, so this read has no writer.
+            let timing = unsafe { &*core::ptr::addr_of!(OBJ_PRESENT_TIMING) };
+            // Ruling 3's A/B term: the present's own cost to the cycle, in the region the shadow is in.
+            agb::println!(
+                "[album-rom] obj: present cost shadow_in={} timed={} preempted={} worst={}c mean={}c (one DMA3 of {} words)",
+                album_player::chrome_obj::arm::SHADOW_REGION,
+                timing.timed,
+                timing.preempted,
+                timing.worst,
+                if timing.timed == 0 {
+                    0
+                } else {
+                    (timing.sum / u64::from(timing.timed)) as u32
+                },
+                album_player::chrome_obj::BYTES / 4
+            );
+            agb::println!(
+                "[album-rom] obj: present chrome_only={} commits={} presents={} deferred={} republishes={} batches={} entries={} max_entries={} shown={} bg={} shadow={}B range={}..{} [{}]",
+                chrome_only,
+                commits,
+                obj.presents,
+                obj.deferred,
+                obj.republishes,
+                obj.batches,
+                obj.entries,
+                obj.max_entries,
+                obj_shown,
+                obj.bg,
+                album_player::chrome_obj::BYTES,
+                layout::OBJ_ENTRY_FIRST,
+                layout::OBJ_ENTRY_LIMIT,
+                if obj_ok { "PASS" } else { "FAIL" }
+            );
+            let (backdrop_shown, backdrop_toggles) = album_player::viz::arm::backdrop_state();
+            match &viz_data {
+                Ok(Some(blob)) => agb::println!(
+                    "[album-rom] viz: on cover_pulse={} ticks={} loud={} beat={} updates={} onsets={} kicks={} presents={} max_level={} update_worst={}c update_mean={}c preempted={} period={}c backdrop={} shown={} backdrop_toggles={}",
+                    album_player::viz::STYLE.cover_pulse.name(),
+                    blob.n_ticks(),
+                    blob.has_loud(),
+                    blob.has_beat(),
+                    viz_feed.updates,
+                    viz_feed.onsets,
+                    viz_kicks,
+                    viz_presents,
+                    viz_feed.max_level,
+                    viz_feed.cost.worst,
+                    viz_feed.cost.mean(),
+                    viz_feed.cost.preempted,
+                    PERIOD_CYCLES,
+                    assets::BACKDROP_NAME,
+                    backdrop_shown,
+                    backdrop_toggles
+                ),
+                Ok(None) => agb::println!("[album-rom] viz: off (the album has no [viz])"),
+                Err(refusal) => agb::println!("[album-rom] viz: refused ({refusal})"),
             }
-            Some(assets.is_ok())
-        };
-        #[cfg(not(feature = "deep-audit"))]
-        let assets_ok: Option<bool> = None;
+            // The backdrop's baked choices, on a row of their own: the `viz:` row above is at the
+            // 256-character print limit, and a key added there truncates the terms the gate reads.
+            if album_player::viz::BACKDROP {
+                let style = album_player::viz::STYLE;
+                agb::println!(
+                    "[album-rom] viz: backdrop motion={} speed={} pulse={}",
+                    style.backdrop_motion.name(),
+                    style.backdrop_speed.name(),
+                    style.backdrop_pulse.name()
+                );
+            }
+            // UI-1d-b's witness: the focus the run actually walked, what each move cost, and how many
+            // passes presented. §8.1's F6/F7 read this row; `cells=` is the "1–3 cells" figure, and
+            // `commits=` is the one-commit-site invariant's own total.
+            agb::println!(
+                "[album-rom] focus: moves={} printed={} commits={} max_cells={} entries={} limit={}",
+                focus_moves,
+                focus_logged,
+                commits,
+                focus_cells_max,
+                if focus_moves > 0 { 1 } else { 0 },
+                FOCUS_LOG
+            );
+            for event in &focus_log[..focus_logged] {
+                agb::println!(
+                    "[album-rom] focus: frame={} pane={} item={} cells={}",
+                    event.frame,
+                    pane_name(event.pane),
+                    event.item,
+                    event.cells
+                );
+            }
+            // §9.3's witness, in the same place as the other display ledgers, and in both directions: what
+            // the rule forbids (`max_per_second=` is clause 1 as a number — the largest number of moves of
+            // the bar's own rate any one displayed second carried) and what it exists to keep true
+            // (`fills=`/`ends_short=` — every visit of a track with a second in it ended with the bar at its
+            // end cell). `moves=` is the anti-freeze control a cap could otherwise hide behind, and
+            // `final_cell=` is what the last published frame showed.
+            agb::println!(
+                "[album-rom] bar: moves={} max_per_second={} fills={} ends_short={} final_cell={} [{}]",
+                bar.moves,
+                bar.max_per_second,
+                bar.fills,
+                bar.ends_short,
+                bar.final_cell,
+                if bar.within_terms() { "PASS" } else { "FAIL" }
+            );
+            if !bar.capped_ok() {
+                agb::println!(
+                    "[album-rom] FAIL one displayed second carried {} bar moves — ALBUM-UI.md §9.3 caps the published cell at one per second, whatever the track's length",
+                    bar.max_per_second
+                );
+            }
+            if bar.ends_short != 0 {
+                agb::println!(
+                    "[album-rom] FAIL {} visits of a track of a second or more ended short of the end of the bar — the bar tracks the song and is full when the track ends (ALBUM-UI.md §9.3)",
+                    bar.ends_short
+                );
+            }
+            // UI-5's witness (ALBUM-UI.md §9.2's ACT-1..4), in this run's own numbers. `mixed_over=` is
+            // ACT-1 (a pass that pushed a frame *and* wrote more than the budget — structurally 0 because
+            // the budget is clamped on a pushed pass, and printed so a regression that removed the clamp
+            // is visible); `wait_max <= deadline` is ACT-2; `pushes / video_frames` is ACT-4's idle duty
+            // cycle; `spread=` is ACT-3's witness when a shallow ring forces an entry across passes.
+            agb::println!(
+                "[album-rom] paint: passes={} pushes={} video_frames={} paint_passes={} pushes_with_paint={} max_cells={} budget={} wait_max={} deadline={} spread={} forced={} mixed_over={} [{}]",
+                passes,
+                pushes,
+                loop_video_frames,
+                paint_passes,
+                pushes_with_paint,
+                paint_max_cells,
+                surface::PAINT_CELLS_PER_PASS,
+                paint_wait_max,
+                PAINT_DEADLINE_FRAMES,
+                paint_spread,
+                paint_forced,
+                paint_mixed_over,
+                if paint_mixed_over == 0 && paint_wait_max <= PAINT_DEADLINE_FRAMES {
+                    "PASS"
+                } else {
+                    "FAIL"
+                }
+            );
+            // The skip rows' take→hand-off bound is this run's own: the worst main-loop pass it measured,
+            // in feeder periods, plus the deferral (`take_to_handoff_bound`). A cart's slower pass raises
+            // the bound instead of failing a correct run (R13).
+            let hand_off_bound = take_to_handoff_bound(input.pass_periods());
+            // The pause rows' action→freeze bound is the same run's measurement (`pause_to_freeze_bound`):
+            // the deferral's own period count, one period of boundary alignment, and one more pass — a
+            // pause's transition is performed by the main loop rather than by the period ISR, so the loop's
+            // next turn lies inside this leg. The ROM has recorded `fade_periods` since PR-3b-ii-B2a and
+            // compared it to nothing: §4.4's fourth leg, and the one left unbounded.
+            let pause_freeze_bound = pause_to_freeze_bound(input.pass_periods());
+            // PR-3c's counterpart for the resume rows. The refill is `PREFILL_FRAMES` producer frames of
+            // decode, and the loop takes one of them per pass, so the wait costs that many of *this run's*
+            // passes: the same pass ceiling the `reaction` term gates against, in frames, plus the boundary
+            // allowance every other leg of §4.4's chain is allowed (`MAX_BOUNDARY_FRAMES`, derived from the
+            // period and the vblank — not chosen). `resume_to_audio_bound` carries the argument; the number
+            // is not a constant because a cart's pass is not this emulator's (R13).
+            //
+            // `None` on the shipped arm: that arm measures no pass (`producer_max_cycles` is the replay
+            // arm's, and a shipped run has no scripted press to time), so the rows print
+            // `bound=not measured on this arm` and `record_ok` keeps only the structural terms — the same
+            // honesty `reaction`'s `SKIPPED` reaches on that arm.
+            #[cfg(feature = "input-replay")]
+            let resume_bound: Option<u32> = Some(resume_to_audio_bound(
+                frames_of(pass_bound_cycles(input.producer_max_cycles)),
+                MAX_BOUNDARY_FRAMES,
+            ));
+            #[cfg(not(feature = "input-replay"))]
+            let resume_bound: Option<u32> = None;
 
-        // A pause is part of the verdict on every arm, not a remark: every pair must have frozen at
-        // gain 0 and resumed on the sample it stopped on, its fade must have reached silence inside the
-        // bound this run's own pass measurement supports, and the hand-off ledger must add up
-        // (`handler_entries + primes`). On the HARDWARE arm `pairs=0` is the honest reading of a
-        // headless run — nothing pressed a key — and the term is trivially true, exactly as
-        // `presses=0` is.
-        let pauses_ok = pauses.ok(pause_freeze_bound, resume_bound);
-        // §4.4's skip, measured per skip rather than asserted: every skip must reach its new track in
-        // `SKIP_PRIME_CHUNKS + 1` periods with no stale audio after it and no underflow booked, exactly
-        // as `Skips::report` prints. On the shipped HARDWARE arm `skips=0` is the honest reading of a
-        // headless run and the term is trivially true, the same way `presses=0` is.
-        let skips_ok = skips.ok(hand_off_bound);
-        // The track boundaries, checked per advance rather than assumed from `visits >= 2`: every
-        // advance must reach the new track's first chunk at `SKIP_PRIME_CHUNKS + 1` periods with no
-        // stale audio after the mark and no underflow booked, exactly as `Advances::report` prints.
-        let advances_ok = advances.ok();
-        // The verdict's terms, in `text::TERMS`'s order — the first false one is drawn beside
-        // `FAILED`, because a cartridge that says only `FAILED` leaves the one person who can
-        // reproduce the bug with no term to report (R13). One list feeds both the screen and the
-        // log's `(ledger=, …)` line, so they cannot name different terms.
-        let terms = [
-            ledger_ok,
-            audit_ok,
-            hand_offs_ok,
-            pauses_ok,
-            skips_ok,
-            advances_ok,
-            cadence_ok,
-            handler_ok,
-            term_ok(reaction_ok),
-            term_ok(pcm_ok),
-            term_ok(fifo_ok),
-            term_ok(assets_ok),
-        ];
-        let first_false = text::TERMS
-            .iter()
-            .copied()
-            .zip(terms)
-            .find(|&(_, ok)| !ok)
-            .map(|(name, _)| name);
-        let pass = first_false.is_none();
-        // A run that reached its verdict while frozen says so: the screen must not omit the state
-        // the run ended in. This is a suffix, not a term — `PAUSE` already names the pause ledger's
-        // own failure — and it never changes what a press inside a fade means.
-        let paused = transport_state() == State::Paused;
-        let mut words = match first_false {
-            Some(term) => format!("{} {term}", text::FAILED),
-            None => format!("{}", text::PASSED),
-        };
-        if paused {
-            words.push(' ');
-            words.push_str(text::PAUSED);
+            // ---- the input seam's end-of-run lines (PR-3b-i, extended by PR-3b-ii-B1). The counts are
+            // what a gate reads: a REPLAY build's script has a known number of edges and repeats, and a
+            // HARDWARE build's `presses=0` is the honest reading of a headless run rather than a failure.
+            // Which source it was is in the line, always.
+            #[cfg(not(feature = "input-replay"))]
+            input.report("HARDWARE (REG_KEYINPUT) — no physical press was observed by this run");
+            #[cfg(feature = "input-replay")]
+            input.report(&format!(
+                "REPLAY ({} entries, {} edges delivered) — scripted, not a physical press",
+                input.source.entries(),
+                input.source.edges()
+            ));
+
+            // ---- §4.4's pause ledger (PR-3b-ii-B2a): the pairs, and the one line each that says the
+            // position did not move. Printed here, after the teardown, for the reason the key edges are:
+            // `agb::println!` is a semihosting trap and the record is filled on the audio path.
+            pauses.report(pause_freeze_bound, resume_bound);
+
+            // ---- §4.4's skip ledger (PR-3b-ii-B2b): one row per skip, in the probe's own units, so these
+            // lines can be read against its table ("The deep arm": `to_new = prime + 1`, and 5 periods at
+            // prime 4 is 171 ms of silence). Printed after the teardown for the same reason every other
+            // record is: `agb::println!` is a semihosting trap and the rows are filled on the audio path.
+            skips.report(hand_off_bound);
+
+            // ---- the listener's whole wait, term by term and then summed. The reaction line above prints
+            // the audio clock's phase at detection and the ISR seam's two frame legs; the skip rows print
+            // the two period legs. None of them is the press→audible number on its own, and reading any
+            // one of them as it is what made the earlier "≤ 3 video frames" claim: the physical floor is
+            // the debounce frame, plus one producer frame of decode the take cannot interrupt, plus the
+            // period boundary the transition cannot straddle, plus the cover. This line is the sum of the
+            // worst of each term, not the worst of the sum — it is an upper bound, and it is what a
+            // listener's worst press actually costs.
+            #[cfg(feature = "input-replay")]
+            {
+                let (worst_hand_off, worst_audible) = skips.worst_legs();
+                let seam_frames = input.detect_max + input.take_max;
+                // One u64 divide in the report path, after the teardown, never on a measured path.
+                let cycles = u64::from(seam_frames) * u64::from(VIDEO_PERIOD_CYCLES)
+                    + u64::from(worst_hand_off + worst_audible) * u64::from(PERIOD_CYCLES);
+                agb::println!(
+                    "[album-rom] latency: press→detect={}f + detect→take={}f + take→hand-off={}p + hand-off→audible={}p (cover) = press→audible {} frames = {} ms (worst per term; gated by reaction + skip rows; +the new track's own head_silence if it opens silent)",
+                    input.detect_max,
+                    input.take_max,
+                    worst_hand_off,
+                    worst_audible,
+                    cycles / u64::from(VIDEO_PERIOD_CYCLES),
+                    cycles * 1_000 / 16_777_216
+                );
+            }
+
+            // ---- the track boundaries (PR-3b-iii-B): one row per auto-advance, read off the same wire
+            // watch a skip's row is, with the boundary's audible gap in periods, samples and ms. This is
+            // the derived form of Q4's ruling — the lossless path has inter-track gaps and says so.
+            advances.report();
+
+            // ---- the session clock (§10.4), printed where the ledger it mirrors was printed. The
+            // equality is structural — the clock is incremented by exactly what `take_chunk` returned —
+            // so a MISMATCH means the increment and the ledger have come apart, which is why it is part
+            // of the verdict rather than a remark.
+            let committed = position::committed_samples();
+            // The **last visit's** own base and track, from the running fields rather than the last row:
+            // a session past `VISIT_LOG` has no row for it, and reading row 24 as "the last visit" made
+            // both this comparison and `last_played` depend on the log's depth (R13's suspect (b) in its
+            // last hiding place).
+            let last_total = assets::TRACKS[last_track].n_samples;
+            let painted =
+                position::paint_position(committed.saturating_sub(visits.base), last_total);
+            // The arithmetic the session clock owes once a skip can truncate: the clock is incremented by
+            // exactly what `take_chunk` returned, `consumed` by that *plus* what a truncate stepped over,
+            // so `consumed == committed + dropped` is the identity — and `taken == committed` says the
+            // clock saw every sample the DMA was given and nothing else.
+            let position_ok = committed.saturating_add(dropped) == consumed as u32
+                && painted == last_total
+                && paint.frames <= input.seam_sampled()
+                && paint.regressions == 0;
+            agb::println!(
+                "[album-rom] position: committed={} dropped={} ledger={} lead={} paint={}/{} of track {} frames={} of {} regressions={} [{}]",
+                committed,
+                dropped,
+                consumed,
+                position::LEAD_SAMPLES,
+                painted,
+                last_total,
+                last_track,
+                paint.frames,
+                input.seam_sampled(),
+                paint.regressions,
+                if position_ok { "MATCH" } else { "MISMATCH" }
+            );
+            if !position_ok {
+                agb::println!(
+                    "[album-rom] FAIL the session clock, the ring ledger and the per-frame position reads disagree — one increment per committed period and no regression in what was painted is the contract"
+                );
+            }
+
+            // At most one tail period per visit: a skip truncates the queued span instead of draining
+            // it, and a track end drains it, so each visit can leave at most its own residue. The latter
+            // is why the bound is the visit count and not 1 any more.
+            let last_played = visits.last_pushed == assets::TRACKS[last_track].n_samples;
+            let ledger_ok = pushed == content as usize + cover as usize
+                && consumed == pushed
+                && producer.frames == producer.total_frames
+                && last_played
+                && underflows == 0
+                && tails as usize <= visits.len
+                && halt.is_none()
+                && pushed != 0
+                && position_ok
+                && visits_ok;
+            // The audit is part of the verdict, not supporting evidence (`product_play_main.rs:1865-1894`):
+            // a coalesced overflow is a full-buffer replay, a late service is a mid-waveform splice, and
+            // both are exactly what `product-play.gba` refuses — so this image's PASS cannot be weaker
+            // than that one's.
+            let audit_ok = coalesced == 0 && late == 0;
+            // The frame loop's own term: every sample serves exactly one video frame, and the worst gap
+            // is one frame — the sample is the vblank handler's (PR-3b-ii-B1). Its numbers are printed by
+            // `Input::report` above, beside this gate's limit.
+            let cadence_ok = input.cadence_ok();
+            // The two terms this step is accepted or rejected on: the handler's measured cost against
+            // the sound FIFO's re-arm grace, and — on the REPLAY arm, the only one where an edge's
+            // scripted frame is known — the reaction's two latencies. Both are printed by
+            // `Input::report` with their limits.
+            let handler_ok = input.handler_ok();
+            #[cfg(feature = "input-replay")]
+            let reaction_ok: Option<bool> = Some(input.reaction_ok());
+            #[cfg(not(feature = "input-replay"))]
+            let reaction_ok: Option<bool> = None;
+            if !ledger_ok {
+                // Name the terms: `ledger_ok` is an AND of ten, and a single "short" sentence sent the
+                // 2026-12-07 investigation after the sample ledger when only the position term had failed.
+                agb::println!(
+                    "[album-rom] FAIL the ledger — the verdict cannot pass (pushed={} consumed={} frames={} last_played={} underflows={} tails={} halt={} nonempty={} position={} visits={})",
+                    pushed == content as usize + cover as usize,
+                    consumed == pushed,
+                    producer.frames == producer.total_frames,
+                    last_played,
+                    underflows == 0,
+                    tails as usize <= visits.len,
+                    halt.is_none(),
+                    pushed != 0,
+                    position_ok,
+                    visits_ok
+                );
+            }
+            if !audit_ok {
+                agb::println!(
+                    "[album-rom] FAIL the period audit: coalesced={} late={} late_max={} samples (grace {}) — the DMA replayed or spliced",
+                    coalesced,
+                    late,
+                    late_max,
+                    REARM_GRACE_SAMPLES
+                );
+            }
+
+            // ---- the two content proofs (feature `deep-audit`), after the audio and over a cold
+            // restart of the gate track (see `Producer::proof`); the pins are the bake's, not this run's
+            // own output. The counter is restarted here so the proof's own cost is measured: it is off
+            // the audio deadline, which is why it is a second pass at all. Without the feature the terms
+            // are `None` — *SKIPPED*, and named as such in the verdict rather than quietly `true`.
+            #[cfg(feature = "deep-audit")]
+            let (pcm_ok, fifo_ok, proof_tracks) = {
+                let mut proof_clock = CycleCounter::start(&mut timers);
+                let visits: Vec<usize> = visits.list().iter().map(|visit| visit.track).collect();
+                let proof = producer.proof(&mut proof_clock, &*visits);
+                proof_clock.stop();
+                drop(proof_clock);
+                (
+                    Some(proof.pcm_ok),
+                    Some(proof.fifo_ok),
+                    Some((proof.folded, proof.skipped)),
+                )
+            };
+            #[cfg(not(feature = "deep-audit"))]
+            let (pcm_ok, fifo_ok, _proof_tracks): (
+                Option<bool>,
+                Option<bool>,
+                Option<(u32, u32)>,
+            ) = (None, None, None);
+
+            // ---- the asset audit (feature `deep-audit`): the O(asset-region) fold, moved off the
+            // pre-audio path in ALBM1 v2. Boot verifies the structure fold and each track's bounded
+            // tripwire; this is the fold that still covers every byte, and after the audio nothing is
+            // waiting on it. Measured, because its whole reason for moving is its cost.
+            #[cfg(feature = "deep-audit")]
+            let assets_ok: Option<bool> = {
+                let mut audit_clock = CycleCounter::start(&mut timers);
+                let assets = album.verify_assets();
+                let audit_cycles = audit_clock.read();
+                audit_clock.stop();
+                drop(audit_clock);
+                agb::println!(
+                    "[album-rom] audit: assets={audit_cycles}c [{}]",
+                    if assets.is_ok() { "MATCH" } else { "MISMATCH" }
+                );
+                if let Err(refusal) = assets {
+                    agb::println!("[album-rom] FAIL the asset fold refuses: {refusal}");
+                }
+                Some(assets.is_ok())
+            };
+            #[cfg(not(feature = "deep-audit"))]
+            let assets_ok: Option<bool> = None;
+
+            // A pause is part of the verdict on every arm, not a remark: every pair must have frozen at
+            // gain 0 and resumed on the sample it stopped on, its fade must have reached silence inside the
+            // bound this run's own pass measurement supports, and the hand-off ledger must add up
+            // (`handler_entries + primes`). On the HARDWARE arm `pairs=0` is the honest reading of a
+            // headless run — nothing pressed a key — and the term is trivially true, exactly as
+            // `presses=0` is.
+            let pauses_ok = pauses.ok(pause_freeze_bound, resume_bound);
+            // §4.4's skip, measured per skip rather than asserted: every skip must reach its new track in
+            // `SKIP_PRIME_CHUNKS + 1` periods with no stale audio after it and no underflow booked, exactly
+            // as `Skips::report` prints. On the shipped HARDWARE arm `skips=0` is the honest reading of a
+            // headless run and the term is trivially true, the same way `presses=0` is.
+            let skips_ok = skips.ok(hand_off_bound);
+            // The track boundaries, checked per advance rather than assumed from `visits >= 2`: every
+            // advance must reach the new track's first chunk at `SKIP_PRIME_CHUNKS + 1` periods with no
+            // stale audio after the mark and no underflow booked, exactly as `Advances::report` prints.
+            let advances_ok = advances.ok();
+            // The verdict's terms, in `text::TERMS`'s order — the first false one is drawn beside
+            // `FAILED`, because a cartridge that says only `FAILED` leaves the one person who can
+            // reproduce the bug with no term to report (R13). One list feeds both the screen and the
+            // log's `(ledger=, …)` line, so they cannot name different terms.
+            let terms = [
+                ledger_ok,
+                audit_ok,
+                hand_offs_ok,
+                pauses_ok,
+                skips_ok,
+                advances_ok,
+                cadence_ok,
+                handler_ok,
+                term_ok(reaction_ok),
+                term_ok(pcm_ok),
+                term_ok(fifo_ok),
+                term_ok(assets_ok),
+            ];
+            let first_false = text::TERMS
+                .iter()
+                .copied()
+                .zip(terms)
+                .find(|&(_, ok)| !ok)
+                .map(|(name, _)| name);
+            let pass = first_false.is_none();
+            // A run that reached its verdict while frozen says so: the screen must not omit the state
+            // the run ended in. This is a suffix, not a term — `PAUSE` already names the pause ledger's
+            // own failure — and it never changes what a press inside a fade means.
+            let paused = transport_state() == State::Paused;
+            let mut words = match first_false {
+                Some(term) => format!("{} {term}", text::FAILED),
+                None => format!("{}", text::PASSED),
+            };
+            if paused {
+                words.push(' ');
+                words.push_str(text::PAUSED);
+            }
+            let (word, backdrop, screen) = if pass {
+                (text::PASSED, COLOR_PASS, "BLUE")
+            } else {
+                (text::FAILED, COLOR_FAIL, "RED")
+            };
+            // ---- `END` (ALBUM-UI.md §7.5). Under `at_end = "restart"` a session that reached the album's
+            // natural end is never shown its verdict: the line goes to the log, where an emulator run can
+            // read it, and the cart goes back to the boot screen. A halt is the one failure that takes the
+            // screen, because there is no safe state to return to. The REPLAY arm ends on the verdict after
+            // its script's last session, so a headless run terminates.
+            #[cfg(feature = "input-replay")]
+            let last_session = session >= REPLAY_SESSIONS;
+            #[cfg(not(feature = "input-replay"))]
+            let last_session = false;
+            if assets::AT_END_RESTART && album_end && halt.is_none() && !last_session {
+                agb::println!(
+                    "[album-rom] end: session={} verdict {} — logged, not shown (at_end=restart); back to the boot screen",
+                    session,
+                    words
+                );
+                reset_session();
+                continue 'session;
+            }
+            // The verdict is a full-screen takeover, and §5.2 makes that legal only because the audio path
+            // has stopped. Give the display back first, so the takeover owns the frame it commits rather
+            // than painting over the three backgrounds it left enabled.
+            drop(ui_bg);
+            text::show(&mut gfx, &words, backdrop);
+            // The audited image's line names what is on screen, not only a hue: "screen BLUE" alone was a
+            // promise the caller could not check, since violet against blue is exactly the pair they
+            // cannot separate. The unaudited one may not borrow any promise that content was checked: it
+            // names the five terms and the feature that is missing, which is the whole difference between
+            // the two artifacts.
+            #[cfg(feature = "deep-audit")]
+            agb::println!(
+                "[album-rom] verdict {} — screen {} \"{}\" (ledger={}, audit={}, handoffs={}, pause={}, skip={}, advance={}, cadence={}, isr={}, reaction={}, pcm={}, fifo={}, assets={}, proof_tracks={}/{})",
+                word,
+                screen,
+                words,
+                ledger_ok,
+                audit_ok,
+                hand_offs_ok,
+                pauses_ok,
+                skips_ok,
+                advances_ok,
+                cadence_ok,
+                handler_ok,
+                term_name(reaction_ok),
+                term_name(pcm_ok),
+                term_name(fifo_ok),
+                term_name(assets_ok),
+                proof_tracks.map(|(folded, _)| folded).unwrap_or(0),
+                proof_tracks
+                    .map(|(folded, skipped)| folded + skipped)
+                    .unwrap_or(0)
+            );
+            #[cfg(not(feature = "deep-audit"))]
+            agb::println!(
+                "[album-rom] verdict {} — screen {} \"{}\" (ledger={}, audit={}, handoffs={}, pause={}, skip={}, advance={}, cadence={}, isr={}, reaction={}, pcm={}, fifo={}, assets={} — built without deep-audit)",
+                word,
+                screen,
+                words,
+                ledger_ok,
+                audit_ok,
+                hand_offs_ok,
+                pauses_ok,
+                skips_ok,
+                advances_ok,
+                cadence_ok,
+                handler_ok,
+                term_name(reaction_ok),
+                term_name(pcm_ok),
+                term_name(fifo_ok),
+                term_name(assets_ok)
+            );
+
+            // Held for as long as the cart is on: one present of the word on its backdrop, then `loop {}`
+            // with nothing shown into any later frame — a second commit would repaint the backdrop alone
+            // (`text`'s one-shot contract). Everything is already down at this point, so there is no
+            // deadline left to protect and nothing armed that could starve audio.
+            loop {}
         }
-        let (word, backdrop, screen) = if pass {
-            (text::PASSED, COLOR_PASS, "BLUE")
-        } else {
-            (text::FAILED, COLOR_FAIL, "RED")
-        };
-        // The verdict is a full-screen takeover, and §5.2 makes that legal only because the audio path
-        // has stopped. Give the display back first, so the takeover owns the frame it commits rather
-        // than painting over the three backgrounds it left enabled.
-        drop(ui_bg);
-        text::show(&mut gfx, &words, backdrop);
-        // The audited image's line names what is on screen, not only a hue: "screen BLUE" alone was a
-        // promise the caller could not check, since violet against blue is exactly the pair they
-        // cannot separate. The unaudited one may not borrow any promise that content was checked: it
-        // names the five terms and the feature that is missing, which is the whole difference between
-        // the two artifacts.
-        #[cfg(feature = "deep-audit")]
-        agb::println!(
-            "[album-rom] verdict {} — screen {} \"{}\" (ledger={}, audit={}, handoffs={}, pause={}, skip={}, advance={}, cadence={}, isr={}, reaction={}, pcm={}, fifo={}, assets={}, proof_tracks={}/{})",
-            word,
-            screen,
-            words,
-            ledger_ok,
-            audit_ok,
-            hand_offs_ok,
-            pauses_ok,
-            skips_ok,
-            advances_ok,
-            cadence_ok,
-            handler_ok,
-            term_name(reaction_ok),
-            term_name(pcm_ok),
-            term_name(fifo_ok),
-            term_name(assets_ok),
-            proof_tracks.map(|(folded, _)| folded).unwrap_or(0),
-            proof_tracks
-                .map(|(folded, skipped)| folded + skipped)
-                .unwrap_or(0)
-        );
-        #[cfg(not(feature = "deep-audit"))]
-        agb::println!(
-            "[album-rom] verdict {} — screen {} \"{}\" (ledger={}, audit={}, handoffs={}, pause={}, skip={}, advance={}, cadence={}, isr={}, reaction={}, pcm={}, fifo={}, assets={} — built without deep-audit)",
-            word,
-            screen,
-            words,
-            ledger_ok,
-            audit_ok,
-            hand_offs_ok,
-            pauses_ok,
-            skips_ok,
-            advances_ok,
-            cadence_ok,
-            handler_ok,
-            term_name(reaction_ok),
-            term_name(pcm_ok),
-            term_name(fifo_ok),
-            term_name(assets_ok)
-        );
-
-        // Held for as long as the cart is on: one present of the word on its backdrop, then `loop {}`
-        // with nothing shown into any later frame — a second commit would repaint the backdrop alone
-        // (`text`'s one-shot contract). Everything is already down at this point, so there is no
-        // deadline left to protect and nothing armed that could starve audio.
-        loop {}
     }
 }
 

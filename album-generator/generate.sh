@@ -34,6 +34,8 @@ build:
   --backend ARM       uli2 (default, the target codec) or flac
   --variant ID        a layout variant the layout spec declares (default: the spec's own)
   --audited           build the audited image (make album-rom) instead of album-player-rom
+  --verdict           end on the PASSED/FAILED verdict screen instead of returning to
+                      PRESS START when the album ends (--audited implies it)
   --check-only        derive the config and run every pre-encode check, then stop (no bake,
                       no build; under a second)
 
@@ -59,6 +61,7 @@ assets="$here/assets"
 backend="uli2"
 variant=""
 audited=0
+verdict=0
 clean=""   # the flag as given: --clean or --clean-all
 self_test=0
 check_only=0
@@ -69,6 +72,7 @@ while [ $# -gt 0 ]; do
 	--backend) need_value "$1" $#; backend="$2"; shift 2 ;;
 	--variant) need_value "$1" $#; variant="$2"; shift 2 ;;
 	--audited) audited=1; shift ;;
+	--verdict) verdict=1; shift ;;
 	--check-only | --dry-run) check_only=1; shift ;;
 	--clean | --clean-all) clean="$1"; shift ;;
 	--self-test) self_test=1; shift ;;
@@ -141,7 +145,8 @@ fi
 # [art]/[out]/[layout] from the tracked album.toml and prints every decision it made.
 if [ "$audited" -eq 1 ]; then audited_flag="--audited"; else audited_flag=""; fi
 python3 scripts/album_generate.py derive --assets "$assets" --backend "$backend" \
-	${variant:+--variant "$variant"} ${audited_flag:+"$audited_flag"} --out "$derived"
+	${variant:+--variant "$variant"} ${audited_flag:+"$audited_flag"} \
+	$([ "$verdict" -eq 1 ] && echo --verdict) --out "$derived"
 
 # Every limit the bake can check before encoding, on the derived config, writing nothing.
 python3 scripts/album_bake.py "$derived" --backend "$backend" --check-only
@@ -179,5 +184,10 @@ else
 	echo "  This is the player image. It opens on the first track and does not check the decoded audio"
 	echo "  on the device (its pcm/fifo/assets checks print SKIPPED, by design); the bake checked every"
 	echo "  limit before encoding. --audited builds the image that proves the decode."
+	if [ "$verdict" -eq 1 ]; then
+		echo "  When the album ends it shows the PASSED/FAILED verdict screen (--verdict)."
+	else
+		echo "  When the album ends it returns to the PRESS START screen; --verdict ends on PASSED/FAILED instead."
+	fi
 fi
 echo "  Remove the intermediates with: album-generator/generate.sh --clean (keeps build/)"

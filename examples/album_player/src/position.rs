@@ -114,6 +114,13 @@ mod clock {
         unsafe { COMMITTED = COMMITTED.wrapping_add(samples) };
     }
 
+    /// Back to zero for a new session (`END`, ALBUM-UI.md §7.5). Called only with the audio chain
+    /// stopped, so the IRQ, which is the only other writer, cannot interleave.
+    pub fn reset() {
+        // SAFETY: the audio IRQ is disabled when this runs, so nothing else writes this cell.
+        unsafe { COMMITTED = 0 };
+    }
+
     /// The session clock, readable with no critical section (module docs).
     #[inline]
     #[must_use]
@@ -124,4 +131,4 @@ mod clock {
 }
 
 #[cfg(target_arch = "arm")]
-pub use clock::{commit, committed_samples};
+pub use clock::{commit, committed_samples, reset};

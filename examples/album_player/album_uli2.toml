@@ -97,3 +97,8 @@ file         = "assets/sound/bioluminescent.wav"
 title        = "Bioluminescent Window A"
 start_sample = 96000          # the same window as track 0, a second time in the running order
 end_sample   = 2016000
+
+# `END` (ALBUM-UI.md §7.5): a test album ends on the PASSED/FAILED verdict, which every gate
+# reads. A listener's album leaves this table out and returns to the boot screen (`restart`).
+[play]
+at_end = "verdict"
