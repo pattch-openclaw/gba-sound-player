@@ -2626,38 +2626,59 @@ fn copy(writes: &surface::Writes) -> surface::Writes {
     out
 }
 
+/// The OBJ legs' two titles. They are **synthetic input** to the title renderer, invented for these
+/// legs: they name no track of any album, and nothing here reads the baked album, so a different album
+/// changes neither the titles nor what the legs prove. What the legs need is a shape, not a name:
+///
+/// * `TITLE_FILLS_BOX` draws a glyph in **every** column of the title box, the last included, so the
+///   last column's object is shown;
+/// * `TITLE_SHORT` is shorter, so the columns it leaves blank must **hide** their objects.
+///
+/// `fixture_titles` asserts both shapes against the declared title box, so a layout that widens the
+/// box fails here by name instead of quietly weakening the legs that use them.
+const TITLE_FILLS_BOX: &str = "Synthetic long title";
+const TITLE_SHORT: &str = "Short";
+
+/// The title box's width in cells, with the two synthetic titles held to the shapes the legs need.
+fn fixture_titles() -> u32 {
+    let title = surface::TITLE.expect("the product variant declares a title");
+    let columns = layout::ELEMENTS[title].w / chrome::TILE_PX;
+    assert_eq!(
+        TITLE_FILLS_BOX.chars().count() as u32,
+        columns,
+        "TITLE_FILLS_BOX must be exactly as many characters as the title box has columns"
+    );
+    assert!(
+        (TITLE_SHORT.chars().count() as u32) < columns,
+        "TITLE_SHORT must leave columns of the title box blank"
+    );
+    columns
+}
+
 /// The chrome batches one run makes, in order: the boot icons, the boot frame, a second in, a minute
 /// in and paused, a track change to a shorter title, and the bar walked across every one of its cells.
 fn chrome_batches() -> Vec<surface::Writes> {
+    fixture_titles();
     let mut ui = surface::Surface::new();
     let mut out = Vec::new();
     let mut writes = surface::Writes::new();
     ui.paint_icons(&mut writes);
     out.push(copy(&writes));
     let frames = [
-        view("Bioluminescent Drift", 0, TOTAL, 0, "IDLE"),
-        view(
-            "Bioluminescent Drift",
-            geometry::RATE_HZ,
-            TOTAL,
-            1,
-            "PLAYING",
-        ),
-        view(
-            "Bioluminescent Drift",
-            61 * geometry::RATE_HZ,
-            TOTAL,
-            9,
-            "PAUSED",
-        ),
-        view("Tide", 0, TOTAL / 3, 0, "PLAYING"),
+        view(TITLE_FILLS_BOX, 0, TOTAL, 0, "IDLE"),
+        view(TITLE_FILLS_BOX, geometry::RATE_HZ, TOTAL, 1, "PLAYING"),
+        view(TITLE_FILLS_BOX, 61 * geometry::RATE_HZ, TOTAL, 9, "PAUSED"),
+        view(TITLE_SHORT, 0, TOTAL / 3, 0, "PLAYING"),
     ];
     for v in &frames {
         ui.update(v, &mut writes);
         out.push(copy(&writes));
     }
     for cell in 0..=layout::BAR_CELLS {
-        ui.update(&view("Tide", 5, TOTAL / 3, cell, "PLAYING"), &mut writes);
+        ui.update(
+            &view(TITLE_SHORT, 5, TOTAL / 3, cell, "PLAYING"),
+            &mut writes,
+        );
         out.push(copy(&writes));
     }
     out
@@ -2820,13 +2841,11 @@ fn a_glyph_column_is_one_tall_object_whose_lower_half_is_the_next_tile() {
 /// drawing a transparent one, which would spend the per-line budget on nothing.
 #[test]
 fn the_shadow_is_sparse_and_a_blank_column_hides_its_object() {
+    let columns = fixture_titles();
     let mut ui = surface::Surface::new();
     let mut shadow = ObjShadow::new();
     let mut writes = surface::Writes::new();
-    ui.update(
-        &view("Bioluminescent Drift", 0, TOTAL, 0, "PLAYING"),
-        &mut writes,
-    );
+    ui.update(&view(TITLE_FILLS_BOX, 0, TOTAL, 0, "PLAYING"), &mut writes);
     let first = shadow.apply(&writes, |_| {});
     assert!(first.entries > 0);
     assert_eq!(
@@ -2835,12 +2854,12 @@ fn the_shadow_is_sparse_and_a_blank_column_hides_its_object() {
         "re-applying the same batch changed an entry"
     );
     let title = surface::TITLE.expect("the product variant declares a title");
-    let last = surface::obj_entry(title, 0, 19, 0).unwrap();
+    let last = surface::obj_entry(title, 0, columns - 1, 0).unwrap();
     assert!(
         !chrome_obj::is_hidden(&shadow.entry(last)),
-        "the 20th title column draws no glyph"
+        "the title box's last column draws no glyph"
     );
-    ui.update(&view("Tide", 0, TOTAL, 0, "PLAYING"), &mut writes);
+    ui.update(&view(TITLE_SHORT, 0, TOTAL, 0, "PLAYING"), &mut writes);
     shadow.apply(&writes, |_| {});
     assert!(
         chrome_obj::is_hidden(&shadow.entry(last)),
