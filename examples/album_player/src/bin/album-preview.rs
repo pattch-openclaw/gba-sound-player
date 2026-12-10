@@ -58,11 +58,13 @@ fn main() {
     // BG1, BG0, BG2, because agb assigns the hardware BG index by `show` order — see
     // `preview::LAYER_SCENE`, which spells out why the two namings are not the same list.
     //
-    // All three are backgrounds, and this compositor has no OBJ path at all — which is the point: the
-    // preview is the BG model, so what it can show is the map's layering and the transparent
-    // fall-through, and what it cannot show is §5.7's chrome-as-sprites plan for the hot elements
-    // (clock, state word, bar, title). That plan buys a presentation path, not a picture: the same
-    // cells, the same geometry, a different way of getting them to VRAM. Nothing in 2a draws a sprite.
+    // Since `CHROME-OBJ` the chrome's hot set (item drawings, clock, state word, title, bar) is OBJ:
+    // `Canvas::apply_chrome` routes each chrome batch through `chrome_obj::route` into the same range
+    // shadow the ROM's vblank handler presents, and the composite draws those objects above the three
+    // backgrounds. The foreground layer keeps its page fill and nothing else on the product variant.
+    // The picture is meant **not** to move: the same cells, the same geometry, the same tiles and
+    // palette, reaching the screen by a different path — so a snapshot that changed here would be the
+    // OBJ path drawing something the BG path did not.
     //
     // The page fill is transparent and is what stops any visible cell depending on agb's reserved
     // blank tile; the preview draws it and then falls through it, which is what the hardware does.
@@ -79,7 +81,7 @@ fn main() {
     surface::Surface::paint_page(&mut writes);
     canvas.apply_layer(preview::LAYER_TEXT, &writes);
     ui.paint_icons(&mut writes);
-    canvas.apply_layer(preview::LAYER_TEXT, &writes);
+    let mut fallback = canvas.apply_chrome(&writes).bg;
 
     let boot = surface::View {
         title,
@@ -94,7 +96,7 @@ fn main() {
         focus,
     };
     ui.update(&boot, &mut writes);
-    canvas.apply_layer(preview::LAYER_TEXT, &writes);
+    fallback += canvas.apply_chrome(&writes).bg;
     write(&canvas, &format!("{out}-1x.png"));
     for row in canvas.ascii() {
         println!("{row}");
@@ -111,14 +113,22 @@ fn main() {
         focus,
     };
     ui.update(&later, &mut writes);
-    canvas.apply_layer(preview::LAYER_TEXT, &writes);
+    fallback += canvas.apply_chrome(&writes).bg;
     write(&canvas, &format!("{out}-4x.png"));
 
     println!();
     println!(
         "wrote {out}-1x.png (1x, 240x160), {out}-4x.png (4x, 960x640) and a .txt grid beside each"
     );
-    println!("focus: none — the ring is an OBJ; this composite draws BG cells only");
+    println!("focus: none — the ring is on agb's object path, which this composite does not model");
+    println!(
+        "obj: chrome {} entries shown of {} (range {}..{}), {} write(s) left on the foreground map",
+        canvas.objects().shown(),
+        album_player::chrome_obj::ENTRIES,
+        album_player::layout::OBJ_ENTRY_FIRST,
+        album_player::layout::OBJ_ENTRY_LIMIT,
+        fallback
+    );
     println!(
         "album: {} tracks, track {START_TRACK} \"{title}\" {total_samples} samples; palette: bank 0/1 = {} ({} roles from {}), tiles = atlas 188 + chrome {}",
         album.n_tracks(),

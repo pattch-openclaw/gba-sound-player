@@ -36,10 +36,19 @@
 //! VRAM": a changed cell costs its background's whole map, and no agb API on this path makes it
 //! smaller.
 //!
-//! ## The chrome's hot elements: what an update costs, and where OBJ would change the answer
+//! ## The chrome's hot elements: what an update costs, and where OBJ changes the answer
 //!
-//! Five chrome elements move while audio is playing, and every one of them lives on the **foreground**
-//! background (BG2): the clock when a displayed second changes, the state word on a transport event,
+//! **Since `CHROME-OBJ` landed (§11 note (5), ladder step (b)) these cells are OBJ, not BG2.** The diff
+//! below is unchanged — it still emits one [`Write`] per changed cell — and [`crate::chrome_obj`] routes
+//! each write to the OAM entry the derived plan gives its cell; the vblank handler presents the range
+//! with one DMA3, so a chrome-only pass takes no `commit` and no VBlank wait. The cell counts in the
+//! table are therefore the entries an update touches (a two-row glyph column is one 8×16 object, so a
+//! text update touches half the cells it writes). What the next two paragraphs say about the map's
+//! whole-screenblock copy and `commit`'s wait is the cost this module **no longer pays for the chrome**;
+//! it is still what a scene paint pays, and it is kept as the reason the split was made.
+//!
+//! Five chrome elements move while audio is playing, and every one of them lived on the **foreground**
+//! background (BG2) until `CHROME-OBJ`: the clock when a displayed second changes, the state word on a transport event,
 //! the bar when a §6 cell advances, the title on a track change, and the `start` slot's play/pause
 //! drawing on a pause/resume (one cell, and only when the transport really changed state). The other
 //! four control drawings move once, at boot, and never again. What each costs *per update*, as the
@@ -1904,7 +1913,9 @@ mod arm {
     };
 
     /// The surface as the display sees it: BG0 the chrome/title art, BG1 the scene region, BG2 the
-    /// foreground (glyphs, control icons and the bar). All three are always shown.
+    /// foreground — page-filled and empty since `CHROME-OBJ` moved the glyphs, control icons and bar
+    /// to OBJ ([`crate::chrome_obj`]), kept as the reserved region overlay (ALBUM-UI.md C22). All three
+    /// are always shown.
     ///
     /// **Three backgrounds, and why each is separate.** §5.2's switch mechanism is a priority write,
     /// so the scene region needs to be a layer of its own. The foreground is a layer of its own for a
@@ -1922,7 +1933,9 @@ mod arm {
         background: RegularBackground,
         /// BG1: the scene region.
         scene: RegularBackground,
-        /// BG2: the glyphs, the control drawings and the bar, drawn over BG0.
+        /// BG2: the foreground. Page-filled and empty since `CHROME-OBJ` (the chrome is OBJ); a write
+        /// the OBJ path cannot take lands here (none on the product variant), and C22 reserves the
+        /// layer for a scene-region overlay.
         foreground: RegularBackground,
         /// BG3: the album's backdrop (`[viz] backdrop`, ALBUM-PLAYER.md §8.1 R3), only when it has
         /// one. The authored picture in the region rows, drawn once and scrolled by `BG3HOFS` from the
@@ -1989,9 +2002,14 @@ mod arm {
             Surface::paint_blank(writes);
             apply_to(&mut scene, writes, tiles);
 
+            // The foreground keeps its page fill and nothing else (ALBUM-UI.md C22): the chrome's hot
+            // set — the item drawings here, the clock, title, state word and bar on every update —
+            // is OBJ since `CHROME-OBJ`. Its tiles and bank go up once, then the icons route into
+            // the range shadow the first commit re-publishes.
             page_fill(&mut foreground, writes, tiles);
+            crate::chrome_obj::arm::load();
             s.paint_icons(writes);
-            apply_to(&mut foreground, writes, tiles);
+            crate::chrome_obj::arm::apply(writes, |w| set_one(&mut foreground, w, tiles));
 
             // `VIZ` (§8.1): the meter's bank starts at its unlit colours, so its first entry shows
             // the meter's shape before the scene's first present.
@@ -2052,9 +2070,14 @@ mod arm {
             }
         }
 
-        /// Apply a batch of writes to the foreground map (the glyphs, icons and bar).
-        pub fn apply(&mut self, writes: &Writes, tiles: &Tilesets) {
-            apply_to(&mut self.foreground, writes, tiles);
+        /// Apply a chrome batch (the glyphs, icons and bar): each write goes to the OAM entry the
+        /// derived plan gives its cell (`chrome_obj::route`), and the vblank handler presents the
+        /// range. Only a write the OBJ path cannot take reaches the foreground map, and only then
+        /// does the pass need a `commit` — [`chrome_obj::Applied::bg`](crate::chrome_obj::Applied)
+        /// says so, and it is 0 on the product variant.
+        pub fn apply(&mut self, writes: &Writes, tiles: &Tilesets) -> crate::chrome_obj::Applied {
+            let foreground = &mut self.foreground;
+            crate::chrome_obj::arm::apply(writes, |w| set_one(foreground, w, tiles))
         }
 
         /// Apply a batch of writes to the **scene** map — the title card's layer (2b PR-(3)).
@@ -2149,9 +2172,11 @@ mod arm {
                 self.ring.show(&mut frame);
             }
             frame.commit();
-            // agb's commit has just written the blend registers and BG3's scroll from its own frame:
-            // put the cover pulse's and the backdrop's back inside the same VBlank
-            // (`viz::arm::republish`).
+            // agb's commit has just disabled every OAM slot it did not write — the chrome's range
+            // included — and written the blend registers and BG3's scroll from its own frame: put the
+            // chrome's sprites, the cover pulse's and the backdrop's back inside the same VBlank
+            // (`chrome_obj::arm::republish`, `viz::arm::republish`).
+            crate::chrome_obj::arm::republish();
             crate::viz::arm::republish();
         }
     }
@@ -2286,11 +2311,16 @@ mod arm {
         let start = from.min(writes.len());
         let end = from.saturating_add(count).min(writes.len());
         for w in &writes[start..end] {
-            bg.set_tile(
-                (w.x as i32, w.y as i32),
-                tiles.for_source(w.source),
-                TileSetting::new(w.tile, TileEffect::new(false, false, w.bank)),
-            );
+            set_one(bg, w, tiles);
         }
+    }
+
+    /// One map write: the loop body both batch paths and the OBJ path's BG fallback share.
+    fn set_one(bg: &mut RegularBackground, w: &Write, tiles: &Tilesets) {
+        bg.set_tile(
+            (w.x as i32, w.y as i32),
+            tiles.for_source(w.source),
+            TileSetting::new(w.tile, TileEffect::new(false, false, w.bank)),
+        );
     }
 }

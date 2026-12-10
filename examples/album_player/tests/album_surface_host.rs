@@ -2606,3 +2606,284 @@ fn the_obj_plan_takes_its_palette_bank_from_the_top_of_obj_palette_memory() {
     assert_eq!(chrome::PALETTE_TEXT, chrome::PALETTE_CHROME);
     assert_eq!(chrome::PALETTE_TEXT, layout::CHROME_PALETTE);
 }
+
+// ---------------------------------------------------------------------------------------------
+// CHROME-OBJ (§5.7, §11 note (5)): the presentation module. The legs above hold the *plan* (which
+// entry a cell owns, which OBJ tile a glyph is); these hold the module that consumes it — every write
+// a chrome update makes lands on its entry, the entry's attributes draw what the BG cell drew, and the
+// composite through the OBJ path is the composite through the map.
+// ---------------------------------------------------------------------------------------------
+
+use album_player::chrome_obj::{self, ObjShadow, Route};
+use album_player::preview;
+
+/// A batch's writes in a batch of their own (`Writes` is not `Clone`: the ROM never copies one).
+fn copy(writes: &surface::Writes) -> surface::Writes {
+    let mut out = surface::Writes::new();
+    for w in writes.as_slice() {
+        assert!(out.push(*w));
+    }
+    out
+}
+
+/// The chrome batches one run makes, in order: the boot icons, the boot frame, a second in, a minute
+/// in and paused, a track change to a shorter title, and the bar walked across every one of its cells.
+fn chrome_batches() -> Vec<surface::Writes> {
+    let mut ui = surface::Surface::new();
+    let mut out = Vec::new();
+    let mut writes = surface::Writes::new();
+    ui.paint_icons(&mut writes);
+    out.push(copy(&writes));
+    let frames = [
+        view("Bioluminescent Drift", 0, TOTAL, 0, "IDLE"),
+        view(
+            "Bioluminescent Drift",
+            geometry::RATE_HZ,
+            TOTAL,
+            1,
+            "PLAYING",
+        ),
+        view(
+            "Bioluminescent Drift",
+            61 * geometry::RATE_HZ,
+            TOTAL,
+            9,
+            "PAUSED",
+        ),
+        view("Tide", 0, TOTAL / 3, 0, "PLAYING"),
+    ];
+    for v in &frames {
+        ui.update(v, &mut writes);
+        out.push(copy(&writes));
+    }
+    for cell in 0..=layout::BAR_CELLS {
+        ui.update(&view("Tide", 5, TOTAL / 3, cell, "PLAYING"), &mut writes);
+        out.push(copy(&writes));
+    }
+    out
+}
+
+/// Every write a chrome update makes is taken by the OBJ path: an entry in the chrome's range, or the
+/// lower row of a tall object above it. None is left on the foreground map — which is what lets a
+/// chrome-only pass take no `commit` — and every entry the run names is inside `OBJ_ENTRY_FIRST..
+/// OBJ_ENTRY_LIMIT`, the slots agb's object path does not own.
+#[test]
+fn every_chrome_write_lands_on_an_obj_entry_and_none_stays_on_the_map() {
+    let mut shadow = ObjShadow::new();
+    let mut entries = 0usize;
+    let mut seen = std::collections::BTreeSet::new();
+    for (i, batch) in chrome_batches().iter().enumerate() {
+        for w in batch.as_slice() {
+            match chrome_obj::route(w) {
+                Route::Entry { entry, .. } => {
+                    assert!(
+                        (layout::OBJ_ENTRY_FIRST..layout::OBJ_ENTRY_LIMIT)
+                            .contains(&u32::from(entry)),
+                        "batch {i}: entry {entry} is outside the chrome's range"
+                    );
+                    seen.insert(entry);
+                }
+                Route::Covered => {}
+                Route::Bg => panic!(
+                    "batch {i}: the write at ({}, {}) was left on the foreground map",
+                    w.x, w.y
+                ),
+            }
+        }
+        let applied = shadow.apply(batch, |w| {
+            panic!("batch {i}: ({}, {}) fell back to the map", w.x, w.y)
+        });
+        assert_eq!(applied.bg, 0);
+        entries += applied.entries;
+    }
+    assert!(entries > 0, "the run changed no entry");
+    // The run draws every item, the clock, the title and the bar: at least that many entries were named.
+    assert!(
+        seen.len() >= layout::ITEM_SLOTS.len() + layout::ELEMENTS[surface::BAR].w as usize / 8,
+        "only {} entries were named",
+        seen.len()
+    );
+}
+
+/// The composite through the OBJ path is the composite through the map, pixel for pixel and cell for
+/// cell. This is the claim the preview snapshots rest on: `CHROME-OBJ` changes how the chrome reaches
+/// the screen and not what it shows, so the same batches drawn both ways must make one picture.
+#[test]
+fn the_obj_composite_is_the_bg_composite_pixel_for_pixel() {
+    let mut via_map = preview::Canvas::new();
+    let mut via_obj = preview::Canvas::new();
+    let mut ui = surface::Surface::new();
+    let mut writes = surface::Writes::new();
+    for canvas in [&mut via_map, &mut via_obj] {
+        surface::Surface::paint_page(&mut writes);
+        canvas.apply_layer(preview::LAYER_SCENE, &writes);
+        surface::Surface::paint_blank(&mut writes);
+        canvas.apply_layer(preview::LAYER_SCENE, &writes);
+        surface::Surface::paint_page(&mut writes);
+        canvas.apply_layer(preview::LAYER_CHROME, &writes);
+        ui.paint_static(&mut writes);
+        canvas.apply_layer(preview::LAYER_CHROME, &writes);
+        surface::Surface::paint_page(&mut writes);
+        canvas.apply_layer(preview::LAYER_TEXT, &writes);
+    }
+    for batch in chrome_batches() {
+        via_map.apply_layer(preview::LAYER_TEXT, &batch);
+        assert_eq!(via_obj.apply_chrome(&batch).bg, 0);
+        assert_eq!(
+            via_map.ascii(),
+            via_obj.ascii(),
+            "the character grid differs between the map and the OBJ path"
+        );
+        for py in 0..layout::SCREEN_ROWS * 8 {
+            for px in 0..layout::SCREEN_COLS * 8 {
+                let (mv, mb) = via_map.pixel(px, py);
+                let (ov, ob) = via_obj.pixel(px, py);
+                assert_eq!(
+                    preview::palette_rgb(mb, mv),
+                    preview::palette_rgb(ob, ov),
+                    "pixel ({px}, {py}) differs: map index {mv} bank {mb}, obj index {ov} bank {ob}"
+                );
+            }
+        }
+    }
+    // And the OBJ side really drew it: the chrome's ink comes from objects, not from the map.
+    assert!(via_obj.objects().shown() > 0);
+}
+
+/// One 8×16 object per glyph column is sound only because the atlas stores a glyph's two rows as
+/// consecutive tiles — what a 1D-mapped tall object reads. Held for every glyph the atlas carries, and
+/// the router's half of it: the lower row's write is `Covered`, the top row's is a tall object.
+#[test]
+fn a_glyph_column_is_one_tall_object_whose_lower_half_is_the_next_tile() {
+    for code in 0x20u32..=0x7e {
+        let c = char::from_u32(code).unwrap();
+        let (Some(top), Some(bottom)) = (glyphs::tile_for(c, 0), glyphs::tile_for(c, 1)) else {
+            continue;
+        };
+        if top == glyphs::BLANK_TILE {
+            continue;
+        }
+        assert_eq!(
+            bottom,
+            top + 1,
+            "{c:?}: the lower row is not the next atlas tile"
+        );
+    }
+    let e = &layout::ELEMENTS[surface::CLOCK];
+    let (x, y) = ((e.x / 8) as u8, (e.y / 8) as u8);
+    let tile = glyphs::tile_for('1', 0).unwrap();
+    let top = surface::Write {
+        x,
+        y,
+        tile,
+        bank: chrome::BANK_TEXT,
+        source: surface::Source::Glyph,
+    };
+    let lower = surface::Write {
+        y: y + 1,
+        tile: tile + 1,
+        ..top
+    };
+    assert_eq!(chrome_obj::route(&lower), Route::Covered);
+    let Route::Entry { entry, attrs } = chrome_obj::route(&top) else {
+        panic!("the clock's first cell did not route to an entry");
+    };
+    assert_eq!(Some(entry), surface::obj_entry(surface::CLOCK, 0, 0, 0));
+    assert_eq!(
+        attrs[0] >> 14,
+        0b10,
+        "a glyph column is not a tall (8×16) object"
+    );
+    assert_eq!((attrs[1] >> 14) & 0b11, 0, "a glyph column is not size 0");
+    assert_eq!(
+        u32::from(attrs[0] & 0xFF),
+        e.y,
+        "the object's y is not the cell's"
+    );
+    assert_eq!(
+        u32::from(attrs[1] & 0x1FF),
+        e.x,
+        "the object's x is not the cell's"
+    );
+    assert_eq!(Some(attrs[2] & 0x3FF), surface::obj_tile_for_glyph(tile));
+    assert_eq!(
+        (attrs[2] >> 12) as u8,
+        surface::obj_palette_bank(),
+        "the object does not name the chrome's OBJ bank"
+    );
+    assert_eq!((attrs[2] >> 10) & 0b11, 0, "the chrome is not priority 0");
+    assert_eq!(attrs[3], 0, "a regular object's affine word is not 0");
+}
+
+/// The shadow is written sparsely: a batch that re-states what an entry holds changes nothing (so a
+/// still frame presents nothing), and a column that loses its glyph **hides** its object rather than
+/// drawing a transparent one, which would spend the per-line budget on nothing.
+#[test]
+fn the_shadow_is_sparse_and_a_blank_column_hides_its_object() {
+    let mut ui = surface::Surface::new();
+    let mut shadow = ObjShadow::new();
+    let mut writes = surface::Writes::new();
+    ui.update(
+        &view("Bioluminescent Drift", 0, TOTAL, 0, "PLAYING"),
+        &mut writes,
+    );
+    let first = shadow.apply(&writes, |_| {});
+    assert!(first.entries > 0);
+    assert_eq!(
+        shadow.apply(&writes, |_| {}).entries,
+        0,
+        "re-applying the same batch changed an entry"
+    );
+    let title = surface::TITLE.expect("the product variant declares a title");
+    let last = surface::obj_entry(title, 0, 19, 0).unwrap();
+    assert!(
+        !chrome_obj::is_hidden(&shadow.entry(last)),
+        "the 20th title column draws no glyph"
+    );
+    ui.update(&view("Tide", 0, TOTAL, 0, "PLAYING"), &mut writes);
+    shadow.apply(&writes, |_| {});
+    assert!(
+        chrome_obj::is_hidden(&shadow.entry(last)),
+        "a column a shorter title left blank still shows an object"
+    );
+    assert_eq!(
+        shadow.entry(0),
+        chrome_obj::HIDDEN,
+        "slot 0 is the ring's, not the shadow's"
+    );
+    assert_eq!(
+        chrome_obj::BYTES,
+        layout::OBJ_CHROME_ENTRIES as usize * 8,
+        "the shadow is not the derived entry term × 8 B"
+    );
+}
+
+/// The three OBJ tile blocks the boot upload writes are the plan's, end to end: each starts where the
+/// plan put it, is as long as the term it counts, and is a verbatim run of the table it copies.
+#[test]
+fn the_obj_tile_upload_is_the_plans_three_blocks_verbatim() {
+    let blocks = chrome_obj::tile_blocks();
+    let expect = [
+        (layout::OBJ_GLYPH_BASE, layout::OBJ_GLYPH_TILES),
+        (layout::OBJ_ICON_BASE, layout::OBJ_ICON_TILES),
+        (layout::OBJ_BAR_BASE, layout::OBJ_BAR_TILES),
+    ];
+    let mut total = 0;
+    for ((base, words), (want_base, want_tiles)) in blocks.iter().zip(expect) {
+        assert_eq!(*base, want_base);
+        assert_eq!(words.len() as u32, want_tiles * 8);
+        total += want_tiles;
+    }
+    assert_eq!(total, layout::OBJ_CHROME_TILES);
+    assert_eq!(
+        blocks[2].0 + layout::OBJ_BAR_TILES,
+        layout::OBJ_TILES_BUDGET
+    );
+    // Verbatim: the OBJ copy of the play drawing is the BG tile's bytes.
+    let play = surface::obj_tile_for_icon(chrome::ICON_PLAY).unwrap();
+    let words = chrome_obj::obj_tile_words(play).unwrap();
+    for row in 0..8 {
+        let b = &chrome::TILES[chrome::ICON_PLAY as usize][row * 4..row * 4 + 4];
+        assert_eq!(words[row], u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    }
+}

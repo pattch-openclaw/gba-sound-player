@@ -764,7 +764,9 @@ shadow, and a DMA started in VBlank copies it while the main loop continues. Two
 | presentation timing | main-loop `commit` vs VBlank DMA | whether the display can pause the producer |
 | storage | BG cells + map vs OBJ sprites | where the pixels live, which pool pays |
 
-**`CHROME-OBJ`: the chrome as OBJ** (the item in progress; its rulings are §11's note (5)). Scope is
+**`CHROME-OBJ`: the chrome as OBJ** (its rulings are §11's note (5); **the presentation module landed
+2026-12-10**, ladder step (b) — `src/chrome_obj.rs`, measured there; (c)'s hardware legs and (d)'s bar
+offset remain). Scope is
 the chrome only, and its reservation is **derived from the declared boxes, not counted by hand**
 (note (5) ruling 4, landed 2026-12-09): variant B asks for **54 OAM entries of 128** — clock (12),
 state word (9), title (20), bar (10), three item drawings — as 8×16 sprites per text column and 8×8
@@ -794,7 +796,7 @@ the title band's two rows (§11 note (5), ladder step (d)).
 
 **Memory today.** The BG pool is the tight one: variant B's `POOL_DISTINCT` is 476 / 512 on the product album (`VIZ` added the 15-tile `viz` term, the meter's lamps, §8.1) at its
 declared ceiling, and AP-3b's stand-up read 460 live slots with one glyph slot carrying 45
-references. OBJ: the focus ring only. What remains for a visualiser after `CHROME-OBJ` is read from the
+references. OBJ: the focus ring (slot 0, agb's path) and, since `CHROME-OBJ`'s module (2026-12-10), the chrome's 54 entries / 201 tiles / one bank at the top of each pool. What remains for a visualiser after `CHROME-OBJ` is read from the
 derived OBJ reservation (§11 note (5), ruling 4), not restated here; **the scarce shared resource is the
 OAM / per-line budget**, which AP-6 audits before the first moving sprite — and what it audits is derived
 numbers now, so an album that spends past them is a bake refusal rather than a run.
@@ -1881,9 +1883,46 @@ more than 128 OAM entries).
      the fixture, not the product run, is where it is proved.
      **Found wiring it:** an album's **closing** track publishes no end position — the display follows what
      reached the DMA and the drain ends when the ring empties — so a final frame is a *presentation*
-     question, this PR's and not the cap's; §9.3 records it, and `final_cell=` is informational. What is
-     left of (b): the module, the loop that stops committing for a chrome-only change, and `preview.rs`'s
-     OBJ half.
+     question, this PR's and not the cap's; §9.3 records it, and `final_cell=` is informational.
+     **(b) landed 2026-12-10: the module, the loop, the `obj:` ledger and `preview.rs`'s OBJ half.**
+     `src/chrome_obj.rs` routes each foreground `Write` the unchanged diff produces to the OAM entry the
+     derived plan gives its cell (`chrome_obj::route`: one 8×16 object per glyph column keyed by its top
+     cell — the atlas stores a glyph's rows as consecutive tiles, which is what a 1D-mapped tall object
+     reads, so the lower row's write is `Covered`; an 8×8 per bar cell and per item; a blank column
+     **hides** its object). The shadow is `ObjShadow`, 432 B in EWRAM (`.data`: its initial value is
+     "every entry hidden"), written sparsely. The vblank handler presents it with one immediate DMA3 of
+     108 words when it is dirty and the main loop is not inside a write; otherwise it counts a deferral
+     and presents next vblank — it never spins. `Painted::commit` re-publishes the range right after
+     agb's `frame.commit()`, which disables every slot it did not write. The boot upload writes the three
+     tile blocks verbatim to OBJ tiles 823–1023 and `CHROME_PALETTE` to OBJ bank 15. The main loop
+     commits only for a scene paint, a focus move (the ring stays on agb's path, ruling 1) or a write the
+     OBJ path could not take (`Refresh::bg`, 0 on the product variant); the drain likewise. The takeover
+     and every boot refusal stop the range first.
+     **Measured (`make album-test`, ULI2, against `main` the same day):** `commits=` **570 → 17** (the
+     17 are the script's focus moves), `chrome_only=553` passes changed the chrome and took no commit,
+     `presents=554 deferred=0 bg=0`; producer frame worst **235,520 c, unchanged**; worst pass
+     517,120 → **497,664 c**; the vblank handler's worst bracket **3 → 5 samples** of the 16-sample grace
+     (the 108-word DMA is inside it); `underflows=0`, `coalesced=0 late=0`, `verdict PASSED`. `.iwram`
+     26,120 B, unchanged. The `obj: present` row is read by `album-test`, `album-card-test`,
+     `album-short-test` and `album-viz-test` (`album_obj_check`: a chrome-only pass, a present, `bg=0`,
+     the shadow = derived entries × 8 B, and fewer commits than chrome-only passes). **The preview
+     snapshots did not move**, and that is the witness rather than an omission: the plan expected them to
+     change in this commit, but the OBJ composite is the BG composite pixel for pixel (a new
+     `album_surface_host` leg draws every chrome batch both ways and compares), so `album-preview-check`
+     is byte-identical through the OBJ path. Surface floor 44 → **49**. Also measured with it: `album-card-test`
+     (`commits=20`), `album-short-test` (`chrome_only=21 commits=0`), `album-viz-test` (handler worst 5
+     samples, producer frame 236,544 c), `album-geometry-test`, and `album-test BACKEND=flac` (`commits=17`,
+     handler worst 3 samples) all pass. **ACT-3's FLAC script was re-timed** (ruled by the caller
+     2026-12-10): the chrome's per-second commits had been slowing the post-skip refill enough for the `R`
+     at frame 248 to be forced onto a shallow ring; without them the refill finished first and the entry
+     painted whole (`spread=0`, `underflows=0`) — the rule working, with nothing left to witness. The FLAC
+     arm's `R` moved to 240, which reads `spread=1 forced=2 max_cells=570 wait_max=17` again, as on
+     `main`; the ULI2 arm's script and expectation are unchanged, and no gate term moved.
+     **Found, not caused:** `album-list-test` is red on `main` too — the same run, number for number
+     (`underflows=2` on the `→track 3` skip after the 960-cell list window, `FAILED LEDGER`) — so it is
+     recorded here and left for its own fix. **Still owed:** ruling 3's A/B
+     with the shadow in `.iwram` (the handler's +2 samples is the number it would move), and (c)'s
+     hardware legs.
    - *(c)* **AP-7a's legs**: the bus contention in §5.7's cost list, the ring's placement re-baselined
      with the 16 × 16 icons, and whether a bar that moves at most once a displayed second still reads as
      playing.
@@ -1917,7 +1956,7 @@ waits for the other, except at one step: `CHROME-ART-3`'s drawings are the icons
 values in `assets/palettes/chrome.aseprite` (see `assets/palettes/README.md`), emitted by
 `scripts/chrome_palette.py` into `layout.rs`. **Step 2** (the fill patterns and the skins) landed on
 2026-12-09 on `feat/chrome-art-2`, stacked on step 1 (see "Landed" under step 2). **Step 3** (the
-16 × 16 icons) is next, and it waits for `CHROME-OBJ`'s presentation module (note (5), step (b)).
+16 × 16 icons) is next; the `CHROME-OBJ` presentation module it waited for landed 2026-12-10 (note (5), step (b)), so it is unblocked.
 The bar's vertical centring on the title band is not a `CHROME-ART` step, because it moves pixels
 rather than changing them, but it is the same polish and lands beside step 3: `CHROME-OBJ`'s
 follow-up, note (5) step (d).
