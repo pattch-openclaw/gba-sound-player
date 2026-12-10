@@ -277,8 +277,12 @@ VIZ_PULSES = ("off", "subtle", "medium", "strong")
 #: The scrolling backdrop's fields (§8.1 R3). `backdrop` names a picture in `assets/backgrounds/`
 #: (`"none"`, the default, is no backdrop); the other two are named levels, `viz::Speed` and
 #: `viz::Pulse` in the ROM, and only mean something with a backdrop.
-VIZ_BACKDROP_KEYS = ("backdrop", "backdrop_speed", "backdrop_pulse")
+VIZ_BACKDROP_KEYS = ("backdrop", "backdrop_speed", "backdrop_pulse", "backdrop_motion")
 VIZ_SPEEDS = ("still", "slow", "normal", "fast")
+#: How the backdrop moves (`viz::Motion`): `music` drifts at a speed `loud` sets and jolts on each
+#: beat (R3 as first built); `steady` scrolls at one fixed rate while playing and a slower one while
+#: not, both whole pixels per whole frames, so every step is the same size.
+VIZ_MOTIONS = ("music", "steady")
 
 
 def check_viz_streams(streams: list[str]) -> list[str]:
@@ -438,8 +442,12 @@ class Config:
         if backdrop_pulse not in VIZ_PULSES:
             raise Refusal("viz-backdrop-unknown",
                           f"{path}: [viz] backdrop_pulse {backdrop_pulse!r} is not one of {', '.join(VIZ_PULSES)}")
+        motion = viz.get("backdrop_motion", "music")
+        if motion not in VIZ_MOTIONS:
+            raise Refusal("viz-backdrop-unknown",
+                          f"{path}: [viz] backdrop_motion {motion!r} is not one of {', '.join(VIZ_MOTIONS)}")
         if backdrop == "none":
-            for key in ("backdrop_speed", "backdrop_pulse"):
+            for key in ("backdrop_speed", "backdrop_pulse", "backdrop_motion"):
                 if key in viz:
                     raise Refusal("viz-backdrop-unknown",
                                   f"{path}: [viz] {key} with no backdrop: name one with backdrop = \"<name>\" "
@@ -456,6 +464,7 @@ class Config:
         self.viz_backdrop = None if backdrop == "none" else backdrop
         self.viz_backdrop_speed = speed
         self.viz_backdrop_pulse = backdrop_pulse
+        self.viz_backdrop_motion = motion
         # §8.1 R1: the cover pulse, the album's choice. Off unless named.
         cover_pulse = viz.get("cover_pulse", "off")
         if cover_pulse not in VIZ_PULSES:
@@ -1661,12 +1670,14 @@ pub const ALVZ1: &[u8] = include_bytes!("../assets/alvz1.bin");
 pub const VIZ_STREAMS: &[&str] = &[{viz_streams}];
 pub const VIZ_TICKS: u32 = {dec(viz_ticks)};
 pub const VIZ_TICK_SHIFT: u32 = {viz_shift};
-/// `[viz] cover_pulse`, `backdrop_speed` and `backdrop_pulse`, the album's choices (ALBUM-PLAYER.md
-/// §8.1 R1, R3); the pulses are `off` unless named, and the speed means nothing without a backdrop.
+/// `[viz] cover_pulse`, `backdrop_speed`, `backdrop_pulse` and `backdrop_motion`, the album's choices
+/// (ALBUM-PLAYER.md §8.1 R1, R3); the pulses are `off` unless named, the motion is `music` unless
+/// named, and the speed and motion mean nothing without a backdrop.
 pub const VIZ_STYLE: crate::viz::Style = crate::viz::Style {{
     cover_pulse: crate::viz::Pulse::{config.viz_cover_pulse.capitalize()},
     backdrop_speed: crate::viz::Speed::{config.viz_backdrop_speed.capitalize()},
     backdrop_pulse: crate::viz::Pulse::{config.viz_backdrop_pulse.capitalize()},
+    backdrop_motion: crate::viz::Motion::{config.viz_backdrop_motion.capitalize()},
 }};
 pub const ALVZ1_BYTES: usize = {dec(viz_bytes)};
 pub const ALVZ1_SHA256: &str = "{viz_sha}";
@@ -2165,7 +2176,8 @@ def check_only(config_path: Path, backend: str | None = None) -> int:
         print("  backdrop: none")
     else:
         print(f"  backdrop: {backdrop_meta['name']} = {backdrop_meta['tiles']} tiles, speed "
-              f"{config.viz_backdrop_speed}, pulse {config.viz_backdrop_pulse}; BG pool "
+              f"{config.viz_backdrop_speed}, motion {config.viz_backdrop_motion}, pulse "
+              f"{config.viz_backdrop_pulse}; BG pool "
               f"{facts.pool_distinct} of {facts.variant.tile_budget}")
     for track in config.tracks:
         print(f"  track {track.index}: {check_source(track)} — {track.source()}")
@@ -8406,8 +8418,13 @@ def self_test() -> int:
             assert none.viz_backdrop is None, none.viz_backdrop
             named = Config(_write_config(root / "viz-backdrop-named" / "album.toml",
                                          sections='[viz]\nstreams = ["loud", "beat"]\nbackdrop = "pirate-bg"'))
-            assert (named.viz_backdrop, named.viz_backdrop_speed, named.viz_backdrop_pulse) == (
-                "pirate-bg", "normal", "off"), named.viz_backdrop
+            assert (named.viz_backdrop, named.viz_backdrop_speed, named.viz_backdrop_pulse,
+                    named.viz_backdrop_motion) == ("pirate-bg", "normal", "off", "music"), named.viz_backdrop
+            for motion in VIZ_MOTIONS:
+                chosen = Config(_write_config(root / f"viz-motion-{motion}" / "album.toml",
+                                              sections='[viz]\nstreams = ["loud", "beat"]\nbackdrop = "pirate-bg"\n'
+                                              f'backdrop_motion = "{motion}"'))
+                assert chosen.viz_backdrop_motion == motion, (motion, chosen.viz_backdrop_motion)
             for name, sections, rule in (
                 ("reserved", '[viz]\nstreams = ["bands"]', "viz-stream-not-built"),
                 ("unknown", '[viz]\nstreams = ["sparkle"]', "viz-stream-unknown"),
@@ -8424,6 +8441,10 @@ def self_test() -> int:
                  'backdrop_speed = "warp"', "viz-backdrop-unknown"),
                 ("backdrop pulse level", '[viz]\nstreams = ["loud", "beat"]\nbackdrop = "pirate-bg"\n'
                  'backdrop_pulse = "loud"', "viz-backdrop-unknown"),
+                ("backdrop motion alone", '[viz]\nstreams = ["loud", "beat"]\nbackdrop_motion = "steady"',
+                 "viz-backdrop-unknown"),
+                ("backdrop motion level", '[viz]\nstreams = ["loud", "beat"]\nbackdrop = "pirate-bg"\n'
+                 'backdrop_motion = "smooth"', "viz-backdrop-unknown"),
                 ("backdrop no streams", '[viz]\nbackdrop = "pirate-bg"', "viz-style-without-streams"),
                 ("backdrop pulse no beat", '[viz]\nstreams = ["loud"]\nbackdrop = "pirate-bg"\n'
                  'backdrop_pulse = "subtle"', "viz-style-needs-beat"),

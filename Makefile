@@ -2929,8 +2929,8 @@ album-viz-check: toolchain-check album-bake
 	  [ $$status -eq 0 ] && grep -q '^test result: ok\.' $(abspath $(ALBUM_VIZ_LOG)) \
 	    || { tail -n 30 $(abspath $(ALBUM_VIZ_LOG)); echo "album-viz-check: the ALVZ1 host legs did not pass — see $(ALBUM_VIZ_LOG)"; exit 1; }; \
 	  n=$$(sed -n 's/^test result: ok\. \([0-9][0-9]*\) passed.*/\1/p' $(abspath $(ALBUM_VIZ_LOG)) | tail -1); \
-	  [ -n "$$n" ] && [ "$$n" -ge 23 ] \
-	    || { echo "album-viz-check: collected '$$n' ALVZ1 tests, needs >= 23 (6 ALVZ1 legs + 17 VIZ legs: the feed, the meter scene, the pulse, the dispatch, the ring, the style and the backdrop's map, motion, flash and Select toggle)"; exit 1; }
+	  [ -n "$$n" ] && [ "$$n" -ge 24 ] \
+	    || { echo "album-viz-check: collected '$$n' ALVZ1 tests, needs >= 24 (6 ALVZ1 legs + 18 VIZ legs: the feed, the meter scene, the pulse, the dispatch, the ring, the style and the backdrop's map, music motion, steady motion, flash and Select toggle)"; exit 1; }
 	@echo "album-viz-check passed: the tool self-tests (and the backdrop's and tile_merge's), the reader's unit tests pass, two bakes agree, and the generated blob re-reads through gba-viz and agrees with ALBM1, and the VIZ feed, meter scene, pulse, dispatch, ring and backdrop legs pass"
 
 # --- sprites: the `include_aseprite!` audit (Path A's safety net) -------------

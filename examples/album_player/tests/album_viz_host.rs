@@ -176,6 +176,7 @@ fn reading(level: u8, onset: bool) -> Reading {
     Reading {
         level,
         onset,
+        playing: true,
         frames: 1,
     }
 }
@@ -575,7 +576,7 @@ fn the_backdrop_map_covers_the_region_rows_and_nothing_else() {
 #[test]
 fn the_backdrop_drifts_with_loud_jolts_on_a_beat_and_still_does_not_move() {
     use viz::Pulse;
-    use viz::backdrop::{BackdropShadow, FLASH_MAX, Speed};
+    use viz::backdrop::{BackdropShadow, FLASH_MAX, Motion, Speed};
     // The drift: a floor at silence, faster with `loud`, scaled by the album's speed.
     for speed in Speed::ALL {
         assert!(
@@ -601,33 +602,35 @@ fn the_backdrop_drifts_with_loud_jolts_on_a_beat_and_still_does_not_move() {
     let mut s = BackdropShadow {
         speed: Speed::Normal,
         pulse: Pulse::Medium,
+        motion: Motion::Music,
         ..BackdropShadow::new()
     };
     let v = u32::from(Speed::Normal.velocity_q8(15));
-    s.step(15, false);
+    s.step(15, false, true);
     assert_eq!(s.scroll_q8, v);
     assert!(!s.palette_dirty && s.flash == 0, "no beat, no flash");
-    s.step(15, true);
+    s.step(15, true, true);
     assert_eq!(s.scroll_q8, 2 * v + Speed::Normal.jolt_q8());
     assert!(s.palette_dirty && s.flash == FLASH_MAX);
     s.palette_dirty = false;
     for left in (0..FLASH_MAX).rev() {
-        s.step(15, false);
+        s.step(15, false, true);
         assert_eq!(s.flash, left);
         assert!(s.palette_dirty);
         s.palette_dirty = false;
     }
-    s.step(15, false);
+    s.step(15, false, true);
     assert!(!s.palette_dirty, "a spent flash writes no more palette");
 
     // `still` never moves, beat or not; `off` never flashes.
     let mut still = BackdropShadow {
         speed: Speed::Still,
         pulse: Pulse::Off,
+        motion: Motion::Music,
         ..BackdropShadow::new()
     };
     for kicked in [true, false, true] {
-        still.step(15, kicked);
+        still.step(15, kicked, true);
     }
     assert_eq!(
         (still.scroll_q8, still.flash, still.palette_dirty),
@@ -715,7 +718,7 @@ fn select_hides_the_backdrop_to_the_themed_backing_frozen_and_brings_it_back_scr
     b.palette_dirty = false;
     let before = b.hofs();
     for _ in 0..8 {
-        b.step(15, true);
+        b.step(15, true, true);
         assert!(
             !b.palette_dirty,
             "a beat wrote colours into a hidden backdrop"
@@ -737,6 +740,83 @@ fn select_hides_the_backdrop_to_the_themed_backing_frozen_and_brings_it_back_scr
         at, before,
         "the picture came back somewhere other than where it was hidden"
     );
-    b.step(15, false);
+    b.step(15, false, true);
     assert_ne!(b.hofs(), at, "the picture came back and did not scroll");
+}
+
+/// **`backdrop_motion = "steady"` (§8.1 R3).** The picture moves by the same whole number of pixels
+/// at the same interval whatever `loud` reads and whatever the beat does, so the scroll register
+/// never steps unevenly. While playing that is 1 px a frame at `normal`. While not playing it drops
+/// to the drift's floor, 1 px every 4 frames. A quiet passage is not a pause: `level` 0 while
+/// playing keeps the playing rate. A beat still flashes the colours if the album chose a pulse,
+/// because colour is `backdrop_pulse`'s and not the motion's.
+#[test]
+fn a_steady_backdrop_moves_evenly_ignores_loud_and_beats_and_slows_for_a_pause() {
+    use viz::Pulse;
+    use viz::backdrop::{BackdropShadow, DRIFT_BASE_Q8, FLASH_MAX, Motion, STEADY_Q8, Speed};
+    // Every steady rate is a whole pixel per a whole number of frames, so each step is the same.
+    for speed in Speed::ALL {
+        for playing in [true, false] {
+            let v = u32::from(speed.steady_q8(playing));
+            assert!(
+                v == 0 || 256 % v == 0 || v % 256 == 0,
+                "{} playing={playing}: {v}/256 px a frame steps unevenly",
+                speed.name()
+            );
+        }
+    }
+    assert_eq!(Speed::Normal.steady_q8(true), STEADY_Q8);
+    assert_eq!(Speed::Normal.steady_q8(false), DRIFT_BASE_Q8);
+    assert_eq!(Speed::Still.steady_q8(true), 0);
+    assert_eq!(Speed::Fast.steady_q8(true), 2 * STEADY_Q8);
+    assert_eq!(Speed::Slow.steady_q8(true) * 2, STEADY_Q8);
+
+    let mut s = BackdropShadow {
+        speed: Speed::Normal,
+        pulse: Pulse::Subtle,
+        motion: Motion::Steady,
+        ..BackdropShadow::new()
+    };
+    // Playing: one pixel every frame, at any level, beat or not.
+    let mut last = s.hofs();
+    for (frame, (level, kicked)) in [(0u8, false), (15, true), (7, false), (0, true), (15, false)]
+        .into_iter()
+        .enumerate()
+    {
+        let hofs = s.step(level, kicked, true);
+        assert_eq!(
+            (hofs + 256 - last) % 256,
+            1,
+            "frame {frame}: level {level} kicked {kicked} moved it unevenly"
+        );
+        last = hofs;
+    }
+    // A beat still flashes when the album chose a pulse.
+    s.step(15, true, true);
+    assert_eq!(s.flash, FLASH_MAX, "a beat did not flash a steady backdrop");
+
+    // Paused: one pixel every fourth frame, beat or not.
+    let start = s.scroll_q8;
+    for frame in 1..=16u32 {
+        s.step(15, frame % 3 == 0, false);
+        assert_eq!(
+            s.scroll_q8 - start,
+            frame * u32::from(DRIFT_BASE_Q8),
+            "paused frame {frame}"
+        );
+    }
+    assert_eq!((s.scroll_q8 - start) >> 8, 4, "paused, 16 frames is 4 px");
+
+    // The music motion is unchanged beside it: the same frame with a beat jolts there.
+    let mut music = BackdropShadow {
+        speed: Speed::Normal,
+        pulse: Pulse::Off,
+        motion: Motion::Music,
+        ..BackdropShadow::new()
+    };
+    music.step(0, true, true);
+    assert_eq!(
+        music.scroll_q8,
+        u32::from(Speed::Normal.velocity_q8(0)) + Speed::Normal.jolt_q8()
+    );
 }

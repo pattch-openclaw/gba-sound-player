@@ -6609,6 +6609,17 @@ mod rom {
             Ok(None) => agb::println!("[album-rom] viz: off (the album has no [viz])"),
             Err(refusal) => agb::println!("[album-rom] viz: refused ({refusal})"),
         }
+        // The backdrop's baked choices, on a row of their own: the `viz:` row above is at the
+        // 256-character print limit, and a key added there truncates the terms the gate reads.
+        if album_player::viz::BACKDROP {
+            let style = album_player::viz::STYLE;
+            agb::println!(
+                "[album-rom] viz: backdrop motion={} speed={} pulse={}",
+                style.backdrop_motion.name(),
+                style.backdrop_speed.name(),
+                style.backdrop_pulse.name()
+            );
+        }
         // UI-1d-b's witness: the focus the run actually walked, what each move cost, and how many
         // passes presented. §8.1's F6/F7 read this row; `cells=` is the "1–3 cells" figure, and
         // `commits=` is the one-commit-site invariant's own total.

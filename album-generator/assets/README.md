@@ -57,6 +57,8 @@ cover = "night-swim-cover.jpg"
 # `backdrop` puts a scrolling picture behind every screen: the name of one in assets/backgrounds/
 # (e.g. "pirate-bg"), or "none", the default. `backdrop_speed` is "still", "slow", "normal" (the
 # default) or "fast"; `backdrop_pulse` ("off" by default) brightens it on a beat and needs "beat".
+# `backdrop_motion` is "music" (the default: faster when loud, a jolt on each beat) or "steady" (one
+# even rate while playing, a slower one while paused; smoother on a cart).
 # Its tiles share the screen's tile pool with the cover, and an album they do not fit is refused
 # (`backdrop-tiles-over-budget`). On the cart, Select hides it and shows it again.
 [viz]

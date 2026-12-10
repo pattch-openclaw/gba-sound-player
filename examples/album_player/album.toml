@@ -54,6 +54,10 @@ backdrop = "pirate-bg"
 # a beat brightens it (off, subtle, medium, strong; off when left out).
 backdrop_speed = "normal"
 backdrop_pulse = "subtle"
+# How it moves: "music" (the default) speeds it with `loud` and jolts it on each beat; "steady" moves
+# it at one even rate while playing and a slower one while paused. The test album is steady because
+# on hardware the music motion read as jitter (2026-12-10); `album_viz_host` keeps both motions held.
+backdrop_motion = "steady"
 
 [album]
 title  = "Bioluminescent"

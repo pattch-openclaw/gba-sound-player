@@ -985,7 +985,7 @@ picture, so a reactor that needs one waits for authored artwork.
 |---|---|---|---|---|---|---|
 | R1 | **cover pulse**: the `art`/`title_card` scene layer (BG1) brightens on each onset and decays over 5 frames. `[viz] cover_pulse` = `off` (the default) / `subtle` / `medium` / `strong` sets the peak `BLDY` (0 / 2 / 5 / 9 of 16) and whether loud passages raise a floor (`medium` and `strong` only) | beat (and loud, for the floor) | `BLDCNT`, `BLDY` | 2 register writes | none | **built, configurable** |
 | R2 | **palette meter**: the `meter` scene (kind `viz`), fifteen segments each side of the centre in one 4bpp tile each; segment *n* is entry *n* of the `viz` bank, so a level is a colour write, with a peak-hold lamp and a beat flash | loud, beat | 15 palette entries, only when the level/peak/flash moved | ≤ 15 palette writes | 15 BG tiles, one bank, 180 cells drawn on entry (one content batch) | **built** |
-| R3 | **scrolling backdrop**: a picture on BG3 behind every scene, drifting at a speed `loud` sets and moved on the beat | loud, beat | `BG3HOFS`, a few palette entries | 1 write a frame, 15 on a flash | the picture's tiles (an album-scoped pool term), one bank, one screenblock | **built, configurable** (2026-12-09): `[viz] backdrop`, `backdrop_speed`, `backdrop_pulse`; off unless named (below) |
+| R3 | **scrolling backdrop**: a picture on BG3 behind every scene, drifting at a speed `loud` sets and moved on the beat | loud, beat | `BG3HOFS`, a few palette entries | 1 write a frame, 15 on a flash | the picture's tiles (an album-scoped pool term), one bank, one screenblock | **built, configurable** (2026-12-09): `[viz] backdrop`, `backdrop_speed`, `backdrop_pulse`, `backdrop_motion` (`music` or `steady`, 2026-12-10); off unless named (below) |
 | R4 | **colour-cycle field**: an authored indexed picture whose colours are rotated at a speed `loud` sets and flashed on a beat | loud, beat | up to 15 palette entries | 15 writes | the picture's tiles; a full-region image needs a residency ruling (R14) | scoped; needs authored artwork; **deferred past v1 (PV-14)** |
 | R5 | **beat critter**: a sprite that bobs, hops on onsets, sleeps while paused | beat, loud | a few OAM entries | 8 B per entry | a sprite sheet in OBJ VRAM; its entries, tiles and banks become a term in the derived OBJ reservation (§11 note (5), ruling 4) when it is scheduled | scoped; after `CHROME-OBJ`, from an authored `.aseprite`; **deferred past v1 (PV-14)** |
 | R6 | **scrolling history**: a strip of recent loudness, one new 16-cell column per 16 Hz level, scrolled smoothly between | loud | one column per 4 frames + a scroll | ~2,000 c a period, estimated | one screenblock, ~16 level tiles (lamp shapes, like the meter's) | scoped; the one tile-writing reactor; **deferred past v1 (PV-14)** |
@@ -1157,6 +1157,23 @@ sounded clean.
    1, 2 or 4 eighths toward white on a beat, decaying over 5 frames; independent of the cover pulse,
    which uses `BLDY`). Either level without a backdrop is refused, a backdrop needs `streams`, and a
    backdrop pulse needs `beat`.
+
+   **`backdrop_motion`** (added 2026-12-10, after the hardware run) is `music` (the default, the
+   motion described above) or `steady`. Under `steady` the picture moves at one fixed rate while the
+   transport plays, 1 px a frame at `normal`. While it does not play, it moves at the drift's floor,
+   1 px every 4 frames. A beat never jolts it. `backdrop_speed` scales both rates. On a GBA, `music`
+   read as jitter, and the cause is arithmetic as much as taste: its velocity is a fraction of a pixel
+   that changes every frame, so the whole-pixel `BG3HOFS` steps unevenly, and each beat adds a 2 px
+   jump on top.
+
+   Every `steady` rate is a whole pixel per a whole number of frames, so every step is the same.
+   The pause is read from the transport (`Reading::playing`), not from `loud`, so a quiet passage
+   keeps the playing rate. The beat flash is `backdrop_pulse`'s and works under either motion.
+   `music` stays built as the example a richer reactor starts from, and `album_viz_host` holds both
+   motions. The test album is `steady`, and the ROM prints the backdrop's choices on a row of their
+   own, `viz: backdrop motion= speed= pulse=`. They are not on the `viz: on` row, which is at the
+   ROM's 256-character print limit: a key added there cut off the `backdrop_toggles=` term the gate
+   reads.
 4. **The ROM.** BG3 at P3, built once at boot from the map (`surface::backdrop_entry`, one rule for
    the ROM and the preview); the region's backing tile is transparent in an album with a backdrop,
    so the picture is the backing behind every scene. **All of the motion is in the vblank handler**
