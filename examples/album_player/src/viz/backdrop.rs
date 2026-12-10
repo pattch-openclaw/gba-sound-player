@@ -6,7 +6,8 @@
 //! is written during playback.
 //!
 //! **All of it runs in the vblank handler** ([`BackdropShadow::step`]): the drift at the velocity the
-//! `loud` level and the album's [`Speed`] give, a jolt forward on an onset, and a flash of the
+//! `loud` level and the album's [`Speed`] give and a jolt forward on an onset ([`Motion::Music`]), or one
+//! even rate that slows for a pause ([`Motion::Steady`]); and a flash of the
 //! picture's colours toward white if the album chose a `backdrop_pulse`, decaying one step a frame
 //! ([`FLASH_COLOURS`], computed by the compiler). The level and the onset come from the cover pulse's
 //! half of the shadow, which the main loop writes anyway, so the backdrop costs the loop nothing; and
@@ -68,6 +69,46 @@ impl Speed {
     pub const fn jolt_q8(self) -> u32 {
         JOLT_Q8 * self.halves() as u32 / 2
     }
+
+    /// A steady backdrop's velocity in 1/256 px per video frame ([`Motion::Steady`]): one fixed rate
+    /// while playing, and the drift's floor while not, both scaled by [`halves`]. Every value is a
+    /// whole pixel per a whole number of frames (`normal`: 1 px every frame playing, 1 px every 4
+    /// frames paused), so the scroll register moves by the same amount at the same interval and the
+    /// picture does not stutter.
+    ///
+    /// [`halves`]: Self::halves
+    #[must_use]
+    pub const fn steady_q8(self, playing: bool) -> u16 {
+        let base = if playing { STEADY_Q8 } else { DRIFT_BASE_Q8 };
+        base * self.halves() / 2
+    }
+}
+
+/// `[viz] backdrop_motion`: how the picture moves.
+///
+/// `Music` is R3 as first built: the speed follows `loud` and every onset jolts it forward, which
+/// makes the picture a visualiser — and on a cart reads as jitter, because a fractional velocity
+/// that changes every frame steps the whole-pixel register unevenly. `Steady` keeps the picture a
+/// backdrop: one even rate while playing, a slower one while paused ([`Speed::steady_q8`]). The
+/// music path stays as the example a richer reactor builds on; an album picks.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Motion {
+    Music,
+    Steady,
+}
+
+impl Motion {
+    /// Every value, in the album file's order.
+    pub const ALL: [Motion; 2] = [Motion::Music, Motion::Steady];
+
+    /// The name the album file uses.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Motion::Music => "music",
+            Motion::Steady => "steady",
+        }
+    }
 }
 
 /// The backdrop's bank: the second bank of the spec's `viz` role (the meter has the first).
@@ -82,6 +123,8 @@ pub const DRIFT_BASE_Q8: u16 = 64;
 pub const DRIFT_PER_LEVEL_Q8: u16 = 26;
 /// An onset's jolt at `normal`: 2 px forward.
 pub const JOLT_Q8: u32 = 2 << 8;
+/// A steady backdrop's rate while playing, at `normal`: 1 px a frame (60 px a second).
+pub const STEADY_Q8: u16 = 1 << 8;
 /// The flash's length: one step a frame, as the cover pulse's.
 pub const FLASH_MAX: u8 = 5;
 /// The map's width in pixels: the scroll wraps here, which is where the picture repeats.
@@ -151,6 +194,7 @@ pub struct BackdropShadow {
     /// The album's choices ([`super::STYLE`] on the ROM; a test sets its own).
     pub speed: Speed,
     pub pulse: Pulse,
+    pub motion: Motion,
     /// The scroll in 1/256 px, and the decaying flash.
     pub scroll_q8: u32,
     pub flash: u8,
@@ -168,6 +212,7 @@ impl BackdropShadow {
         Self {
             speed: super::STYLE.backdrop_speed,
             pulse: super::STYLE.backdrop_pulse,
+            motion: super::STYLE.backdrop_motion,
             scroll_q8: 0,
             flash: 0,
             palette_dirty: false,
@@ -176,22 +221,31 @@ impl BackdropShadow {
         }
     }
 
-    /// One video frame, in the handler: drift at `level`'s velocity (paused reads silence, so the
-    /// drift falls to its floor), and on a `kicked` frame (an onset) jolt forward and start the
-    /// flash. Returns `BG3HOFS`.
+    /// One video frame, in the handler. Returns `BG3HOFS`.
+    ///
+    /// - [`Motion::Music`]: drift at `level`'s velocity (paused reads silence, so the drift falls to
+    ///   its floor), and on a `kicked` frame (an onset) jolt forward.
+    /// - [`Motion::Steady`]: move at [`Speed::steady_q8`] for `playing`, and never jolt.
+    ///
+    /// Either way, a `kicked` frame starts the flash if the album chose a `backdrop_pulse`: that is
+    /// colour, not motion, and its own key.
     ///
     /// **Hidden, it stands still** (ruled 2026-12-09): no drift, no jolt, no flash and no colour
     /// writes, so a hidden picture costs the handler nothing but `BG3HOFS`, and it comes back at the
     /// scroll it was hidden at, moving again from there.
-    pub fn step(&mut self, level: u8, kicked: bool) -> u16 {
+    pub fn step(&mut self, level: u8, kicked: bool, playing: bool) -> u16 {
         if !self.shown {
             return self.hofs();
         }
-        self.scroll_q8 = self
-            .scroll_q8
-            .wrapping_add(u32::from(self.speed.velocity_q8(level)));
+        let velocity = match self.motion {
+            Motion::Music => self.speed.velocity_q8(level),
+            Motion::Steady => self.speed.steady_q8(playing),
+        };
+        self.scroll_q8 = self.scroll_q8.wrapping_add(u32::from(velocity));
         if kicked {
-            self.scroll_q8 = self.scroll_q8.wrapping_add(self.speed.jolt_q8());
+            if self.motion == Motion::Music {
+                self.scroll_q8 = self.scroll_q8.wrapping_add(self.speed.jolt_q8());
+            }
             if flash_peak(self.pulse) > 0 {
                 self.flash = FLASH_MAX;
                 self.palette_dirty = true;

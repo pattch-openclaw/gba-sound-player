@@ -59,9 +59,9 @@ ACCEPTED = {
     "art": {"cover": str},
     "viz": {"streams": list, "cover_pulse": str,
             # The scrolling backdrop (ALBUM-PLAYER.md §8.1 R3): a picture in assets/backgrounds/
-            # by name, and its two levels. The bake judges them (`viz-backdrop-unknown`,
+            # by name, its two levels and how it moves. The bake judges them (`viz-backdrop-unknown`,
             # `viz-backdrop-invalid`, `backdrop-tiles-over-budget`).
-            "backdrop": str, "backdrop_speed": str, "backdrop_pulse": str},
+            "backdrop": str, "backdrop_speed": str, "backdrop_pulse": str, "backdrop_motion": str},
     "track": {"file": str, "title": str, "artist": str, "start_sample": int, "end_sample": int},
 }
 DEFAULT_ARTIST = "unknown"  # the test album's spelling

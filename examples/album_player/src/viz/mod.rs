@@ -36,9 +36,10 @@ pub mod shadow;
 #[cfg(target_arch = "arm")]
 pub mod arm;
 
-pub use backdrop::Speed;
+pub use backdrop::{Motion, Speed};
 pub use feed::Reading;
-// The generated `assets.rs` names `crate::viz::Style`, `crate::viz::Pulse` and `crate::viz::Speed`.
+// The generated `assets.rs` names `crate::viz::Style`, `crate::viz::Pulse`, `crate::viz::Speed` and
+// `crate::viz::Motion`.
 pub use pulse::Pulse;
 
 // ---------------------------------------------------------------------------------------------
@@ -53,6 +54,9 @@ pub struct Style {
     pub backdrop_speed: Speed,
     /// How far a beat brightens the backdrop (`[viz] backdrop_pulse`); unused without a backdrop.
     pub backdrop_pulse: Pulse,
+    /// How the backdrop moves (`[viz] backdrop_motion`): with the music, or at a steady rate; unused
+    /// without a backdrop.
+    pub backdrop_motion: Motion,
 }
 
 impl Style {
@@ -61,6 +65,7 @@ impl Style {
         cover_pulse: Pulse::Off,
         backdrop_speed: Speed::Normal,
         backdrop_pulse: Pulse::Off,
+        backdrop_motion: Motion::Music,
     };
 }
 

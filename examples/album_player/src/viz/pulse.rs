@@ -86,6 +86,9 @@ pub struct PulseShadow {
     pub on: bool,
     /// `loud` this frame, for the floor.
     pub level: u8,
+    /// Whether the transport is playing this frame. The backdrop reads it beside `level`, so a steady
+    /// backdrop can tell a pause from a quiet passage.
+    pub playing: bool,
     /// Set by the main loop on an onset; the handler consumes it (restarts the flash).
     pub kick: bool,
     /// Handler-owned: the decaying flash, `0..=FLASH_MAX`.
@@ -99,6 +102,7 @@ impl PulseShadow {
             pulse: Pulse::Off,
             on: false,
             level: 0,
+            playing: false,
             kick: false,
             flash: 0,
         }
@@ -110,6 +114,7 @@ impl PulseShadow {
         self.pulse = pulse;
         self.on = cover_shown;
         self.level = reading.level;
+        self.playing = reading.playing;
         if reading.onset {
             self.kick = true;
         }

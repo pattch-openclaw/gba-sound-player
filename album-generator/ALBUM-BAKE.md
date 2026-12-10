@@ -111,10 +111,15 @@ title = "First"       # optional: else the file's tag, else its file name
   `"medium"` or `"strong"`. It needs the `beat` stream.
 - `[viz] backdrop` puts a scrolling picture behind every screen: the name of a hand-drawn picture in
   `assets/backgrounds/` (without `.aseprite`), e.g. `backdrop = "pirate-bg"`, or `"none"` (the
-  default). It drifts with the music and jolts on each beat. `backdrop_speed` is `"still"`,
-  `"slow"`, `"normal"` (the default) or `"fast"`; `backdrop_pulse` brightens it on each beat:
-  `"off"` (the default), `"subtle"`, `"medium"` or `"strong"`, and needs the `beat` stream. Either
-  level without a `backdrop` is refused. **A backdrop is expensive:** its tiles share the screen's
+  default). `backdrop_motion` says how it moves:
+  - `"music"`, the default, drifts faster with the loudness and jolts forward on each beat.
+  - `"steady"` scrolls at one even rate while playing and a slower one while paused. It reads as
+    smoother on a cart, because every step is the same whole number of pixels.
+
+  `backdrop_speed` is `"still"`, `"slow"`, `"normal"` (the default) or `"fast"`, and scales either
+  motion. `backdrop_pulse` brightens the picture on each beat: `"off"` (the default), `"subtle"`,
+  `"medium"` or `"strong"`. It needs the `beat` stream, and it works with either motion. Any of
+  these three keys without a `backdrop` is refused. **A backdrop is expensive:** its tiles share the screen's
   tile pool with the cover, and an album they do not fit is refused (`backdrop-tiles-over-budget`);
   use a smaller `[art] box`, a simpler picture (`assets/backgrounds/README.md`) or no backdrop.
   On the cart, `Select` hides the picture (the region turns one solid colour from the theme) and a

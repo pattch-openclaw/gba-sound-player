@@ -74,7 +74,8 @@ impl Shadow {
         if kicked {
             self.kicks = self.kicks.wrapping_add(1);
         }
-        self.backdrop.step(self.pulse.level, kicked);
+        self.backdrop
+            .step(self.pulse.level, kicked, self.pulse.playing);
         self.presents = self.presents.wrapping_add(1);
         self.registers()
     }

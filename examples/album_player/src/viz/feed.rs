@@ -48,6 +48,9 @@ pub struct Reading {
     pub level: u8,
     /// Whether an onset fell in the ticks played since the last reading.
     pub onset: bool,
+    /// Whether the transport is playing. `level` alone cannot say so: a quiet passage reads 0 too,
+    /// and a steady backdrop (`[viz] backdrop_motion = "steady"`) slows for a pause, not for quiet.
+    pub playing: bool,
     /// Video frames since the last reading, ≥ 1. More than one when a pass held the loop (a FLAC
     /// decode frame spans up to five), so a scene can advance its animation by the time that passed.
     pub frames: u32,
@@ -186,6 +189,7 @@ impl Feed {
         Reading {
             level,
             onset,
+            playing,
             frames: frames.max(1),
         }
     }
