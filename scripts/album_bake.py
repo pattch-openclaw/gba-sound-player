@@ -66,6 +66,7 @@ import album_prep
 import album_viz  # numpy is imported inside its functions, so an album without [viz] never loads it
 import chrome_palette  # CHROME-ART-1: the spec's [chrome_palette] roles + the tracked .aseprite values
 import chrome_patterns  # CHROME-ART-2: the [[chrome_pattern]] menu and the variants' skins
+import chrome_icons  # CHROME-ART-3: the [[chrome_icon]] item drawings, baked into the chrome's OBJ atlas
 from album_prep import (
     PRODUCT_CLOCK_HZ,
     Refusal,
@@ -2740,6 +2741,7 @@ LAYOUT_REGISTER = (
     ("item-order-not-slot-order", "the declared item order is not the left-to-right order of the slots the items name, so the ring would move backwards"),
     ("item-outside-band", "an item's cell leaves the art element it sits in"),
     ("item-overlaps-item", "two items occupy one tile: two indicators R6 cannot draw"),
+    ("item-box-not-drawing", "an item's declared box is not the size of the [[chrome_icon]] drawings: an item is one object the size of its drawing, and the ring is drawn on the box (CHROME-ART-3, ALBUM-PLAYER.md §11 note (5a))"),
     ("item-activate-unknown", "an item's `activate` is outside the transport's closed vocabulary"),
     ("focus-indicator-over-budget", "the focus indicator's declared tiles push the chrome term past what `chrome_art_tiles` declares"),
     ("obj-pool-over-run", "a declared OBJ term is above the hardware pool it is a budget against (1,024 tiles / 128 entries / 16 banks / 64 per line)"),
@@ -2759,6 +2761,7 @@ LAYOUT_REGISTER = (
     ("title-fit", "a title the one-line elision still cannot render: the box the variant declares for the element that draws titles is narrower than the protected prefix plus the ellipsis marker at the declared face and raster (§5.5, D9). An over-long title on a box that is merely small is elided and printed as a note, so the input this row refuses is a box, not a string — which is why its leg narrows a box"),
     ("chrome-skin-unknown", "`album.toml`'s `[layout] chrome` names a skin the selected variant does not declare (CHROME-ART-2, ALBUM-PLAYER.md §11 note (5a))"),
     ("chrome-pattern-unmapped", "a chrome pattern does not declare one role per distinct colour of its source (or per mark of its builtin): a merge must be declared, never made silently"),
+    ("chrome-icon-unmapped", "a [[chrome_icon]] does not declare one role per distinct opaque colour of its source: a merge must be declared, never made silently (CHROME-ART-3)"),
 )
 
 #: §9.0's two cart-budget rows, **re-homed from Phase 3 by 2b PR-(1)** (§11's 2b note:
@@ -3430,8 +3433,16 @@ class ItemSpec:
             )
         for field in ("x0", "y0", "x1", "y1"):
             setattr(self, field, _int(doc, field, f"[[item]] {self.id}"))
-        if self.x1 != self.x0 or self.y1 != self.y0:
-            raise Refusal("spec", f"[[item]] {self.id}: an item's drawn cell is one tile — §4.1 draws one 8x8 tile per item, and the indicator goes in the band's other row")
+        if self.x1 < self.x0 or self.y1 < self.y0:
+            raise Refusal("spec", f"[[item]] {self.id}: x1/y1 are the box's last cell, so they are not left of or above x0/y0")
+        # CHROME-ART-3: an item's box is the box its drawing occupies (one object), and since the
+        # 16 x 16 drawings that is 2 x 2 tiles. The size is checked against the drawings where both are
+        # known (`item-box-not-drawing`, `VariantFacts._items`), not assumed here.
+        self.wt = self.x1 - self.x0 + 1
+        self.ht = self.y1 - self.y0 + 1
+
+    def cells(self) -> set[tuple[int, int]]:
+        return {(x, y) for x in range(self.x0, self.x1 + 1) for y in range(self.y0, self.y1 + 1)}
 
 
 class PaletteSpec:
@@ -3612,7 +3623,7 @@ class VariantSpec:
 class LayoutSpec:
     """The tracked spec, parsed and self-consistent (§5.0)."""
 
-    KEYS = ("meta", "face", "variant", "chrome_palette", "chrome_pattern")
+    KEYS = ("meta", "face", "variant", "chrome_palette", "chrome_pattern", "chrome_icon")
     META_KEYS = ("screen_tiles", "map_tiles", "tile_px", "pool_slots", "resident_scene_max")
 
     def __init__(self, path: Path) -> None:
@@ -3652,6 +3663,14 @@ class LayoutSpec:
         self.chrome_palette = chrome_palette.load(doc.get("chrome_palette"), str(path))
         # CHROME-ART-2: the fill patterns every skin chooses from, remapped onto the roles above.
         self.chrome_patterns = chrome_patterns.PatternMenu(doc.get("chrome_pattern"), self.chrome_palette, str(path))
+        # CHROME-ART-3: the item drawings, from the tracked 16 x 16 .aseprite sources, remapped onto the
+        # same roles. Optional at the spec level (a measurement spec draws no items); a variant that
+        # declares items needs them (`VariantFacts._items`).
+        self.chrome_icons = (
+            chrome_icons.IconSet(doc.get("chrome_icon"), self.chrome_palette, str(path))
+            if doc.get("chrome_icon") is not None
+            else None
+        )
         self.faces = [FaceSpec(item, index) for index, item in enumerate(doc.get("face") or [])]
         self.variants = [VariantSpec(item, index) for index, item in enumerate(doc.get("variant") or [])]
         if not self.variants:
@@ -4287,14 +4306,35 @@ class VariantFacts:
             )
         seen: set[tuple[int, int]] = set()
         for item in self.item_slots:
-            cell = (item.x0, item.y0)
-            if cell in seen:
+            shared = sorted(item.cells() & seen)
+            if shared:
                 raise Refusal(
                     "item-overlaps-item",
                     f"[[variant]] {self.variant.id} [[item]] {item.id}: another item already occupies "
-                    f"tile ({item.x0},{item.y0}) — two items on one cell is two indicators R6 cannot draw",
+                    f"tile {shared[0]} — two items on one cell is two indicators R6 cannot draw",
                 )
-            seen.add(cell)
+            seen.update(item.cells())
+        # CHROME-ART-3: each item is drawn as one object the size of the declared drawings, so its
+        # box must be exactly that size. A box of another size would draw the object over cells the
+        # item does not own (or leave cells it does own undrawn), and the ring, which is drawn on the
+        # box, would no longer frame the drawing.
+        icons = self.spec.chrome_icons
+        if self.item_slots and icons is None and self.variant.chrome_art_tiles > 0:
+            raise Refusal(
+                "spec",
+                f"[[variant]] {self.variant.id}: the variant declares items and the spec declares no "
+                "[[chrome_icon]] drawings for them (CHROME-ART-3)",
+            )
+        if icons is not None:
+            for item in self.item_slots:
+                if (item.wt * self.tile_px, item.ht * self.tile_px) != (icons.width, icons.height):
+                    raise Refusal(
+                        "item-box-not-drawing",
+                        f"[[variant]] {self.variant.id} [[item]] {item.id}: its box is {item.wt}x{item.ht} "
+                        f"tiles ({item.wt * self.tile_px}x{item.ht * self.tile_px} px) and the [[chrome_icon]] "
+                        f"drawings are {icons.width}x{icons.height} px — an item is one object the size of its "
+                        "drawing, and the ring is drawn on the box (ALBUM-PLAYER.md §11 note (5a), step 3)",
+                    )
 
     def select_image(self, tiles: int) -> None:
         """Move the image term from the variant's ceiling to the album's selected box.
@@ -4369,30 +4409,26 @@ class VariantFacts:
         self.text_distinct = self.atlas_tiles
         # The declared chrome count is what the audit uses (it is the enumerated
         # number a reviewer argued with); the derived count is printed beside it, so
-        # a disagreement is visible rather than assumed away. The `start` slot carries
-        # **two** drawings — the play triangle and the pause bars (§5.3, ruled
-        # 2026-11-27) — because its drawing is state-dependent, so the term counts
-        # tiles rather than keys: one per slot, plus one more for that pair.
-        # The pair now belongs to the item whose activation *is* the transport toggle,
-        # so the second drawing follows the verb rather than a slot name: the thing
-        # that switches play/pause is the thing that needs both drawings.
-        transport_pair = sum(1 for item in self.item_slots if item.activate == "transport_toggle")
+        # a disagreement is visible rather than assumed away. **The item drawings are
+        # not in it since CHROME-ART-3** (ALBUM-PLAYER.md §11 note (5a), step 3): they
+        # are OBJ entries drawn from the chrome's OBJ atlas (`_obj_term`'s icon term),
+        # never placed on a BG map, and agb copies a BG tile into VRAM only when a map
+        # cell names it — so a BG term that counted them would price slots nothing
+        # spends. `chrome.rs` asserts that every item owns an OBJ entry, which is what
+        # keeps an item drawing off the BG path this term no longer pays for.
         # ALBUM-UI.md §4.2/§6 (G6): the indicator's authored tiles are a term of their
         # own. Declared rather than assumed, so the pool audit sees them — and refused
         # when the variant's own `chrome_art_tiles` does not account for them
         # (`focus-indicator-over-budget`), which is the arithmetic R14's panic would
         # otherwise be the first to notice.
-        self.chrome_derived = (
-            len(variant.bands) + 1 + len(self.item_slots) + transport_pair + variant.focus_art_tiles
-        )
+        self.chrome_derived = len(variant.bands) + 1 + variant.focus_art_tiles
         if 0 < variant.chrome_art_tiles < self.chrome_derived:
             raise Refusal(
                 "focus-indicator-over-budget",
                 f"[[variant]] {variant.id}: chrome_art_tiles declares {variant.chrome_art_tiles} but the "
                 f"derived chrome term is {self.chrome_derived} ({len(variant.bands)} band backdrops + 1 "
-                f"region backing + {len(self.item_slots)} item tiles + {transport_pair} play/pause pair "
-                f"+ {variant.focus_art_tiles} focus indicator) — the indicator has to be in the declared "
-                "term or it is an unaudited tile (ALBUM-UI.md §6, G6)",
+                f"region backing + {variant.focus_art_tiles} focus indicator; the item drawings are OBJ) — "
+                "the indicator has to be in the declared term or it is an unaudited tile (ALBUM-UI.md §6, G6)",
             )
         # 2b PR-(1)'s resident-set walk. The scene terms are the only addend that is
         # per scene; the atlas, the chrome art and the bar's pattern tiles are the
@@ -4457,9 +4493,9 @@ class VariantFacts:
         stay BG by §5.7 ("the list, title card and art stay BG"). Three exclusions:
 
         * an `art` element is a **container**, not a drawing: `keyart` holds the items'
-          cells and the band backdrops, and what moves there is one cell per item, which
-          the `[[variant.item]]` rows already declare (one tile each, `item-outside-band`
-          keeps them inside this box). Counting the box as well would double-count it.
+          boxes and the band backdrops, and what moves there is one object per item, which
+          the `[[variant.item]]` rows already declare (`item-outside-band` keeps them
+          inside this box). Counting the box as well would double-count it.
         * the band backdrops and the region backing are BG fills. They stay BG, so they
           are not duplicated into OBJ VRAM (that is what `chrome_derived` counts for the
           shared BG pool, and it is deliberately a different number from this one).
@@ -4472,8 +4508,9 @@ class VariantFacts:
         at the two shipped faces that is 2, which is exactly an 8×16 object — one object
         per character column, not per cell. At a 1-row pitch it is an 8×8 object per
         cell; at a larger pitch a glyph needs ⌈rows/2⌉ objects, the last one 8×8. A `bar`
-        element is one 8×8 object per cell of its box, and an item is one 8×8 object at
-        its own cell. That is the shape §5.7 states as "8×16 per text column, 8×8 per
+        element is one 8×8 object per cell of its box, and an item is **one object the size
+        of its box** (16×16 since CHROME-ART-3: the box is checked against the drawing,
+        `item-box-not-drawing`). That is the shape §5.7 states as "8×16 per text column, 8×8 per
         icon or bar cell", turned back into an arithmetic rule so a changed box moves the
         number.
 
@@ -4481,8 +4518,8 @@ class VariantFacts:
         address ranges, so the chrome's own tiles have to exist in OBJ VRAM. The term is
         the glyphs its faces can draw (a chrome that prints an arbitrary title needs the
         whole cut of every face it names, so within a face it is not a subset; across faces
-        it is only the ones the chrome itself names), one tile per item drawing plus the
-        `start` pair, and the bar's derived pattern tiles. It does *not* include the band backdrops or the
+        it is only the ones the chrome itself names), every tile of every `[[chrome_icon]]`
+        drawing (four 16×16 drawings, 16 tiles), and the bar's derived pattern tiles. It does *not* include the band backdrops or the
         focus ring (the ring is `obj_focus_*`, already OBJ).
 
         **Per line, because that is the shared cap.** Two boxes on the same scanline
@@ -4622,8 +4659,9 @@ class VariantFacts:
             self.obj_item_plan[item.id] = {"entry": cursor}
             entries += 1
             cursor += 1
-            cover(item.band, item.y0, 1, 1)
-            hot.append(f"item {item.id} → 1")
+            # One object the size of the box: it covers every pixel line of the box's rows.
+            cover(item.band, item.y0, item.ht, 1)
+            hot.append(f"item {item.id} {item.wt}×{item.ht} → 1")
         self.obj_entry_last = cursor
         line_max = max(per_line.values(), default=0)
         # The worst lines, as runs of consecutive pixel lines with one count, worst first:
@@ -4657,7 +4695,16 @@ class VariantFacts:
         self.obj_glyph_tiles = sum(
             self.face_metrics[face_id].outlined * tile_rows for face_id, tile_rows in chrome_faces.items()
         )
-        self.obj_icon_tiles = len(self.item_slots) + transport_pair
+        # CHROME-ART-3: every tile of every declared drawing. The play/pause item shows two of them, so
+        # this is the drawing count (items + that pair) times the tiles in one drawing.
+        icons = self.spec.chrome_icons
+        tiles_each = icons.tiles_each if icons is not None else 1
+        self.obj_icon_tiles = (len(self.item_slots) + transport_pair) * tiles_each if self.item_slots else 0
+        if icons is not None and self.item_slots and self.obj_icon_tiles != icons.tile_count:
+            raise AssertionError(
+                f"[[variant]] {variant.id}: {len(self.item_slots)} items + {transport_pair} pair need "
+                f"{self.obj_icon_tiles} drawing tiles and the spec's [[chrome_icon]] rows are {icons.tile_count}"
+            )
         self.obj_bar_tiles = self.bar_pattern_tiles
         self.obj_entries = entries
         self.obj_tiles = self.obj_glyph_tiles + self.obj_icon_tiles + self.obj_bar_tiles
@@ -4914,8 +4961,8 @@ class VariantFacts:
             f"{self.resident_own} + projection {self.projection_own} (the audited set, {self.audited_own})"
             f" + shared text distinct {self.text_distinct} / upper {self.text_upper}"
             f" + chrome {variant.chrome_art_tiles} declared ({self.chrome_derived} derived:"
-            f" {len(variant.bands)} band backdrops + 1 region backing + {len(self.item_slots)} item tiles "
-            f"(+1 for the start slot's play/pause pair))"
+            f" {len(variant.bands)} band backdrops + 1 region backing; the {len(self.item_slots)} item "
+            f"drawings are OBJ, in the OBJ term)"
             f" + bar pattern {self.bar_pattern_tiles}  =>  distinct {self.pool_distinct}, upper {self.pool_upper}"
             f"  against tile_budget {variant.tile_budget} of a {self.spec.pool_slots}-slot regular pool"
         )
@@ -5264,7 +5311,7 @@ def numbers_block(facts: VariantFacts) -> list[str]:
         for name, tiles in term.terms.items():
             rows.append(f"scene_{term.name}_term_{name}={tiles}")
     for item in facts.item_slots:
-        rows.append(f"item_{item.id}_slot={item.slot}@{item.x0},{item.y0}")
+        rows.append(f"item_{item.id}_slot={item.slot}@{item.x0},{item.y0}+{item.wt}x{item.ht}")
     return sorted(rows)
 
 
@@ -5450,6 +5497,10 @@ def report_text(spec: LayoutSpec, facts_list: list[VariantFacts],
     lines.append("")
     lines.append("[chrome patterns]")
     lines.extend(chrome_patterns.report_lines(spec.chrome_patterns, [(v.id, v.skins) for v in spec.variants]))
+    if spec.chrome_icons is not None:
+        lines.append("")
+        lines.append("[chrome icons]")
+        lines.extend(spec.chrome_icons.report_lines())
     lines.append("")
     lines.append("[measurement render]")
     lines.extend(measurement_block())
@@ -6136,7 +6187,7 @@ def layout_rs_text(facts: VariantFacts) -> str:
         add("}")
     add("")
     add("/// The chrome's focusable items (ALBUM-UI.md §1.2, §4.1): declared, not assumed by the art,")
-    add("/// and one tile each, so the authored keyart is made against them. The `id` is an *action*,")
+    add("/// each one box the size of its drawing (one object), so the authored keyart is made against them. The `id` is an *action*,")
     add("/// never a button; `activate` is the verb the item performs (§6's closed vocabulary).")
     add("pub struct ItemSlot {")
     add("    pub id: &'static str,")
@@ -6147,6 +6198,9 @@ def layout_rs_text(facts: VariantFacts) -> str:
     add("    pub yt: u32,")
     add("    pub px_x: u32,")
     add("    pub px_y: u32,")
+    add("    /// The item's box in tiles: the size of its drawing (CHROME-ART-3, `item-box-not-drawing`).")
+    add("    pub wt: u32,")
+    add("    pub ht: u32,")
     add("    /// CHROME-OBJ's index plan (§11's note (5), ruling 4b): the OAM entry this item's drawing")
     add("    /// owns. Items take their entries after the elements, in this file's item order — the order")
     add("    /// the item ring walks. The item's *tile* is not planned here: the icon block is a verbatim")
@@ -6166,6 +6220,8 @@ def layout_rs_text(facts: VariantFacts) -> str:
         add(f"        yt: {item.y0},")
         add(f"        px_x: {item.x0 * facts.tile_px},")
         add(f"        px_y: {(band.screen_row + item.y0) * facts.tile_px},")
+        add(f"        wt: {item.wt},")
+        add(f"        ht: {item.ht},")
         plan = facts.obj_item_plan.get(item.id)
         add(f"        obj_entry: {plan['entry'] if plan else OBJ_ENTRY_PLAN_SENTINEL},")
         add("    },")
@@ -6174,10 +6230,10 @@ def layout_rs_text(facts: VariantFacts) -> str:
     add("    let mut i = 0;")
     add("    while i < ITEM_SLOTS.len() {")
     add("        let c = &ITEM_SLOTS[i];")
-    add("        if (c.xt + 1) * TILE_PX > SCREEN_COLS * TILE_PX {")
+    add("        if (c.xt + c.wt) * TILE_PX > SCREEN_COLS * TILE_PX {")
     add("            return false;")
     add("        }")
-    add("        if (c.yt + 1) * TILE_PX + (c.px_y - c.yt * TILE_PX) > SCREEN_ROWS * TILE_PX {")
+    add("        if c.px_y + c.ht * TILE_PX > SCREEN_ROWS * TILE_PX {")
     add("            return false;")
     add("        }")
     add("        i += 1;")
@@ -6301,6 +6357,8 @@ def layout_rs_text(facts: VariantFacts) -> str:
     out.extend(spec.chrome_palette.rust_lines())
     if facts.skin is not None:
         out.extend(chrome_patterns.rust_lines(spec.chrome_patterns, variant.skins, facts.skin))
+    if spec.chrome_icons is not None:
+        out.extend(spec.chrome_icons.rust_lines())
     add("")
     return "\n".join(out) + "\n"
 
@@ -6340,6 +6398,26 @@ roles = ["chrome_light", "chrome_dark"]
 id = "rounded"
 source = "assets/sprites/rounded-tile.aseprite"
 roles = ["chrome_dark", "chrome_dark", "chrome_mid", "chrome_light"]
+
+[[chrome_icon]]
+id = "play"
+source = "assets/sprites/play-icon.aseprite"
+roles = ["ink"]
+
+[[chrome_icon]]
+id = "pause"
+source = "assets/sprites/pause-icon.aseprite"
+roles = ["ink"]
+
+[[chrome_icon]]
+id = "prev"
+source = "assets/sprites/prev-icon.aseprite"
+roles = ["ink"]
+
+[[chrome_icon]]
+id = "next"
+source = "assets/sprites/next-icon.aseprite"
+roles = ["ink"]
 """
 
 #: Fixture variant F's skins (CHROME-ART-2): a line of its own so a leg can remove it whole.
@@ -6369,14 +6447,14 @@ product = true
 tile_budget = 512
 image_tiles = 196
 bar_cells = 20
-chrome_art_tiles = 8
+chrome_art_tiles = 4
 focus_art_tiles = 0
 glyph_atlas = "static"
 obj_tiles = 1024
 obj_entries = 128
 obj_vpal_banks = 16
 obj_per_line = 64
-obj_chrome_tiles = 206
+obj_chrome_tiles = 218
 obj_chrome_entries = 56
 obj_chrome_banks = 1
 obj_focus_tiles = 4
@@ -6395,9 +6473,9 @@ element = [
   {id="card_art", kind="art", band="scene", scene="title_card", x0=0, y0=0, x1=9, y1=9, banks=[3]},
 ]
 item = [
-  {id="previous", band="chrome", slot="keyart", x0=21, y0=0, x1=21, y1=0, activate="track_prev"},
-  {id="play_pause", band="chrome", slot="keyart", x0=23, y0=0, x1=23, y1=0, activate="transport_toggle"},
-  {id="next", band="chrome", slot="keyart", x0=25, y0=0, x1=25, y1=0, activate="track_next"},
+  {id="previous", band="chrome", slot="keyart", x0=21, y0=0, x1=22, y1=1, activate="track_prev"},
+  {id="play_pause", band="chrome", slot="keyart", x0=24, y0=0, x1=25, y1=1, activate="transport_toggle"},
+  {id="next", band="chrome", slot="keyart", x0=27, y0=0, x1=28, y1=1, activate="track_next"},
 ]
 """.strip()
 
@@ -6423,14 +6501,18 @@ FIXTURE_LEGS = (
     ("bar-cells-out-of-range", "a grid that does not divide the declared box into whole pixels", ("bar_cells = 20", "bar_cells = 30")),
     # --- ALBUM-UI.md §6's interaction rows (UI-0) ---------------------------------
     ("item-order-not-slot-order", "the declared item order is not the slots' left-to-right order",
-     ('{id="previous", band="chrome", slot="keyart", x0=21, y0=0, x1=21, y1=0, activate="track_prev"}',
-      '{id="previous", band="chrome", slot="keyart", x0=27, y0=0, x1=27, y1=0, activate="track_prev"}')),
-    ("item-outside-band", "an item's cell leaves the art element it sits in",
-     ('{id="next", band="chrome", slot="keyart", x0=25, y0=0, x1=25, y1=0',
-      '{id="next", band="chrome", slot="keyart", x0=30, y0=0, x1=30, y1=0')),
-    ("item-overlaps-item", "two items on one tile",
-     ('{id="next", band="chrome", slot="keyart", x0=25, y0=0, x1=25, y1=0',
-      '{id="next", band="chrome", slot="keyart", x0=23, y0=0, x1=23, y1=0')),
+     ('{id="previous", band="chrome", slot="keyart", x0=21, y0=0, x1=22, y1=1, activate="track_prev"}',
+      '{id="previous", band="chrome", slot="keyart", x0=27, y0=0, x1=28, y1=1, activate="track_prev"}')),
+    ("item-outside-band", "an item's box leaves the art element it sits in",
+     ('{id="next", band="chrome", slot="keyart", x0=27, y0=0, x1=28, y1=1',
+      '{id="next", band="chrome", slot="keyart", x0=29, y0=0, x1=30, y1=1')),
+    ("item-overlaps-item", "two items' boxes share a tile",
+     ('{id="next", band="chrome", slot="keyart", x0=27, y0=0, x1=28, y1=1',
+      '{id="next", band="chrome", slot="keyart", x0=25, y0=0, x1=26, y1=1')),
+    # CHROME-ART-3: an item is one object the size of its drawing.
+    ("item-box-not-drawing", "an item box one tile wide under a 16x16 drawing",
+     ('{id="previous", band="chrome", slot="keyart", x0=21, y0=0, x1=22, y1=1, activate="track_prev"}',
+      '{id="previous", band="chrome", slot="keyart", x0=21, y0=0, x1=21, y1=1, activate="track_prev"}')),
     ("item-activate-unknown", "an activate verb outside the transport's vocabulary",
      ('activate="track_next"', 'activate="track_sideways"')),
     ("focus-indicator-over-budget", "the indicator's tiles are not in the declared chrome term",
@@ -6446,7 +6528,7 @@ FIXTURE_LEGS = (
     ("obj-term-over-ceiling", "the derived entry term is above the declared ceiling",
      ("obj_chrome_entries = 56", "obj_chrome_entries = 44")),
     ("obj-term-over-ceiling", "the derived tile duplication is above the declared ceiling",
-     ("obj_chrome_tiles = 206", "obj_chrome_tiles = 8")),
+     ("obj_chrome_tiles = 218", "obj_chrome_tiles = 8")),
     ("obj-line-over-ceiling", "the derived chrome term exceeds the declared per-line ceiling",
      ("obj_per_line = 64", "obj_per_line = 29")),
     # Ladder step (d): a declared pixel offset is an OBJ-only property, and it may not move a
@@ -6491,6 +6573,9 @@ FIXTURE_LEGS = (
     ("chrome-pattern-unmapped", "rounded-tile's four colours mapped onto three roles, no merge declared",
      ('roles = ["chrome_dark", "chrome_dark", "chrome_mid", "chrome_light"]',
       'roles = ["chrome_dark", "chrome_mid", "chrome_light"]')),
+    ("chrome-icon-unmapped", "the play drawing's one colour mapped onto two roles",
+     ('source = "assets/sprites/play-icon.aseprite"\nroles = ["ink"]',
+      'source = "assets/sprites/play-icon.aseprite"\nroles = ["ink", "ink_dim"]')),
 )
 
 #: The §9.0 row this tool cannot reach from the fixture's own geometry, so its leg
@@ -7231,6 +7316,54 @@ def layout_self_test() -> int:
     print(f"  chrome pattern legs passed: {pattern_ok} of {pattern_total}")
     if pattern_ok != pattern_total:
         failures.append("chrome pattern: a CHROME-ART-2 leg did not hold")
+
+    # CHROME-ART-3: the item drawings. The register row (`chrome-icon-unmapped`) is counted above;
+    # these are the spec-shape refusal around it and the claims the step rests on: the ring is drawn
+    # on the item's box, so every drawing's ink is inside the ring's clear window, and the drawings
+    # differ in shape (§5.6: the play/pause pair is the state signal with no word on).
+    icon_ok = 0
+    icon_shape_legs = (
+        ("a [[chrome_icon]] set missing a drawing chrome.rs names", "spec",
+         ('[[chrome_icon]]\nid = "next"\nsource = "assets/sprites/next-icon.aseprite"\nroles = ["ink"]\n', "")),
+    )
+    for how, rule, mutation in icon_shape_legs:
+        try:
+            LayoutSpec(_write_spec(budget_tmp, _fixture_text(mutation), "icon.toml"))
+            note = "DID NOT FIRE"
+            failures.append(f"chrome icon: {how} — no refusal at all")
+        except Refusal as exc:
+            if exc.rule != rule:
+                note = f"WRONG REFUSAL ({exc.rule})"
+                failures.append(f"chrome icon: {how} — expected {rule}, got {exc.rule}: {exc.detail}")
+            else:
+                note = f"{rule} ✓"
+                icon_ok += 1
+        print(f"  {'chrome icon':28}  {how:58}  {note}")
+    icons = live.chrome_icons
+    ring_fits = (
+        icons is not None
+        and icons.ring[:2] == (icons.width, icons.height)
+        and icons.ink_total > 0
+        and icons.ink_inside == icons.ink_total
+    )
+    if ring_fits:
+        icon_ok += 1
+        note = f"{icons.ink_inside} of {icons.ink_total} ✓"
+    else:
+        note = "NO" if icons is None else f"{icons.ink_inside} of {icons.ink_total}, ring {icons.ring}"
+        failures.append(f"chrome icon: a drawing's ink is outside the focus ring's clear window ({note})")
+    print(f"  {'chrome icon':28}  {'every ink pixel inside the ring clear window':58}  {note}")
+    grids = [] if icons is None else [tuple(icon.grid) for icon in icons.icons]
+    distinct = len(grids) == len(chrome_icons.ICON_IDS) and len(set(grids)) == len(grids)
+    if distinct:
+        icon_ok += 1
+    else:
+        failures.append("chrome icon: two item drawings are the same picture")
+    print(f"  {'chrome icon':28}  {'the four drawings differ in shape':58}  {'✓' if distinct else 'SAME'}")
+    icon_total = len(icon_shape_legs) + 2
+    print(f"  chrome icon legs passed: {icon_ok} of {icon_total}")
+    if icon_ok != icon_total:
+        failures.append("chrome icon: a CHROME-ART-3 leg did not hold")
     shutil.rmtree(budget_tmp, ignore_errors=True)
 
     # -- the reproduction legs: this tool must reproduce the plan's arithmetic -------
@@ -8091,8 +8224,9 @@ def layout_self_test() -> int:
     leg("pirate-bg at the largest cover box fits the product variant's pool",
         f"<={product.tile_budget}", f"{fits.pool_distinct} = {base} + {pirate['tiles']}",
         fits.pool_distinct == base + pirate["tiles"] <= product.tile_budget,
-        "the test album's own sum: cover 256 + text 188 + chrome 8 + meter 15 + bar 9 + backdrop 34; "
-        "the margin is the 2 slots left, which is why the refusal below exists")
+        "the test album's own sum: cover 256 + text 188 + chrome 4 + meter 15 + bar 9 + backdrop 34; "
+        "the margin is the 6 slots left (2 before CHROME-ART-3 took the item drawings out of the BG "
+        "chrome term), which is why the refusal below exists")
     over = derive_variant(spec, product)
     over.select_image(over.art_ceiling.tiles if over.art_ceiling else 0)
     spare = product.tile_budget - over.pool_distinct

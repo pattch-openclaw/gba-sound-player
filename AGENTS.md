@@ -256,9 +256,11 @@ on a bare checkout.
     `OBJ_CHROME_*` (derived) beside `OBJ_CHROME_*_CEILING` (declared) with `const` asserts. Lowering
     `obj_chrome_tiles` / `obj_chrome_entries` / `obj_per_line` below what the geometry implies is a **bake
     refusal** (`obj-term-over-ceiling`, `obj-line-over-ceiling`), not a smaller number; both refusals have
-    legs in `--layout-self-test`, and `album-layout-test` pins `register rows fired: 28 of 28` (ladder step (d) added `offset-on-bg-element` and `offset-leaves-band`). Measured on
-    the shipped variants: variant B 54 entries / 201 tiles / 30 on a line, variant A 33 / 195 / 24, against
-    ceilings of 56 / 206 / 64 — and `make album-test`'s `obj:` row prints the derived term. BG and OBJ tile
+    legs in `--layout-self-test`, and `album-layout-test` pins `register rows fired: 30 of 30` (ladder step (d) added `offset-on-bg-element` and `offset-leaves-band`;
+    `CHROME-ART-3` added `item-box-not-drawing` and `chrome-icon-unmapped`). Measured on the shipped
+    variants since `CHROME-ART-3`'s 16 × 16 item drawings (one object an item, at `x0 = 21/24/27`):
+    variant B 54 entries / 213 tiles / 30 on a line, variant A 33 / 207 / 24, against
+    ceilings of 56 / 218 / 64 — and `make album-test`'s `obj:` row prints the derived term. BG and OBJ tile
     ranges are separate address spaces, so no BG figure (`POOL_*`, `tile_budget`, `POOL_VIZ`) says anything
     about this term, and vice versa.
 
@@ -283,7 +285,8 @@ on a bare checkout.
   byte; never draw a fill in `chrome.rs` by hand.
 - **The scrolling backdrop (R3): `ALBUM-PLAYER.md` §8.1.** Opt-in per album with `[viz] backdrop =
   "<name>"` (a picture in `assets/backgrounds/`, `assets/backgrounds/README.md`). Its tiles are an
-  album-scoped term in the BG pool sum, and the test album is at **510 of 512** with it, so a BG tile
+  album-scoped term in the BG pool sum, and the test album is at **506 of 512** with it (510 until `CHROME-ART-3` took the item drawings out of
+  the BG chrome term), so a BG tile
   added anywhere else refuses that album (`backdrop-tiles-over-budget`) before it fails anywhere
   quieter. All its motion is in the vblank handler; the main loop's `viz_update` is out of line on
   purpose (its cost moved with unrelated code when inlined, §8.1 "What it measured"). Simplifying a

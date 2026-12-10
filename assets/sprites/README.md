@@ -56,11 +56,25 @@ slots (no OBJ tile, no OBJ bank, no tag needed). A pattern must be 8×8 and
 fully opaque, and its distinct colours are mapped dark to light onto the roles
 the spec lists for it.
 
+## Item drawings are baked, not included
+
+`play-icon`, `pause-icon`, `prev-icon` and `next-icon` are the chrome's item
+drawings (`CHROME-ART-3`, `ALBUM-PLAYER.md` §11 note (5a), step 3). The layout
+spec's `[[chrome_icon]]` rows read them, and `scripts/chrome_icons.py` remaps
+their colours onto chrome palette roles (transparent stays transparent) and
+emits them into `layout.rs` as the chrome's OBJ atlas: four tiles per drawing,
+each item drawn as one 16×16 object. No `include_aseprite!` reads them, so
+`album-sprites-check` audits them as role `chrome-obj`: OBJ tiles, but no tag
+and no palette bank of their own. A drawing must be 16×16 (every item box is
+2×2 tiles, `item-box-not-drawing`), and its ink must sit inside the focus
+ring's clear centre, which the layout self-test checks.
+
 ## Where the ring is drawn
 
 The ring **is** the focus indicator from UI-4: `surface::Painted` shows it on
-the item the chrome's focus names, at `(cell * 8 - 4, row * 8 - 4)`, on every
-present, and it is not shown at all in R8's zero state. `src/focus_ring.rs` is
+the item the chrome's focus names, at the item box's own origin (since
+`CHROME-ART-3` the box and the ring are both 16×16), on every present, and it
+is not shown at all in R8's zero state. `src/focus_ring.rs` is
 the only reader of the file, and its `ENTRIES`/`TILES`/`BANKS` consts are
 asserted against the variant's `obj_focus_*` terms — so a sprite that grows a
 tile without the spec moving is a build failure, not a budget surprise.

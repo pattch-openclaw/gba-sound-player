@@ -101,8 +101,8 @@ impl Canvas {
             }
             let x = u32::from(a[1] & 0x1FF);
             let y = u32::from(a[0] & 0xFF);
-            let height = if a[0] >> 14 == 0b10 { 16 } else { 8 };
-            if px >= x && px < x + 8 && py >= y && py < y + height {
+            let (width, height) = chrome_obj::size_px(&a);
+            if px >= x && px < x + width && py >= y && py < y + height {
                 return Some((a, px - x, py - y));
             }
         }
@@ -114,10 +114,9 @@ impl Canvas {
         let Some((a, tx, ty)) = self.object_at(px, py) else {
             return 0;
         };
-        // An 8×16 object in 1D mapping reads its lower half from the next tile.
-        let tile = (a[2] & 0x3FF) + (ty / 8) as u16;
+        let tile = object_tile(&a, tx, ty);
         match chrome_obj::obj_tile_words(tile) {
-            Some(words) => ((words[(ty % 8) as usize] >> (4 * tx)) & 0x0F) as u8,
+            Some(words) => ((words[(ty % 8) as usize] >> (4 * (tx % 8))) & 0x0F) as u8,
             None => 0,
         }
     }
@@ -125,8 +124,8 @@ impl Canvas {
     /// The cell an object draws at screen cell `(x, y)`, as the BG write that would draw the same
     /// tile — so the character grid names a sprite exactly as it named the map cell it replaced.
     fn object_cell(&self, x: usize, y: usize) -> Option<Write> {
-        let (a, _, ty) = self.object_at(x as u32 * 8, y as u32 * 8)?;
-        let tile = u32::from((a[2] & 0x3FF) + (ty / 8) as u16);
+        let (a, tx, ty) = self.object_at(x as u32 * 8, y as u32 * 8)?;
+        let tile = u32::from(object_tile(&a, tx, ty));
         let (source, tile) = if tile >= layout::OBJ_BAR_BASE {
             (
                 Source::Chrome,
@@ -277,6 +276,14 @@ impl Default for Canvas {
 
 /// One character per cell, chosen so every drawn thing is distinguishable at a glance.
 #[must_use]
+/// The OBJ tile an object draws at pixel `(tx, ty)` inside itself: 1D mapping, so an object reads its
+/// tiles row-major from its first (an 8×16 object's lower half is the next tile; a 16×16 object's
+/// second tile row starts two tiles on).
+fn object_tile(attrs: &[u16; 4], tx: u32, ty: u32) -> u16 {
+    let (width, _) = chrome_obj::size_px(attrs);
+    (attrs[2] & 0x3FF) + ((ty / 8) * (width / 8) + tx / 8) as u16
+}
+
 pub fn cell_char(cell: Option<&Write>) -> char {
     let Some(w) = cell else {
         return '.';
@@ -294,12 +301,21 @@ pub fn cell_char(cell: Option<&Write>) -> char {
             chrome::FILL_SCENE => '_',
             chrome::FILL_CHROME => '=',
             chrome::FILL_TITLE => '-',
-            chrome::ICON_PLAY => 'P',
-            // The pause drawing is two bars; 'B' is the mnemonic the composite gives it, and it is
-            // what makes the play/pause pair readable in the ASCII grid as well as on the tiles.
-            chrome::ICON_PAUSE => 'B',
-            chrome::ICON_PREV => '<',
-            chrome::ICON_NEXT => '>',
+            // Every cell of an item's 2x2 box names its drawing: the first tile of the drawing it
+            // falls in (`chrome::icon_cell_tile`).
+            t if (chrome::ICON_PLAY..chrome::BAR_FIRST).contains(&t) => {
+                let first = t - (t - chrome::ICON_PLAY) % chrome::ICON_TILES_EACH as u16;
+                match first {
+                    chrome::ICON_PLAY => 'P',
+                    // The pause drawing is two bars; 'B' is the mnemonic the composite gives it, and
+                    // it is what makes the play/pause pair readable in the ASCII grid as well as on
+                    // the tiles.
+                    chrome::ICON_PAUSE => 'B',
+                    chrome::ICON_PREV => '<',
+                    chrome::ICON_NEXT => '>',
+                    _ => '?',
+                }
+            }
             t if (chrome::BAR_FIRST..chrome::BAR_FIRST + chrome::BAR_TILES as u16).contains(&t) => {
                 match t - chrome::BAR_FIRST {
                     0 => ':',

@@ -47,12 +47,56 @@ pub const BYTES: usize = WORDS * 2;
 /// value every entry starts at.
 pub const ATTR0_HIDDEN: u16 = 0b10 << 8;
 
-/// attr0's shape field for an 8×16 object (vertical, `0b10` in bits 14–15). An 8×8 object is shape 0.
-const ATTR0_SHAPE_TALL: u16 = 0b10 << 14;
+/// A regular object's `(shape, size)` fields for a `w × h` pixel object, per the hardware's table
+/// (attr0 bits 14–15 = shape: 0 square, 1 wide, 2 tall; attr1 bits 14–15 = size), or `None` for a size
+/// the hardware has no object for.
+#[must_use]
+pub const fn shape_size(w: u32, h: u32) -> Option<(u16, u16)> {
+    match (w, h) {
+        (8, 8) => Some((0, 0)),
+        (16, 16) => Some((0, 1)),
+        (32, 32) => Some((0, 2)),
+        (64, 64) => Some((0, 3)),
+        (16, 8) => Some((1, 0)),
+        (32, 8) => Some((1, 1)),
+        (32, 16) => Some((1, 2)),
+        (64, 32) => Some((1, 3)),
+        (8, 16) => Some((2, 0)),
+        (8, 32) => Some((2, 1)),
+        (16, 32) => Some((2, 2)),
+        (32, 64) => Some((2, 3)),
+        _ => None,
+    }
+}
+
+/// The pixel size `(w, h)` a regular object's attributes draw: [`shape_size`] read the other way, so
+/// the preview composites exactly the object the ROM presents.
+#[must_use]
+pub const fn size_px(attrs: &[u16; 4]) -> (u32, u32) {
+    let shape = attrs[0] >> 14;
+    let size = attrs[1] >> 14;
+    match (shape, size) {
+        (0, 0) => (8, 8),
+        (0, 1) => (16, 16),
+        (0, 2) => (32, 32),
+        (0, 3) => (64, 64),
+        (1, 0) => (16, 8),
+        (1, 1) => (32, 8),
+        (1, 2) => (32, 16),
+        (1, 3) => (64, 32),
+        (2, 0) => (8, 16),
+        (2, 1) => (8, 32),
+        (2, 2) => (16, 32),
+        (2, 3) => (32, 64),
+        _ => (8, 8),
+    }
+}
 
 /// The chrome's sprites draw at priority 0, the foreground BG's: an OBJ sorts above a BG of the same
 /// priority, so the chrome sits over the band art exactly as BG2 did. The ring is also priority 0 at a
-/// **lower** OAM index (slot 0), so where the two overlap the ring draws on top.
+/// **lower** OAM index (slot 0), so where the two overlap the ring draws on top — which, since the
+/// ring and the item share a box (`CHROME-ART-3`), is only the ring's stroke: every drawing's ink is
+/// inside the ring's clear centre.
 const PRIORITY: u16 = 0;
 
 /// A hidden entry.
@@ -74,15 +118,33 @@ pub enum Route {
 /// tile wide, drawing OBJ tile `tile` from the chrome's palette bank.
 #[must_use]
 pub const fn attrs(x: u32, y: u32, tile: u16, height: u32) -> [u16; 4] {
-    let shape = if height == 16 { ATTR0_SHAPE_TALL } else { 0 };
+    attrs_sized(x, y, tile, layout::TILE_PX, height)
+}
+
+/// The attributes of one regular 4bpp object `w × h` pixels at `(x, y)`, drawing OBJ tiles from
+/// `tile` (1D mapping: row-major from `tile`) in the chrome's palette bank. A size the hardware has no
+/// object for draws an 8×8 one; `ITEM_OBJECT` below is the `const` check that the items' size is real.
+#[must_use]
+pub const fn attrs_sized(x: u32, y: u32, tile: u16, w: u32, h: u32) -> [u16; 4] {
+    let (shape, size) = match shape_size(w, h) {
+        Some(fields) => fields,
+        None => (0, 0),
+    };
     [
-        (y & 0xFF) as u16 | shape,
-        // Size 0 for both 8×8 (square) and 8×16 (vertical).
-        (x & 0x1FF) as u16,
+        (y & 0xFF) as u16 | (shape << 14),
+        (x & 0x1FF) as u16 | (size << 14),
         (tile & 0x3FF) | (PRIORITY << 10) | ((surface::obj_palette_bank() as u16 & 0xF) << 12),
         0,
     ]
 }
+
+/// The object every item is drawn as: one object the size of its drawing (`CHROME-ART-3`; 16×16).
+const ITEM_OBJECT: (u16, u16) = match shape_size(layout::CHROME_ICON_PX_W, layout::CHROME_ICON_PX_H)
+{
+    Some(fields) => fields,
+    None => panic!("the item drawings are not a size the hardware draws as one object"),
+};
+const _: () = assert!(ITEM_OBJECT.0 <= 2 && ITEM_OBJECT.1 <= 3);
 
 /// Whether an attribute set is a hidden entry.
 #[must_use]
@@ -90,22 +152,35 @@ pub const fn is_hidden(attrs: &[u16; 4]) -> bool {
     attrs[0] & (0b11 << 8) == ATTR0_HIDDEN
 }
 
-/// The object an item drawing write becomes, if the write's cell is an item's.
+/// The object an item drawing write becomes, if the write's cell is in an item's box.
+///
+/// An item is **one object the size of its box** (`CHROME-ART-3`: a 16×16 drawing, 2×2 cells). The
+/// box's top-left cell sets it — its tile is the drawing's first, and a 1D-mapped object reads the
+/// rest row-major, which is the order `chrome::icon_cell_tile` gave the other cells — and every other
+/// cell of the box is [`Route::Covered`], the same rule a text column's lower glyph row follows.
 fn route_item(w: &Write) -> Option<Route> {
+    let (cx, cy) = (u32::from(w.x), u32::from(w.y));
     let mut slot = 0;
     while slot < layout::ITEM_SLOTS.len() {
         let s = &layout::ITEM_SLOTS[slot];
-        if s.px_x / layout::TILE_PX == u32::from(w.x) && s.px_y / layout::TILE_PX == u32::from(w.y)
-        {
+        let (x0, y0) = (s.px_x / layout::TILE_PX, s.px_y / layout::TILE_PX);
+        if cx >= x0 && cx < x0 + s.wt && cy >= y0 && cy < y0 + s.ht {
+            if (cx, cy) != (x0, y0) {
+                return Some(Route::Covered);
+            }
             let Some(entry) = surface::obj_entry_for_item(slot) else {
                 return Some(Route::Bg);
             };
-            let x = u32::from(w.x) * layout::TILE_PX;
-            let y = u32::from(w.y) * layout::TILE_PX;
             let attrs = match w.source {
                 Source::Chrome if w.tile == crate::chrome::FILL_PAGE => HIDDEN,
                 Source::Chrome => match surface::obj_tile_for_icon(w.tile) {
-                    Some(tile) => attrs(x, y, tile, layout::TILE_PX),
+                    Some(tile) => attrs_sized(
+                        s.px_x,
+                        s.px_y,
+                        tile,
+                        s.wt * layout::TILE_PX,
+                        s.ht * layout::TILE_PX,
+                    ),
                     None => return Some(Route::Bg),
                 },
                 _ => return Some(Route::Bg),

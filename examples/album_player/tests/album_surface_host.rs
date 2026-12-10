@@ -86,12 +86,19 @@ fn tile_char(cell: Option<&surface::Write>) -> char {
             chrome::FILL_SCENE => '_',
             chrome::FILL_CHROME => '=',
             chrome::FILL_TITLE => '-',
-            chrome::ICON_PLAY => 'P',
-            // The pause drawing is two bars; 'B' is the mnemonic the composite gives it, and the
-            // boot frame's assertion reads it as "audio is running" by that character alone.
-            chrome::ICON_PAUSE => 'B',
-            chrome::ICON_PREV => '<',
-            chrome::ICON_NEXT => '>',
+            // Every cell of an item's 2x2 box names its drawing (CHROME-ART-3): the drawing whose
+            // run of `ICON_TILES_EACH` tiles the cell's tile falls in.
+            t if (chrome::ICON_PLAY..chrome::BAR_FIRST).contains(&t) => {
+                match t - (t - chrome::ICON_PLAY) % chrome::ICON_TILES_EACH as u16 {
+                    chrome::ICON_PLAY => 'P',
+                    // The pause drawing is two bars; 'B' is the mnemonic the composite gives it, and
+                    // the boot frame's assertion reads it as "audio is running" by that character.
+                    chrome::ICON_PAUSE => 'B',
+                    chrome::ICON_PREV => '<',
+                    chrome::ICON_NEXT => '>',
+                    _ => '?',
+                }
+            }
             t if (chrome::BAR_FIRST..chrome::BAR_FIRST + chrome::BAR_TILES as u16).contains(&t) => {
                 match t - chrome::BAR_FIRST {
                     0 => ':',
@@ -208,10 +215,11 @@ fn the_boot_frame_is_the_declared_band_stack_with_a_title_in_it() {
         "two always-shown bands of 60 cells compose the background layer"
     );
     ui.paint_icons(&mut writes);
+    let item_cells: u32 = layout::ITEM_SLOTS.iter().map(|s| s.wt * s.ht).sum();
     assert_eq!(
-        writes.len(),
-        3,
-        "the foreground layer's static content is one icon per declared item"
+        (writes.len(), item_cells),
+        (12, 12),
+        "the foreground layer's static content is one 2x2 drawing per declared item (CHROME-ART-3)"
     );
     assert_eq!(writes.dropped(), 0);
 
@@ -283,20 +291,21 @@ fn the_boot_frame_is_the_declared_band_stack_with_a_title_in_it() {
         LABELS,
         "the state word is not beside the clock (or its cells did not keep the band fill when the debug feature is off)"
     );
-    // ALBUM-UI.md §4.1: three items, spaced 21 / 23 / 25, so the cells between them keep the band
-    // fill. `B` is the pause bars, i.e. a running transport; the ring order is the drawn order, which
-    // is what `item-order-not-slot-order` keeps true at bake time.
+    // ALBUM-UI.md §4.1: three items, 2x2 boxes at 21 / 24 / 27 since CHROME-ART-3 (centred on the
+    // bar above them), so one cell between boxes keeps the band fill. `B` is the pause bars, i.e. a
+    // running transport; the ring order is the drawn order, which is what `item-order-not-slot-order`
+    // keeps true at bake time.
     assert_eq!(
-        &chrome_row[21..29],
-        "<=B=>===",
+        &chrome_row[21..30],
+        "<<=BB=>>=",
         "the three item drawings are not in their declared cells, in ring order"
     );
-    // And the chrome's second tile row: the same text, and the icons' columns are band fill because
-    // an icon is one tile tall while a line box is two.
+    // And the chrome's second tile row: the same text, and the drawings' lower halves, because a
+    // 16x16 drawing covers both of the band's tile rows.
     assert_eq!(
         canvas.row(layout::BANDS[0].screen_row + 1),
-        format!("0:00/9:36==={LABELS}{}", "=".repeat(9)),
-        "the chrome band's lower row is not the glyphs' second tile row then fill (R8's zero state: no caret)"
+        format!("0:00/9:36==={LABELS}<<=BB=>>="),
+        "the chrome band's lower row is not the glyphs' second tile row then the drawings' lower halves (R8's zero state: no caret)"
     );
 
     canvas.print("boot frame");
@@ -738,32 +747,36 @@ fn the_drawing_bound_is_the_stricter_of_the_two_fit_bounds() {
 }
 
 /// §5.3's tile counts are the pool audit's terms, and the icons are distinguishable by shape (not by
-/// hue, which §5.6 forbids as a sole carrier).
+/// hue, which §5.6 forbids as a sole carrier). Since `CHROME-ART-3` the item drawings are OBJ, so
+/// the BG chrome term is the fills alone, and each drawing is 2x2 tiles in the OBJ term.
 #[test]
 fn the_authored_tiles_are_the_declared_pool_terms_and_are_distinct() {
     assert_eq!(
-        chrome::FILL_TILES + chrome::ICON_TILES + chrome::FOCUS_TILES,
+        chrome::FILL_TILES + chrome::FOCUS_TILES,
         layout::POOL_CHROME_DECLARED as usize,
-        "the chrome tiles (fills + item drawings + the focus caret) and §5.1's declared term disagree"
+        "the BG chrome tiles (the fills; the item drawings are OBJ) and §5.1's declared term disagree"
     );
+    assert_eq!(chrome::ICON_TILES, layout::OBJ_ICON_TILES as usize);
     assert_eq!(chrome::BAR_TILES, layout::BAR_PATTERN_TILES as usize);
-    let mut seen: Vec<&[u8; chrome::TILE_BYTES]> = Vec::new();
+    let mut seen: Vec<&[[u8; chrome::TILE_BYTES]]> = Vec::new();
     for icon in [
         chrome::ICON_PLAY,
         chrome::ICON_PAUSE,
         chrome::ICON_PREV,
         chrome::ICON_NEXT,
     ] {
-        let tile = &chrome::TILES[icon as usize];
+        let first = icon as usize;
+        let drawing = &chrome::TILES[first..first + chrome::ICON_TILES_EACH];
         assert!(
-            !seen.iter().any(|t| *t == tile),
+            !seen.iter().any(|t| *t == drawing),
             "two control drawings share a bitmap"
         );
-        seen.push(tile);
+        seen.push(drawing);
     }
     // One drawing per declared item, plus the `play_pause` item's second one: that pair is two
-    // tiles for one item (§5.3, ruled 2026-11-27), which is why this is `+ 1` and not `==`.
-    assert_eq!(layout::ITEM_SLOTS.len() + 1, chrome::ICON_TILES);
+    // drawings for one item (§5.3, ruled 2026-11-27), which is why this is `+ 1` and not `==`.
+    assert_eq!(layout::ITEM_SLOTS.len() + 1, chrome::ICON_DRAWINGS);
+    assert_eq!(chrome::ICON_TILES_EACH, 4, "a 16x16 drawing is 2x2 tiles");
     for slot in &layout::ITEM_SLOTS {
         assert!(
             chrome::icon_for_slot(slot.id).is_some(),
@@ -867,19 +880,30 @@ fn a_pause_swaps_the_start_slot_and_writes_one_cell() {
     );
 
     assert!(ui.update(&paused, &mut writes));
+    let slot = &layout::ITEM_SLOTS[start];
     assert_eq!(
         writes.len(),
-        1,
-        "a pause wrote {} cells; the word is unchanged, so only the start icon may move",
+        (slot.wt * slot.ht) as usize,
+        "a pause wrote {} cells; the word is unchanged, so only the start icon's box may move",
         writes.len()
     );
+    for (i, w) in writes.as_slice().iter().enumerate() {
+        let (dx, dy) = (i as u32 % slot.wt, i as u32 / slot.wt);
+        assert_eq!(
+            (
+                w.x as u32 * chrome::TILE_PX,
+                w.y as u32 * chrome::TILE_PX,
+                w.tile
+            ),
+            (
+                slot.px_x + dx * chrome::TILE_PX,
+                slot.px_y + dy * chrome::TILE_PX,
+                chrome::icon_cell_tile(chrome::ICON_PLAY, dx, dy)
+            ),
+            "the pause did not write the play triangle's cell ({dx}, {dy}) in the start item's box"
+        );
+    }
     let written = &writes.as_slice()[0];
-    assert_eq!(
-        written.tile,
-        chrome::ICON_PLAY,
-        "the pause did not write the play triangle"
-    );
-    let slot = &layout::ITEM_SLOTS[start];
     assert_eq!(
         (
             written.x as u32 * chrome::TILE_PX,
@@ -957,8 +981,8 @@ fn the_boot_prompt_shows_the_play_triangle_and_only_the_bit_moves_it() {
     );
     assert_eq!(
         writes.len(),
-        1,
-        "the started frame wrote {} cells; the word, clock, bar and title are identical, so only the start icon may move",
+        (slot.wt * slot.ht) as usize,
+        "the started frame wrote {} cells; the word, clock, bar and title are identical, so only the start icon's box may move",
         writes.len()
     );
     let written = &writes.as_slice()[0];
@@ -978,20 +1002,21 @@ fn the_boot_prompt_shows_the_play_triangle_and_only_the_bit_moves_it() {
     );
 }
 
-/// **ALBUM-UI.md §4.2 option C (UI-4): the ring is a 16x16 OBJ centred on the item's 8x8 cell.**
+/// **ALBUM-UI.md §4.2 option C (UI-4): the ring is a 16x16 OBJ on the item's box.**
 ///
 /// The ARM half hands `surface::focus_sprite_xy` to `Object::set_pos`, and that is a hardware fact a
-/// host cannot read back — so what is pinned here is the *rule*: the sprite's top-left is the item's
-/// own cell moved 4 px up and 4 px left, the 16 px square is on the screen for every declared item,
-/// and the surface's write plan carries **no indicator cell at all** because the caret is retired.
+/// host cannot read back — so what is pinned here is the *rule*: since `CHROME-ART-3` the sprite's
+/// top-left is the item's own box origin (the box is the 16x16 drawing, the ring the same size), the
+/// 16 px square is on the screen for every declared item, and the surface's write plan carries **no
+/// indicator cell at all** because the caret is retired.
 #[test]
 fn the_focus_ring_is_centred_on_the_item_and_the_map_carries_no_indicator() {
     for (index, slot) in layout::ITEM_SLOTS.iter().enumerate() {
         let (x, y) = surface::focus_sprite_xy(index);
         assert_eq!(
-            (x, y),
-            (slot.px_x as i32 - 4, slot.px_y as i32 - 4),
-            "the ring is not the item's own cell moved 4 px up and 4 px left"
+            (x, y, slot.wt * chrome::TILE_PX, slot.ht * chrome::TILE_PX),
+            (slot.px_x as i32, slot.px_y as i32, 16, 16),
+            "the ring is not on the item's own 16x16 box"
         );
         assert!(
             x >= 0 && y >= 0,
@@ -1347,19 +1372,20 @@ fn the_bar_cell_is_derived_from_a_sample_position() {
     assert_eq!(surface::BarCell::new(u32::MAX).get(), layout::BAR_CELLS);
 }
 
-/// The authored icons use the GBA's packing order: the **low** nibble is the left pixel of each
-/// pair. This leg checks a known row of `TILES`; `chrome.rs`'s unit test unpacks every icon row
-/// against its authored bitmap. Neither the distinctness check nor the ASCII composite can see a
-/// pair swap, because both read the packed bytes.
+/// The baked icons use the GBA's packing order: the **low** nibble is the left pixel of each pair.
+/// This leg checks known rows of the play drawing's top-left tile, read from
+/// `assets/sprites/play-icon.aseprite` (`CHROME-ART-3`). Neither the distinctness check nor the ASCII
+/// composite can see a pair swap, because both read the packed bytes.
 #[test]
 fn authored_icon_tiles_pack_the_left_pixel_in_the_low_nibble() {
-    // The play triangle: row 0 is 0b00010000 (one pixel at x = 3) and row 2 is 0b00011111,
-    // whose pairs are asymmetric, so a swapped nibble order shows up here.
     let play = &chrome::TILES[chrome::ICON_PLAY as usize];
-    // Row 0 is 0b00010000: the pixel at x = 3, i.e. the high nibble of byte 1.
-    assert_eq!(&play[0..4], &[0x00, 0x10, 0x00, 0x00]);
-    // Row 2 is 0b00011111: pixels x = 3..7, so bytes 1..3 are asymmetric in their pairs.
-    assert_eq!(&play[8..12], &[0x00, 0x10, 0x11, 0x11]);
+    // Rows 0..=2 are empty: the drawing's ink starts on row 3.
+    assert_eq!(&play[0..12], &[0u8; 12]);
+    // Row 3 is `...##...`: pixels x = 3 (the high nibble of byte 1) and x = 4 (the low nibble of
+    // byte 2), which a swapped order would put at x = 2 and x = 5.
+    assert_eq!(&play[12..16], &[0x00, 0x10, 0x01, 0x00]);
+    // Row 5 is `...#####`: pixels x = 3..7, so bytes 1..3 are asymmetric in their pairs.
+    assert_eq!(&play[20..24], &[0x00, 0x10, 0x11, 0x11]);
 }
 
 /// The composite names the tileset a write names. A glyph and a chrome tile share one 10-bit index
