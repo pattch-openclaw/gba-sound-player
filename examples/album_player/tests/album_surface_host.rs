@@ -157,8 +157,18 @@ fn view<'a>(
     }
 }
 
-/// The fixture album's length in samples: 576 s at 16,384 Hz, which is the `9:36` the clock prints.
+/// A synthetic track length in samples: 576 s at the build's own `geometry::RATE_HZ`, which is the
+/// `9:36` the clock prints. It is not the baked album's length (`assets::TOTAL_SAMPLES`): these legs
+/// draw frames from values they choose, so they read nothing from whichever album was baked.
 const TOTAL: u32 = 576 * geometry::RATE_HZ;
+
+/// The title the legs use when they need *a* title and nothing more particular about it. Synthetic
+/// input, invented for these legs: it names no track or album, and a different baked album changes
+/// neither it nor what the legs prove. It fits the title box with room to spare.
+const TITLE_SYNTHETIC: &str = "Synthetic Song";
+
+/// A synthetic title far wider than any title box, for the legs about cutting a line to its box.
+const TITLE_TOO_LONG: &str = "Synthetic Song: An Unreasonably Long Title for Any Box";
 
 /// The three static layers, in the order `Painted::new` composes them: the scene's backing into the
 /// scene background, the band fills into the art background, and the icons into the foreground.
@@ -206,7 +216,7 @@ fn the_boot_frame_is_the_declared_band_stack_with_a_title_in_it() {
     assert_eq!(writes.dropped(), 0);
 
     paint_static(&mut ui, &mut canvas);
-    assert!(ui.update(&view("Bioluminescent", 0, TOTAL, 0, "PLAYING"), &mut writes));
+    assert!(ui.update(&view(TITLE_SYNTHETIC, 0, TOTAL, 0, "PLAYING"), &mut writes));
     canvas.apply_stacked(&writes);
 
     // The bands: the region on top, the title band with a title and a bar, the chrome beneath.
@@ -225,7 +235,8 @@ fn the_boot_frame_is_the_declared_band_stack_with_a_title_in_it() {
     let title_element = surface::TITLE.expect("variant B declares title_text");
     let title_cells = (layout::ELEMENTS[title_element].w / chrome::TILE_PX) as usize;
     let bar_cells = (layout::ELEMENTS[surface::BAR].w / chrome::TILE_PX) as usize;
-    let title = "Bioluminescent";
+    // A space draws no glyph, so its cell shows the band's fill — `-` in this grid, like the padding.
+    let title = TITLE_SYNTHETIC.replace(' ', "-");
     assert_eq!(
         canvas.row(title_row),
         format!(
@@ -300,9 +311,9 @@ fn a_still_frame_writes_nothing_and_a_track_change_writes_one_element() {
     let mut canvas = Canvas::new();
     paint_static(&mut ui, &mut canvas);
 
-    assert!(ui.update(&view("Bioluminescent", 0, TOTAL, 0, "PLAYING"), &mut writes));
+    assert!(ui.update(&view(TITLE_SYNTHETIC, 0, TOTAL, 0, "PLAYING"), &mut writes));
     assert!(
-        !ui.update(&view("Bioluminescent", 0, TOTAL, 0, "PLAYING"), &mut writes),
+        !ui.update(&view(TITLE_SYNTHETIC, 0, TOTAL, 0, "PLAYING"), &mut writes),
         "a frame that changed nothing asked for {} writes",
         writes.len()
     );
@@ -662,7 +673,7 @@ fn a_drawn_line_never_exceeds_its_box_and_the_marker_is_three_periods() {
         for text in [
             "",
             "i",
-            "Bioluminescent",
+            TITLE_SYNTHETIC,
             "The Lengthening Day (Remastered)",
             "iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii",
         ] {
@@ -700,8 +711,8 @@ fn the_drawing_bound_is_the_stricter_of_the_two_fit_bounds() {
     let cols = (title.w / chrome::TILE_PX) as usize;
     let mut cell_bound_won = 0;
     for text in [
-        "Bioluminescent",
-        "Bioluminescent Overdriven: An Unreasonably Long Album Title",
+        TITLE_SYNTHETIC,
+        TITLE_TOO_LONG,
         "iiiiiiiiiiiiiiiiiiiiiiiiiiii",
         "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW",
     ] {
@@ -835,9 +846,9 @@ fn a_pause_swaps_the_start_slot_and_writes_one_cell() {
     let mut writes = surface::Writes::new();
     paint_static(&mut ui, &mut canvas);
 
-    let mut running = view("Bioluminescent", 0, TOTAL, 0, "PLAYING");
+    let mut running = view(TITLE_SYNTHETIC, 0, TOTAL, 0, "PLAYING");
     running.shows_play = false;
-    let mut paused = view("Bioluminescent", 0, TOTAL, 0, "PLAYING");
+    let mut paused = view(TITLE_SYNTHETIC, 0, TOTAL, 0, "PLAYING");
     paused.shows_play = true;
 
     assert!(ui.update(&running, &mut writes));
@@ -912,7 +923,7 @@ fn the_boot_prompt_shows_the_play_triangle_and_only_the_bit_moves_it() {
     // with content in it, so this leg starts from the authored band — the thing the firmware actually diffs
     // against. The authored `play_pause` drawing is the triangle too, which is why the claim here is about
     // what ends up on the map and about the negative case, not about a cell count for the first frame.
-    let mut prompt = view("Bioluminescent", 0, TOTAL, 0, "IDLE");
+    let mut prompt = view(TITLE_SYNTHETIC, 0, TOTAL, 0, "IDLE");
     prompt.shows_play = true;
     assert!(
         ui.update(&prompt, &mut writes),
@@ -938,7 +949,7 @@ fn the_boot_prompt_shows_the_play_triangle_and_only_the_bit_moves_it() {
     // The negative half, which is the part that makes the one above mean anything: the triangle is there
     // because the shell asked for it. The same frame with the bit the firmware does **not** pass moves
     // exactly one cell — the start slot, to the pause bar.
-    let mut started = view("Bioluminescent", 0, TOTAL, 0, "IDLE");
+    let mut started = view(TITLE_SYNTHETIC, 0, TOTAL, 0, "IDLE");
     started.shows_play = false;
     assert!(
         ui.update(&started, &mut writes),
@@ -999,20 +1010,20 @@ fn the_focus_ring_is_centred_on_the_item_and_the_map_carries_no_indicator() {
     let mut writes = surface::Writes::new();
     paint_static(&mut ui, &mut canvas);
 
-    let zero = view("Bioluminescent", 0, TOTAL, 0, "PLAYING");
+    let zero = view(TITLE_SYNTHETIC, 0, TOTAL, 0, "PLAYING");
     // The first update paints the clock, the title and the bar; a second identical frame is the
     // still-frame case, and that is the baseline a focus move must not change.
     ui.update(&zero, &mut writes);
     assert!(!ui.update(&zero, &mut writes), "a still frame repainted");
 
-    let mut first = view("Bioluminescent", 0, TOTAL, 0, "PLAYING");
+    let mut first = view(TITLE_SYNTHETIC, 0, TOTAL, 0, "PLAYING");
     first.focus = Some(0);
     assert!(
         !ui.update(&first, &mut writes),
         "entering the focus wrote map cells; the indicator is an OBJ (R6/UI-4)"
     );
 
-    let mut second = view("Bioluminescent", 0, TOTAL, 0, "PLAYING");
+    let mut second = view(TITLE_SYNTHETIC, 0, TOTAL, 0, "PLAYING");
     second.focus = Some(1);
     assert!(
         !ui.update(&second, &mut writes),
@@ -1203,18 +1214,12 @@ fn the_composite_is_printable_for_a_human() {
     let mut canvas = Canvas::new();
     paint_static(&mut ui, &mut canvas);
     let mut writes = surface::Writes::new();
-    ui.update(&view("Bioluminescent", 0, TOTAL, 0, "PLAYING"), &mut writes);
+    ui.update(&view(TITLE_SYNTHETIC, 0, TOTAL, 0, "PLAYING"), &mut writes);
     canvas.apply_stacked(&writes);
     canvas.print("0:00, playing");
 
     ui.update(
-        &view(
-            "Bioluminescent",
-            61 * geometry::RATE_HZ,
-            TOTAL,
-            30,
-            "PAUSED",
-        ),
+        &view(TITLE_SYNTHETIC, 61 * geometry::RATE_HZ, TOTAL, 30, "PAUSED"),
         &mut writes,
     );
     canvas.apply_stacked(&writes);
@@ -1226,13 +1231,7 @@ fn the_composite_is_printable_for_a_human() {
     let mut focused_ui = surface::Surface::new();
     let mut focused = Canvas::new();
     paint_static(&mut focused_ui, &mut focused);
-    let mut framed = view(
-        "Bioluminescent",
-        61 * geometry::RATE_HZ,
-        TOTAL,
-        30,
-        "PAUSED",
-    );
+    let mut framed = view(TITLE_SYNTHETIC, 61 * geometry::RATE_HZ, TOTAL, 30, "PAUSED");
     framed.focus = Some(1);
     focused_ui.update(&framed, &mut writes);
     focused.apply_stacked(&writes);
@@ -1301,11 +1300,8 @@ fn every_write_names_a_tile_that_exists_in_the_tileset_it_names() {
     // A boot frame, a long title, every second of a minute, every bar cell, and every state word: the
     // four things whose tile indices are computed rather than declared.
     for (title, word) in [
-        ("Bioluminescent", "PLAYING"),
-        (
-            "Bioluminescent Overdriven: An Unreasonably Long Album Title",
-            "PAUSED",
-        ),
+        (TITLE_SYNTHETIC, "PLAYING"),
+        (TITLE_TOO_LONG, "PAUSED"),
         ("iiiiiiiiiiiiiiiiiiiiiiiiiiii", "BUFFER"),
         ("", "SKIP"),
     ] {
@@ -1495,7 +1491,7 @@ fn the_foreground_padding_shows_the_band_art_beneath() {
     ui.paint_icons(&mut writes);
     canvas.apply_layer(album_player::preview::LAYER_TEXT, &writes);
 
-    ui.update(&view("Bioluminescent", 0, TOTAL, 0, "PLAYING"), &mut writes);
+    ui.update(&view(TITLE_SYNTHETIC, 0, TOTAL, 0, "PLAYING"), &mut writes);
     canvas.apply_layer(album_player::preview::LAYER_TEXT, &writes);
 
     // The clock is 9 characters in a 12-cell box; its 10th cell (x = 80, y = 144) is padding. The
@@ -1514,10 +1510,11 @@ fn the_foreground_padding_shows_the_band_art_beneath() {
 // 2b PR-(3): the title card (A12) and the scene registry
 // ---------------------------------------------------------------------------------------------
 
-/// The card the app builds for this fixture's album: 3 tracks, 9:37 (rounded up to 10 min).
+/// A synthetic title card: 3 tracks, 9:37 (rounded up to 10 min). Every field is invented for these
+/// legs, not read from the baked album, so the card legs prove the same thing whichever album is baked.
 fn fixture_card() -> surface::Card<'static> {
     surface::Card {
-        title: "Bioluminescent",
+        title: TITLE_SYNTHETIC,
         artist: "unknown",
         year: 2026,
         n_tracks: 3,
