@@ -1955,8 +1955,16 @@ more than 128 OAM entries).
      chrome's first run on real CPU timing and cartridge wait states, which mGBA does not model, so it
      is the hardware witness for §5.7's bus contention on both codecs.
 
-     The caller reported the verdicts. The bar's cadence and the chrome's look were not reported as
-     separate items, so they are not recorded as witnessed here.
+     **The bar's cadence reads as playing** (the caller, the same day). It looks fine, but it jumps in
+     visibly large steps on these clips. That follows from the arithmetic: 80 cells over a 30 s track
+     is about 2.7 cells a displayed second, so each once-a-second move skips several cells. On the
+     product album's 4.3-minute tracks it is about one cell every 3 s, the cap never binds, and each
+     move is one cell.
+
+     The caller's read is that the cap could safely go above 1 Hz. That is a possible follow-up to
+     §9.3's cap, not a ruling. A faster cadence spends more presents (one DMA3 copy each,
+     ~1,000 c, ruling 3's A/B), and its gate legs (`album-short-test`'s `max_per_second=1`, the surface
+     cadence legs) would move with it.
 
      **Still owed:** the ring's placement re-baselined with the 16 × 16 icons. That needs `CHROME-ART-3`'s
      drawings, so it moves to that PR.
@@ -2254,7 +2262,7 @@ authorities on decode, and an app change never re-decides them.
 | **AP-5** | Config + audio → ROM end to end; two runs give identical bytes; every §9.0 refusal fires with its message | `make album-generate-check`, `album-refusal-test`, `album-layout-test`'s register, `album-bake-check` | **passing**; the generator witness extends it to an album file |
 | **AP-6** | Each viz, alone and paired with art, holds `underflows = 0`, stays inside its §10.2 line, and leaves the audio cost breakdown unchanged against the `none` arm. The OBJ pool (1,024 4bpp tiles, 128 entries) is declared and audited: a sprite is invisible to every BG-side `tile_budget` refusal | `make album-viz-test` (R1, R2, both arms); `make album-sprites-check` (the sprite sources against the declared OBJ ceilings, landed #227) | **passing for v1** (2026-12-09): R1 and R2 pass `album-viz-test` in mGBA on both codecs; the with/without A/B, one run pair per script and codec, leaves the producer frame and the handler's worst unchanged within one sample (§8.1); the meter is witnessed on both GBA units (AP-7a). R3–R6 are deferred (PV-14). The OBJ chrome term is **derived and refused at the bake** (§11 note (5), ruling 4, landed 2026-12-09): 54 entries / 201 tiles / a 30-object worst scanline on the product variant, printed as an `obj:` row on every run, so a viz that would push a variant past its ceiling is a bake refusal before it is a run |
 | **AP-7** | Hardware: GBA 001 + GBA SP, two runs each, `none` / `bar` / `skyline` / `game`, with the memory report attached; the verdict legible without colour vision (§5.6) | two units and a written record | **partial**: both units, both codecs, `PASSED` and clean by ear (W3.5, 2026-12-07); the `VIZ` meter in real time on both units (2026-12-09, a generated album with `[viz]` on and the pulse off). The game arm does not exist (PV-11), and the arm names this row was written with (`bar` / `skyline`) predate §8.1's reactors |
-| **AP-7a** | Hardware legs witnessed by a person, informal but named | the caller's notes | witnessed: clean audio, the `PASSED` screen, keys live (skip, pause, restart), the hard-cycling session that closed R13, the zero state drawing no indicator, and the `VIZ` meter in real time on both units (2026-12-09). **2026-12-10, `CHROME-OBJ`:** the sprite chrome with the centred bar, `PASSED` on both units and both codecs (`album_hardware.toml`, §11 note (5), step (c)), which is the hardware witness for §5.7's bus contention. **Owed:** the ring's placement re-baselined with the 16 × 16 icons (with `CHROME-ART-3`), and the bar cadence's readability as a separately reported item |
+| **AP-7a** | Hardware legs witnessed by a person, informal but named | the caller's notes | witnessed: clean audio, the `PASSED` screen, keys live (skip, pause, restart), the hard-cycling session that closed R13, the zero state drawing no indicator, and the `VIZ` meter in real time on both units (2026-12-09). **2026-12-10, `CHROME-OBJ`:** the sprite chrome with the centred bar, `PASSED` on both units and both codecs (`album_hardware.toml`, §11 note (5), step (c)), which is the hardware witness for §5.7's bus contention, and the bar cadence read as playing (large steps on 30 s clips; a cap above 1 Hz noted as a possible follow-up). **Owed:** the ring's placement re-baselined with the 16 × 16 icons (with `CHROME-ART-3`) |
 | **AP-8** | Reach: the web config produces an album file the CLI bakes unchanged; the game never admits an underrun | `make album-web-check` + AP-6's arms with the game on | **not built** |
 | **AP-9** | The seam holds: the same screen/layout suite passes against `backend-flac`, `backend-uli2` and `stub`; no module outside `src/backend/` names a codec crate | the cargo arms + a dependency check on the module graph | **passing**: both codecs run the ROM gates (W3.5) |
 | **AP-10** | The focus model holds (`ALBUM-UI.md`): the chrome ring wraps; one pane owns an action; `Up` enters a scene only when it has items; `B` and the scene's edge return to the remembered chrome item; a scene cycle keeps both cursors; at most one indicator; a held direction's repeats reach the pane | `album_ui_host` and the journey replays (`ALBUM-UI.md` §8.1, F1–F14) | **passing** |
