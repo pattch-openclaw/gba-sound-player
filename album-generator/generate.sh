@@ -2,6 +2,8 @@
 # album-generator/generate.sh — bake an album you bring into a GBA ROM.
 #
 # Status: RB-1 complete (ALBUM-PLAYER.md §9.2; interface per the RB-1.1 rulings of 2026-12-07).
+# RB-2 (2026-12-10) added album folders (--album), the scan (--scan) and the interactive loop
+# (--interactive), all in scripts/album_scan.py; this script stays the one way a ROM is built.
 # It derives the config, checks it, bakes and builds the ROM with one make call and copies it to
 # build/<slug>.gba. The steps that built it:
 #   RB-1.2  the bake changes this script depends on (fixture-only cover rule, --check-only)
@@ -18,17 +20,42 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 usage() {
 	cat <<EOF
+album-generator/generate.sh — turn a folder of music into a Game Boy Advance ROM
+
 usage: album-generator/generate.sh [options]
-       album-generator/generate.sh --clean | --clean-all
+       album-generator/generate.sh help | -h | --help
 
-Bake the album in album-generator/assets/ (album.toml, a cover, 1..32 audio files) into
-album-generator/build/<title-slug>.gba. See album-generator/ALBUM-BAKE.md.
+WHERE THINGS GO
+  album-generator/albums/<Artist - Album (Year)>/   one folder per album: its audio files
+                                                    (FLAC, WAV, MP3, …, up to 32) and a cover image
+  album-generator/albums/<…>/album.toml             the album, written by the scan; yours to edit
+  album-generator/build/<title>.gba                 the ROMs (and <title>-cover-preview.png)
 
-The album itself — title, artist, year, cover and the tracks in play order — is described by
-<assets>/album.toml ([album] title is required). A full example: album-generator/assets/README.md.
+QUICK START
+  album-generator/generate.sh -i                 pick a folder, review it, bake it (recommended)
+  make album-generate-interactive                the same, through make
+
+  album-generator/generate.sh --album "Artist - Album (2019)" --scan
+                                                 write that folder's album.toml and stop
+  album-generator/generate.sh --album "Artist - Album (2019)"
+                                                 build it, no questions asked
+
+The interactive screen shows each title as the GBA shows it, the cover as drawn, and whether
+the album fits the 32 MiB cart. From there: [b]ake, [e]dit album.toml, [r]escan, [k] lower the
+ULI2 bitrate, [s]plit an album too long for one cart into several, [c] switch codec, [q]uit.
+Details: album-generator/README.md and album-generator/ALBUM-BAKE.md.
 
 album:
-  --assets DIR        where the album's inputs are (default: album-generator/assets)
+  --assets DIR        an album folder anywhere (default: album-generator/assets, the RB-1 place
+                      for a hand-written album.toml)
+  --album NAME        the folder album-generator/albums/NAME (one folder per album)
+  --scan              write <assets>/album.toml from the folder's files and tags, then stop.
+                      Each value's source is a comment beside it; edit it, then build
+  --rescan            --scan, replacing an existing album.toml (kept as album.toml.bak)
+  -i, --interactive   scan if there is no album.toml, show what the GBA will show (titles,
+                      cover, whether it fits the cart), and edit, set the ULI2 bitrate,
+                      switch codec or bake on request. Without --assets/--album it lists
+                      album-generator/albums/ to choose from
 
 build:
   --backend ARM       uli2 (default, the target codec) or flac
@@ -43,7 +70,7 @@ housekeeping:
   --clean             remove the intermediates a run leaves behind; keep build/
   --clean-all         --clean, and remove build/ too
   --self-test         run the generator's own checks (a few minutes; rebakes the test album)
-  -h, --help          show this help
+  help, -h, --help    show this help
 
 environment:
   ALBUM_GENERATE_BUILD_DIR   where ROMs go and what --clean-all removes (default:
@@ -58,6 +85,9 @@ need_value() {
 }
 
 assets="$here/assets"
+assets_given=0
+scan=""   # --scan or --rescan
+interactive=0
 backend="uli2"
 variant=""
 audited=0
@@ -68,7 +98,10 @@ check_only=0
 
 while [ $# -gt 0 ]; do
 	case "$1" in
-	--assets) need_value "$1" $#; assets="$2"; shift 2 ;;
+	--assets) need_value "$1" $#; assets="$2"; assets_given=1; shift 2 ;;
+	--album) need_value "$1" $#; assets="$here/albums/$2"; assets_given=1; shift 2 ;;
+	--scan | --rescan) scan="$1"; shift ;;
+	-i | --interactive) interactive=1; shift ;;
 	--backend) need_value "$1" $#; backend="$2"; shift 2 ;;
 	--variant) need_value "$1" $#; variant="$2"; shift 2 ;;
 	--audited) audited=1; shift ;;
@@ -76,7 +109,7 @@ while [ $# -gt 0 ]; do
 	--check-only | --dry-run) check_only=1; shift ;;
 	--clean | --clean-all) clean="$1"; shift ;;
 	--self-test) self_test=1; shift ;;
-	-h | --help) usage; exit 0 ;;
+	-h | --help | help) usage; exit 0 ;;
 	*)
 		echo "generate.sh: unknown argument '$1' (see --help)" >&2
 		exit 2
@@ -108,8 +141,10 @@ uli2 | flac) ;;
 	exit 2
 	;;
 esac
-[ -d "$assets" ] || { echo "generate.sh: $assets is not a directory" >&2; exit 2; }
-assets="$(cd "$assets" && pwd)"
+if [ "$interactive" -eq 0 ] || [ "$assets_given" -eq 1 ]; then
+	[ -d "$assets" ] || { echo "generate.sh: $assets is not a directory" >&2; exit 2; }
+	assets="$(cd "$assets" && pwd)"
+fi
 derived="$repo/examples/album_player/album-generated.toml"
 
 # The environment (review item 6): every make target needs the pinned toolchain and the venv
@@ -137,8 +172,26 @@ if [ "$self_test" -eq 1 ]; then
 	# item 7), which drives this script and the bake. Both are in Python so their assertions are
 	# plain; neither touches the real build/ or assets/.
 	python3 scripts/album_generate.py --self-test
+	python3 scripts/album_scan.py --self-test
 	python3 scripts/album_generate.py witness
 	exit 0
+fi
+
+# RB-2: the folder scan and the interactive loop. Both write only <assets>/album.toml; the
+# interactive loop bakes by running this script again without --interactive, so the path below
+# stays the one way a ROM is made.
+if [ -n "$scan" ]; then
+	exec python3 scripts/album_scan.py scan --assets "$assets" $([ "$scan" = "--rescan" ] && echo --rescan)
+fi
+if [ "$interactive" -eq 1 ]; then
+	if [ "$audited" -eq 1 ] || [ "$verdict" -eq 1 ] || [ "$check_only" -eq 1 ]; then
+		echo "generate.sh: --interactive builds the player image; drop --audited/--verdict/--check-only" >&2
+		exit 2
+	fi
+	pick=()
+	[ "$assets_given" -eq 1 ] && pick=(--assets "$assets")
+	exec python3 scripts/album_scan.py interactive "${pick[@]}" \
+		--backend "$backend" ${variant:+--variant "$variant"}
 fi
 
 # Derive the config (RB-1.3). The helper reads the album file, applies the fallbacks, copies

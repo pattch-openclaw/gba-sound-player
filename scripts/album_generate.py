@@ -63,6 +63,10 @@ ACCEPTED = {
             # `viz-backdrop-invalid`, `backdrop-tiles-over-budget`).
             "backdrop": str, "backdrop_speed": str, "backdrop_pulse": str, "backdrop_motion": str},
     "track": {"file": str, "title": str, "artist": str, "start_sample": int, "end_sample": int},
+    # RB-2: the ULI2 encode density in kbit/s, for an album longer than the product density fits.
+    # The bake judges it (`uli2-kbps-above-product`, `uli2-kbps-below-floor`); `album_scan.py`
+    # offers the highest value that fits.
+    "out": {"uli2_kbps": int},
 }
 DEFAULT_ARTIST = "unknown"  # the test album's spelling
 COVER_NAMES = ("cover.png", "cover.jpg", "cover.jpeg")
@@ -96,7 +100,8 @@ def read_album_file(path: Path) -> dict:
             "album-file-missing",
             f"{path} does not exist. It names your album; the smallest one is:\n"
             '  [album]\n  title = "My Album"\n'
-            "See album-generator/assets/README.md for a complete example.",
+            "See album-generator/assets/README.md for a complete example, or let the generator "
+            "write one from the folder's files and tags: generate.sh --scan (or --interactive).",
         )
     try:
         doc = tomllib.loads(path.read_text(encoding="utf-8"))
@@ -108,10 +113,11 @@ def read_album_file(path: Path) -> dict:
         raise Refusal(
             "album-file-key",
             f"{path}: section(s) {', '.join(unknown)} are not accepted. The album file takes "
-            "[album], [art], [viz] and [[track]] (album-generator/assets/README.md); other options are "
-            "opened step by step, and a setting the build would ignore is refused, not dropped.",
+            "[album], [art], [viz], [out] and [[track]] (album-generator/assets/README.md); other "
+            "options are opened step by step, and a setting the build would ignore is refused, not "
+            "dropped.",
         )
-    for section in ("album", "art", "viz"):
+    for section in ("album", "art", "viz", "out"):
         if section in doc and not isinstance(doc[section], dict):
             raise Refusal("album-file-value", f"{path}: [{section}] must be a table")
     if "track" in doc and (
@@ -121,7 +127,8 @@ def read_album_file(path: Path) -> dict:
 
     tables = [("[album]", doc.get("album", {}), ACCEPTED["album"]),
               ("[art]", doc.get("art", {}), ACCEPTED["art"]),
-              ("[viz]", doc.get("viz", {}), ACCEPTED["viz"])]
+              ("[viz]", doc.get("viz", {}), ACCEPTED["viz"]),
+              ("[out]", doc.get("out", {}), ACCEPTED["out"])]
     tables += [(f"[[track]] #{i + 1}", t, ACCEPTED["track"]) for i, t in enumerate(doc.get("track", []))]
     for where, table, accepted in tables:
         extra = [key for key in table if key not in accepted]
@@ -251,8 +258,11 @@ def derive(assets: Path, backend: str = "uli2", variant: str = "",
     art = {k: v for k, v in test["art"].items() if k != "cover"}
     cover, cover_note = resolve_cover(assets, doc)
     art = {"cover": cover, **art}
-    out = {k: v for k, v in test["out"].items() if k != "rom"}
+    out = {k: v for k, v in test["out"].items() if k not in ("rom", "uli2_kbps")}
     out["backend"] = backend
+    # The density is the album's own choice, never copied: absent, the product density.
+    if "uli2_kbps" in doc.get("out", {}):
+        out["uli2_kbps"] = doc["out"]["uli2_kbps"]
     tracks, track_notes = resolve_tracks(assets, doc)
     if audited and len(tracks) < 2:
         # `make album-rom` builds without `product-start`, so its image opens on track index 1
@@ -291,6 +301,10 @@ def derive(assets: Path, backend: str = "uli2", variant: str = "",
              + (f", {meta['year']}" if "year" in meta else ", no year")
              + ("" if "artist" in album else " (artist defaulted)")]
     notes += [cover_note]
+    if "uli2_kbps" in out:
+        notes.append(f"density: [out] uli2_kbps = {out['uli2_kbps']} kbit/s on the ULI2 arm (below the "
+                     "product density; its fidelity cost is unmeasured)"
+                     + ("; the FLAC arm is lossless and reads nothing from it" if backend == "flac" else ""))
     notes.append(f"viz: {'+'.join(streams)} (from [viz])" if streams
                  else "viz: none (no [viz] streams: no analysis, no ALVZ1 bytes)")
     notes.append("end: back to the PRESS START screen when the album ends" if at_end == "restart"
@@ -560,6 +574,7 @@ def self_test() -> int:
                 ('[album]\ntitle = "T"\n[viz]\nx = 1\n', (), "album-file-key"),
                 ('[album]\ntitle = "T"\n[art]\ncover = "c.jpg"\ndither = "bayer4"\n', (), "album-file-key"),
                 ('[album]\ntitle = "T"\n[out]\nbackend = "flac"\n', (), "album-file-key"),
+                ('[album]\ntitle = "T"\n[out]\nuli2_kbps = 80.5\n', (), "album-file-value"),
                 ('[album]\ntitle = "T"\n[[track]]\nfile = "a.wav"\ngain = 2\n', (), "album-file-key"),
                 ('[album]\ntitle = "T"\n[[track]]\ntitle = "no file"\n', (), "album-file-value"),
                 ('[album]\ntitle = "T"\n[[track]]\nfile = "a.wav"\nstart_sample = 1.5\nend_sample = 9\n',

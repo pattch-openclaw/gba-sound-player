@@ -1,10 +1,11 @@
 # Baking an album you bring
 
-**Status (2026-12-08): RB-1 is complete.** The generator reads your album file, checks it, and
+**Status (2026-12-10): RB-1 is complete, and RB-2 added album folders, the scan and the interactive generator.** The generator reads your album file, checks it, and
 builds the ROM into `build/<slug>.gba`. Its self-test proves it produces the same bytes as the
-hand-written test album. The plan, its steps and its rulings are in [`../ALBUM-PLAYER.md`](../ALBUM-PLAYER.md) §9.2. This page is the one a person reads
-first. Each limit it lists names the tool that enforces it, so this page is never the only copy of a
-rule.
+hand-written test album. The plan, its steps and its rulings are in [`../ALBUM-PLAYER.md`](../ALBUM-PLAYER.md) §9.2.
+**New here? Start with [`README.md`](README.md)**, the walkthrough, or `generate.sh help`. This
+page is the reference. Each limit it lists names the tool that enforces it, so this page is never the
+only copy of a rule.
 
 ## Bring your own assets
 
@@ -13,7 +14,62 @@ and neither is the ROM it builds. That is the difference between a *generated al
 *test albums* in `examples/album_player/`, which exist to validate the tool and whose sources are
 tracked so anyone can re-run its gates. Only test albums are held to that rule.
 
-## Quick start
+## Quick start: drop in a folder
+
+1. Copy an album folder (its audio files and a cover) into `album-generator/albums/`, e.g.
+   `album-generator/albums/Harbour Lights - Night Swim (2019)/`.
+2. Run `make album-generate-interactive` (or `album-generator/generate.sh -i`) and pick the folder.
+
+The first time, the generator **scans** the folder and writes `album.toml` into it. From then on that
+file *is* the album: edit it freely, and the generator reads nothing else. The interactive screen
+shows what the GBA will show and lets you act on it:
+
+```
+== Harbour Lights - Night Swim (2019) — ULI2 ==
+'Night Swim' by 'Harbour Lights', 2019
+   1. Shoreline                            3:21  01 Shoreline.flac
+   2. Bjork Cover                          4:02  02 Björk Cover.flac
+      ASCII for 'Björk Cover'
+fit: 41:10 of audio at 101.9 kbit/s (product) -> about 31.2 of 32 MiB (fits)
+encode: about 28:49 the first time (ULI2, on the reference host); a repeat of the same audio reads the cache
+ROM: album-generator/build/night-swim.gba
+cover preview (as the GBA draws it): …/album-generator/build/night-swim-cover-preview.png
+check: order: the track tags and the file names disagree; the tags were used. …
+
+[b]ake, [e]dit album.toml, [r]escan the folder, [k] set the ULI2 bitrate, [c]odec: use FLAC, [q]uit?
+```
+
+- **How the scan decides.** Title, artist and year come from the tags, falling back to the folder name
+  (`Artist - Album (Year)`). The order comes from the disc and track tags, else from the file names in
+  natural order (`2` before `10`). Titles come from the `title` tag, else from the file name without
+  its number. The cover is the one image in the folder; with several, the one named
+  cover/front/folder; with none, the picture embedded in the audio. Each value's source is a comment
+  beside it in `album.toml`.
+- **`# check:` lines** mark what the scan was unsure of: tags and file names that disagree, repeated
+  track numbers, several images, a non-square cover. Delete a line once you have checked it.
+- **The codec.** ULI2 is the default and fits about four times as much music as FLAC. `[c]` switches
+  this run to FLAC.
+- **An album too long for the cart** is refused before the encode (`over-budget-estimate`). There
+  are two ways out:
+  - **`[s]plit` into several ROMs at full quality.** The generator picks the fewest ROMs that each
+    fit at the product density (about 102 kbit/s) and hold at most 32 tracks. It then cuts at the
+    track boundaries that make the parts most even, or at disc boundaries when that needs no extra
+    ROM. Each part becomes its own album folder beside the original,
+    `<folder> (1 of 3)/album.toml`, whose paths point back at the original's audio and cover (nothing
+    is copied). Its title gains `(1 of 3)`, which also names its ROM. The original's `album.toml` is
+    left as it is, so edit it before you split, or edit the parts after. The split can bake all the
+    parts in one go. A single track longer than a cart cannot be split.
+  - **`[k]` lowers the bitrate** to the highest that fits, written as `[out] uli2_kbps` (see the
+    album file section). Below the product density the quality cost **has not been measured**:
+    listen to the ROM before you share it.
+
+  The split is listed first, as *recommended*, when the bitrate that fits is below 64 kbit/s, the
+  lowest this project has ever baked. A 2-hour album is 3 ROMs at full quality, or one at 36 kbit/s.
+- **Without the menu:** `generate.sh --album "<folder>" --scan` writes the album file and stops;
+  `generate.sh --album "<folder>"` builds it. `--rescan` replaces an album file and keeps the old one
+  as `album.toml.bak`.
+
+## Quick start: write the album file yourself
 
 1. Put `album.toml`, a cover and your audio in `album-generator/assets/`
    ([`assets/README.md`](assets/README.md) has a complete example).
@@ -117,6 +173,10 @@ title = "First"       # optional: else the file's tag, else its file name
   a second of bake time. With it, the player gains a level-meter screen (reached with `L`/`R`).
   Without it nothing is analysed, nothing is added to the cart, and the player looks as it did
   before (`ALBUM-PLAYER.md` §8.1).
+- `[out] uli2_kbps` (optional, a whole number) lowers ULI2's encode density so a longer album
+  fits: from 32 up to 101 kbit/s, against the product density of about 102. Omit it to use the
+  product density. Fidelity below the product density is **unmeasured**. The FLAC arm is lossless
+  and ignores it.
 - `[viz] cover_pulse` brightens the cover on each beat: `"off"` (the default), `"subtle"`,
   `"medium"` or `"strong"`. It needs the `beat` stream.
 - `[viz] backdrop` puts a scrolling picture behind every screen: the name of a hand-drawn picture in
@@ -156,7 +216,7 @@ title = "First"       # optional: else the file's tag, else its file name
 | limit | enforced by | refusal id |
 |---|---|---|
 | `assets/album.toml` exists, is valid TOML, and gives a non-empty `[album] title` | `scripts/album_generate.py` | `album-file-missing`, `album-file-syntax`, `album-file-value` |
-| the album file holds only `[album]` `title`/`artist`/`year`, `[art]` `cover`, `[viz]` `streams`/`cover_pulse`, and `[[track]]` `file`/`title`/`artist`/`start_sample`/`end_sample`, each of the right type (text, or a whole number for `year` and the sample indices) | `scripts/album_generate.py` (`ACCEPTED`) | `album-file-key`, `album-file-value` |
+| the album file holds only `[album]` `title`/`artist`/`year`, `[art]` `cover`, `[viz]` `streams`/`cover_pulse`, `[out]` `uli2_kbps`, and `[[track]]` `file`/`title`/`artist`/`start_sample`/`end_sample`, each of the right type (text, or a whole number for `year` and the sample indices) | `scripts/album_generate.py` (`ACCEPTED`) | `album-file-key`, `album-file-value` |
 | without `[art] cover`, exactly one `cover.png`/`.jpg`/`.jpeg` in `assets/` | `scripts/album_generate.py` | `cover-fallback` |
 | without `[[track]]`, at least one audio file in `assets/` (by extension: `.wav`, `.flac`, `.mp3`, `.ogg`, `.opus`, `.m4a`, `.aiff`, …) | `scripts/album_generate.py` | `no-audio` |
 | `--variant` names a variant with a glyph atlas (today only `B`) | `scripts/album_bake.py` (`check_only`, via `album_glyphs.py`) | `glyphs` |
@@ -172,10 +232,12 @@ title = "First"       # optional: else the file's tag, else its file name
 | `[viz] cover_pulse` is `off`/`subtle`/`medium`/`strong`, and a pulse needs `streams` with `beat` | `album_bake.py` | `viz-style-unknown`, `viz-style-without-streams`, `viz-style-needs-beat` |
 | `[viz] backdrop` names a picture in `assets/backgrounds/` of the right size, layers and colours; its levels are known names and need a backdrop; a backdrop needs `streams` (and `beat` for its pulse); its tiles fit the album's tile pool | `album_bake.py`, `album_backdrop.py` | `viz-backdrop-unknown`, `viz-backdrop-invalid`, `viz-style-without-streams`, `viz-style-needs-beat`, `backdrop-tiles-over-budget` |
 | the selected codec has a declared clock that it admits | `scripts/album_bake.py` (`CLOCK_PROFILES`) | `clock-missing`, `clock-unknown`, `clock-not-admissible` |
-| the whole ROM fits the 32 MiB cart — **checked only after the encode**, because it depends on the encoded size | `scripts/album_bake.py` (`rom_budget`) | `over-budget` |
+| `[out] uli2_kbps` is a whole number from 32 up to the product density (about 102 kbit/s) | `scripts/album_bake.py` (`Config`) | `uli2-kbps-above-product`, `uli2-kbps-below-floor` |
+| on ULI2, the estimated cart total fits: code reserve + the encoder's budget (its stream never exceeds it) + art + viz + a metadata allowance. The refusal names the highest `uli2_kbps` that fits | `scripts/album_bake.py` (`fit_estimate`) | `over-budget-estimate` |
+| the whole ROM fits the 32 MiB cart: the encoded bytes, judged after the encode | `scripts/album_bake.py` (`rom_budget`) | `over-budget` |
 
 Titles that do not fit, and the ASCII fold of titles, are **printed, not refused**
-(`ALBUM-PLAYER.md` §5.5).
+(`ALBUM-PLAYER.md` §5.5). The interactive screen lists both for each track.
 
 Every row above except `over-budget` is checked **before any encoding** by
 `python3 scripts/album_bake.py <config> --check-only` (alias `--dry-run`), which the generator runs

@@ -16,7 +16,7 @@
         uli-player-cross uli-player-cross-rom \
         uli-overlay-test uli-kernel-twin \
         album-probe-art album-probe-test album-probe-rom album-probe \
-        album-bake album-flac-bake album-clean album-pack-check album-seam-test album-geometry-test album-layout-test album-glyphs-test album-rom album-rom-test album-player-rom album-print-rom album-generate album-generate-clean album-generate-check album-test album-card-test album-viz-test album-paint-test album-list-test album-art-check album-viz-check album-sprites-check \
+        album-bake album-flac-bake album-clean album-pack-check album-seam-test album-geometry-test album-layout-test album-glyphs-test album-rom album-rom-test album-player-rom album-print-rom album-generate album-generate-interactive album-generate-help album-generate-clean album-generate-check album-test album-card-test album-viz-test album-paint-test album-list-test album-art-check album-viz-check album-sprites-check \
         album-refusal-test album-uli2-bake album-uli2-pack-check album-uli2-seam-test album-uli2-rom-test album-uli2-test album-short-bake album-short-test album-end-bake album-end-test album-seek-test \
         album-preview album-snapshots album-preview-check album-diff-rom \
         clean clean-cache check help toolchain-check target-spec-check
@@ -3119,6 +3119,17 @@ album-generate:
 	album-generator/generate.sh --assets "$(ALBUM_GENERATE_ASSETS)" --backend $(BACKEND) \
 	  $(if $(filter 1,$(AUDITED)),--audited) $(if $(VARIANT),--variant $(VARIANT))
 
+# RB-2: the interactive generator over album-generator/albums/<folder>/ (one folder per album). It
+# scans a folder into its album.toml when there is none, shows what the GBA will show and whether it
+# fits, and bakes on request through generate.sh. ALBUM_NAME=<folder> skips the folder list.
+#   make album-generate-interactive [ALBUM_NAME=<folder>] [BACKEND=flac]
+album-generate-interactive:
+	album-generator/generate.sh --interactive --backend $(BACKEND) \
+	  $(if $(ALBUM_NAME),--album "$(ALBUM_NAME)") $(if $(VARIANT),--variant $(VARIANT))
+
+album-generate-help:
+	@album-generator/generate.sh help
+
 album-generate-clean:
 	album-generator/generate.sh $(if $(filter 1,$(CLEAN_ALL)),--clean-all,--clean)
 
@@ -3626,6 +3637,8 @@ help:
 	@echo "                         read from $(ALBUM_TEST_LOG); exit 124 from the runner is the pass path"
 	@echo "  Album generator (an album you bring; album-generator/ALBUM-BAKE.md):"
 	@echo "    album-generate       album-generator/assets/ -> album-generator/build/<slug>.gba"
+	@echo "    album-generate-interactive  scan an album folder in album-generator/albums/, review it, bake (ALBUM_NAME=<folder>)"
+	@echo "    album-generate-help  where album folders go and how to use the generator"
 	@echo "                         [BACKEND=flac] [AUDITED=1] [VARIANT=<id>] [ALBUM_GENERATE_ASSETS=<dir>]"
 	@echo "    album-generate-clean the run's intermediates (CLEAN_ALL=1 also removes build/)"
 	@echo "    album-generate-check the generator's self-test + end-to-end witness (a few minutes)"

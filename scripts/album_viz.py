@@ -86,6 +86,16 @@ def check_streams(streams: list[str]) -> list[str]:
     return sorted(streams, key=lambda name: STREAM_BITS[name])
 
 
+def blob_bytes(album_samples: int, rate_hz: int, streams: list[str]) -> int:
+    """`build`'s blob size, without the audio: the header, `loud` at a nibble per pair of ticks and
+    `beat` at a bit per tick (README.md's table). The bake's pre-encode fit estimate reads it, and
+    `build` asserts it, so the two cannot drift."""
+    names = check_streams(streams)
+    n_ticks = -(-album_samples // (1 << tick_shift_for(rate_hz)))
+    return (HEADER_BYTES + (-(-n_ticks // 4) if "loud" in names else 0)
+            + (-(-n_ticks // 8) if "beat" in names else 0))
+
+
 def read_track(path: Path, n_samples: int, rate_hz: int):
     """One prepared track as int16 stereo, padded with silence to `n_samples`."""
     import numpy as np
@@ -196,6 +206,7 @@ def build(tracks: list[tuple[Path, int]], rate_hz: int, streams: list[str]) -> t
     mask = sum(STREAM_BITS[name] for name in names)
     header = MAGIC + struct.pack("<7I", VERSION, rate_hz, shift, n_ticks, mask, album_samples, fnv1a32(body))
     blob = header + body
+    assert len(blob) == blob_bytes(album_samples, rate_hz, names), "blob_bytes disagrees with build"
     report["bytes"] = len(blob)
     return blob, report
 

@@ -415,6 +415,40 @@ def report_lines(
     return lines
 
 
+def write_preview(blob: bytes, path: Path, scale: int = 2) -> None:
+    """The cover as the GBA draws it, decoded from the blob's own palette, tiles and map, as a PNG.
+
+    RB-2's preview for the album generator: what a person checks before an encode, so it reads the
+    bytes that ship rather than re-running the quantiser. Each RGB15 entry is widened to 8 bits a
+    channel by repeating its top bits; `scale` enlarges it with nearest-neighbour pixels.
+    """
+    from PIL import Image
+
+    info = parse_blob(blob)
+    width, height = info["width"], info["height"]
+    cols = width // TILE
+    tiles_at = HEADER_BYTES + PALETTE_ENTRIES * 2
+    map_at = tiles_at + info["tiles"] * TILE_BYTES
+    palette = []
+    for entry in struct.unpack(f"<{PALETTE_ENTRIES}H", blob[HEADER_BYTES:tiles_at]):
+        channels = ((entry >> shift) & 0x1F for shift in (0, 5, 10))
+        palette.append(tuple((c << 3) | (c >> 2) for c in channels))
+    image = Image.new("RGB", (width, height))
+    pixels = image.load()
+    for cell in range(info["tiles"]):
+        tile = struct.unpack("<H", blob[map_at + cell * 2:map_at + cell * 2 + 2])[0] & 0x03FF
+        base = tiles_at + tile * TILE_BYTES
+        cell_y, cell_x = divmod(cell, cols)
+        for row in range(TILE):
+            word = struct.unpack("<I", blob[base + row * 4:base + row * 4 + 4])[0]
+            for col in range(TILE):
+                pixels[cell_x * TILE + col, cell_y * TILE + row] = palette[(word >> (4 * col)) & 0xF]
+    if scale > 1:
+        image = image.resize((width * scale, height * scale), Image.NEAREST)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    image.save(path)
+
+
 def generate(
     cover: Path, width: int, height: int, dither: str, palette_max: int, bleed: bool
 ) -> tuple[bytes, dict, list]:

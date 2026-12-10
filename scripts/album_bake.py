@@ -174,6 +174,16 @@ BACKEND_CLOCK_PROFILES = {
 #: density, and the encode then saturated on the cycle cap instead of the budget. Same
 #: figure as the asset recipe, in the asset recipe's unit, is the fix.)
 ULI2_BYTES_PER_SECOND = 12_742
+#: `[out] uli2_kbps` (RB-2, 2026-12-10): an album may ask for a **lower** density than the
+#: product's, so a longer album fits the cart. Absent, the product density above is used and the
+#: bake is byte-for-byte what it was. The bounds are not fidelity measurements (none exists below
+#: the product density, `ULI2.md` "Capacity"), they are the edges of what the key may ask:
+#: - the ceiling is the product density, because the hardware producer frame (90 % of the period,
+#:   `make album-test`) was measured there, and more bits mean more coefficients to decode;
+#: - the floor is a sanity bound, so a typo (`8` for `80`) is refused rather than encoded.
+ULI2_KBPS_FLOOR = 32
+#: The encode budget's unit is bytes; the key's is kbit/s (1,000 bits), as an encoder's is.
+ULI2_KBPS_BYTES = 1000 // 8
 #: The decode-cost ceiling the encoder's cycle model must stay under, as a
 #: percentage of one playback period (`ULI2.md` U3; every S8 acceptance cell runs
 #: `--cap 74`). It is an *estimate* the encoder reports, and this tool prints it —
@@ -531,6 +541,31 @@ class Config:
         self.backend = backend or declared_backend
         clock_decl = out.get("clock", "")
         self.cart_bytes = config_int(path, "[out] cart_bytes", out.get("cart_bytes", 33554432))
+        # `[out] uli2_kbps`: the ULI2 encode density, checked whichever arm is baked (a typo in
+        # the arm this bake does not build still fails, as the clock table's entries do). The
+        # FLAC arm is lossless and has no density, so it reads nothing from it.
+        self.uli2_kbps: int | None = None
+        self.uli2_bytes_per_second = ULI2_BYTES_PER_SECOND
+        if "uli2_kbps" in out:
+            kbps = config_int(path, "[out] uli2_kbps", out["uli2_kbps"])
+            product_kbps = ULI2_BYTES_PER_SECOND * 8 / 1000
+            if kbps * ULI2_KBPS_BYTES > ULI2_BYTES_PER_SECOND:
+                raise Refusal(
+                    "uli2-kbps-above-product",
+                    f"{path}: [out] uli2_kbps = {kbps} is above the product density "
+                    f"({product_kbps:.1f} kbit/s). The ULI2 decoder's per-frame cost on the GBA was "
+                    "measured at the product density; more bits than that is unmeasured CPU. Delete "
+                    "the line to encode at the product density.",
+                )
+            if kbps < ULI2_KBPS_FLOOR:
+                raise Refusal(
+                    "uli2-kbps-below-floor",
+                    f"{path}: [out] uli2_kbps = {kbps} is below {ULI2_KBPS_FLOOR} kbit/s. The key "
+                    "is in kbit/s (the product is about 102); a value this low is refused as a "
+                    "probable typo.",
+                )
+            self.uli2_kbps = kbps
+            self.uli2_bytes_per_second = kbps * ULI2_KBPS_BYTES
 
         if self.backend not in BACKENDS:
             raise Refusal(
@@ -868,6 +903,97 @@ def check_ula2_agreement(config: Config, prepared: list[int], ula2: dict) -> Non
         cursor += want
 
 
+def uli2_budget(total_samples: int, bytes_per_second: int, rate_hz: int) -> int:
+    """The whole album's `--budget`: the density scaled to the padded album. The encoder's written
+    stream (container included) never exceeds it, which is what makes `fit_estimate` an upper bound
+    on the audio term rather than a guess."""
+    return max(1, total_samples * bytes_per_second // rate_hz)
+
+
+#: ALBM1's bytes outside the audio region (header, track table, titles): known only after the pack,
+#: so the pre-encode estimate allows this much. Measured 328 B on the 4-track test album
+#: (2026-12-10: `albm1.bin` 7,353,448 B against `album.uli` 7,353,120 B); 32 tracks of long titles
+#: stay well inside it.
+ALBM1_METADATA_ALLOWANCE = 16 * 1024
+
+
+def estimate_track_samples(track: "TrackConfig", rate_hz: int) -> int:
+    """A track's length at the stream clock, before it is prepared: the source's duration as ffprobe
+    reports it (a clip's window from the source's header), padded to whole ULI2 periods as the bake
+    pads it. An estimate: the resampler may land a few samples either side."""
+    source = track.source()
+    start, end = track.window()
+    if start is not None:
+        seconds = (end - start) / album_prep.probe(source)["rate"]
+    else:
+        proc = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(source)],
+            capture_output=True, text=True,
+        )
+        try:
+            seconds = float(proc.stdout.strip())
+        except ValueError as exc:
+            raise Refusal("source", f"track {track.index}: ffprobe reports no duration for {source}") from exc
+    samples = round(seconds * rate_hz)
+    return samples + (-samples) % ULI2_CHUNK_SAMPLES
+
+
+def fit_estimate(config: "Config", facts: "VariantFacts", track_samples: list[int]) -> dict:
+    """RB-2: will the album fit the cart, asked before the encode (minutes) instead of after it.
+
+    The same addends as `rom_budget`, with the two that need the encoded album replaced by bounds:
+    the audio by the encoder's budget (its stream never exceeds it) and ALBM1's metadata by
+    `ALBM1_METADATA_ALLOWANCE`. The art term is the one `prepare_art` selected on `facts`, and the
+    visualiser blob's size is `album_viz.blob_bytes`, exact. Also: the highest whole kbit/s at which
+    the album fits, capped at the product density, for a caller that offers `[out] uli2_kbps`.
+    ULI2 only: a FLAC album's size depends on the audio, and the bake refuses it after the pack.
+    """
+    total_samples = sum(track_samples)
+    seconds = total_samples / config.rate_hz
+    audio = uli2_budget(total_samples, config.uli2_bytes_per_second, config.rate_hz)
+    art = facts.pool_image * ART_TILE_BYTES
+    viz = album_viz.blob_bytes(total_samples, config.rate_hz, config.viz_streams) if config.viz_streams else 0
+    fixed = CODE_RESERVE_BYTES + ALBM1_METADATA_ALLOWANCE + art + viz
+    total = fixed + audio
+    room = config.cart_bytes - fixed
+    fit_density = room * config.rate_hz // total_samples if total_samples else ULI2_BYTES_PER_SECOND
+    fit_kbps = min(fit_density, ULI2_BYTES_PER_SECOND) // ULI2_KBPS_BYTES
+    return {
+        "seconds": seconds,
+        "samples": total_samples,
+        "bytes_per_second": config.uli2_bytes_per_second,
+        "kbps": config.uli2_kbps,
+        "audio_bytes": audio,
+        "fixed_bytes": fixed,
+        "total_bytes": total,
+        "cart_bytes": config.cart_bytes,
+        "fits": total <= config.cart_bytes,
+        # None: no density the key may ask for fits (the album needs below the floor; split it).
+        "fit_kbps": fit_kbps if fit_kbps >= ULI2_KBPS_FLOOR else None,
+        "product_fits": fit_density >= ULI2_BYTES_PER_SECOND,
+    }
+
+
+def fit_lines(est: dict) -> list[str]:
+    mib = 1024 * 1024
+    minutes, secs = divmod(round(est["seconds"]), 60)
+    density = f"{est['bytes_per_second'] * 8 / 1000:.1f} kbit/s" + (
+        " (product)" if est["kbps"] is None else " ([out] uli2_kbps)")
+    lines = [f"fit: {minutes}:{secs:02d} of audio at {density} -> about "
+             f"{est['total_bytes'] / mib:.1f} of {est['cart_bytes'] / mib:.0f} MiB "
+             + ("(fits)" if est["fits"] else "(DOES NOT FIT)")]
+    if not est["fits"] or est["kbps"] is not None:
+        if est["fit_kbps"] is None:
+            lines.append(f"fit: no density from {ULI2_KBPS_FLOOR} kbit/s up fits this album; split it "
+                         "across two ROMs")
+        elif est["product_fits"]:
+            lines.append("fit: the product density fits; [out] uli2_kbps can be removed")
+        else:
+            lines.append(f"fit: [out] uli2_kbps = {est['fit_kbps']} is the highest whole kbit/s that fits "
+                         "(below the product density: the fidelity cost is unmeasured)")
+    return lines
+
+
 def pad_to_period(src: Path, dst: Path, period: int) -> tuple[int, int]:
     """Append silence so one track occupies a whole number of playback periods.
 
@@ -1006,7 +1132,8 @@ def encode_uli2_album(config: Config, wavs: list[Path], titles: list[tuple[str, 
             "title": title or f"track {spec.index}",
             "artist": artist or "",
         })
-    budget = max(1, total_samples * ULI2_BYTES_PER_SECOND // config.rate_hz)
+    density = config.uli2_bytes_per_second
+    budget = uli2_budget(total_samples, density, config.rate_hz)
     list_path = prep_dir / "tracklist.json"
     list_path.write_text(json.dumps(entries) + "\n", encoding="utf-8")
 
@@ -1014,9 +1141,10 @@ def encode_uli2_album(config: Config, wavs: list[Path], titles: list[tuple[str, 
         f"album_bake: uli2: {len(entries)} tracks, {dec(total_samples)} samples at "
         f"{config.rate_hz} Hz ({config.clock}: the declared clock, not a rate this tool picks); "
         f"budget {dec(budget)} B "
-        f"({ULI2_BYTES_PER_SECOND} B/s = "
-        f"{ULI2_BYTES_PER_SECOND * 8 / 1000:.1f} kbit/s, the product density scaled to this "
-        f"album), cap {ULI2_CAP_PCT}%"
+        f"({density} B/s = {density * 8 / 1000:.1f} kbit/s, "
+        + ("the product density" if config.uli2_kbps is None
+           else "[out] uli2_kbps, below the product density; its fidelity cost is unmeasured")
+        + f", scaled to this album), cap {ULI2_CAP_PCT}%"
     )
     print(
         f"album_bake: uli2: each track padded to a whole {ULI2_CHUNK_SAMPLES}-sample period "
@@ -2156,7 +2284,7 @@ def check_source(track: TrackConfig) -> str:
     return f"whole file, {codec}"
 
 
-def check_only(config_path: Path, backend: str | None = None) -> int:
+def check_only(config_path: Path, backend: str | None = None, art_preview: Path | None = None) -> int:
     """RB-1.2(c), `--check-only` / `--dry-run`: every refusal that needs no encoded audio.
 
     The config (track count, clock, `[art]` keys, `[out] rom`), the layout and the variant it
@@ -2179,6 +2307,9 @@ def check_only(config_path: Path, backend: str | None = None) -> int:
         raise Refusal("glyphs", f"layout variant {variant.id} has no glyph atlas: {reason[0]}")
     with tempfile.TemporaryDirectory() as tmp:
         art_meta = prepare_art(config, facts, Path(tmp))
+        if art_preview is not None and art_meta is not None:
+            import album_art  # Pillow, only when a preview is asked for
+            album_art.write_preview((Path(tmp) / "art1.bin").read_bytes(), art_preview)
     backdrop_meta = prepare_backdrop(config, facts)
     shown = config_path.relative_to(REPO) if config_path.is_relative_to(REPO) else config_path
     print(f"album_bake --check-only: {shown}")
@@ -2206,8 +2337,30 @@ def check_only(config_path: Path, backend: str | None = None) -> int:
               f"{facts.pool_distinct} of {facts.variant.tile_budget}")
     for track in config.tracks:
         print(f"  track {track.index}: {check_source(track)} — {track.source()}")
-    print("album_bake --check-only: PASS. Not checked: over-budget (the cart total needs the encoded "
-          "size; the bake refuses it after the encode).")
+    if art_preview is not None and art_meta is not None:
+        print(f"  art preview: {art_preview} (the cover as the GBA draws it, 2x)")
+    if config.backend != "uli2":
+        print("album_bake --check-only: PASS. Not checked: over-budget (a FLAC album's size depends on "
+              "its audio; the bake refuses it after the pack).")
+        return 0
+    # RB-2: the cart total, estimated from the encoder's budget, so an album that cannot fit is
+    # refused in seconds rather than after an encode of minutes. The estimate is an upper bound
+    # (`fit_estimate`), so it is its own rule: the bake's `over-budget` still judges the real bytes.
+    est = fit_estimate(config, facts, [estimate_track_samples(t, config.rate_hz) for t in config.tracks])
+    for line in fit_lines(est):
+        print(f"  {line}")
+    if not est["fits"]:
+        hint = (f"set [out] uli2_kbps = {est['fit_kbps']} (fidelity below the product density is "
+                "unmeasured), or split the album" if est["fit_kbps"] is not None
+                else "split the album across two ROMs")
+        raise Refusal(
+            "over-budget-estimate",
+            f"the album's estimated cart total {est['total_bytes']} B (code reserve, the encoder's "
+            f"budget of {est['audio_bytes']} B, art, viz and a {ALBM1_METADATA_ALLOWANCE} B metadata "
+            f"allowance) is over the declared cart {est['cart_bytes']} B: {hint}",
+        )
+    print("album_bake --check-only: PASS. over-budget is estimated above; the bake judges the "
+          "encoded bytes after the encode.")
     return 0
 
 
@@ -8473,6 +8626,45 @@ def self_test() -> int:
                 else:
                     raise AssertionError(f"{line.strip()} --backend {backend} was accepted")
 
+        def uli2_density_is_bounded_and_estimated() -> None:
+            # RB-2: `[out] uli2_kbps` lowers the ULI2 encode density. Absent, the product density
+            # (the bake is byte-for-byte what it was); above it or below the floor, refused by name.
+            table = 'clock      = { uli2 = "c32768", flac = "c16384" }\n'
+            album = _write_config(root / "kbps" / "album.toml", clock=None, out_extra=table)
+            plain = Config(album, "uli2")
+            assert plain.uli2_kbps is None and plain.uli2_bytes_per_second == ULI2_BYTES_PER_SECOND
+            album = _write_config(root / "kbps" / "80" / "album.toml", clock=None,
+                                  out_extra=table + "uli2_kbps  = 80\n")
+            lowered = Config(album, "uli2")
+            assert lowered.uli2_bytes_per_second == 10_000, lowered.uli2_bytes_per_second
+            assert Config(album, "flac").uli2_kbps == 80, "the FLAC arm checks the key and reads nothing from it"
+            for line, rule in (("uli2_kbps  = 102\n", "uli2-kbps-above-product"),
+                               ("uli2_kbps  = 31\n", "uli2-kbps-below-floor"),
+                               ("uli2_kbps  = 80.5\n", "config")):
+                album = _write_config(root / "kbps" / rule / "album.toml", clock=None, out_extra=table + line)
+                try:
+                    Config(album, "uli2")
+                except Refusal as exc:
+                    assert exc.rule == rule, f"{line.strip()}: expected {rule!r}, got {exc.rule!r}"
+                    print(f"  refused — {exc.rule}: {exc.detail.split(': ', 1)[-1][:90]}")
+                else:
+                    raise AssertionError(f"{line.strip()} was accepted")
+            # The estimate's arithmetic: the encoder's budget for the album, and the highest whole
+            # kbit/s that fits is one that `fit_estimate` itself then says fits.
+            _spec, _variant, facts = layout_for(lowered.layout_variant, chrome_skin=lowered.layout_chrome)
+            hour = [lowered.rate_hz * 3600]
+            est = fit_estimate(plain, facts, hour)
+            assert est["audio_bytes"] == uli2_budget(hour[0], ULI2_BYTES_PER_SECOND, plain.rate_hz)
+            assert not est["fits"] and not est["product_fits"] and est["fit_kbps"] is not None, est
+            plain.uli2_bytes_per_second = est["fit_kbps"] * ULI2_KBPS_BYTES
+            assert fit_estimate(plain, facts, hour)["fits"], "the offered density does not fit"
+            plain.uli2_bytes_per_second = (est["fit_kbps"] + 1) * ULI2_KBPS_BYTES
+            assert not fit_estimate(plain, facts, hour)["fits"], "a higher density than offered also fits"
+            assert fit_estimate(plain, facts, [lowered.rate_hz * 4 * 3600])["fit_kbps"] is None, \
+                "four hours fits at no density the key accepts"
+            print(f"  an hour of audio: {est['total_bytes']} B at the product density; uli2_kbps = "
+                  f"{est['fit_kbps']} is the highest that fits")
+
         def rate_hz_key_refused() -> None:
             album = _write_config(
                 root / "ratekey" / "album.toml", out_extra="rate_hz    = 16384\n"
@@ -8890,6 +9082,8 @@ def self_test() -> int:
         check("(a) a declared clock the chain is not measured at refused", clock_not_admissible_refused)
         check("(a) [out] rate_hz refused: the clock is a name, not a number", rate_hz_key_refused)
         check("(a) one album, a clock per codec: --backend selects, an unnamed codec is refused", per_codec_clock_table)
+        check("RB-2 [out] uli2_kbps: bounded, and the pre-encode fit estimate offers what fits",
+              uli2_density_is_bounded_and_estimated)
         check("RB-1.2(b) [out] rom refused by name", out_rom_key_refused)
         check("END [play] at_end: restart by default, verdict on request, anything else refused", play_at_end_is_declared)
         check("RB-1.2(a) an untracked cover: refused for a test album, accepted otherwise",
@@ -8957,7 +9151,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--check-only", "--dry-run", dest="check_only", action="store_true",
                         help="run every refusal that does not need encoded audio — the config, the "
                              "layout, the art (into a temporary directory), and each source — then exit "
-                             "without writing anything; over-budget is the one limit it cannot check")
+                             "without writing anything; over-budget is estimated (ULI2) from the "
+                             "encoder's budget, and judged for real only by the bake")
+    parser.add_argument("--art-preview", type=Path, default=None,
+                        help="with --check-only: write the cover as the GBA draws it to this PNG")
     args = parser.parse_args(argv)
     try:
         if args.print_clock:
@@ -8968,7 +9165,7 @@ def main(argv: list[str] | None = None) -> int:
             print(layout_for(config.layout_variant, chrome_skin=config.layout_chrome)[1].id)
             return 0
         if args.check_only:
-            return check_only(Path(args.album).resolve(), args.backend or None)
+            return check_only(Path(args.album).resolve(), args.backend or None, args.art_preview)
         if args.self_test:
             return self_test()
         if args.layout_self_test:

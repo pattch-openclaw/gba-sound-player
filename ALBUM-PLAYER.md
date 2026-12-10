@@ -1498,6 +1498,36 @@ layout variants, `CHROME-ART`'s per-album skin (a declared tile menu plus four c
 (5a)), the choice of visualiser, and an album directory anywhere in the tree (lifting item 1 above). Each step widens
 the album file's accepted keys; a key the build would ignore is never accepted.
 
+**RB-2 step: album folders, the scan and the ULI2 density (2026-12-10).** This step ships ahead of
+PV-1 because it is generator glue plus one bake key, and it touches no ROM code.
+- **Album folders and the scan.** An album is a folder in `album-generator/albums/` (gitignored). The
+  folder scan (`scripts/album_scan.py`, `generate.sh --scan`) writes its `album.toml` from the tags
+  and file names, with each value's source as a comment. Disagreements a person should check are
+  written as `# check:` lines: tags against file names, repeated track numbers, several images.
+- **The interactive loop** (`generate.sh --interactive`, `make album-generate-interactive`). It shows
+  what the GBA will show: ASCII folds, shortened titles, the cover as drawn, and whether the album
+  fits. It bakes only through `generate.sh`, so there is still one way a ROM is made.
+- **The density key.** An album may lower ULI2's encode density with `[out] uli2_kbps`, from 32 kbit/s
+  up to the product density. Above the product density it is refused
+  (`uli2-kbps-above-product`), because the hardware decode cost was measured there. Below 32 it is
+  refused as a probable typo (`uli2-kbps-below-floor`). Below the product density the fidelity cost
+  is **unmeasured** (`ULI2.md` "Capacity"), and every surface that offers the key says so.
+  Absent, the bake is byte-for-byte what it was: the product album's encode-cache key is unchanged.
+- **The fit check runs before the encode.** `album_bake.py --check-only` estimates the cart total
+  from the encoder's budget, which its stream never exceeds: measured 7,355,319 B against the real
+  7,353,120 B on the product album. An album that cannot fit is refused before encoding
+  (`over-budget-estimate`), and the refusal names the highest `uli2_kbps` that fits. The bake's own
+  `over-budget` still judges the encoded bytes.
+- **The split.** When the album does not fit at the product density, the menu offers one. It picks
+  the fewest ROMs that each fit at the product density and hold at most `MAX_TRACKS` tracks, then the
+  most even cut. Disc cuts are used when they cost no extra ROM. The split writes sibling folders
+  `<folder> (i of n)/album.toml` that point back at the original's audio and cover. It is
+  *recommended* (listed first) when the density that fits one ROM is below 64 kbit/s, the lowest this
+  tree has baked. It does not cut inside a track, so a track longer than a cart has no split.
+- **What is not measured.** A ROM at a lowered density was baked and host-decoded (64 kbit/s, 2
+  tracks: the encoder wrote 239,780 of a 240,000 B budget). It has not been played on hardware, and
+  no fidelity figure exists below the product density.
+
 ---
 
 ## 10. Budgets
