@@ -767,6 +767,7 @@ x0 = 20
 y0 = 1
 x1 = 29
 y1 = 1                       # the lower row of the title band: 10 cols = 80 px
+dy_px = -4                   # drawn 4 px up, centred on the band (y 132..139); the cells stay row 1
 
 [[variant.element]]
 id = "art"

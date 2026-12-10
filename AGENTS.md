@@ -256,7 +256,7 @@ on a bare checkout.
     `OBJ_CHROME_*` (derived) beside `OBJ_CHROME_*_CEILING` (declared) with `const` asserts. Lowering
     `obj_chrome_tiles` / `obj_chrome_entries` / `obj_per_line` below what the geometry implies is a **bake
     refusal** (`obj-term-over-ceiling`, `obj-line-over-ceiling`), not a smaller number; both refusals have
-    legs in `--layout-self-test`, and `album-layout-test` pins `register rows fired: 26 of 26`. Measured on
+    legs in `--layout-self-test`, and `album-layout-test` pins `register rows fired: 28 of 28` (ladder step (d) added `offset-on-bg-element` and `offset-leaves-band`). Measured on
     the shipped variants: variant B 54 entries / 201 tiles / 30 on a line, variant A 33 / 195 / 24, against
     ceilings of 56 / 206 / 64 — and `make album-test`'s `obj:` row prints the derived term. BG and OBJ tile
     ranges are separate address spaces, so no BG figure (`POOL_*`, `tile_budget`, `POOL_VIZ`) says anything
