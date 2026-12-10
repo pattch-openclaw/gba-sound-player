@@ -1134,7 +1134,10 @@ used to name. **Superseded 2026-12-04 by the caller:** the asset is the tracked
 `include_aseprite!`; its reviewer-facing witness is `scripts/sprite_audit.py`'s unpacking report,
 which reads the file, applies agb's own rules and prints the pixel grid — and the `preview` composite
 cannot stand in for it, because it draws `Write`s into BG cells and a sprite is invisible to it. A
-host OBJ compositor is §5.7's cost to pay when a viz needs one, not UI-4's (§10 C19).
+host OBJ compositor is §5.7's cost to pay when a viz needs one, not UI-4's (§10 C19). **Themed
+2026-12-10 (#275):** the ring's pixels are now chrome palette roles, set by the spec's `[chrome_ring]`
+and loaded with `CHROME_PALETTE`. `include_aseprite!` no longer reads the file
+(`ALBUM-PLAYER.md` §11 note (5a)).
 **`CHROME-OBJ` keeps its own reason**: the chrome's 54 entries — derived from the declared boxes, not
 typed (§11's note (5) ruling 4) — want a range OAM shadow presented by DMA3 at VBlank, because a full
 per-frame OAM commit is the cost AP-3c arm B

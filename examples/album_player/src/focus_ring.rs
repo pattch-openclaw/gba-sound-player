@@ -1,19 +1,20 @@
 //! `focus_ring.rs` — the focus indicator as a sprite (ALBUM-UI.md §4.2 option C, UI-4).
 //!
-//! **This module is the asset, not the behaviour.** It loads the tracked 16×16
-//! `.aseprite` through `agb_image_converter` and hands out an `Object`; where it is
-//! drawn, and that it is drawn only for the focused item (R6), is the shell's and
-//! `surface`'s business. Nothing here positions, prioritises, shows or commits
-//! anything.
+//! **This module is the asset, not the behaviour.** It builds the ring's 16×16 sprite
+//! and hands out an `Object`; where it is drawn, and that it is drawn only for the
+//! focused item (R6), is the shell's and `surface`'s business. Nothing here
+//! positions, prioritises, shows or commits anything.
 //!
-//! **Why the path starts with `../../`.** `include_aseprite!` resolves a relative
-//! path against `CARGO_MANIFEST_DIR` (this crate) and then falls back one level up —
-//! it does not walk to the repository root. The tracked source lives at the root
-//! `assets/sprites/` beside `assets/fonts/` and `assets/images/`, because this
-//! crate's own `assets/` is gitignored build output (`make album-bake` writes
-//! `albm1.bin`, `art1.bin` and the `.gfp` tracks there). `scripts/sprite_audit.py`
-//! resolves the path the same way, which is why `make album-sprites-check` is the
-//! gate that notices when this line and the file disagree.
+//! **Themed, since #275 (2026-12-10).** The ring's pixels are the bake's
+//! `layout::CHROME_RING_TILES`: `assets/sprites/focus-ring.aseprite` remapped onto
+//! chrome palette roles by the spec's `[chrome_ring]` (`scripts/chrome_icons.py`), its
+//! stroke held to the theme's contrast floor on the fills it is drawn over. They are
+//! loaded with `layout::CHROME_PALETTE`, so a theme change in `chrome.aseprite`
+//! re-colours the ring with the rest of the chrome. Until then `include_aseprite!` read
+//! the file and agb derived a palette from its own pixels: the one chrome colour no
+//! role named and no rule covered. The ring stays on agb's object path in slot 0
+//! (§11 note (5), ruling 1): agb allocates its four tiles and its one bank, as before;
+//! only the bank's contents are now the theme's.
 //!
 //! **One OAM entry, four OBJ tiles, one VPAL bank** — §4.2's declared term
 //! (`obj_focus_entries = 1`, `obj_focus_tiles = 4`). Since `CHROME-ART-3`
@@ -21,11 +22,10 @@
 //! that box exactly, so it no longer overhangs into the title band (until then it
 //! framed an 8×8 icon from 4 px up and left, ruled acceptable on 2026-12-03).
 //!
-//! **ARM-only, and not by taste.** `agb` is declared under
+//! **The `vram` half is ARM-only, and not by taste.** `agb` is declared under
 //! `[target.'cfg(target_arch = "arm")'.dependencies]`, so a host build cannot name
-//! it at all. That is also why the asset's host-side witness is
-//! `scripts/sprite_audit.py`'s unpacking and not a `const` table in this crate: a
-//! `const` half would be a second copy of the same 16×16 bits.
+//! it at all. The tiles are a platform-free generated table, so the host legs read
+//! the same bytes the ROM uploads.
 //!
 //! **Drawn, since UI-4 landed (2026-12-04).** `surface::Surface::new` builds the one
 //! `Object` when it builds the surface (`Priority::P0`, as the only OBJ the chrome
@@ -45,8 +45,31 @@
 pub const ENTRIES: u32 = 1;
 /// A 16x16 4bpp sprite is a 2x2 block of 8x8 tiles.
 pub const TILES: u32 = 4;
-/// One 16-colour OBJ bank (`include_aseprite!` derives it from the file's own pixels).
+/// One 16-colour OBJ bank, allocated by agb and holding `layout::CHROME_PALETTE`.
 pub const BANKS: u32 = 1;
+
+/// The ring's pixels, as the sprite reads them: the generated tiles, flattened. Row-major tiles, which
+/// is a 1D-mapped 16x16 object's order and the layout `DynamicSprite16` stores.
+pub const BYTES: [u8; TILES as usize * 32] = {
+    let mut out = [0u8; TILES as usize * 32];
+    let mut t = 0;
+    while t < TILES as usize {
+        let mut b = 0;
+        while b < 32 {
+            out[t * 32 + b] = crate::layout::CHROME_RING_TILES[t][b];
+            b += 1;
+        }
+        t += 1;
+    }
+    out
+};
+
+const _: () = assert!(
+    crate::layout::CHROME_RING_TILES.len() == TILES as usize
+        && crate::layout::CHROME_RING_PX_W == 16
+        && crate::layout::CHROME_RING_PX_H == 16,
+    "the baked ring is not the 16x16, four-tile sprite the declared term prices"
+);
 
 // The spec declares the term and this is the code that spends it. A ring that grows a tile
 // without `obj_focus_tiles` moving is a bake refusal (`obj-over-budget`) — and a ROM could
@@ -66,21 +89,30 @@ const _: () = assert!(
 
 #[cfg(target_arch = "arm")]
 pub mod vram {
-    use agb::display::object::{Object, include_aseprite};
+    use agb::display::object::{DynamicSprite16, Object, PaletteVramSingle, Size};
+    use agb::display::{Palette16, Rgb15};
 
-    include_aseprite!(pub mod art, "../../assets/sprites/focus-ring.aseprite");
+    /// The chrome palette as an OBJ bank's contents. A `static`, because agb's allocator keeps a
+    /// reference to the palette it loaded.
+    static PALETTE: Palette16 = {
+        let mut colours = [Rgb15::BLACK; 16];
+        let mut i = 0;
+        while i < 16 {
+            colours[i] = Rgb15::new(crate::layout::CHROME_PALETTE[i]);
+            i += 1;
+        }
+        Palette16::new(colours)
+    };
 
-    /// The tag the `.aseprite` names `ring`, re-exported so a caller can pick a
-    /// frame by index if the indicator ever gains one.
-    pub use art::RING;
-
-    /// The ring as an object the shell can position and show.
+    /// The ring as an object the shell can position and show. Called once, when the surface is
+    /// built: the sprite's bytes are copied into OBJ VRAM by agb's allocator, and the temporary
+    /// buffer is dropped.
     ///
-    /// No position, priority or palette is set here: those are the surface's,
-    /// because the ring is drawn over the chrome's BG row and its priority is a
-    /// layering decision rather than an asset property.
+    /// No position or priority is set here: those are the surface's, because the ring is drawn
+    /// over the chrome's row and its priority is a layering decision rather than an asset property.
     #[must_use]
     pub fn object() -> Object {
-        Object::new(RING.sprite(0))
+        let sprite = DynamicSprite16::from_bytes(Size::S16x16, &super::BYTES);
+        Object::new(sprite.to_vram(PaletteVramSingle::new(&PALETTE)))
     }
 }

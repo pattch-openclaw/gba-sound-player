@@ -28,6 +28,11 @@ the host legs.
 **The ring's clear window.** The focus ring (`focus-ring.aseprite`) is drawn on the item's own box, so
 a drawing's ink must sit inside the ring's transparent centre or the ring would cover it. That is
 measured here (`ink_inside_ring`) and printed in the layout report; the layout self-test asserts it.
+
+**The ring is themed too** (#275). The spec's `[chrome_ring]` table remaps the ring's colours onto roles
+the same way (`FocusRing`), names the `stroke` role the indicator is seen by and holds it to the theme's
+contrast floor, and emits `layout::CHROME_RING_TILES`. `focus_ring.rs` loads those tiles with the
+chrome palette, so a theme change in `chrome.aseprite` re-colours the ring with everything else.
 """
 
 from __future__ import annotations
@@ -36,7 +41,7 @@ from pathlib import Path
 
 import sprite_audit
 from album_prep import Refusal
-from chrome_palette import ChromePalette
+from chrome_palette import ChromePalette, contrast_ratio
 from chrome_patterns import luminance8
 
 REPO = Path(__file__).resolve().parent.parent
@@ -73,24 +78,17 @@ def unpack_tiles(tiles: list[bytes], width: int, height: int) -> list[int]:
     return grid
 
 
-class Icon:
-    """One `[[chrome_icon]]`: its source, the remap it applied, and its tiles in object order."""
+class Remapped:
+    """One tracked `.aseprite` drawing with its colours remapped onto chrome palette roles.
 
-    def __init__(self, doc: object, index: int, palette: ChromePalette, where: str) -> None:
-        here = f"{where} [[chrome_icon]] #{index}"
-        if not isinstance(doc, dict):
-            raise Refusal("spec", f"{here}: an icon is a table")
-        unknown = sorted(set(doc) - set(ICON_KEYS))
-        if unknown:
-            raise Refusal("spec", f"{here}: unknown key(s) {', '.join(unknown)}")
-        self.id = doc.get("id")
-        if self.id not in ICON_IDS:
-            raise Refusal("spec", f"{here}: id {self.id!r} is not one of the drawings chrome.rs names ({', '.join(ICON_IDS)})")
-        here = f"{where} [[chrome_icon]] {self.id}"
-        self.source = doc.get("source")
+    Transparent pixels become the `transparent` role (slot 0); the distinct opaque colours, sorted dark
+    to light, map in that order onto `roles`. A count that does not match is `chrome-icon-unmapped`. The
+    tiles are row-major, which is what a 1D-mapped object reads."""
+
+    def __init__(self, source: object, roles: object, palette: ChromePalette, here: str, what: str) -> None:
+        self.source = source
         if not isinstance(self.source, str) or not self.source:
             raise Refusal("spec", f"{here}: source is a repo-relative path to an .aseprite")
-        roles = doc.get("roles")
         if not (isinstance(roles, list) and roles and all(isinstance(r, str) for r in roles)):
             raise Refusal("spec", f"{here}: roles is a non-empty list of chrome palette roles, dark to light")
         spec = palette.spec
@@ -106,8 +104,8 @@ class Icon:
         if (self.width, self.height) not in sprite_audit.GBA_SIZES:
             raise Refusal(
                 "spec",
-                f"{here}: {self.source} is {self.width}x{self.height}, not a GBA object size; an item's "
-                "drawing is one object",
+                f"{here}: {self.source} is {self.width}x{self.height}, not a GBA object size; {what} is "
+                "one object",
             )
         opaque = [(p[0], p[1], p[2]) for p in pixels if not sprite_audit.is_transparent(p)]
         # Dark to light; the authored RGB breaks a tie, so the order never depends on set iteration.
@@ -115,38 +113,145 @@ class Icon:
         if len(roles) != len(self.colours):
             raise Refusal(
                 "chrome-icon-unmapped",
-                f"{here}: {self.source} has {len(self.colours)} distinct opaque colour(s) and the icon maps "
+                f"{here}: {self.source} has {len(self.colours)} distinct opaque colour(s) and {what} maps "
                 f"{len(roles)} role(s); declare one role per colour, dark to light, naming a role twice to "
                 "merge two colours (a merge is declared, never silent)",
             )
         self.roles = roles
         self.remap = list(zip(self.colours, roles))
         to_slot = {colour: spec.slot(role) for colour, role in self.remap}
-        transparent = spec.slot("transparent")
+        self.transparent = spec.slot("transparent")
         self.grid = [
-            transparent if sprite_audit.is_transparent(p) else to_slot[(p[0], p[1], p[2])] for p in pixels
+            self.transparent if sprite_audit.is_transparent(p) else to_slot[(p[0], p[1], p[2])] for p in pixels
         ]
         cols, rows = self.width // TILE_PX, self.height // TILE_PX
         self.tiles = [pack_tile(self.grid, self.width, tx, ty) for ty in range(rows) for tx in range(cols)]
         # The survival leg: the bytes the object reads draw exactly the remapped drawing.
         if unpack_tiles(self.tiles, self.width, self.height) != self.grid:
             raise AssertionError(f"{here}: the packed tiles do not read back as the remapped drawing")
-        self.ink = sum(1 for v in self.grid if v != transparent)
+        self.ink = sum(1 for v in self.grid if v != self.transparent)
 
     def describe(self) -> str:
         pairs = ", ".join(f"({r}, {g}, {b})->{role}" for (r, g, b), role in self.remap)
         return f"{self.source} {self.width}x{self.height} [{pairs}] ink={self.ink}"
 
 
+class Icon(Remapped):
+    """One `[[chrome_icon]]`: its source, the remap it applied, and its tiles in object order."""
+
+    def __init__(self, doc: object, index: int, palette: ChromePalette, where: str) -> None:
+        here = f"{where} [[chrome_icon]] #{index}"
+        if not isinstance(doc, dict):
+            raise Refusal("spec", f"{here}: an icon is a table")
+        unknown = sorted(set(doc) - set(ICON_KEYS))
+        if unknown:
+            raise Refusal("spec", f"{here}: unknown key(s) {', '.join(unknown)}")
+        self.id = doc.get("id")
+        if self.id not in ICON_IDS:
+            raise Refusal("spec", f"{here}: id {self.id!r} is not one of the drawings chrome.rs names ({', '.join(ICON_IDS)})")
+        here = f"{where} [[chrome_icon]] {self.id}"
+        super().__init__(doc.get("source"), doc.get("roles"), palette, here, "an item's drawing")
+
+
+RING_KEYS = ("source", "roles", "stroke", "over")
+
+
+class FocusRing(Remapped):
+    """The spec's `[chrome_ring]`: the focus indicator, themed like the rest of the chrome (#275).
+
+    Until this table the ring's colours came from `focus-ring.aseprite`'s own palette through
+    `include_aseprite!`, so editing the theme did not touch them and no rule covered them. Now its
+    pixels are roles like every other chrome drawing, the ROM loads it with the chrome palette, and
+    `stroke` names the role that carries the indicator. `over` names the roles the ring is drawn over
+    (the chrome band's fills; each must be a contrast surface), and the stroke is held to the theme's
+    contrast floor against each of them (`palette-contrast-below-floor`), the same rule as the ink.
+    Which roles a skin's chrome band really draws is checked against `over` where the skins are known
+    (`LayoutSpec`), so a skin cannot put the ring on a surface its contrast was not judged against.
+    """
+
+    def __init__(self, doc: object, palette: ChromePalette, where: str) -> None:
+        here = f"{where} [chrome_ring]"
+        if not isinstance(doc, dict):
+            raise Refusal("spec", f"{here}: the ring is a table")
+        unknown = sorted(set(doc) - set(RING_KEYS))
+        if unknown:
+            raise Refusal("spec", f"{here}: unknown key(s) {', '.join(unknown)}")
+        super().__init__(doc.get("source"), doc.get("roles"), palette, here, "the focus ring")
+        spec = palette.spec
+        self.stroke = doc.get("stroke")
+        if self.stroke not in self.roles:
+            raise Refusal(
+                "spec",
+                f"{here}: stroke {self.stroke!r} is not one of the ring's roles ({', '.join(self.roles)}); "
+                "the stroke is the role the indicator is seen by",
+            )
+        self.over = doc.get("over")
+        if not (isinstance(self.over, list) and self.over and all(r in spec.surfaces for r in self.over)):
+            raise Refusal(
+                "spec",
+                f"{here}: over is a non-empty list of the roles the ring is drawn over, each one of "
+                f"[chrome_palette]'s contrast_surfaces ({', '.join(spec.surfaces)})",
+            )
+        self.contrasts: list[tuple[str, float]] = []
+        value = palette.values[spec.slot(self.stroke)]
+        for surface in self.over:
+            ratio = contrast_ratio(value, palette.values[spec.slot(surface)])
+            self.contrasts.append((surface, ratio))
+            if ratio < spec.floor:
+                raise Refusal(
+                    "palette-contrast-below-floor",
+                    f"{here}: the ring's stroke {self.stroke} on {surface} is {ratio:.2f}:1, below the "
+                    f"declared floor {spec.floor:g}:1; the focus indicator would not read on the chrome "
+                    "(§5.6)",
+                )
+        self.window = clear_window(self.grid, self.width, self.height, self.transparent, self.source)
+
+    def rust_lines(self) -> list[str]:
+        out = [
+            "",
+            "// --- the focus ring, themed (#275, ALBUM-PLAYER.md §11 note (5a)) -----------------------------",
+            "",
+            "/// The ring's tracked source; its pixels are chrome palette roles (the remap is in the layout",
+            "/// report), and the ROM loads it with `CHROME_PALETTE`.",
+            f"pub const CHROME_RING_SOURCE: &str = \"{self.source}\";",
+            f"pub const CHROME_RING_PX_W: u32 = {self.width};",
+            f"pub const CHROME_RING_PX_H: u32 = {self.height};",
+            "/// The roles the ring draws, dark to light, and the one it is seen by (held to the contrast floor).",
+            f"pub const CHROME_RING_ROLES: [&str; {len(self.roles)}] = [{', '.join(f'\"{r}\"' for r in self.roles)}];",
+            f"pub const CHROME_RING_STROKE: &str = \"{self.stroke}\";",
+            "/// The ring's tiles, row-major (what a 1D-mapped object reads).",
+            f"pub const CHROME_RING_TILES: [[u8; {TILE_BYTES}]; {len(self.tiles)}] = [",
+        ]
+        for tile in self.tiles:
+            out.append("    [" + ", ".join(f"0x{b:02X}" for b in tile) + "],")
+        out.append("];")
+        return out
+
+    def report_lines(self) -> list[str]:
+        w, h, x0, y0, x1, y1 = self.window
+        lines = [
+            f"chrome_ring={self.describe()} stroke={self.stroke} over={','.join(self.over)}",
+            f"chrome_ring_clear_window=x{x0}..{x1} y{y0}..{y1}",
+        ]
+        for surface, ratio in self.contrasts:
+            lines.append(f"chrome_ring_contrast_{self.stroke}_on_{surface}={ratio:.2f}")
+        return lines
+
+
 def ring_window() -> tuple[int, int, int, int, int, int]:
-    """The focus ring's size and the bounding box of its transparent centre: `(w, h, x0, y0, x1, y1)`.
+    """The default ring's window, read from `RING_SOURCE`, for a spec that declares no `[chrome_ring]`."""
+    sprite = sprite_audit.read_aseprite(REPO / RING_SOURCE)
+    pixels = sprite_audit.frame_rgba(sprite, 0)
+    grid = [0 if sprite_audit.is_transparent(p) else 1 for p in pixels]
+    return clear_window(grid, sprite.width, sprite.height, 0, RING_SOURCE)
+
+
+def clear_window(grid: list[int], w: int, h: int, transparent: int, source: str) -> tuple[int, int, int, int, int, int]:
+    """The ring's size and the bounding box of its transparent centre: `(w, h, x0, y0, x1, y1)`.
 
     The centre is the transparent region enclosed by the stroke: the transparent pixels not reachable
     from the sprite's edge (the ring's rounded corners are transparent but outside)."""
-    sprite = sprite_audit.read_aseprite(REPO / RING_SOURCE)
-    pixels = sprite_audit.frame_rgba(sprite, 0)
-    w, h = sprite.width, sprite.height
-    clear = [sprite_audit.is_transparent(p) for p in pixels]
+    clear = [v == transparent for v in grid]
     outside = [False] * (w * h)
     stack = [(x, y) for x in range(w) for y in (0, h - 1)] + [(x, y) for y in range(h) for x in (0, w - 1)]
     while stack:
@@ -157,7 +262,7 @@ def ring_window() -> tuple[int, int, int, int, int, int]:
         stack.extend(((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)))
     inside = [(x, y) for y in range(h) for x in range(w) if clear[y * w + x] and not outside[y * w + x]]
     if not inside:
-        raise Refusal("spec", f"{RING_SOURCE}: the ring has no transparent centre")
+        raise Refusal("spec", f"{source}: the ring has no transparent centre")
     xs = [x for x, _ in inside]
     ys = [y for _, y in inside]
     return (w, h, min(xs), min(ys), max(xs), max(ys))
@@ -166,7 +271,7 @@ def ring_window() -> tuple[int, int, int, int, int, int]:
 class IconSet:
     """The spec's `[[chrome_icon]]` rows: exactly the drawings `chrome.rs` names, one size."""
 
-    def __init__(self, doc: object, palette: ChromePalette, where: str) -> None:
+    def __init__(self, doc: object, palette: ChromePalette, where: str, ring: FocusRing | None = None) -> None:
         rows = doc or []
         if not isinstance(rows, list):
             raise Refusal("spec", f"{where}: [[chrome_icon]] is an array of tables")
@@ -189,7 +294,7 @@ class IconSet:
         self.width, self.height = sizes.pop()
         self.tiles_each = (self.width // TILE_PX) * (self.height // TILE_PX)
         self.tile_count = self.tiles_each * len(self.icons)
-        self.ring = ring_window()
+        self.ring = ring.window if ring is not None else ring_window()
         rw, rh, x0, y0, x1, y1 = self.ring
         transparent = palette.spec.slot("transparent")
         self.ink_total = sum(icon.ink for icon in self.icons)

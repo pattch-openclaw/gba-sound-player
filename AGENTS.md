@@ -279,6 +279,9 @@ on a bare checkout.
   them into `layout.rs` as `CHROME_PALETTE`/`CHROME_ROLE_*`. Never hard-code a chrome colour in Rust:
   draw a role. The bake refuses a palette whose ink misses the contrast floor
   (`palette-contrast-below-floor`). A colour change re-baselines the previews (`make album-snapshots`).
+  The item drawings (`[[chrome_icon]]`) and, since #275, the **focus ring** (`[chrome_ring]`, its
+  `stroke` held to the floor on the roles it is drawn `over`) are role pixels too
+  (`scripts/chrome_icons.py`); nothing in the chrome keeps a palette of its own.
   The band **fills** are patterns in roles too (`CHROME-ART-2`): the `[[chrome_pattern]]` menu and each
   variant's `[[variant.chrome.skin]]` in the same spec, `scripts/chrome_patterns.py` remaps and emits
   them, and an album picks a skin with `[layout] chrome`. The first skin is the pre-skin look byte for

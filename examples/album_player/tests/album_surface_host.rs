@@ -1002,6 +1002,72 @@ fn the_boot_prompt_shows_the_play_triangle_and_only_the_bit_moves_it() {
     );
 }
 
+/// One pixel of a 16x16 sprite stored as four row-major 4bpp tiles (two tiles to a row).
+fn sprite16_pixel(bytes: &[u8], x: usize, y: usize) -> u8 {
+    let tile = (y / 8) * 2 + x / 8;
+    let byte = bytes[tile * 32 + (y % 8) * 4 + (x % 8) / 2];
+    if x % 2 == 0 { byte & 0x0F } else { byte >> 4 }
+}
+
+/// **#275: the focus ring is themed.** Its pixels are chrome palette roles — transparent plus the
+/// roles `[chrome_ring]` declares, the stroke among them — so the ROM can load it with
+/// `CHROME_PALETTE` and a theme change re-colours it. And because the ring is drawn on the item's box,
+/// it must never cover a pixel of any item drawing: wherever a drawing has ink, the ring is
+/// transparent. Both read the bytes the ROM uploads (`focus_ring::BYTES`, `chrome::TILES`).
+#[test]
+fn the_focus_ring_draws_theme_roles_and_never_covers_a_drawing() {
+    let slot = |role: &str| {
+        layout::CHROME_PALETTE_ROLES
+            .iter()
+            .position(|r| *r == role)
+            .unwrap_or_else(|| panic!("{role} is not a palette role")) as u8
+    };
+    let transparent = slot("transparent");
+    let allowed: Vec<u8> = layout::CHROME_RING_ROLES.iter().map(|r| slot(r)).collect();
+    let stroke = slot(layout::CHROME_RING_STROKE);
+    assert!(
+        allowed.contains(&stroke),
+        "the stroke is not one of the ring's roles"
+    );
+    let ring = &album_player::focus_ring::BYTES;
+    let mut strokes = 0;
+    for y in 0..16 {
+        for x in 0..16 {
+            let v = sprite16_pixel(ring, x, y);
+            assert!(
+                v == transparent || allowed.contains(&v),
+                "ring pixel ({x}, {y}) draws palette slot {v}, which is not a role [chrome_ring] declares"
+            );
+            strokes += usize::from(v == stroke);
+        }
+    }
+    assert!(strokes > 0, "the ring never draws its stroke role");
+    for first in [
+        chrome::ICON_PLAY,
+        chrome::ICON_PAUSE,
+        chrome::ICON_PREV,
+        chrome::ICON_NEXT,
+    ] {
+        let drawing: Vec<u8> = chrome::TILES
+            [first as usize..first as usize + chrome::ICON_TILES_EACH]
+            .iter()
+            .flatten()
+            .copied()
+            .collect();
+        for y in 0..16 {
+            for x in 0..16 {
+                if sprite16_pixel(&drawing, x, y) != transparent {
+                    assert_eq!(
+                        sprite16_pixel(ring, x, y),
+                        transparent,
+                        "the ring covers drawing {first}'s ink at ({x}, {y})"
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// **ALBUM-UI.md §4.2 option C (UI-4): the ring is a 16x16 OBJ on the item's box.**
 ///
 /// The ARM half hands `surface::focus_sprite_xy` to `Object::set_pos`, and that is a hardware fact a

@@ -1891,6 +1891,22 @@ more than 128 OAM entries).
    (3 colours + transparent, one bank — `make sprites-check` is the instrument), is not named by any role,
    and is not covered by `palette-contrast-below-floor`, while the ring is drawn on the chrome's own row.
    Whether to bring it into the theme is issue #275, deliberately outside this item.
+   **Themed 2026-12-10 (#275, option (a) with (b)'s loading):** the spec's `[chrome_ring]` maps the
+   ring's three colours, dark to light, onto `chrome_dark` / `ink_dim` / `accent` (the theme's accent,
+   drawn by nothing before). It names `stroke = "accent"` and the roles the ring is drawn `over`
+   (`chrome_dark`, `chrome_mid`, `chrome_light`). The bake holds the stroke to the contrast floor on each
+   of those (8.19 / 6.71 / **4.63**:1 against 4.5) and refuses a skin whose chrome-band fill draws any
+   other role (`palette-contrast-below-floor`). `accent` reaches only 3.2:1 on `bar_track`, which is why
+   the ring is judged against what it is drawn on rather than against every surface.
+   The bake emits `layout::CHROME_RING_TILES`. `focus_ring.rs` builds the sprite from them with
+   `DynamicSprite16::from_bytes` and a `static Palette16` of `CHROME_PALETTE`, through agb's
+   allocator, so the ring stays on agb's object path in slot 0 (ruling 1) and its `obj_focus_*` term is
+   unchanged (1 entry, 4 tiles, 1 bank). No `include_aseprite!` call remains.
+   The layout self-test's ring legs are three refusals: the stroke below the floor, a skin fill outside
+   `over`, and unmapped colours. `album_surface_host` (51) checks that the ring draws only its declared
+   roles, including its stroke, and never covers an item drawing's ink. `album-test` (ULI2) passes:
+   producer frame 235,520 c, `.iwram` 26,120 B unchanged, boot surface setup +37 k c once (the sprite
+   is now built at boot rather than linked).
 5. **The freed foreground BG stays, empty.** Deleting it saves one map block nothing else can use and
    costs a DISPCNT change and several legs; keeping it costs one page fill and no per-frame cycles. Its
    buyer is AP-6's "each viz alone and paired with art": a BG-shaped viz over a cover needs a second
