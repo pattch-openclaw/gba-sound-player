@@ -1001,6 +1001,78 @@ one the run installs, so the held key is present in the first pass's mask (F13) 
 that, which is the one thing the paragraph above predicted correctly: the pane model, the item model and
 the scene registry are identical whether audio is armed at boot or at a press.
 
+### 7.5 The end of the album: back to the unstarted state *(ruled 2026-12-10; not implemented — `END`)*
+
+**What happens today.** The run has one main loop. When the last track drains (`end=ALBUM_END`;
+there is no wrap, because §5.3's wrap is the skip buttons' rule, not the album's), the loop breaks. The
+ledgers print, and the ROM takes the screen with the verdict: BLUE `PASSED` or RED `FAILED <term>`. It
+holds that screen until power-off. A halt (`FAIL …`, e.g. a wedged ring) ends on the same screen with
+`NOT_REACHED`. That is right for a gate artifact. It is wrong for a listener: a generated album ends on a
+test result, and a subtle ledger mismatch would show a person a `FAILED` they can do nothing about.
+
+**The ruling.** An album config chooses the end with one key, and the default is the listener's:
+
+```toml
+[play]
+at_end = "restart"   # the default when [play] or the key is omitted
+# at_end = "verdict" # the PASSED/FAILED screen: gate and witness ROMs
+```
+
+- **`restart` (default).** When the last track drains naturally, the player returns to the **unstarted
+  state of §7.2**:
+  - the `boot` scene with `PRESS START`, transport `IDLE`, no period served;
+  - **no focus** (R8's zero state) and the play icon;
+  - the start track's title, `0:00` and an empty bar.
+
+  It reaches that state by the power-on route: placement C again, which means the start track is opened
+  and gated before the prompt and prefilled after `Start`. The next `Start` plays the album again.
+  The skip buttons keep wrapping as they do now; only the natural end restarts.
+- **`verdict`.** Today's behaviour, unchanged.
+
+**What a listener is shown, under `restart`.**
+- **A ledger or witness failure is never shown.** A mismatch in an always-on term (the feed, hand-offs,
+  cadence, pause/skip/advance, the period audit) is printed to the log, where an emulator run can read
+  it. The player then restarts as if the album had passed. Do the best possible, and restart gracefully.
+- **Only a halt surfaces.** A halt is a failure the shell has caught and cannot continue from: the
+  wedge bound, a track end that cannot start its transition, the stack guard. Under `restart` a halt
+  still takes the screen, because there is no safe state to return to. Its wording is the implementation
+  PR's to propose. Anything that is not such a halt restarts.
+
+**What survives a restart.** The **backdrop's `Select` state** (U5) is the listener's choice, so a
+restart keeps it. It is one bit in the vblank shadow, and keeping it costs nothing. Everything else
+returns to the zero state above.
+
+**How the build holds it.**
+- The bake writes `assets::AT_END`.
+- A `deep-audit` build refuses `restart` at compile time, because its pcm/fifo/assets proofs mean
+  something only at a verdict.
+- Every gate ROM's album, and every tracked test album (`album.toml`, `album_short.toml`,
+  `album_uli2.toml`, `album_hardware.toml`), declares `at_end = "verdict"`. Every existing gate therefore
+  reads exactly what it reads today.
+- A generated album (`make album-generate` / `generate.sh`) gets `restart` unless it asks for the verdict:
+  `--verdict` asks for it, and `--audited` implies it.
+
+**The witness `END` owes.**
+- A replay arm over `album_short.toml` with `at_end = "restart"`: `Start`, play to the end, the
+  zero-state `boot:` line printed a **second** time (`session=2`), `Start`, play to the end again.
+- Under `input-replay`, the script's **last** album end ends in the verdict, so a headless run still
+  terminates.
+- The second session must be clean too: `underflows=0`, `coalesced=0 late=0`, and the same placed memory
+  and heap high-water as the first. A restart that leaks heap or VRAM shows only on the second or third
+  pass, so this is the leg that catches it.
+- AP-7a confirms it on a cart: play to the end, see `PRESS START` with no focus, press `Start`, and the
+  album plays again with the backdrop as it was left.
+
+**The implementation risk is the session loop.** Today's main loop sets audio up once and shuts it
+down for good. `restart` needs:
+- the audio path torn down at the album's end;
+- the ring and decoder reset;
+- the boot stages run again, while the surface and the ring's sprite are **reused**, not rebuilt.
+
+**Not ruled, deferred** (`ALBUM-PLAYER.md` §17.2, PV-15):
+- `at_end = "repeat"`: wrap to the start track with no prompt;
+- `at_end = "stop"`: stay on the player, idle on the last track.
+
 ---
 
 ## 8. Gates
@@ -1061,6 +1133,7 @@ work that way: its ladder is §11.2 and its checklist §17.1. `AP-N` names a **g
 | **`CHROME-OBJ`** | 2b PR-(5) | the chrome as OBJ, presented from an app-owned **range** shadow by a DMA3 started in VBlank — never from a main-loop `commit` (agb's `GraphicsFrame::commit` waits for VBlank before it touches anything). Ruled in `ALBUM-PLAYER.md` §11's note (5): the ring stays on agb's object path at slot 0 and the app owns slots `1..N`, re-publishing its range after any `frame.commit()`; **one** range shadow (**432 B = the derived 54 entries × 8 B**, sized from `layout::OBJ_CHROME_ENTRIES` and not typed, `.bss`), and a write never touches it while its own DMA is in flight — that update defers by one vblank and `obj: … deferred=` counts the deferrals, which is the witness that decides whether a per-frame consumer ever needs a second buffer; the OBJ entry/tile/bank term is **derived from the declared boxes**, so an album whose geometry and art do not fit is a **bake refusal** (AP-6) — **that derivation landed 2026-12-09 as this row's second pre-term** (ruled by the caller: a term like the cap, riding before the module because it moves no pixel and touches no presentation path, and the term `VIZ` needs settled first): `VariantFacts._obj_term()` builds entries from every element and item in an always-shown band at the object shape its declared pitch implies (8×16 per text column, 8×8 per icon or bar cell), tiles as the chrome's glyph atlas + item drawings + bar patterns, and the worst scanline those objects put up; on the product variant that is **54 entries / 201 tiles / 30 on a line**, against declared ceilings of 56 / 206 / 64, and past a ceiling the bake refuses (`obj-term-over-ceiling`, `obj-line-over-ceiling`, both with legs — the register is 26 rows, all fired, #273's skin and pattern rows included). It corrected two figures this row used to carry: the worst line is **30, not 26** (the title's two tile rows and the bar's row are the same scanlines, and a per-line budget is spent by boxes that never touch), and the duplication is **201 tiles, not ~202** (the glyph term is the faces the *chrome* names). What it printed as "banks named 2 of declared 1" counted BG **map** bank ids and is emitted as `OBJ_CHROME_BG_BANK_IDS` now; the OBJ palette bank count is derived by the same walk (§11 note (5), ruling 4b, landed with the index plan): **one** bank, because the blocks are verbatim copies whose colour indexes are the single `[chrome_palette]` role table and a 4bpp bank is 16 colours, placed at the **top** of OBJ palette memory (`OBJ_BANK_BASE` 15) because agb takes sprite palettes from the first free bank upward and the ring's is one it allocates. Keeping two identical **BG** banks or one stays a palette decision (C20). and the foreground BG the chrome vacates stays allocated, shown and empty as the reserved second scene-region layer — C22. **Ladder:** AP-3c **arm D first, as its own probe-only commit**, then this PR **undivided** (the plumbing, the chrome, and `preview.rs`'s OBJ half land together — split, they ship a green whose picture lies), then AP-7a's hardware legs. **Chosen first by the caller, 2026-12-07** — it and `PAUSED-SEEK` were "(either order)", and that is now an order. It carries the chrome's **hot** set only (clock digits, bar columns, item cells, the title on a change): **the band fills stay BG**, and this is not the chrome's art work — see C20. **Its bar obeys §9.3's cadence constraint** (at most one move per displayed second, riding the clock's tick; recorded 2026-12-08 from a short-track `FAILED LEDGER`), **and it carries that constraint's witnesses with it** — the tracked short-track fixture, the surface cadence leg, the `bar:` ledger term — with the cap as that PR's first commit, so a red fixture bisects instead of becoming a rebuild (ruled by the caller 2026-12-08: the cap rides here, it is not its own PR). **§9.3's cap landed 2026-12-08 as that first commit** — the derivation, `examples/album_player/album_short.toml`, `make album-short-test`, the `bar:` row and the 37-leg surface floor. **The index plan landed as this row's third pre-term the same day** (§11 note (5), ruling 4b): the bake hands out the ranges it counted — each hot element gets `[obj_entry_start, +rows × row_stride)` derived from its own box and declared pitch, items take one entry each after the elements in declared item order, and the handout starts after the ring's slots (`OBJ_ENTRY_FIRST`/`OBJ_ENTRY_LIMIT`, because agb's managed path owns those); the three tile blocks — the chrome's glyph atlas, the item drawings, the bar patterns — sit at the **top** of OBJ tile memory, where agb's bump allocator cannot reach, and each is a verbatim copy of a table that already exists, so the mapping is one add (`surface::obj_entry`, `obj_entry_for_item`, `obj_tile_for_*` are the only places an OBJ index is named). The surface floor moves 38 → 44 on the merged base with six legs that hold the plan through that mapping, including the OBJ palette bank's placement and the "one bank is enough" premise. **The module landed 2026-12-10** (`src/chrome_obj.rs`; `ALBUM-PLAYER.md` §11 note (5), ladder step (b), "(b) landed"): the routing of every chrome write to its planned entry, the 432 B range shadow and its VBlank DMA3 with counted deferrals, the re-publish after agb's commit, a loop that commits for no chrome-only change, the `obj: present` ledger and `preview.rs`'s OBJ half — `album-test`'s `commits=` 570 → 17 with the producer frame unchanged, and the previews byte-identical through the OBJ path. AP-7a's hardware legs (c) ran 2026-12-10: `PASSED` on both units and both codecs (`ALBUM-PLAYER.md` §11 note (5), step (c)), and what is left of them is the ring's placement with `CHROME-ART-3`'s 16 × 16 icons; the bar's pixel offset (d) landed 2026-12-10 (the cap landed 2026-12-08, the derived OBJ term and the index plan 2026-12-09); the OBJ bank question is closed by ruling 4b — one bank, at the top, its contents the generated `CHROME_PALETTE` — and the ring's own palette is issue #275, not this row's work. **A follow-up after the module (asked 2026-12-09):** the bar moved 4 px up to sit centred on the title band's two rows, by a declared per-sprite pixel offset, at its full 8 px height; `ALBUM-PLAYER.md` §11 note (5), ladder step (d) |
 | **`CHROME-ART`** | *(named 2026-12-07; **scoped the same day** — `ALBUM-PLAYER.md` §11's note (5a), "The `CHROME-ART` scope"; **the authoring path and the palette process are ruled the same day**: the tracked `.aseprite` palettes are the source of truth, a bake step emits the chrome tile bytes + palette bank + index-remap table, and quantising to the 5-bit grid is a build *warning*, never a refusal (`CHROME-ART-1`). Nothing is left open: the pitch is **ruled adjacent** — 21/23/25, a first attempt, with 21/24/27 available later as a spec edit (`CHROME-ART-3`). **Re-ruled 2026-12-10 with `CHROME-ART-3`: 21/24/27**, which centres the three 16 × 16 drawings on B's bar with 8 px between them (`ALBUM-PLAYER.md` §11 note (5a), step 3)*) | the chrome region's **art**: its backdrop fills and the three item drawings (prev / play-pause / next). **A different axis from `CHROME-OBJ`** — what the pixels look like, not when they reach the screen — so it is not inside that PR, and its first two steps (palette, patterns) do not wait for it, since a pattern is chosen at boot and a palette is written once, which makes the whole item **zero** per-frame cost. **`CHROME-ART-1` (the palette) landed 2026-12-09**: a role table in the spec's `[chrome_palette]`, values from `assets/palettes/chrome.aseprite`, dark neutral greys under white ink, and a contrast floor the bake enforces (`ALBUM-PLAYER.md` §11 note (5a)). **`CHROME-ART-2`'s fills are patterns** (ruled 2026-12-09): their authored colours are remapped onto the theme's roles, not carried as colours of their own. **Its third step (the 16×16 item drawings) follows `CHROME-OBJ`'s presentation module** (ruled 2026-12-09): the drawings are the icons that module moves to OBJ, and each item's box size feeds its derived reservation. The scope prices three axes: **the palette** (0 slots, 0 cycles; since step 1 a role table of 8 of 16 slots), **the pattern** (one slot per *distinct* 8×8 tile and nothing for how many cells point at it — so **one authored picture tiled across the band is 1 slot at 0 cycles, whatever its colour count** — and a bounded menu of dither/hatch/cap patterns plus a motif of ≤ 4×2 tiles fits while a unique tile per cell does not). **The caller's stated intent (2026-12-07): one authored 8×8 picture tiled across the chrome, with two allowed purely for variability — 1 or 2 slots, 0 cycles; the shape, its two-tile mechanics and what it does *not* authorise are recorded in the scope**), and **the item drawings at 2-tone** (0 slots — `pack()` writes only index 1, so the flat look is the authoring, not the hardware). **Amended the same day: the drawings are now 16 × 16 and 12 BG slots, and they are authored as tracked `.aseprite` sources rather than bit tables — see `ALBUM-PLAYER.md` §11's `CHROME-ART-3`.** It is per-album without touching §5.0: the **menu** is declared in the tracked spec and shared, the **selection** is one new name key in `[layout]`, and a `derive` mode would take the four colours from the album's own cover palette, which moves §5.6's floor to a bake-time refusal (`palette-contrast-below-floor`). **Two pattern sources are already tracked and are the art this item will use** (`assets/sprites/maze.aseprite`, `assets/sprites/rounded-tile.aseprite`: 8 × 8, opaque, tagged) — 2 pool slots and no cycles; their authored colours reach the screen through the generated bank, since a BG tile has no palette of its own (`ALBUM-PLAYER.md` §11 note (5a), `CHROME-ART-1`). **Not in it:** a sprite backdrop, icon *size* (**ruled 2026-12-07 — 16 × 16 drawings with the ring coincident; the "16×16-icon ↔ 24×24-ring" coupling this row pointed at is off the table, and the 24 × 24 half of it was never hardware: §4.2, §10 C21**), the `keylabels` box (`BADGE`'s and `state-word`'s), and animation. Gate: `album-layout-test` (pool legs + a new refusal fired by `--layout-self-test`), `album-pack-check`, and `album-preview-check`, whose tracked snapshot set grows one 1× image + character grid per declared skin; the legibility leg stays a human one on hardware (§5.6, AP-7a) |
 | **`BADGE`** | 2b "`PAUSED` badge" | the paused badge sprite (reserved, still undrawn) |
+| **`END`** | *(named 2026-12-10)* | §7.5: the album config's `[play] at_end`, `restart` by default. At the natural end the player returns to the unstarted state, with no focus and the backdrop as the listener left it. Only a halt is ever shown, and a ledger mismatch is logged. `verdict` is the gate ROMs' and test albums' opt-in, and a `deep-audit` build refuses `restart`. The witness is a two-session replay arm on `album_short.toml` |
 | **`VIZ`** — **R1–R2 LANDED 2026-12-08; CLOSED for v1 2026-12-09** (both GBA units; R3, the scrolling backdrop, added 2026-12-09 as an album's opt-in `[viz] backdrop`; R4–R6 deferred as `ALBUM-PLAYER.md` PV-14) | Phase 4 / A9 | the reactors over `ALVZ1` (`ALBUM-PLAYER.md` §8.1): the cover pulse on `art`/`title_card` (the album's `[viz] cover_pulse`, off unless named) and the `meter` scene (kind `viz`, in the ring only with `[viz]`, between `title_card` and `blank`), presented from VBlank. R3, a scrolling BG3 backdrop, was built and withdrawn until it has authored art (§8.1 records how). R4–R6 (colour-cycle field, beat critter, scrolling history) are scoped; R4 and R5 need authored art, R5 waits for `CHROME-OBJ` |
 | **`PRODUCTION`** | 2b PR-(7) | the 2b close-out ("productionization") |
 
