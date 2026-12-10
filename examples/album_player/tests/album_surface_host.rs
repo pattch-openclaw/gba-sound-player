@@ -2723,16 +2723,49 @@ fn every_chrome_write_lands_on_an_obj_entry_and_none_stays_on_the_map() {
     );
 }
 
+/// The declared `dy_px` of the OBJ element whose cells or whose moved drawing hold pixel `(px, py)`,
+/// if it declares one (ladder step (d)).
+fn offset_at(px: u32, py: u32) -> Option<i32> {
+    layout::ELEMENTS.iter().find_map(|e| {
+        let moved = e.y.checked_add_signed(e.dy_px)?;
+        let inside = |top: u32| py >= top && py < top + e.h;
+        (e.dy_px != 0
+            && e.obj_entry_start != layout::OBJ_ENTRY_NONE
+            && px >= e.x
+            && px < e.x + e.w
+            && (inside(e.y) || inside(moved)))
+        .then_some(e.dy_px)
+    })
+}
+
+/// Whether pixel `(px, py)` is inside an offset element's moved drawing (not merely its cells).
+fn offset_drawing_holds(px: u32, py: u32) -> bool {
+    layout::ELEMENTS.iter().any(|e| {
+        e.dy_px != 0
+            && e.obj_entry_start != layout::OBJ_ENTRY_NONE
+            && px >= e.x
+            && px < e.x + e.w
+            && e.y
+                .checked_add_signed(e.dy_px)
+                .is_some_and(|top| py >= top && py < top + e.h)
+    })
+}
+
 /// The composite through the OBJ path is the composite through the map, pixel for pixel and cell for
 /// cell. This is the claim the preview snapshots rest on: `CHROME-OBJ` changes how the chrome reaches
 /// the screen and not what it shows, so the same batches drawn both ways must make one picture.
+/// The one declared difference is a `dy_px` (ladder step (d)): an offset element's objects are the
+/// map's ink moved by that many pixels, and the cells it moved away from show the backdrop.
 #[test]
 fn the_obj_composite_is_the_bg_composite_pixel_for_pixel() {
     let mut via_map = preview::Canvas::new();
     let mut via_obj = preview::Canvas::new();
+    // The backgrounds alone: what a transparent object pixel shows, and what a pixel an offset
+    // element moved away from shows on the OBJ path.
+    let mut backdrop = preview::Canvas::new();
     let mut ui = surface::Surface::new();
     let mut writes = surface::Writes::new();
-    for canvas in [&mut via_map, &mut via_obj] {
+    for canvas in [&mut via_map, &mut via_obj, &mut backdrop] {
         surface::Surface::paint_page(&mut writes);
         canvas.apply_layer(preview::LAYER_SCENE, &writes);
         surface::Surface::paint_blank(&mut writes);
@@ -2754,13 +2787,43 @@ fn the_obj_composite_is_the_bg_composite_pixel_for_pixel() {
         );
         for py in 0..layout::SCREEN_ROWS * 8 {
             for px in 0..layout::SCREEN_COLS * 8 {
-                let (mv, mb) = via_map.pixel(px, py);
                 let (ov, ob) = via_obj.pixel(px, py);
-                assert_eq!(
-                    preview::palette_rgb(mb, mv),
-                    preview::palette_rgb(ob, ov),
-                    "pixel ({px}, {py}) differs: map index {mv} bank {mb}, obj index {ov} bank {ob}"
-                );
+                let rgb = |(v, b): (u8, u8)| preview::palette_rgb(b, v);
+                let Some(dy) = offset_at(px, py) else {
+                    // Every pixel no declared offset touches: the map's picture, exactly.
+                    let (mv, mb) = via_map.pixel(px, py);
+                    assert_eq!(
+                        rgb((mv, mb)),
+                        rgb((ov, ob)),
+                        "pixel ({px}, {py}) differs: map index {mv} bank {mb}, obj index {ov} bank {ob}"
+                    );
+                    continue;
+                };
+                // Inside an offset element's cells or its drawing (ladder step (d)): an object's
+                // ink is the map's ink `dy_px` away, and anything else is the backdrop — and if the
+                // map had ink at that source, the object must have drawn it.
+                let source = py.checked_add_signed(-dy);
+                if ob & preview::OBJ_PALETTE != 0 {
+                    let source = source.expect("an object pixel's source is on screen");
+                    assert_eq!(
+                        rgb(via_map.pixel(px, source)),
+                        rgb((ov, ob)),
+                        "pixel ({px}, {py}) is not the map's pixel ({px}, {source}) moved by dy_px {dy}"
+                    );
+                } else {
+                    assert_eq!(
+                        rgb(backdrop.pixel(px, py)),
+                        rgb((ov, ob)),
+                        "pixel ({px}, {py})"
+                    );
+                    if let Some(source) = source.filter(|_| offset_drawing_holds(px, py)) {
+                        assert_eq!(
+                            rgb(via_map.pixel(px, source)),
+                            rgb(backdrop.pixel(px, source)),
+                            "pixel ({px}, {py}): the map has ink at ({px}, {source}) that no object drew"
+                        );
+                    }
+                }
             }
         }
     }
@@ -2902,4 +2965,47 @@ fn the_obj_tile_upload_is_the_plans_three_blocks_verbatim() {
         let b = &chrome::TILES[chrome::ICON_PLAY as usize][row * 4..row * 4 + 4];
         assert_eq!(words[row], u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
     }
+}
+
+/// Ladder step (d): a declared `dy_px` moves the bar's **objects** and nothing else. Every bar cell
+/// keeps the entry and tile the plan gives its cell, its object is drawn at the cell's own row plus
+/// the offset, and the drawing stays inside the title band — the bake's `offset-leaves-band` refusal,
+/// checked again on what the router actually emits.
+#[test]
+fn the_bar_offset_moves_the_object_and_not_the_cell() {
+    let e = &layout::ELEMENTS[surface::BAR];
+    let band = layout::BANDS
+        .iter()
+        .find(|b| b.id == e.band)
+        .expect("the bar's band is declared");
+    let (bx, by) = (e.x / chrome::TILE_PX, e.y / chrome::TILE_PX);
+    let mut seen = 0;
+    for col in 0..e.w / chrome::TILE_PX {
+        let w = surface::Write {
+            x: (bx + col) as u8,
+            y: by as u8,
+            tile: chrome::BAR_FIRST,
+            bank: chrome::BANK_CHROME,
+            source: surface::Source::Chrome,
+        };
+        let Route::Entry { entry, attrs } = chrome_obj::route(&w) else {
+            panic!("bar column {col} did not route to an entry");
+        };
+        assert_eq!(Some(entry), surface::obj_entry(surface::BAR, 0, col, 0));
+        let y = u32::from(attrs[0] & 0xFF);
+        assert_eq!(
+            Some(y),
+            e.y.checked_add_signed(e.dy_px),
+            "bar column {col} is not drawn at its cell row plus dy_px {}",
+            e.dy_px
+        );
+        assert_eq!(u32::from(attrs[1] & 0x1FF), (bx + col) * chrome::TILE_PX);
+        assert_eq!(attrs[0] >> 14, 0, "a bar cell is an 8×8 object");
+        assert!(
+            y >= band.px_y && y + e.h <= band.px_y + band.rows * chrome::TILE_PX,
+            "the bar's drawing leaves its band"
+        );
+        seen += 1;
+    }
+    assert!(seen > 0);
 }

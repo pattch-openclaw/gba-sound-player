@@ -155,7 +155,10 @@ pub fn route(w: &Write) -> Route {
             };
             let height = surface::obj_object_height_px(rows_per_glyph, part);
             let px = x * layout::TILE_PX;
-            let py = y * layout::TILE_PX;
+            // The element's declared pixel offset (`dy_px`, ladder step (d)) moves the object, not
+            // the cell: the `Write` plan, the entry and the tile are the cell's, and only where the
+            // sprite is drawn changes. The bake keeps the drawing inside its band, so this never wraps.
+            let py = (y * layout::TILE_PX).wrapping_add_signed(e.dy_px);
             let tile = match (e.kind, w.source) {
                 (_, Source::Chrome) if w.tile == crate::chrome::FILL_PAGE => None,
                 ("bar", Source::Chrome) => match surface::obj_tile_for_bar(w.tile) {

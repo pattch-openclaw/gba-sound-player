@@ -1963,6 +1963,25 @@ more than 128 OAM entries).
      - `preview.rs`'s OBJ half placing the sprite at the same pixel y, and the snapshots re-baselined.
      Together with `CHROME-ART-3`'s 16 × 16 item drawings, this is the polish the chrome is owed after
      (b): small in cost, large in how finished the screen looks.
+     **(d) landed 2026-12-10, as planned.** `[[variant.element]]` takes `dy_px` (B's `bar`:
+     `dy_px = -4`), emitted as `Element::dy_px`, and `chrome_obj::route` adds it to the object's y.
+     The cell, the `Write` plan, the entry and the tile are unchanged. `_obj_term()` counts screen
+     pixel lines (the refusal text prints runs such as `y132..139 30`). B still derives
+     **54 entries / 201 tiles / 30 on a line**, because the title's 8 × 16 objects already cover the
+     scanlines the moved bar now spans. Two new register rows, each with a leg, are now fired by
+     `album-layout-test` (**28 of 28**):
+     - `offset-on-bg-element`: a `dy_px` on a scene or art element, which is drawn on BG.
+     - `offset-leaves-band`: a drawing moved outside its band. A sprite is not clipped to its band.
+
+     The preview needed no change because it reads each object's y from its attributes. Only the two
+     boot snapshots moved, in pixel rows 132–135 and 140–143. The composite leg now holds an offset
+     element to the map's ink moved by `dy_px`, and to the backdrop where the bar used to sit. A new
+     leg checks that each bar column's object is drawn at its cell row + `dy_px`, at its own planned
+     entry, inside the band. The surface floor is 49 → **50**. The ROM gates:
+     - `album-test` (ULI2): `PASSED`, `underflows=0`, `commits=17`, producer frame 235,520 c,
+       `bar: moves=167 max_per_second=1`.
+     - `album-short-test`: `bar: moves=3 fills=3`; its producer frame of 250,368 c is the same on the
+       (b) tree.
 
 #### Note (5a): `CHROME-ART`, the chrome's look (scope drawn 2026-12-07)
 
@@ -2129,7 +2148,7 @@ OBJ, and each item's box size feeds the derived OBJ reservation (§11 note (5), 
      variants declare `dither` (the pre-skin look: `checker_mid`, `sparse_light`, `solid_light`) and
      `tile` (`maze`, `rounded`, `solid_light`).
    - **The config**: `[layout] chrome = "<skin-id>"`, refused as `chrome-skin-unknown`. The register is
-     **26 of 26** (`chrome-skin-unknown`, `chrome-pattern-unmapped`).
+     **26 of 26** (`chrome-skin-unknown`, `chrome-pattern-unmapped`); 28 since `CHROME-OBJ` step (d)'s two offset rows.
    - **The emission**: `layout.rs` carries `CHROME_SKIN`, `CHROME_SKINS`, `CHROME_FILLS`,
      `CHROME_FILL_PATTERNS`, `CHROME_FILL_TILES` (the selected skin's three tiles) and
      `CHROME_FILL_DISTINCT`. The layout report gains a `[chrome patterns]` block with each remap.

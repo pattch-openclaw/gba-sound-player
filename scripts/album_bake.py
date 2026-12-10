@@ -2734,6 +2734,8 @@ LAYOUT_REGISTER = (
     ("obj-over-budget", "the resident focus sprite plus the §5.7 chrome reservation exceed the variant's declared OBJ budget"),
     ("obj-term-over-ceiling", "the OBJ chrome term derived from the declared boxes and art is above the variant's declared OBJ ceiling (§11's note (5), ruling 4: an album whose geometry and art do not fit is a bake refusal)"),
     ("obj-line-over-ceiling", "the objects the derived chrome term puts on one scanline exceed the declared obj_per_line"),
+    ("offset-on-bg-element", "an element the chrome does not draw as OBJ declares a dy_px — a map cell sits on the 8 px grid, so the offset would be silently ignored (§11's note (5), ladder step (d))"),
+    ("offset-leaves-band", "an element's dy_px draws it outside its own band — a sprite is not clipped to a band, so it would draw over the next one"),
     ("scene-items-not-derived", "a scene declares an item count, which is runtime data from ALBM1, not a spec constant"),
     ("scene-focus-items-but-fill", "a scene whose kind has no item set declares `focus = \"items\"`"),
     ("scene-enter-not-a-policy", "a scene's `enter` is outside the four declared policies"),
@@ -3343,10 +3345,17 @@ class SceneSpec:
 
 
 class ElementSpec:
-    KEYS = ("id", "kind", "band", "scene", "x0", "y0", "x1", "y1", "face", "row_px", "banks")
+    KEYS = ("id", "kind", "band", "scene", "x0", "y0", "x1", "y1", "face", "row_px", "banks", "dy_px")
 
     def __init__(self, doc: dict, where: str) -> None:
         _checked(doc, self.KEYS, where)
+        # A declared vertical pixel offset (`CHROME-OBJ` ladder step (d), ALBUM-PLAYER.md §11 note
+        # (5)): the element's cells, its `Write` plan and its OAM entries are unchanged, and only the
+        # y its objects are drawn at moves. Only an OBJ element can take one — a BG cell sits on the
+        # 8 px grid — so the derivation refuses it anywhere else (`offset-on-bg-element`) rather than
+        # ignoring it, and refuses an offset that moves the drawing out of its band
+        # (`offset-leaves-band`).
+        self.dy_px = _int(doc, "dy_px", f"[[element]] {doc.get('id', '')}") if "dy_px" in doc else 0
         self.id = str(doc.get("id", ""))
         self.band = str(doc.get("band", ""))
         if not self.id or not self.band:
@@ -3697,6 +3706,10 @@ class DerivedElement:
         self.y = (band.screen_row + spec.y0) * tile_px
         self.w = self.wt * tile_px
         self.h = self.ht * tile_px
+        # The declared offset of the element's *objects*; `y` stays the box's cell row, which is
+        # what the `Write` plan addresses. Checked in `_obj_term`, which is where "is this an OBJ
+        # element" is known.
+        self.dy_px = spec.dy_px
         self.line_box_px = 0
         self.text_rows = 0
         self.cells_per_row = 0
@@ -4509,13 +4522,47 @@ class VariantFacts:
         variant = self.variant
         tile_px = self.tile_px
         entries = 0
-        # (band id, band-local row) -> objects covering that scanline.
-        per_row: dict[tuple[str, int], int] = {}
+        # Screen pixel line -> objects covering it. **Pixel lines, not tile rows** (ladder step
+        # (d)): an element may declare `dy_px`, and an object drawn 4 px up covers the lines it
+        # really covers — half of one tile row and half of the next — so counting by tile row would
+        # charge it to lines it never touches and miss the ones it does. With no offset the two
+        # counts are the same number, because every object starts on a tile row.
+        per_line: dict[int, int] = {}
 
-        def cover(band_id: str, row: int, span: int, columns: int) -> None:
-            for r in range(row, row + span):
-                if 0 <= r < self.bands[band_id].rows:
-                    per_row[(band_id, r)] = per_row.get((band_id, r), 0) + columns
+        def cover(band_id: str, row: int, span: int, columns: int, dy_px: int = 0) -> None:
+            band = self.bands[band_id]
+            top = band.screen_row * tile_px
+            bottom = top + band.rows * tile_px
+            first = (band.screen_row + row) * tile_px + dy_px
+            for y in range(first, first + span * tile_px):
+                if top <= y < bottom:
+                    per_line[y] = per_line.get(y, 0) + columns
+
+        # The offset rule, checked before anything is counted: only an element whose cells are
+        # OBJ can be drawn off the 8 px grid, and its drawing must stay inside its own band (a bar
+        # moved into the chrome band would draw over the items, and a sprite is not clipped to a
+        # band the way a map cell is placed in one).
+        for element in self.elements:
+            if element.dy_px == 0:
+                continue
+            if not element.band.always or element.kind not in ("text", "bar"):
+                raise Refusal(
+                    "offset-on-bg-element",
+                    f"[[element]] {element.id}: dy_px = {element.dy_px} on an element the chrome does "
+                    f"not draw as OBJ (band {element.band.id!r}, kind {element.kind!r}). A map cell "
+                    "sits on the 8 px grid, so the offset would be ignored; only the always-shown "
+                    "bands' text and bar elements are sprites (§11's note (5), ladder step (d))",
+                )
+            band_top = element.band.screen_row * tile_px
+            band_bottom = band_top + element.band.rows * tile_px
+            top = element.y + element.dy_px
+            if top < band_top or top + element.h > band_bottom:
+                raise Refusal(
+                    "offset-leaves-band",
+                    f"[[element]] {element.id}: dy_px = {element.dy_px} draws it at y {top}..{top + element.h - 1}, "
+                    f"outside its band {element.band.id!r} (y {band_top}..{band_bottom - 1}). A sprite is not "
+                    "clipped to a band, so the offset would draw over the band beside it",
+                )
 
         hot: list[str] = []
         # Ruling 4b: the OAM entry ranges, keyed by element id, from the same walk. The
@@ -4537,11 +4584,11 @@ class VariantFacts:
                 start = element.yt
                 for g in range(glyphs):
                     span = min(2 * per_glyph, rows_per_glyph)
-                    cover(element.band.id, start + g * rows_per_glyph, span, element.wt)
+                    cover(element.band.id, start + g * rows_per_glyph, span, element.wt, element.dy_px)
             elif element.kind == "bar":
                 count = element.wt * element.ht
                 glyphs, per_glyph, rows_per_glyph = element.ht, 1, 1
-                cover(element.band.id, element.yt, element.ht, element.wt)
+                cover(element.band.id, element.yt, element.ht, element.wt, element.dy_px)
             else:
                 continue
             self.obj_entry_plan[element.id] = {
@@ -4566,11 +4613,18 @@ class VariantFacts:
             cover(item.band, item.y0, 1, 1)
             hot.append(f"item {item.id} → 1")
         self.obj_entry_last = cursor
-        line_max = max(per_row.values(), default=0)
+        line_max = max(per_line.values(), default=0)
+        # The worst lines, as runs of consecutive pixel lines with one count, worst first:
+        # `y132..139 30` reads as eight lines carrying thirty objects each.
+        runs: list[tuple[int, int, int]] = []
+        for y in sorted(per_line):
+            n = per_line[y]
+            if runs and runs[-1][1] == y - 1 and runs[-1][2] == n:
+                runs[-1] = (runs[-1][0], y, n)
+            else:
+                runs.append((y, y, n))
         self.obj_line_rows = [
-            f"{band}+{row} {n}"
-            for (band, row), n in sorted(per_row.items(), key=lambda kv: (-kv[1], kv[0][0], kv[0][1]))
-            if n
+            f"y{a}..{b} {n}" for a, b, n in sorted(runs, key=lambda r: (-r[2], r[0])) if n
         ]
 
         transport_pair = sum(1 for item in self.item_slots if item.activate == "transport_toggle")
@@ -5905,6 +5959,11 @@ def layout_rs_text(facts: VariantFacts) -> str:
     add("    pub obj_entry_per_glyph: u32,")
     add("    pub obj_entry_row_stride: u32,")
     add("    pub obj_rows_per_glyph: u32,")
+    add("    /// The declared vertical offset of this element's **objects**, in pixels (`dy_px`, ladder step")
+    add("    /// (d)): `y` is still the box's cell row, which the `Write` plan addresses, and only the y an")
+    add("    /// object is drawn at moves. Non-zero only on an OBJ element, and only inside its band — the")
+    add("    /// bake refuses either otherwise (`offset-on-bg-element`, `offset-leaves-band`).")
+    add("    pub dy_px: i32,")
     add("}")
     add(f"pub const ELEMENTS: [Element; {len(facts.elements)}] = [")
     for element in facts.elements:
@@ -5932,6 +5991,7 @@ def layout_rs_text(facts: VariantFacts) -> str:
             add(f"        obj_entry_per_glyph: {plan['per_glyph']},")
             add(f"        obj_entry_row_stride: {plan['row_stride']},")
             add(f"        obj_rows_per_glyph: {plan['rows_per_glyph']},")
+        add(f"        dy_px: {element.dy_px},")
         add("    },")
     add("];")
     add("/// Look a generated rectangle up by the name the spec uses. A scene or a renderer asks for a box")
@@ -6377,6 +6437,13 @@ FIXTURE_LEGS = (
      ("obj_chrome_tiles = 206", "obj_chrome_tiles = 8")),
     ("obj-line-over-ceiling", "the derived chrome term exceeds the declared per-line ceiling",
      ("obj_per_line = 64", "obj_per_line = 29")),
+    # Ladder step (d): a declared pixel offset is an OBJ-only property, and it may not move a
+    # drawing out of its band.
+    ("offset-on-bg-element", "a dy_px on the list, a scene element drawn on BG",
+     ('scene="list", x0=0, y0=0, x1=29, y1=15, face="fixture", row_px=16, banks=[0]}',
+      'scene="list", x0=0, y0=0, x1=29, y1=15, face="fixture", row_px=16, banks=[0], dy_px=-4}')),
+    ("offset-leaves-band", "a dy_px that lifts the bar above its band",
+     ('band="title", x0=20, y0=1, x1=29, y1=1}', 'band="title", x0=20, y0=1, x1=29, y1=1, dy_px=-12}')),
     ("scene-items-not-derived", "a scene declaring an item count",
      ('{name="list", phase="2b", band="scene", kind="text", resident=true, min_visible_rows=4',
       '{name="list", phase="2b", band="scene", kind="text", resident=true, min_visible_rows=4, item_count=8')),
