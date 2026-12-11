@@ -1540,7 +1540,7 @@ no ROM wait states or prefetch (R3), so hardware is stricter than every mGBA fig
 
 | item | budget | basis |
 |---|---|---|
-| code, tables, headers, metadata | 256 KiB reserve | reserved before the encoder sizes the audio, so code growth never silently eats samples; the real figure is the linker map |
+| code, tables, headers, metadata | 512 KiB reserve | reserved before the encoder sizes the audio, so code growth never silently eats samples; the real figure is the linker map. **Was 256 KiB until 2026-12-11**, when the real figure was measured at 414,069 B (the listener image) and 420,053 B (audited) and a 45-minute album passed `over-budget` only to fail the link 91,684 B past the cart (`CODE_RESERVE_BYTES` in `scripts/album_bake.py` has the measurement) |
 | `ALBM1` | ~64 B + 32 B a track + strings | §4.3 |
 | `ART1` | 7–20 KiB | §7 |
 | `ALVZ1` | 0 without `[viz]`; 12 B/s for `loud` + `beat` (~32 KB per 45 min, 0.10 % of the cart, measured); `bands` is not built | §8 |
