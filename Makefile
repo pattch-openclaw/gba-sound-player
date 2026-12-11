@@ -396,9 +396,10 @@ ULI_PIN_BIN ?= crates/uli-lite/target/$(HOST_TRIPLE)/release/examples/gen_album_
 # reference decoder the way the app plays it, folded with `gba-playback`'s own functions.
 ULI_FOLD_BIN ?= crates/uli-playback/target/$(HOST_TRIPLE)/release/examples/gen_track_folds
 # The environment a `uli2` bake needs: the three host tools by absolute path (the bake refuses rather
-# than guessing cargo's target directory) and the encoder's thread count.
+# than guessing cargo's target directory) and the encoder's thread count:
+# `ULI2_THREADS` from the environment if set (the name the album docs use), else `ULI_ALBUM_THREADS`.
 ALBUM_ULI2_TOOL_ENV = ULI_ENC_BIN=$(abspath $(ULI_ENC_BIN)) ULI_PIN_BIN=$(abspath $(ULI_PIN_BIN)) \
-	ULI_FOLD_BIN=$(abspath $(ULI_FOLD_BIN)) ULI2_THREADS=$(ULI_ALBUM_THREADS)
+	ULI_FOLD_BIN=$(abspath $(ULI_FOLD_BIN)) ULI2_THREADS=$(or $(ULI2_THREADS),$(ULI_ALBUM_THREADS))
 # How many `uli-enc` tests must run for the gate to count as having run anything.
 # Raise it when tests are added; the gate refuses to pass below it, so a suite that
 # fails to compile, is renamed out of `tests/`, or is filtered away cannot quietly
