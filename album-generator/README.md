@@ -90,9 +90,16 @@ album-generator/generate.sh -i       # or: make album-generate-interactive
    | `c` | switch between ULI2 (the default) and FLAC for this run |
    | `q` | quit |
 
-The first bake of an album encodes its audio, which takes about 0.7 s per second of music on this
-project's reference host (a 40-minute album: about half an hour). Baking the same audio again takes
-under a minute.
+The first bake of an album encodes its audio. That takes about 0.8 s per second of music on 4
+cores (a 40-minute album: about half an hour), and less with more cores. A progress bar shows how far
+it has got and how long is left:
+
+```
+  uli-enc: [##########--------------]  42% · 13:05 elapsed · about 18:10 left
+```
+
+Baking the same audio again takes under a minute. Changing `ULI2_THREADS` re-encodes everything once
+(it is part of the cache key).
 
 ## Fixing what the scan got wrong
 

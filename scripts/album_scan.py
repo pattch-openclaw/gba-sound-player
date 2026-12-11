@@ -62,9 +62,11 @@ IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif")
 COVER_STEMS = ("cover", "front", "folder", "albumart", "album")
 #: Codecs that already threw audio away: re-encoding them to ULI2 loses quality twice.
 LOSSY_CODECS = {"mp3", "mp2", "aac", "vorbis", "opus", "wmav1", "wmav2", "ac3", "eac3"}
-#: ULI2's first encode on the reference host (an arm64 board), per second of audio
-#: (ALBUM-BAKE.md "How long"). Printed as an estimate; a repeat encode hits the cache.
-ENCODE_SECONDS_PER_AUDIO_SECOND = 0.7
+def encode_wall(seconds: float) -> float:
+    """A first encode's wall time on this machine, the bake's own estimate (`encode_estimate`:
+    measured CPU per second of audio over the cores the encoder can use)."""
+    threads = os.environ.get("ULI2_THREADS", "8")
+    return bake.encode_estimate(seconds, int(threads) if threads.isdigit() else 8)
 #: A leading track number in a file name: `01 `, `1-03 ` (disc 1, track 3), `A1 ` (vinyl side A).
 #: The separator after it is part of the match, so the rest of the name is the title.
 FILE_NUMBER = re.compile(
@@ -755,8 +757,8 @@ def _details(derived: Path, backend: str, config_doc: dict, work: Path) -> tuple
             fit["split"] = parts = split_for(config, facts, samples, discs)
             fit["split_recommended"] = fit["fit_kbps"] is None or fit["fit_kbps"] < SPLIT_RECOMMEND_KBPS
             lines += split_lines(parts, samples, config.rate_hz, discs, fit["split_recommended"])
-        lines.append(f"encode: about {_minutes(seconds * ENCODE_SECONDS_PER_AUDIO_SECOND)} the first time "
-                     "(ULI2, on the reference host); a repeat of the same audio reads the cache")
+        lines.append(f"encode: about {_minutes(encode_wall(seconds))} the first time "
+                     f"(ULI2, on this machine's {os.cpu_count()} cores); a repeat of the same audio reads the cache")
     else:
         lines.append(f"codec: FLAC, lossless; its size is known only after the pack. It fits far less "
                      f"audio than ULI2 (about {bake.R2_MINUTES_PER_CART:g} minutes of music on a 32 MiB "
@@ -917,15 +919,16 @@ def split_interactive(assets: Path, parts: list[tuple[int, int]], variant: str) 
         if summary.fit:
             seconds += summary.fit["seconds"]
     answer = _ask(f"Bake all {len(folders)} now, one after another (about "
-                  f"{_minutes(seconds * ENCODE_SECONDS_PER_AUDIO_SECOND)} of encoding the first time)? [y/N] ")
+                  f"{_minutes(encode_wall(seconds))} of encoding the first time)? [y/N] ")
     if answer.lower() != "y":
         print("Each part is now an album folder of its own: pick it from the list, or run")
         print(f"  album-generator/generate.sh --album {shlex.quote(folders[0].name)}")
         return 0
-    for folder in folders:
+    for index, folder in enumerate(folders, 1):
         command = [str(GENERATE), "--assets", str(folder), "--backend", "uli2"]
         if variant:
             command += ["--variant", variant]
+        print(f"\n=== part {index} of {len(folders)}: {folder.name} ===")
         print("$ " + " ".join(shlex.quote(c) for c in command))
         code = subprocess.run(command).returncode
         if code != 0:
