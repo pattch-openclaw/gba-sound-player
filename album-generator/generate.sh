@@ -192,7 +192,7 @@ if [ "$interactive" -eq 1 ]; then
 	fi
 	pick=()
 	[ "$assets_given" -eq 1 ] && pick=(--assets "$assets")
-	exec python3 scripts/album_scan.py interactive "${pick[@]}" \
+	exec python3 scripts/album_scan.py interactive ${pick[@]+"${pick[@]}"} \
 		--backend "$backend" ${variant:+--variant "$variant"}
 fi
 
