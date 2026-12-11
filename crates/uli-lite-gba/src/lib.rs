@@ -103,21 +103,21 @@ mod tables {
 #[cfg(all(not(feature = "iwram-tables"), feature = "iwram-tw"))]
 mod tables {
     pub use uli_lite::tables_data::{PERM, POST, PRE, WIN};
-    #[unsafe(link_section = ".iwram")]
+    #[cfg_attr(target_arch = "arm", unsafe(link_section = ".iwram"))]
     pub static TW: [i32; 504] = uli_lite::tables_data::TW;
 }
 
 #[cfg(feature = "iwram-tables")]
 mod tables {
-    #[unsafe(link_section = ".iwram")]
+    #[cfg_attr(target_arch = "arm", unsafe(link_section = ".iwram"))]
     pub static PERM: [u16; 256] = uli_lite::tables_data::PERM;
-    #[unsafe(link_section = ".iwram")]
+    #[cfg_attr(target_arch = "arm", unsafe(link_section = ".iwram"))]
     pub static PRE: [i32; 512] = uli_lite::tables_data::PRE;
-    #[unsafe(link_section = ".iwram")]
+    #[cfg_attr(target_arch = "arm", unsafe(link_section = ".iwram"))]
     pub static POST: [i32; 512] = uli_lite::tables_data::POST;
-    #[unsafe(link_section = ".iwram")]
+    #[cfg_attr(target_arch = "arm", unsafe(link_section = ".iwram"))]
     pub static TW: [i32; 504] = uli_lite::tables_data::TW;
-    #[unsafe(link_section = ".iwram")]
+    #[cfg_attr(target_arch = "arm", unsafe(link_section = ".iwram"))]
     pub static WIN: [i32; 512] = uli_lite::tables_data::WIN;
 }
 
