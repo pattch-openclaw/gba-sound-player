@@ -3110,7 +3110,7 @@ LAYOUT_REGISTER = (
 #: Phase-1 `track-count` refusal under its §9.0 name: the row always existed, the
 #: register is what had it unowned.
 BUDGET_REGISTER = (
-    ("over-budget", "code reserve (§10.1's 256 KiB) + ALBM1 (with its audio asset region inside it) + the art term exceeds the declared cart"),
+    ("over-budget", "code reserve (§10.1's 512 KiB) + ALBM1 (with its audio asset region inside it) + the art term exceeds the declared cart"),
     ("over-track-count", "more tracks than ALBM1 can carry (more than 32), refused at the config before a byte is packed"),
 )
 
@@ -3166,9 +3166,15 @@ PALETTE_ROLES = ("text", "chrome", "art", "viz", "game")
 
 #: §10.1's cart budget, re-homed to this tool by 2b PR-(1) (§9.0's register row:
 #: "a generator that cannot say 'this album does not fit' is not a budget tool").
-#: The code reserve is the 256 KiB §10.1 reserves *before* the encoder sizes audio;
-#: a 4 bpp tile is 32 B, which is what prices an art box until `album_art.py` exists.
-CODE_RESERVE_BYTES = 256 * 1024
+#: The code reserve is what §10.1 reserves *before* the encoder sizes audio: every ROM byte that
+#: is not ALBM1, ART1 or ALVZ1 (code, the IWRAM/EWRAM load images, glyphs, layout, chrome).
+#: It was 256 KiB until 2026-12-11, when a 45-minute album that passed `over-budget` failed to
+#: link 91,684 B past the cart. Measured that day as ROM size − (albm1 + art1 + alvz1) on the
+#: tracked album: 420,053 B for the audited image (`make album-rom`) and 414,069 B
+#: for the listener image `generate.sh` builds. 512 KiB keeps 104–110 KB of margin for per-album
+#: glyphs and art and for code growth; the linker is still the final word.
+#: A 4 bpp tile is 32 B, which is what prices an art box until `album_art.py` exists.
+CODE_RESERVE_BYTES = 512 * 1024
 ART_TILE_BYTES = 32
 REPORT_SCHEMA = "album-layout-report/1"
 
@@ -5852,7 +5858,7 @@ def report_text(spec: LayoutSpec, facts_list: list[VariantFacts],
         f"hardware_pool_slots={spec.pool_slots}",
         f"hardware_resident_scene_max={spec.resident_scene_max}",
         f"layout_code_reserve_bytes={CODE_RESERVE_BYTES}",
-        "layout_source=ALBUM-PLAYER.md §10.1 (the code reserve is 256 KiB); §5.1/R14 for the pool terms",
+        "layout_source=ALBUM-PLAYER.md §10.1 (the code reserve is 512 KiB); §5.1/R14 for the pool terms",
     ]
     lines.append("")
     lines.append("[chrome palette]")
