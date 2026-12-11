@@ -184,9 +184,14 @@ pub fn collect_frames(
 /// and the returned λ centres the first real search window.
 ///
 /// The coding is the same [`rd::measure`] the search uses, at `mu = 0`; the stats come from
-/// `collect_frames`, so the initial pass and the retrain share one collector. Sequential on
-/// purpose: the counts are integers and order-free, but the centroid sums are floating point,
-/// and one fixed order makes the tables reproducible.
+/// `collect_frames`, so the initial pass and the retrain share one collector.
+///
+/// **What is parallel, and why the bytes cannot change.** The probes and each round's final
+/// coding run on `threads` workers (`par_map`): a frame's measurement depends only on that
+/// frame, a probe's answer is an integer sum (order-free), and the codings are stored by frame
+/// index. `collect_frames` stays sequential on purpose: its centroid sums are floating point,
+/// and one fixed order makes the tables reproducible. The probes were most of an album's
+/// encode time on one core (a full album measured at 100 % of one core in this function).
 pub fn initial_train(
     samples: &Samples,
     n_samples: usize,
@@ -194,6 +199,7 @@ pub fn initial_train(
     tables: &DefaultTables,
     target: f64,
     kappa: f64,
+    threads: usize,
 ) -> Result<(DefaultTables, f64), crate::Error> {
     let nf = w.len();
     let frames: Vec<usize> = (0..nf).step_by(8).collect();
@@ -213,13 +219,16 @@ pub fn initial_train(
         for _probe in 0..9 {
             let mid = 0.5 * (lo + hi);
             let lambda = mid.exp();
+            let bits = par_map(n, threads, |i| {
+                let g = rd::g_guess(lambda, w[frames[i]], kappa);
+                rd::measure(&coefs[i], &t, g, true, kappa, 0.0).map(|(point, _)| point.bits)
+            });
             let mut sum = 0u64;
-            for (i, &f) in frames.iter().enumerate() {
-                let g = rd::g_guess(lambda, w[f], kappa);
-                let (point, _) = rd::measure(&coefs[i], &t, g, true, kappa, 0.0)?;
+            for b in bits {
                 // The rate includes the one-bit frame header; `measure` reports bands only,
                 // so add the header bit when comparing sampled bits/frame with the target.
-                sum += point.bits + 1;
+                // In frame order, so an error is the first frame's, as when this was a loop.
+                sum += b? + 1;
             }
             if sum as f64 / n as f64 > target {
                 lo = mid;
@@ -232,10 +241,13 @@ pub fn initial_train(
         let mut g_all = vec![0i32; nf];
         let ms_all = vec![true; nf];
         let mut chans = vec![[quant::Chan::empty(), quant::Chan::empty()]; nf];
-        for (i, &f) in frames.iter().enumerate() {
-            let g = rd::g_guess(lam, w[f], kappa);
+        let coded = par_map(n, threads, |i| {
+            let g = rd::g_guess(lam, w[frames[i]], kappa);
+            rd::measure(&coefs[i], &t, g, true, kappa, 0.0).map(|(_, ch)| (g, ch))
+        });
+        for (&f, result) in frames.iter().zip(coded) {
+            let (g, ch) = result?;
             g_all[f] = g;
-            let (_, ch) = rd::measure(&coefs[i], &t, g, true, kappa, 0.0)?;
             chans[f] = ch;
         }
         let content = Content::coded(GPlan::new(g_all, ms_all), chans);
@@ -243,6 +255,31 @@ pub fn initial_train(
         t = build(&t, &st);
     }
     Ok((t, lam))
+}
+
+/// `f(i)` for every `i` in `0..n`, on up to `threads` workers, returned in index order. Each
+/// worker takes one contiguous range (`plan::chunks`, as the search and the emit pass do), so
+/// the result is the same for any thread count whenever `f(i)` depends only on `i`.
+fn par_map<T, F>(n: usize, threads: usize, f: F) -> Vec<T>
+where
+    T: Send,
+    F: Fn(usize) -> T + Sync,
+{
+    let ranges = crate::plan::chunks(n, threads.max(1));
+    if ranges.len() <= 1 {
+        return (0..n).map(&f).collect();
+    }
+    let f = &f;
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = ranges
+            .into_iter()
+            .map(|range| scope.spawn(move || range.map(f).collect::<Vec<T>>()))
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().expect("a training thread panicked"))
+            .collect()
+    })
 }
 
 /// Rebuild the tables from counts, keeping every structural row of `base`.

@@ -391,6 +391,7 @@ pub fn encode_with_tables(input: &Args, tables: &DefaultTables) -> Result<Output
             tables,
             target_bits / nf as f64 * 0.985,
             kappa,
+            threads,
         )?;
         let initial = if train { trained } else { tables.clone() };
 

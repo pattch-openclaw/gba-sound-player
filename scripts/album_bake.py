@@ -790,8 +790,9 @@ def uli2_tools() -> tuple[Path, Path, Path]:
 #: 2026-12-11 on a 2-minute clip of the tracked album at the product density, uncached, 4 vCPUs:
 #: 301 s of CPU for 120 s of audio (2.51), 94 s of wall time (0.79 s a second of audio).
 ULI2_ENCODE_CPU_PER_AUDIO_SECOND = 2.5
-#: The same run kept 3.2 of its 4 cores busy (301 / 94): the training pass is single-threaded.
-#: The up-front estimate assumes that share of min(cores, threads).
+#: The same run kept 3.2 of its 4 cores busy (301 / 94), when the training pass was still
+#: single-threaded; it is parallel since `perf(uli-enc)`, so this share is now a cautious one.
+#: The up-front estimate assumes it of min(cores, threads).
 ULI2_ENCODE_CORE_SHARE = 0.8
 
 

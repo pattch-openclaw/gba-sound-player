@@ -134,8 +134,12 @@ and play from power-on (ruled 2026-12-08). Both images will then open on the fir
 **How long.** The ULI2 encode is the slow part. It costs about **2.5 s of CPU per second of
 audio**, spread over up to `ULI2_THREADS` cores (default 8). Measured 2026-12-11 with 4 cores:
 0.79 s of wall time per second of audio, so a 40-minute album takes about 32 minutes. More cores
-make it faster, but not quite proportionally, because one early pass uses a single core. A repeat
-build of the same audio reads the encode cache and takes under a minute. FLAC encodes much faster.
+make it faster: a 44-minute album baked in 12 minutes on an M3 Max with `ULI2_THREADS=32`,
+reported 2026-12-11 with the encoder before its training pass used every thread. That pass ran
+the first few minutes on one core; since `perf(uli-enc)` it uses every thread too, so a bake now
+starts faster and its early time-left estimate is no longer inflated (2-minute clip, 4 threads:
+118 s → 102 s, bytes identical). A repeat build of the same audio reads the encode cache and takes
+under a minute. FLAC encodes much faster.
 
 **Watching a bake.** `generate.sh` numbers its three steps (check, bake and build, copy) and prints
 the total time at the end. Before encoding, the bake prints its estimate for this machine. During
