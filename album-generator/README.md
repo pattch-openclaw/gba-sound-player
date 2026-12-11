@@ -52,7 +52,18 @@ album-generator/generate.sh -i       # or: make album-generate-interactive
 2. **The first time, the folder is scanned** into `album.toml`. Each value has a comment saying where
    it came from (a tag, the folder name, a file name). Lines starting `# check:` mark what the scan
    was unsure of, e.g. track tags that disagree with the file names, or several images.
-3. **Review the screen:**
+3. **Choose the visualiser.** You're asked once per album; press Enter to accept each default:
+
+   | question | default | what it does |
+   |---|---|---|
+   | Visualiser on? | yes | analyses the music once at bake time; adds a level-meter screen (`L`/`R`) |
+   | Pulse on the beat? | off | the cover and backdrop brighten on each beat: `off`, `subtle`, `medium`, `strong` |
+   | Backdrop picture? | `pirate-bg` | a picture behind every screen, from `assets/backgrounds/`, or `none` |
+   | Scroll the backdrop? | yes | it drifts with the music; `n` keeps it still |
+
+   An album folder scanned before this question existed is asked the first time you open it. Press
+   `v` later to change your answers; `Select` on the GBA hides and shows the backdrop.
+4. **Review the screen:**
    ```
    == Harbour Lights - Night Swim (2019) — ULI2 ==
    'Night Swim' by 'Harbour Lights', 2019
@@ -66,21 +77,29 @@ album-generator/generate.sh -i       # or: make album-generate-interactive
    ```
    The GBA shows titles in plain ASCII (`Björk` becomes `Bjork`) and shortens titles too long for
    the screen; both are listed here, so nothing surprises you on the cart.
-4. **Choose:**
+5. **Choose:**
 
    | key | does |
    |---|---|
    | `b` | bake the ROM into `build/` (offered only when every check passes) |
    | `e` | open `album.toml` in your editor (`$VISUAL`, `$EDITOR`, else nano/vi), then review again |
-   | `r` | scan the folder again (the old `album.toml` is kept as `album.toml.bak`) |
+   | `v` | change the visualiser: on/off, pulse, backdrop, scrolling |
+   | `r` | scan the folder again (the old `album.toml` is kept as `album.toml.bak`; your visualiser choice is kept) |
    | `k` | set the ULI2 bitrate, for an album too long for one cart |
    | `s` | split an album too long for one cart into several ROMs, at full quality |
    | `c` | switch between ULI2 (the default) and FLAC for this run |
    | `q` | quit |
 
-The first bake of an album encodes its audio, which takes about 0.7 s per second of music on this
-project's reference host (a 40-minute album: about half an hour). Baking the same audio again takes
-under a minute.
+The first bake of an album encodes its audio. That takes about 0.8 s per second of music on 4
+cores (a 40-minute album: about half an hour), and less with more cores. A progress bar shows how far
+it has got and how long is left:
+
+```
+  uli-enc: [##########--------------]  42% · 13:05 elapsed · about 18:10 left
+```
+
+Baking the same audio again takes under a minute. Changing `ULI2_THREADS` re-encodes everything once
+(it is part of the cache key).
 
 ## Fixing what the scan got wrong
 

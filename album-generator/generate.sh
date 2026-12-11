@@ -41,8 +41,10 @@ QUICK START
                                                  build it, no questions asked
 
 The interactive screen shows each title as the GBA shows it, the cover as drawn, and whether
-the album fits the 32 MiB cart. From there: [b]ake, [e]dit album.toml, [r]escan, [k] lower the
-ULI2 bitrate, [s]plit an album too long for one cart into several, [c] switch codec, [q]uit.
+the album fits the 32 MiB cart. It asks once per album about the visualiser (default: on, no
+pulse, the pirate-bg backdrop scrolling). From there: [b]ake, [e]dit album.toml, [v]isualiser,
+[r]escan, [k] lower the ULI2 bitrate, [s]plit an album too long for one cart into several,
+[c] switch codec, [q]uit.
 Details: album-generator/README.md and album-generator/ALBUM-BAKE.md.
 
 album:
@@ -197,6 +199,9 @@ fi
 # Derive the config (RB-1.3). The helper reads the album file, applies the fallbacks, copies
 # [art]/[out]/[layout] from the tracked album.toml and prints every decision it made.
 if [ "$audited" -eq 1 ]; then audited_flag="--audited"; else audited_flag=""; fi
+SECONDS=0  # bash's own clock, for the total printed at the end
+if [ "$check_only" -eq 1 ]; then steps=1; else steps=3; fi
+echo "generate.sh: step 1 of $steps: checking the album (seconds; nothing is encoded yet)"
 python3 scripts/album_generate.py derive --assets "$assets" --backend "$backend" \
 	${variant:+--variant "$variant"} ${audited_flag:+"$audited_flag"} \
 	$([ "$verdict" -eq 1 ] && echo --verdict) --out "$derived"
@@ -219,16 +224,21 @@ fi
 
 # One make call bakes and builds (both targets depend on album-bake). There is one implementation
 # of "make a ROM" (ALBUM-PLAYER.md §12.1); this script only chooses which.
+echo
+echo "generate.sh: step 2 of 3: baking the audio and building the ROM. New audio is encoded first,"
+echo "  the long step, with a progress bar; audio encoded before is read from the cache in seconds."
 echo "generate.sh: make $rom_target BACKEND=$backend ALBUM=${derived#"$repo"/}"
 rm -f "$made"
 make --no-print-directory "$rom_target" ALBUM="$derived" BACKEND="$backend"
 [ -f "$made" ] || { echo "generate.sh: make $rom_target finished but $made is missing" >&2; exit 1; }
 
+echo "generate.sh: step 3 of 3: copying the ROM to ${build#"$repo"/}/"
 mkdir -p "$build"
 cp "$made" "$build/$name"
 
 echo
 echo "generate.sh: built ${build#"$repo"/}/$name ($(wc -c < "$build/$name") bytes, $backend)"
+printf 'generate.sh: done in %d:%02d\n' $((SECONDS / 60)) $((SECONDS % 60))
 if [ "$audited" -eq 1 ]; then
 	echo "  This is the audited image. It checks the decoded audio against the bake's reference only"
 	echo "  while it plays: run it to the end in mGBA and read the log for 'verdict PASSED'. It opens"

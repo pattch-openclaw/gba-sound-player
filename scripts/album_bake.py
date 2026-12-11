@@ -56,6 +56,8 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import tomllib
 import tokenize
 from pathlib import Path
@@ -781,9 +783,147 @@ def uli2_tools() -> tuple[Path, Path, Path]:
     return resolved["ULI_ENC_BIN"], resolved["ULI_PIN_BIN"], resolved["ULI_FOLD_BIN"]
 
 
-def _forward(cmd: list[str], what: str) -> str:
-    """Run a child, echo its report indented, and turn a non-zero exit into a refusal."""
-    proc = subprocess.run(cmd, capture_output=True, text=True)
+#: The encoder's CPU time per second of album audio, for the encode's progress bar: the bar is
+#: "CPU the encoder has used / CPU this album should need", read from outside the process, so the
+#: encoder, the prep scripts and the encode cache's key are untouched. CPU time (not wall time)
+#: is what makes it machine-neutral: more cores spend it faster, and the ETA follows. Measured
+#: 2026-12-11 on a 2-minute clip of the tracked album at the product density, uncached, 4 vCPUs:
+#: 301 s of CPU for 120 s of audio (2.51), 94 s of wall time (0.79 s a second of audio).
+ULI2_ENCODE_CPU_PER_AUDIO_SECOND = 2.5
+#: The same run kept 3.2 of its 4 cores busy (301 / 94): the training pass is single-threaded.
+#: The up-front estimate assumes that share of min(cores, threads).
+ULI2_ENCODE_CORE_SHARE = 0.8
+
+
+def encode_estimate(audio_seconds: float, threads: int) -> float:
+    """Wall seconds a first encode should take on this machine: the measured CPU per second of
+    audio over the cores the encoder can keep busy. An estimate; the live bar measures the real one."""
+    cores = min(os.cpu_count() or 1, max(1, threads))
+    return audio_seconds * ULI2_ENCODE_CPU_PER_AUDIO_SECOND / (cores * ULI2_ENCODE_CORE_SHARE)
+#: How often the live status line is redrawn, and how often a non-terminal log gets a line.
+PROGRESS_TICK_S = 1.0
+PROGRESS_LOG_EVERY_S = 60.0
+
+
+def _clock(seconds: float) -> str:
+    whole = max(0, int(seconds))
+    hours, rest = divmod(whole, 3600)
+    return f"{hours}:{rest // 60:02d}:{rest % 60:02d}" if hours else f"{rest // 60}:{rest % 60:02d}"
+
+
+def _cpu_seconds(pid: int) -> float | None:
+    """A running process's CPU time so far, all threads: `/proc` on Linux, `ps` elsewhere (macOS)."""
+    try:
+        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
+    except (OSError, IndexError, ValueError):
+        pass
+    try:
+        out = subprocess.run(["ps", "-o", "time=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+    except OSError:
+        return None
+    if not out:
+        return None
+    days, _, clock = out.rpartition("-")
+    seconds = 0.0
+    for part in clock.split(":"):
+        seconds = seconds * 60 + float(part)
+    return seconds + (int(days) * 86400 if days else 0)
+
+
+class _Status:
+    """One live status line under a long child process. On a terminal it is redrawn in place every
+    `PROGRESS_TICK_S`; into a log it is a plain line every `PROGRESS_LOG_EVERY_S`. It only ever
+    *adds* lines: the child's own report is printed after it exits, exactly as before."""
+
+    def __init__(self, what: str, describe) -> None:
+        self.what = what
+        self.describe = describe  # (pid, elapsed seconds) -> the status text
+        self.tty = sys.stdout.isatty()
+        self.stop = threading.Event()
+        self.shown = False
+
+    def run(self, proc: subprocess.Popen) -> None:
+        start = time.monotonic()
+        last_log = start
+        while not self.stop.wait(PROGRESS_TICK_S):
+            elapsed = time.monotonic() - start
+            text = self.describe(proc.pid, elapsed)
+            if self.tty:
+                width = shutil.get_terminal_size((100, 20)).columns - 1
+                sys.stdout.write("\r\033[K" + f"  {self.what}: {text}"[:width])
+                sys.stdout.flush()
+                self.shown = True
+            elif time.monotonic() - last_log >= PROGRESS_LOG_EVERY_S:
+                last_log = time.monotonic()
+                print(f"album_bake: progress: {self.what}: {text}", flush=True)
+
+    def clear(self) -> None:
+        self.stop.set()
+        if self.shown:
+            sys.stdout.write("\r\033[K")
+            sys.stdout.flush()
+
+
+def _bar(fraction: float, width: int = 24) -> str:
+    filled = int(round(max(0.0, min(1.0, fraction)) * width))
+    return "[" + "#" * filled + "-" * (width - filled) + "]"
+
+
+def encode_status(audio_seconds: float):
+    """The encode's status: a bar from the encoder's CPU time against what this album should need,
+    and an ETA from the rate it is being spent at. Held below 100 % until the encoder exits, since
+    the expected figure is an average, not a promise."""
+    expected = max(1.0, audio_seconds * ULI2_ENCODE_CPU_PER_AUDIO_SECOND)
+
+    def describe(pid: int, elapsed: float) -> str:
+        cpu = _cpu_seconds(pid)
+        if cpu is None:
+            return f"encoding · {_clock(elapsed)} elapsed"
+        fraction = min(cpu / expected, 0.99)
+        text = f"{_bar(fraction)} {fraction * 100:3.0f}% · {_clock(elapsed)} elapsed"
+        if elapsed >= 20 and cpu > 0:
+            left = (expected - cpu) / (cpu / elapsed)
+            text += f" · about {_clock(left)} left" if left > 0 else " · finishing"
+        else:
+            text += " · estimating time left"
+        return text
+    return describe
+
+
+def prep_status(prep_dir: Path, n_tracks: int):
+    """Resampling's status: `uli_prep.py` saves one `prep_tmp/NN.npy` per finished track."""
+    seen = [0]
+
+    def describe(_pid: int, elapsed: float) -> str:
+        done = len(list((prep_dir / "prep_tmp").glob("*.npy"))) if (prep_dir / "prep_tmp").is_dir() else 0
+        seen[0] = max(seen[0], done)
+        if seen[0] >= n_tracks:
+            return f"{_bar(1.0)} {n_tracks}/{n_tracks} tracks · joining them · {_clock(elapsed)} elapsed"
+        return f"{_bar(seen[0] / max(1, n_tracks))} {seen[0]}/{n_tracks} tracks · {_clock(elapsed)} elapsed"
+    return describe
+
+
+def elapsed_status(doing: str):
+    return lambda _pid, elapsed: f"{doing} · {_clock(elapsed)} elapsed"
+
+
+def _forward(cmd: list[str], what: str, status=None) -> str:
+    """Run a child, echo its report indented, and turn a non-zero exit into a refusal. With
+    `status`, a live status line shows while it runs (`_Status`); the report is unchanged."""
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    ticker = None
+    if status is not None:
+        line = _Status(what, status)
+        ticker = threading.Thread(target=line.run, args=(proc,), daemon=True)
+        ticker.start()
+    try:
+        stdout, stderr = proc.communicate()
+    finally:
+        if ticker is not None:
+            line.clear()
+            ticker.join()
+    proc = subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
     detail = (proc.stdout or "") + (proc.stderr or "")
     for line in detail.splitlines():
         if line.strip():
@@ -1164,13 +1304,31 @@ def encode_uli2_album(config: Config, wavs: list[Path], titles: list[tuple[str, 
             f"ALBUM_ULI2_NO_CACHE=1 to re-encode"
         )
     else:
+        audio_seconds = total_samples / config.rate_hz
+        print(f"album_bake: uli2: no cached encode for this audio; resampling, then encoding "
+              f"{_clock(audio_seconds)} of audio (the long step: about "
+              f"{_clock(encode_estimate(audio_seconds, int(threads)))} on this machine's "
+              f"{os.cpu_count()} cores)", flush=True)
         _forward([sys.executable, str(ULI_PREP), "--tracklist", str(list_path),
                   "--root", str(REPO), "--out", str(prep_dir),
-                  "--rate", str(config.rate_hz)], "uli_prep")
+                  "--rate", str(config.rate_hz)], "uli_prep",
+                 status=prep_status(prep_dir, len(entries)))
+        encode_start = time.monotonic()
+        encode_cpu = [0.0]
+        describe = encode_status(audio_seconds)
+
+        def watched(pid: int, elapsed: float) -> str:
+            encode_cpu[0] = _cpu_seconds(pid) or encode_cpu[0]
+            return describe(pid, elapsed)
         _forward([str(enc), "--album", str(prep_dir / "album.f32"),
                   "--tracks", str(prep_dir / "tracks.tsv"), "--out", str(blob_path),
                   "--rd", "--budget", str(budget), "--cap", str(ULI2_CAP_PCT),
-                  "--threads", threads], "uli-enc")
+                  "--threads", threads], "uli-enc", status=watched)
+        took = time.monotonic() - encode_start
+        print(f"album_bake: uli2: encoded {_clock(audio_seconds)} of audio in {_clock(took)} "
+              f"({took / audio_seconds:.2f} s a second of audio"
+              + (f"; about {encode_cpu[0]:.0f} s of CPU, {encode_cpu[0] / audio_seconds:.2f} a second"
+                 if encode_cpu[0] else "") + ")", flush=True)
         if cached is not None:
             cached.parent.mkdir(parents=True, exist_ok=True)
             partial = cached.with_suffix(".partial")
@@ -1185,7 +1343,8 @@ def encode_uli2_album(config: Config, wavs: list[Path], titles: list[tuple[str, 
     # folds the same per-frame int8 hashes on the ROM, which is what makes the
     # number comparable across the seam (and what W3.3's parity leg will re-use).
     pin_path = prep_dir / "album_pin.rs"
-    _forward([str(pin_tool), str(blob_path), str(pin_path)], "gen_album_pin")
+    _forward([str(pin_tool), str(blob_path), str(pin_path)], "gen_album_pin",
+             status=elapsed_status("decoding the whole album to pin its output"))
     pin = read_gen_consts(pin_path, {"N_FRAMES", "EXPECTED_INT8"})
     if pin["N_FRAMES"] != ula2["n_frames"]:
         raise Refusal(
@@ -1197,7 +1356,8 @@ def encode_uli2_album(config: Config, wavs: list[Path], titles: list[tuple[str, 
     # re-decoded the way the app plays it (seek, preroll, whole frames to `end_of_track`),
     # widened `<< 8` and folded with `gba-playback`'s own functions. Generated by the portable
     # reference decoder, so a ROM that matches them decoded these bytes as the reference does.
-    folds = read_track_folds(_forward([str(fold_tool), str(blob_path)], "gen_track_folds"))
+    folds = read_track_folds(_forward([str(fold_tool), str(blob_path)], "gen_track_folds",
+                                      status=elapsed_status("decoding each track as the player plays it")))
     if len(folds) != len(prepared):
         raise Refusal(
             "manifest-samples",

@@ -36,8 +36,14 @@ ROM: album-generator/build/night-swim.gba
 cover preview (as the GBA draws it): …/album-generator/build/night-swim-cover-preview.png
 check: order: the track tags and the file names disagree; the tags were used. …
 
-[b]ake, [e]dit album.toml, [r]escan the folder, [k] set the ULI2 bitrate, [c]odec: use FLAC, [q]uit?
+[b]ake, [e]dit album.toml, [v]isualiser, [r]escan the folder, [k] set the ULI2 bitrate, [c]odec: use FLAC, [q]uit?
 ```
+
+- **The visualiser is asked once per album**, right after the scan (or the first time an older album
+  file is opened): on or off, the beat pulse, the backdrop picture and whether it scrolls. The
+  defaults (on, pulse `off`, `pirate-bg`, scrolling) are what a plain `--scan` writes too. `[v]`
+  changes the answers later, and "off" is remembered as a `# viz: off` line. The answers become the
+  album file's `[viz]` keys, described below.
 
 - **How the scan decides.** Title, artist and year come from the tags, falling back to the folder name
   (`Artist - Album (Year)`). The order comes from the disc and track tags, else from the file names in
@@ -125,9 +131,30 @@ and play from power-on (ruled 2026-12-08). Both images will then open on the fir
 `--audited` will work for a one-track album too. This is planned as the first RB-2 step
 (`ALBUM-PLAYER.md` §9.2), not done yet.
 
-**How long.** The ULI2 encode is the slow part, about 0.7 s per second of audio on this project's
-reference host (an arm64 board), so a 40-minute album takes about half an hour. A repeat build of
-the same audio reads the encode cache and takes under a minute. FLAC encodes much faster.
+**How long.** The ULI2 encode is the slow part. It costs about **2.5 s of CPU per second of
+audio**, spread over up to `ULI2_THREADS` cores (default 8). Measured 2026-12-11 with 4 cores:
+0.79 s of wall time per second of audio, so a 40-minute album takes about 32 minutes. More cores
+make it faster, but not quite proportionally, because one early pass uses a single core. A repeat
+build of the same audio reads the encode cache and takes under a minute. FLAC encodes much faster.
+
+**Watching a bake.** `generate.sh` numbers its three steps (check, bake and build, copy) and prints
+the total time at the end. Before encoding, the bake prints its estimate for this machine. During
+the encode, a live line shows how far it has got:
+
+```
+  uli-enc: [##########--------------]  42% · 13:05 elapsed · about 18:10 left
+```
+
+The percentage is the CPU time the encoder has used against what an album this long needs, read
+from outside the encoder (so the encoder and its cache are untouched). The time left follows how
+fast this machine is spending it, so within a minute or two you know whether to wait. It holds
+below 100 % until the encoder exits. Resampling shows tracks done, and the two decode checks
+show elapsed time. Into a log file instead of a terminal, the same status is a plain
+`album_bake: progress:` line once a minute.
+
+**Changing `ULI2_THREADS` re-encodes once.** The thread count is part of the encode cache's key,
+so audio encoded with one setting is not found under another, even though the encoded bytes are
+the same. Pick a value and keep it.
 
 When you are done: `./generate.sh --clean` removes the intermediates and keeps `build/`.
 `./generate.sh --clean-all` also removes `build/`. Neither touches the encode cache, which
