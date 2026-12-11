@@ -41,8 +41,10 @@ QUICK START
                                                  build it, no questions asked
 
 The interactive screen shows each title as the GBA shows it, the cover as drawn, and whether
-the album fits the 32 MiB cart. From there: [b]ake, [e]dit album.toml, [r]escan, [k] lower the
-ULI2 bitrate, [s]plit an album too long for one cart into several, [c] switch codec, [q]uit.
+the album fits the 32 MiB cart. It asks once per album about the visualiser (default: on, no
+pulse, the pirate-bg backdrop scrolling). From there: [b]ake, [e]dit album.toml, [v]isualiser,
+[r]escan, [k] lower the ULI2 bitrate, [s]plit an album too long for one cart into several,
+[c] switch codec, [q]uit.
 Details: album-generator/README.md and album-generator/ALBUM-BAKE.md.
 
 album:

@@ -36,8 +36,14 @@ ROM: album-generator/build/night-swim.gba
 cover preview (as the GBA draws it): …/album-generator/build/night-swim-cover-preview.png
 check: order: the track tags and the file names disagree; the tags were used. …
 
-[b]ake, [e]dit album.toml, [r]escan the folder, [k] set the ULI2 bitrate, [c]odec: use FLAC, [q]uit?
+[b]ake, [e]dit album.toml, [v]isualiser, [r]escan the folder, [k] set the ULI2 bitrate, [c]odec: use FLAC, [q]uit?
 ```
+
+- **The visualiser is asked once per album**, right after the scan (or the first time an older album
+  file is opened): on or off, the beat pulse, the backdrop picture and whether it scrolls. The
+  defaults (on, pulse `off`, `pirate-bg`, scrolling) are what a plain `--scan` writes too. `[v]`
+  changes the answers later, and "off" is remembered as a `# viz: off` line. The answers become the
+  album file's `[viz]` keys, described below.
 
 - **How the scan decides.** Title, artist and year come from the tags, falling back to the folder name
   (`Artist - Album (Year)`). The order comes from the disc and track tags, else from the file names in

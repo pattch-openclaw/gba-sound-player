@@ -72,6 +72,13 @@ FILE_NUMBER = re.compile(
     r"(?!\d)\s*(?:[-._)]\s*)*"
 )
 YEAR = re.compile(r"(?<!\d)(1[89]\d\d|20\d\d)(?!\d)")
+#: The visualiser a scanned album starts with (ruled 2026-12-10): on, no pulse, the pirate backdrop
+#: scrolling at its normal speed. Every value is one the bake already accepts (`album_bake.VIZ_*`).
+VIZ_DEFAULT = {"streams": ["loud", "beat"], "cover_pulse": "off", "backdrop": "pirate-bg",
+               "backdrop_speed": "normal", "backdrop_pulse": "off"}
+#: The comment a "visualiser off" choice leaves, so the interactive loop does not ask again.
+VIZ_OFF_MARK = "# viz: off"
+BACKGROUNDS = REPO / "assets" / "backgrounds"
 #: Below this density the menu recommends a split over `[out] uli2_kbps`. It is the lowest density
 #: this tree has baked (2026-12-10, 64 kbit/s, host-decoded, never listened to); nothing below it
 #: has even been encoded here.
@@ -363,6 +370,7 @@ def scan_text(scan: Scan, assets: Path) -> str:
             lines.append(f"{key:<6} = {v(value)}  # {source}")
     if scan.cover is not None:
         lines += ["", "[art]", f"cover = {v(scan.cover[0])}  # {scan.cover[1]}"]
+    lines += [""] + viz_lines(VIZ_DEFAULT)
     lines += [
         "",
         "# For an album too long for the cart at ULI2's product density (about 102 kbit/s, ~40 min):",
@@ -424,6 +432,117 @@ def set_kbps(path: Path, kbps: int | None) -> None:
     if doc.get("out", {}).get("uli2_kbps") != kbps:
         raise AssertionError(f"set_kbps({kbps}) did not read back")
     path.write_text(text, encoding="utf-8")
+
+
+# --- the visualiser ----------------------------------------------------------------------
+
+VIZ_COMMENTS = {
+    "streams": "the music analysis the visualiser reads (adds a level-meter screen, L/R)",
+    "cover_pulse": "the cover brightens on each beat: off, subtle, medium or strong",
+    "backdrop": "a scrolling picture behind every screen, from assets/backgrounds/, or \"none\"",
+    "backdrop_speed": "still (no scrolling), slow, normal or fast",
+    "backdrop_pulse": "the backdrop brightens on each beat: off, subtle, medium or strong",
+    "backdrop_motion": "music (follows the loudness) or steady (one even speed)",
+}
+
+
+def viz_lines(viz: dict) -> list[str]:
+    v = gen._toml_value
+    return ["[viz]  # the visualiser; the interactive generator's [v] changes it"] + [
+        f"{key} = {v(value)}  # {VIZ_COMMENTS.get(key, '')}".rstrip(" #") for key, value in viz.items()]
+
+
+def backgrounds() -> list[str]:
+    """The backdrop pictures this tree has: `assets/backgrounds/<name>.aseprite`."""
+    return sorted(p.stem for p in BACKGROUNDS.glob("*.aseprite"))
+
+
+def viz_state(path: Path) -> dict | None | str:
+    """The album file's visualiser: its `[viz]` table, None when the person turned it off, or
+    "unasked" when the file says neither (an album file from before the question existed)."""
+    text = path.read_text(encoding="utf-8")
+    doc = tomllib.loads(text)
+    if "viz" in doc:
+        return doc["viz"]
+    if any(line.startswith(VIZ_OFF_MARK) for line in text.splitlines()):
+        return None
+    return "unasked"
+
+
+def set_viz(path: Path, viz: dict | None) -> None:
+    """Write the visualiser choice into an album file, keeping every other line. The old `[viz]`
+    header and the key lines under it go; `None` leaves `VIZ_OFF_MARK` instead. The new block goes
+    where the old one was, else before the first `[[track]]`. The result is re-read to prove it."""
+    lines = path.read_text(encoding="utf-8").splitlines()
+    lines = [line for line in lines if not line.startswith(VIZ_OFF_MARK)]
+    header = re.compile(r"^\s*\[\s*viz\s*\]")
+    at = next((i for i, line in enumerate(lines) if header.match(line)), None)
+    if at is not None:
+        end = at + 1
+        while end < len(lines) and (re.match(r"^\s*[A-Za-z_]+\s*=", lines[end]) or not lines[end].strip()):
+            end += 1
+        del lines[at:end]
+    else:
+        at = next((i for i, line in enumerate(lines) if re.match(r"^\s*\[\[\s*track\s*\]\]", line)), len(lines))
+    block = viz_lines(viz) if viz else [f"{VIZ_OFF_MARK} (no music analysis, no backdrop, no pulse); the "
+                                        "interactive generator's [v] turns it on"]
+    lines[at:at] = block + [""]
+    text = "\n".join(lines) + "\n"
+    if tomllib.loads(text).get("viz") != (viz or None):
+        raise AssertionError("set_viz did not read back")
+    path.write_text(text, encoding="utf-8")
+
+
+def ask_viz(current: dict | None | str, ask=None) -> dict | None:
+    """The visualiser questions. Each default is the album's current choice, else `VIZ_DEFAULT`;
+    pressing Enter keeps it. Returns the `[viz]` table to write, or None for off."""
+    ask = ask or _ask
+    base = dict(VIZ_DEFAULT) if not isinstance(current, dict) else {
+        "cover_pulse": current.get("cover_pulse", "off"),
+        "backdrop": current.get("backdrop", "none"),
+        "backdrop_speed": current.get("backdrop_speed", "normal"),
+        "backdrop_pulse": current.get("backdrop_pulse", "off")}
+    on_default = current is not None
+
+    def choose(prompt: str, options: list[str], default: str) -> str:
+        while True:
+            answer = ask(f"{prompt} [{'/'.join(options)}] ({default}): ").strip().lower() or default
+            if answer in options:
+                return answer
+            print(f"  {answer!r} is not one of {', '.join(options)}")
+
+    print("Visualiser: the player analyses the music once at bake time. That adds a level-meter screen "
+          "(L/R), lets the cover and backdrop pulse on the beat, and lets the backdrop move with the music.")
+    if choose("Visualiser on?", ["y", "n"], "y" if on_default else "n") == "n":
+        return None
+    pulse = choose("Pulse on the beat (cover and backdrop)?", list(bake.VIZ_PULSES),
+                   base["cover_pulse"] if base["cover_pulse"] != "off" else base["backdrop_pulse"])
+    pictures = backgrounds()
+    backdrop = choose("Backdrop picture?", pictures + ["none"],
+                      base["backdrop"] if base["backdrop"] in pictures + ["none"] else "none")
+    viz = {"streams": ["loud", "beat"], "cover_pulse": pulse}
+    if backdrop != "none":
+        scrolling = base["backdrop_speed"] != "still"
+        scroll = choose("Scroll the backdrop?", ["y", "n"], "y" if scrolling else "n")
+        speed = base["backdrop_speed"] if scrolling else "normal"
+        viz.update({"backdrop": backdrop, "backdrop_speed": speed if scroll == "y" else "still",
+                    "backdrop_pulse": pulse})
+        if isinstance(current, dict) and "backdrop_motion" in current:
+            viz["backdrop_motion"] = current["backdrop_motion"]
+    return viz
+
+
+def viz_summary(config) -> str:
+    if not config.viz_streams:
+        return "viz: off (no analysis, no level meter, no pulse, no backdrop) — [v] to change"
+    parts = [f"pulse {config.viz_cover_pulse}"]
+    if config.viz_backdrop:
+        moving = ("not scrolling" if config.viz_backdrop_speed == "still"
+                  else f"scrolling ({config.viz_backdrop_speed}, {config.viz_backdrop_motion})")
+        parts.append(f"backdrop {config.viz_backdrop}, {moving}")
+    else:
+        parts.append("no backdrop")
+    return f"viz: on — {'; '.join(parts)}; level meter on L/R"
 
 
 # --- the split ---------------------------------------------------------------------------
@@ -625,6 +744,7 @@ def _details(derived: Path, backend: str, config_doc: dict, work: Path) -> tuple
     lossy = sorted({c for c in codecs.values() if c in LOSSY_CODECS})
     if lossy:
         lines.append(f"sources: {', '.join(lossy)} is lossy; the ROM re-encodes compressed audio")
+    lines.append(viz_summary(config))
     fit = None
     seconds = sum(samples) / config.rate_hz
     if backend == "uli2":
@@ -691,12 +811,20 @@ def interactive(assets: Path | None, backend: str, variant: str) -> int:
             return 2
     assets = Path(os.path.abspath(assets))
     album_file = assets / gen.ALBUM_FILE
+    scanned = False
     if not album_file.is_file():
         print(f"Scanning {assets.name} ...")
         _, scan = write_scan(assets)
         print(f"Wrote {album_file}")
         for note in scan.notes:
             print(f"  {note}")
+        scanned = True
+    # The visualiser is asked once per album: right after a scan (with the defaults the scan wrote
+    # preselected), and for an album file that records no choice either way.
+    state = viz_state(album_file)
+    if scanned or state == "unasked":
+        print()
+        set_viz(album_file, ask_viz(state))
     while True:
         print()
         print(f"== {assets.name} — {backend.upper()} ==")
@@ -711,7 +839,7 @@ def interactive(assets: Path | None, backend: str, variant: str) -> int:
             choices.append(split_choice + " (recommended)")
         if summary.ok:
             choices.append("[b]ake")
-        choices += ["[e]dit album.toml", "[r]escan the folder"]
+        choices += ["[e]dit album.toml", "[v]isualiser", "[r]escan the folder"]
         if backend == "uli2":
             choices.append("[k] set the ULI2 bitrate")
         if parts and not summary.fit.get("split_recommended"):
@@ -728,7 +856,10 @@ def interactive(assets: Path | None, backend: str, variant: str) -> int:
             _edit(album_file)
         elif answer == "r":
             if _ask("Scan the folder again and replace album.toml (kept as album.toml.bak)? [y/N] ").lower() == "y":
+                kept = viz_state(album_file)
                 _, scan = write_scan(assets, rescan=True)
+                if kept != "unasked":
+                    set_viz(album_file, kept)  # a rescan reads the folder again, not the visualiser choice
                 for note in scan.notes:
                     print(f"  {note}")
         elif answer == "k" and backend == "uli2":
@@ -746,6 +877,8 @@ def interactive(assets: Path | None, backend: str, variant: str) -> int:
                 set_kbps(album_file, int(raw))
             else:
                 print(f"{raw!r} is not a whole number of kbit/s")
+        elif answer == "v":
+            set_viz(album_file, ask_viz(viz_state(album_file)))
         elif answer == "s" and parts:
             code = split_interactive(assets, parts, variant)
             if code is not None:
@@ -833,8 +966,12 @@ def self_test() -> int:
             print(f"PASS {name}")
 
     tracked_cover = REPO / "assets" / "images" / "bioluminescent.jpeg"
+    global BUILD
+    saved_build = BUILD
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
+        # The summaries write cover previews; a self-test must never write into the person's build/.
+        BUILD = root / "build"
 
         def tags_decide_and_disagreement_is_flagged() -> None:
             assets = root / "Wrong Folder - Wrong Title (1980)"
@@ -1015,6 +1152,53 @@ def self_test() -> int:
             assert len(gen.read_album_file(folders[0] / gen.ALBUM_FILE)["track"]) == 1
             print("  two part folders, each naming the original's audio and cover; ROMs two-halves-1-of-2, -2-of-2")
 
+        def viz_is_asked_with_defaults_and_written() -> None:
+            assets = root / "Viz"
+            assets.mkdir()
+            shutil.copyfile(tracked_cover, assets / "cover.jpg")
+            _tone(assets / "01 a.wav")
+            target, _ = write_scan(assets)
+            assert viz_state(target) == VIZ_DEFAULT, "a scan writes the default visualiser"
+            summary = summarize(assets, "uli2")
+            assert summary.ok, summary.lines
+            assert any("viz: on — pulse off; backdrop pirate-bg, scrolling (normal, music)" in line
+                       for line in summary.lines), summary.lines
+
+            def answers(*given: str):
+                it = iter(given)
+                return lambda _prompt: next(it)
+
+            assert ask_viz(VIZ_DEFAULT, answers("", "", "", "")) == VIZ_DEFAULT, "Enter keeps the defaults"
+            assert ask_viz("unasked", answers("", "", "", "")) == VIZ_DEFAULT
+            set_viz(target, ask_viz(VIZ_DEFAULT, answers("n")))
+            text = target.read_text(encoding="utf-8")
+            assert viz_state(target) is None and VIZ_OFF_MARK in text and "[viz]" not in text, text
+            assert "# uli2_kbps = 80" in text, "set_viz keeps the other comments"
+            assert "viz" not in gen.derive(assets)[0]
+            assert "viz: off" in " ".join(summarize(assets, "uli2").lines)
+            # From off, Enter means off; a yes asks the rest, with the defaults offered again.
+            assert ask_viz(None, answers("")) is None
+            set_viz(target, ask_viz(None, answers("y", "medium", "none")))
+            assert viz_state(target) == {"streams": ["loud", "beat"], "cover_pulse": "medium"}
+            assert VIZ_OFF_MARK not in target.read_text(encoding="utf-8")
+            summary = summarize(assets, "uli2")
+            assert summary.ok and "viz: on — pulse medium; no backdrop; level meter on L/R" in summary.lines
+            set_viz(target, ask_viz(viz_state(target), answers("", "", "pirate-bg", "n")))
+            want = {"streams": ["loud", "beat"], "cover_pulse": "medium", "backdrop": "pirate-bg",
+                    "backdrop_speed": "still", "backdrop_pulse": "medium"}
+            assert viz_state(target) == want, viz_state(target)
+            summary = summarize(assets, "uli2")
+            assert summary.ok and any("backdrop pirate-bg, not scrolling" in line for line in summary.lines)
+            # An album file from before the question records nothing either way: it is asked.
+            set_viz(target, VIZ_DEFAULT)
+            block = set(viz_lines(VIZ_DEFAULT))
+            target.write_text("\n".join(line for line in target.read_text(encoding="utf-8").splitlines()
+                                        if line not in block) + "\n", encoding="utf-8")
+            assert viz_state(target) == "unasked", target.read_text(encoding="utf-8")
+            print("  defaults on/off/pirate-bg/scrolling; off is remembered; every answer the bake accepts")
+
+        check("the visualiser: asked with its defaults, written, remembered, accepted by the bake",
+              viz_is_asked_with_defaults_and_written)
         check("the split: fewest ROMs, then the most even, disc cuts when they cost no ROM",
               split_plans_fewest_then_even_and_prefers_discs)
         check("split folders point at the original's audio and cover, and bake-check clean",
@@ -1037,6 +1221,7 @@ def self_test() -> int:
 
         check("folder names and file names parse", parse_cases)
 
+    BUILD = saved_build
     print(f"legs: {legs}, failures: {failures}")
     return 1 if failures else 0
 
