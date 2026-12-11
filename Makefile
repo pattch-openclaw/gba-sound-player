@@ -119,6 +119,20 @@ GBA_TEST_RUNNER ?= mgba-test-runner
 # stray rustc elsewhere on PATH cannot hand us the wrong triple.
 HOST_TRIPLE := $(shell $(RUSTC) -vV 2>/dev/null | sed -n 's|host: ||p')
 
+# The section listing the ROM builds print and the memory gate reads: `size -A` (System V format, with
+# each section's address). GNU binutils' `size` and LLVM's `llvm-size` take `-A`; macOS's own `size`
+# does not. So prefer the pinned toolchain's `llvm-size` (`rustup component add llvm-tools`) when it is
+# installed, then `size` on PATH; `SIZE=…` overrides both. `SIZE_CHECK` refuses an incompatible one
+# by name, before the gate could read an empty listing.
+ifeq ($(origin SIZE),undefined)
+SIZE := $(firstword $(wildcard $(shell $(RUSTC) --print sysroot 2>/dev/null)/lib/rustlib/$(HOST_TRIPLE)/bin/llvm-size) size)
+endif
+SIZE_CHECK = $(SIZE) -A $(1) >/dev/null 2>&1 || { \
+	echo "error: '$(SIZE) -A' does not work here; the memory gate needs a GNU- or LLVM-compatible size." >&2; \
+	echo "  fix: rustup component add llvm-tools --toolchain $(TOOLCHAIN)" >&2; \
+	echo "   or: brew install binutils, then put \"\$$(brew --prefix binutils)/bin\" first on PATH" >&2; \
+	echo "   or: make … SIZE=/path/to/a/size/that/takes/-A" >&2; exit 1; }
+
 # Where every host gate runs: a directory OUTSIDE the repo, so cargo's upward
 # `.cargo/config.toml` walk finds nothing to inherit. This is not cosmetic — see
 # flac-docs/measurements.md, "Cargo config inheritance". The build dir still
@@ -1560,7 +1574,8 @@ album-probe-rom: format
 	agb-gbafix $(ALBUM_PROBE_TARGET_DIR)/present-probe -o album-probe-present.gba
 	@ls -l album-probe-ui.gba album-probe-art.gba album-probe-skip.gba \
 	       album-probe-render.gba album-probe-present.gba
-	@size -A $(ALBUM_PROBE_TARGET_DIR)/ui-probe $(ALBUM_PROBE_TARGET_DIR)/art-probe \
+	@$(call SIZE_CHECK,$(ALBUM_PROBE_TARGET_DIR)/ui-probe)
+	@$(SIZE) -A $(ALBUM_PROBE_TARGET_DIR)/ui-probe $(ALBUM_PROBE_TARGET_DIR)/art-probe \
 	          $(ALBUM_PROBE_TARGET_DIR)/skip-probe $(ALBUM_PROBE_TARGET_DIR)/render-probe \
 	          $(ALBUM_PROBE_TARGET_DIR)/present-probe | grep -E '^(File|\.text|\.iwram|\.bss|\.rodata)'
 	@echo "  run: timeout -k 5 300 $(GBA_TEST_RUNNER) album-probe-<ui|art|skip|render|present>.gba"
@@ -2446,9 +2461,10 @@ album-rom-build: toolchain-check
 	  $(ALBUM_BACKEND_FEATURES) --features deep-audit --bin album-play
 	agb-gbafix $(ALBUM_ROM_BIN) -o $(ALBUM_BACKEND_ROM)
 	@ls -l $(ALBUM_BACKEND_ROM)
-	@size -A $(ALBUM_ROM_BIN) | grep -E '^(File|\.text|\.iwram|\.ewram|\.bss)'
-	@iwram=$$(size -A $(ALBUM_ROM_BIN) | awk '$$3 >= 50331648 && $$3 < 50364416 { n += $$2 } END { print n + 0 }'); \
-	ewram=$$(size -A $(ALBUM_ROM_BIN) | awk '$$3 >= 33554432 && $$3 < 33816576 { n += $$2 } END { print n + 0 }'); \
+	@$(call SIZE_CHECK,$(ALBUM_ROM_BIN))
+	@$(SIZE) -A $(ALBUM_ROM_BIN) | grep -E '^(File|\.text|\.iwram|\.ewram|\.bss)'
+	@iwram=$$($(SIZE) -A $(ALBUM_ROM_BIN) | awk '$$3 >= 50331648 && $$3 < 50364416 { n += $$2 } END { print n + 0 }'); \
+	ewram=$$($(SIZE) -A $(ALBUM_ROM_BIN) | awk '$$3 >= 33554432 && $$3 < 33816576 { n += $$2 } END { print n + 0 }'); \
 	echo "  memory gate: iwram=$$iwram / 32768 B · ewram=$$ewram / 262144 B"; \
 	[ "$$iwram" -le 32768 ] || { echo "album-rom: .iwram is $$iwram B of 32,768 — the codec's hot state does not fit beside the app; this is the memory gate, not a warning"; exit 1; }; \
 	[ "$$ewram" -le 262144 ] || { echo "album-rom: EWRAM sections are $$ewram B of 262,144 — the tables and the ring do not fit; this is the memory gate, not a warning"; exit 1; }
@@ -3095,7 +3111,8 @@ album-player-rom: album-bake
 	  $(ALBUM_BACKEND_FEATURES) --features product-start
 	agb-gbafix $(ALBUM_ROM_BIN) -o $(ALBUM_FAST_ROM)
 	@ls -l $(ALBUM_FAST_ROM)
-	@size -A $(ALBUM_ROM_BIN) | grep -E '^(File|\.text|\.iwram|\.bss)'
+	@$(call SIZE_CHECK,$(ALBUM_ROM_BIN))
+	@$(SIZE) -A $(ALBUM_ROM_BIN) | grep -E '^(File|\.text|\.iwram|\.bss)'
 	@echo "  run: timeout -k 5 600 $(GBA_TEST_RUNNER) $(ALBUM_FAST_ROM) 2>&1 | grep '^\[album-rom\]'"
 	@echo "  this build does not verify decoded content: pcm/fifo/assets are SKIPPED, by design."
 
