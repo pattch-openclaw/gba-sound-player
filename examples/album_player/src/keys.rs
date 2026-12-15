@@ -42,7 +42,7 @@
 //! ## The map above is placeholder behaviour, not the design (2026-11-18, PR-3b review)
 //!
 //! Four actions that reach the transport directly — next, previous, restart — are what the *now
-//! playing* screen needs and all that Phase 1 can witness without a single screen drawn. They are a
+//! playing* screen needs, witnessed without a single screen drawn. They are a
 //! stand-in. The replacement is foreseeable, and it is not a bigger enum: once §5.2's screens exist
 //! (Phase 2's A11 track list and A12 menus), the D-pad navigates **those**, and "Right" stops
 //! meaning *next track* and starts meaning *whatever the focused screen does with Right* — cursor

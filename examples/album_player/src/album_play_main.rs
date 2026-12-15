@@ -1821,14 +1821,12 @@ mod rom {
     /// - **it is gated on the thing that changed**, so a still frame — the overwhelming majority of
     ///   frames, at this cadence — writes nothing and commits nothing.
     ///
-    /// Should this path ever be asked to do more? No, and the "no" is the plan rather than a limit of
-    /// the moment: a chrome that wants 60 Hz (`BADGE`, `VIZ`, a scrolling list) does not get it by
-    /// committing harder here. It gets presented from VBlank — a shadow the ISR or a DMA copies while
-    /// the producer keeps running — which is AP-3c's arm B, and the chrome-as-OBJ storage choice in
-    /// §5.7 exists because it makes that presentation cheap. If AP-3c's arm A comes back clean, this
-    /// stays the shipped path and the OBJ work is `CHROME-OBJ`'s; if it comes back as a producer risk,
-    /// the exception is retired early and §11's note (5) says so. Either way the decision is a measurement,
-    /// and this paragraph is the pointer to it, not an argument that the measurement is unnecessary.
+    /// Should this path ever be asked to do more? No, and the "no" is settled: a
+    /// chrome that wants 60 Hz (`BADGE`, a scrolling list) does not get it by
+    /// committing harder here. It gets presented from VBlank — the shadow the
+    /// DMA copies while the producer keeps running — which is what
+    /// `CHROME-OBJ` shipped (`src/chrome_obj.rs`; arm D measured the commit
+    /// wait as the dominant cost, `ALBUM-PLAYER.md` §11 note (5)).
     ///
     /// Called from both places a frame is served — the playback loop and the drain — so the clock and
     /// the bar keep moving through a track's ending rather than freezing one second early.
@@ -4172,7 +4170,7 @@ mod rom {
         /// alone is the weaker witness (a stale chunk served at zero gain would read as silence);
         /// the advance's stronger witness is that every sample was handed over before the mark.
         /// The gap is derived and printed but **not gated** — §4.4 and Q4 accept an inter-track gap
-        /// in v1, and closing it is Phase 5's cross-track ring bridge.
+        /// in v1; closing it is the cross-track ring bridge (the shared-feeder follow-up).
         fn ok(&self) -> bool {
             !self.open
                 && self.new_at != 0

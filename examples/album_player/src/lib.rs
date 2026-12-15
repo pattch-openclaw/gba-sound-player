@@ -1,6 +1,6 @@
 //! # album_player — the Album Player's manifest half
 //!
-//! Phase 1, PR-2: the pack step and the reader it is checked through. Nothing
+//! The pack step and the reader it is checked through. Nothing
 //! here plays audio. The crate carries three things:
 //!
 //! | module | what it is |
