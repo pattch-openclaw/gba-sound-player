@@ -93,5 +93,6 @@ overlay without the GBA-first hot path; `GbaDecoder` is the product decoder.
 - `make uli-gate` — the gate total (decode + convert + IRQ + DMA) on the album,
   with the period audit and the starvation count.
 
-Licensing is unresolved with the format/reference; the crate is
-`publish = false`.
+First-party code under the root MIT licence, written from scratch for this
+project (ruled 2026-12-11); the crate remains `publish = false` until a
+standalone format specification exists (`ULI2.md` U7).

@@ -283,6 +283,20 @@ generator never writes that key.
 The generator writes the same generated files every album make target writes. Do not run it
 alongside another album target. A gate run afterwards re-bakes its own fixture first.
 
+## Licence and distribution: no claims about the ROM that comes out
+
+**This project makes no claims about the ROM the tool generates** — no warranty, no
+promise about what you may or may not do with it, and this guide does not enumerate
+distribution obligations. The tool and its code are MIT licensed (see `LICENSE`);
+the ROM that comes out is yours, and what its bits carry is for you, as the
+distributor, to satisfy. The components inside a generated ROM are listed, with
+their terms, in [`NOTICE.md`](../NOTICE.md) — `agb` (MPL-2.0), the pixel fonts
+(OFL and the other shipped notices), and the project's hand-authored assets
+(audio, cover art, pixel art — source-available under
+[`LICENSE-ASSETS.md`](../LICENSE-ASSETS.md), CC BY-NC-SA 4.0: non-commercial,
+share-alike). Your own audio and art are yours; the project makes no claim about
+them.
+
 ## What this does not do (RB-1)
 
 One crate and one layout spec; no new layout variants; only the codecs' admitted clocks; no

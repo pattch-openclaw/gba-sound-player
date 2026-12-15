@@ -3,7 +3,9 @@ name = "uli-enc"
 version = "0.1.0"
 edition = "2024"
 description = "Host-only ULI2 encoder skeleton: PCM in, ULA2 container out"
-# Licensing of the ULI2 format is unresolved; see ../../ULI2.md.
+# First-party code under the root MIT licence, written from scratch for this project
+# (ruled 2026-12-11; gba-audio is an independent project nothing here derives from).
+# Not published until a standalone format spec exists (ULI2.md U7).
 publish = false
 
 [dependencies]

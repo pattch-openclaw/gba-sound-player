@@ -335,7 +335,10 @@ is stable.
   is **no build, link or vendoring dependency on `gba-audio`** — every artefact this
   project builds, tests or ships lives in this repository, and the asset path uses
   the in-repo encoder, prep scripts and Rust pin (W2, 2026-11-27). The C tool is
-  only the optional `make uli-accept` oracle. This is the form the isolation rule
+  only the optional `make uli-accept` oracle. *(Updated 2026-12-11: the adaptation
+  permission was never exercised — the implementation was written independently
+  from scratch, and `gba-audio` is an independent project whose licence has no
+  bearing on this repository; see `NOTICE.md`.)* This is the form the isolation rule
   takes for the asm work (PR C-1) and it is unchanged for tooling.
 - **No `agb` in the core.** The core is platform-free; the product ROM composes
   it with the playback layer. This is what makes host tests and future reuse
@@ -599,8 +602,9 @@ product codec.** mGBA, WAITCNT 4/2, 262,144-cycle period, both corpora pinned
   current MATCH table with full hashes is §S7. `cross60` is not run while `adv` is present.
 - **Still open:** the non-decode half of the gate (above); the dense-frame tail of the
   entropy path; U5's 1 Hz text-redraw defect; S9's `--dacw 1` and SNR licence test; and the
-  licensing/publish decision (`publish = false`; the root is MIT, but `NOTICE.md` lists the
-  three ULI2 crates as unresolved). The four work threads and their exit gates
+  publish decision (the crates stay `publish = false` until a standalone format
+  specification exists — their **licensing** question was settled 2026-12-11: first-party,
+  MIT, see Risk 1 below). The four work threads and their exit gates
   are indexed in [`crates/uli-lite/PLAN-OF-RECORD.md`](crates/uli-lite/PLAN-OF-RECORD.md) →
   "Remaining ULI2 work — the four threads".
 
@@ -848,7 +852,7 @@ claims to be measured, not inherited from `gba-audio`.
 | **U4 — real-time decode** | Worst decode frame fits the product budget at WAITCNT 4/2; the gate total (decode + convert + IRQ + DMA) is under the agreed ceiling, written down as the **262,144-cycle period** (mGBA, no UI — not a hardware playback claim). | **Met (2026-11-19):** album decode wall **194,695 worst / 169,354 mean = 74.27% / 64.60%**; gate total **226,152 / 200,624 = 86.27% / 76.53%** — **13.73 points of margin at the worst frame, zero starved periods over 16,552**, `frames_over_period=0`. Against the C+ASM reference's own record (decode 69.43%, gate 73.63%) that is **1.070x on the decode wall**; of the remaining 12.6-point gate gap only 4.84 points are decode, the other 7.80 being the convert/IRQ/DMA half at ~2.9x C's cost. `make uli-gate`. The ladder that got here (PR A through E, the root-cause audit, the closed-world pass) is in `crates/uli-lite/RECORD.md`. |
 | **U5 — product playback** | 32,768 Hz product path runs with zero underruns and a clean period audit. | **Met on hardware (GBA SP, 2026-11-16) for the three player ROMs, two runs each, identical to the cycle**: headphone 94.52% worst / 81.39% mean, speaker 95.89% / 82.61%, two-track 94.56% / 80.92%, all with 0 underruns; the GBA 001 was unavailable. **With one open defect**: the 1 Hz text redraw delays the feeder past the DMA's grace on 104 of 16,553 periods (audible splices; `late`, not underruns), so the audio default is the end-only screen until the UI is made non-blocking. **Met in mGBA too.** `make uli-player` (headphone) and `make uli-player-speaker`: zero underruns, period audit closed (periods = served + 1 tail), ring full, three builds measured (2026-11-16). **Remaining hardware debt:** the GBA 001 was unavailable, so the two-unit half is not done; the SP run above covers the three player ROMs, two runs each. The open UI defect is W4's. |
 | **U6 — memory** | IWRAM/EWRAM/stack stay inside the product budget with the UI and feeder linked. | **Met for the decode/player path (2026-11-19):** `.iwram` 26,496 B of 32,768 (code + `HotState` 8,192 + `ClassTables` 560 + `q3`/`clz6` 148); stack high-water 948 B (bench) / 1,988 B (gate); code tables in `.ewram`. The UI is not in the gate arm, so this is re-checked when the UI lands. `make uli-gate`; linker map. |
-| **U7 — licensing/spec** | A public crate, if published, has a permissive license and a standalone format specification; otherwise it remains `publish = false`. | **The ULI2 crates remain `publish = false`.** The repository-level MIT licence landed 2026-11-27 (commit `1bbd9e1`, [`LICENSE`](LICENSE)), but [`NOTICE.md`](NOTICE.md) explicitly lists `uli-lite`, `uli-lite-gba` and `uli-enc` as **unresolved** because they derive from `gba-audio`; the ULI2 provenance/publish decision is still open. |
+| **U7 — licensing/spec** | A public crate, if published, has a permissive license and a standalone format specification; otherwise it remains `publish = false`. | **Licensing settled (2026-12-11): the crates are first-party and MIT**, covered by the root [`LICENSE`](LICENSE) — the ULI2 implementation was written from scratch for this project, and `gba-audio` is an independent project none of it derives from; `NOTICE.md`'s two "unresolved" rows are resolved. **They remain `publish = false`** until a standalone format specification exists (the other half of this row). |
 
 The U4 ceiling is not copied from `gba-audio`'s 75%: this tree's UI, feeder and
 animation budget decide it, and it was written down as **the 262,144-cycle
@@ -887,15 +891,17 @@ product codec without pretending one codec covers both jobs.
 
 ## Risks and open questions
 
-1. **Licensing — the ULI2 crates are still unresolved (2026-11-27).** The repository
-   now carries MIT at the root ([`LICENSE`](LICENSE), commit `1bbd9e1`) and
-   [`NOTICE.md`](NOTICE.md) records the third-party terms, but it explicitly lists
-   `uli-lite`, `uli-lite-gba` and `uli-enc` as **unresolved** because they derive from
-   `gba-audio`, which has no LICENSE file. They stay `publish = false` and no ULI2
-   provenance/licensing work is done now. If a publish decision is taken: a written
-   permissive license from the `gba-audio` author, or a clean-room rewrite, plus the
-   format name — and the adapted asm counts as derived work, so it is only acceptable
-   while nothing is published.
+1. **Licensing — settled (2026-12-11); publishing still open.** The repository carries
+   MIT at the root ([`LICENSE`](LICENSE), commit `1bbd9e1`) and
+   [`NOTICE.md`](NOTICE.md) records the third-party terms. The provenance question is
+   ruled: the ULI2 implementation was written **from scratch** for this project —
+   `gba-audio` is an independent project, and nothing here derives from it — so
+   `uli-lite`, `uli-lite-gba`, `uli-enc` and the two prep scripts are **first-party
+   code under the root MIT licence**. The
+   hand-authored assets (audio, art) are licensed separately under
+   [`LICENSE-ASSETS.md`](LICENSE-ASSETS.md) (CC BY-NC-SA 4.0). What remains open is the
+   **publish** decision: the crates stay `publish = false` until a standalone format
+   specification (`FORMAT.md`) exists, per U7.
 2. **Format stability.** ULI2 is versioned (`ULA2` version 1) but not a
    standard. Pin the reference commit, write a standalone `FORMAT.md` before
    publishing, and treat bitstream changes as breaking.
@@ -928,11 +934,9 @@ product codec without pretending one codec covers both jobs.
    oracle. **W2 closed the last build/asset dependency**: all four asset targets use `crates/uli-enc`,
    the pin comes from the bit-exact Rust decoder, and source preparation is
    `scripts/uli_prep.py` / `scripts/uli_resample.py`, so a fresh clone needs ffmpeg and
-   Python but no `gba-audio` checkout. The album app still has no ULI2 backend (**W3**;
-   W3.1's geometry arm and W3.2's bake/manifest path have landed, so what is missing is
-   the adapter and the ROM, not the asset path), and S9's `--dacw 1` quality arm plus the
-   ULI2 provenance/publish decision remain
-   separate (`NOTICE.md` marks the three crates unresolved despite the root MIT licence).
+   Python but no `gba-audio` checkout. The album app's ULI2 backend has landed (**W3.5**,
+   2026-12-07: ULI2 is the product codec), and S9's `--dacw 1` quality arm plus the
+   ULI2 **publish** decision remain separate (licensing itself settled 2026-12-11; Risk 1).
    Requirements, slices and acceptance gates: `crates/uli-lite/PLAN-OF-RECORD.md` → "The
    encoder"; work threads: → "Remaining ULI2 work — the four threads".
 7. **Rate flexibility — v1 fixed (2026-11-14).** 32,768 Hz, hop 512, stereo, no
@@ -1492,7 +1496,9 @@ entry is kept for the decision and its reasoning, not for its numbers.**
 - **2026-11-14 — v1 scope frozen; asm is in-repo, C is not.** Arm-mode asm may
   be adapted from the reference; C source may not be incorporated, and there is
   no build/link/vendoring dependency on `gba-audio` — every artefact lives here
-  and is twinned against this repo's oracle. The speaker profile is **in
+  and is twinned against this repo's oracle. *(Updated 2026-12-11: nothing was
+  ever adapted from the reference — the implementation is independent; see
+  `NOTICE.md`.)* The speaker profile is **in
   scope**, served by an output-stage mono fold-down over a full stereo decode
   (never a one-IMDCT decoder path). The 129-frame corpus is the iteration
   instrument and the worst-frame analysis is deferred until the decoder is near

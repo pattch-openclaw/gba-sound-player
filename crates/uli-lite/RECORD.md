@@ -1381,7 +1381,10 @@ reference (the existing `tests/twin.rs` and `tests/decoder_twin.rs` are the
 witness). **Provenance decided 2026-11-14:** ARM-mode asm may be adapted from
 the reference implementation; **C source may not be incorporated**, and there
 must be **no build, link or vendoring dependency on `gba-audio`** — every
-artefact this project uses lives in this repository. The asm is ours to write
+artefact this project uses lives in this repository. *(Updated 2026-12-11:
+this permission was never exercised — the implementation was written
+independently from scratch, nothing was ever adapted from the reference, and
+the licensing question it guarded is settled: first-party, MIT, `NOTICE.md`.)* The asm is ours to write
 and maintain (`global_asm!`), and it is twinned against our own oracle, not
 theirs. Target the C record's own decomposition: **~134,600 cycles/frame for
 the pair**, i.e. pre 9.7k + fft 31.4k + post 10.9k + ola 15.3k per channel.
@@ -3173,6 +3176,9 @@ behind five kernels and it would be expensive to re-derive.
    this leaves standing: asm adapted from the reference is derived work from a
    repository with no license, which is acceptable only while nothing is
    published. A publish decision re-opens both this and `FORMAT.md`.
+   *(Updated 2026-12-11: moot in fact as well as in law — no asm or C was ever
+   adapted from the reference; the implementation is independent. Licensing is
+   settled, first-party MIT; only `FORMAT.md` still gates `publish = false`.)*
 5. **Encoder independence — v1 boundary set.** The encoder of record stays the
    off-tree C tool for v1; this project builds nothing from it and vendors no
    part of it. The isolation rule is unchanged and now explicit: **no C source
@@ -4525,7 +4531,9 @@ authoritative and this one carries the numbers.
     source may not be incorporated**, and there is **no build, link or vendoring
     dependency on `gba-audio`** — every artefact lives in this repo and is
     twinned against our own oracle. This unblocks C-1; the license consequence
-    stays deferred with `publish = false`.
+    stays deferred with `publish = false`. *(Updated 2026-12-11: the adaptation
+    permission was never used — the asm and the decoder were written from
+    scratch; see `NOTICE.md`.)*
   - **U4 ceiling.** Not an inherited or assigned number: it is **measured** at
     the first near-real-time arm, from the measured gate total plus this tree's
     non-audio cost. Until then 73–81% is a projection, not a grade.
