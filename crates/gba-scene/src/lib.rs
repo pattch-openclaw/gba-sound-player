@@ -1,4 +1,4 @@
-//! `gba-scene` — the vocabulary a scene writes through (2b PR-(4), ALBUM-PLAYER.md §5.0/§5.2).
+//! `gba-scene` — the vocabulary a scene writes through (ALBUM-PLAYER.md §5.0/§5.2).
 //!
 //! A scene gets a **rectangle** and a **bounded batch of cells**, and nothing else. That is
 //! the whole interface: no agb types, no palettes, no tilesets, no geometry decisions, no

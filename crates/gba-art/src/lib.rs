@@ -1,9 +1,9 @@
-//! `gba-art` — the album art blob and the scene that draws it (2b PR-(4), ALBUM-PLAYER.md §7).
+//! `gba-art` — the album art blob and the scene that draws it (ALBUM-PLAYER.md §7).
 //!
 //! Two halves:
 //!
 //! - [`art1`] reads and refuses the `ART1` byte layout. The format is the one
-//!   `examples/album_probe/ART1.md` specifies and the probe's reader/writer already pin; PR-(4)
+//!   `examples/album_probe/ART1.md` specifies and the probe's reader/writer already pin; this crate
 //!   ratifies it as the shipping format rather than inventing a second one, because every rule in
 //!   it is a hardware fact (4bpp tile order, the map-entry encoding, 5-bit channels, an
 //!   off-palette colour being an error).
