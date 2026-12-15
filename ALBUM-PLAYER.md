@@ -2404,13 +2404,13 @@ Closed risks keep their ids and one line; their history is in git.
 | R6 | IWRAM is the scarce RAM | **Measured and gated**: the memory gate on every `album-rom` (§10.3); ~1.9 KB of stack free. The high-water gate is PV-13 (#238) |
 | R7 | The lossy codec has no in-repo encoder | **Closed** (W2): `crates/uli-enc`, byte-exact |
 | R8 | Scope: too many features done badly | Phases are each usable; §17.1 is the v1 cut and §17.2 what waits; §16 lists what is never built |
-| R9 | Font, charset and licensing | ASCII fold at bake with offenders printed (#260 adds the warning); OFL fonts; the ULI2 crates' licence is V1-L1 |
+| R9 | Font, charset and licensing | ASCII fold at bake with offenders printed (#260 adds the warning); OFL fonts; the ULI2 crates' licence settled 2026-12-11 (V1-L1) |
 | R10 | The app's foundation lived in spike directories | **Closed**: the feeder, checksum and counter live in `crates/gba-playback` (§2.2); the timer counter's lift is the open remainder |
 | R11 | A generated asset can go stale | The ROM checks its embedded pins at boot; `make album-rom` depends on the bake; AP-5's byte-identical rebuild |
 | R12 | A verification cost proportional to the cart, paid before the first sample | **Closed**: §10.5's rule, `boot_audit_bytes < 1 MiB` on the host, and `album-test`'s 1.5 s boot-work gate |
 | R13 | Interactive input ends a cartridge run in `FAILED` where a scripted run passes | **Closed** 2026-11-19 on hardware. The rule it leaves: every bound comes from the run's own measurement, never from an instrument's frame count, so a cart cannot fail for being a cart; a red must not be louder than its witness |
 | R14 | The tile pool runs out at run time, as a panic | **Mitigated**: every variant's pool is derived at bake time and refused by `image-tiles-over-budget` (§5.1). The VRAM ceiling is on tile *data*, the time ceiling on map *cells*: different currencies |
-| R15 | There is no real cover in the tree | **Closed** for the test album (`assets/images/bioluminescent.jpeg`, AP-4). Stripping its 17 MB Photoshop preview before release is V1-L3 |
+| R15 | There is no real cover in the tree | **Closed** for the test album (`assets/images/bioluminescent.jpeg`, AP-4). Its 17 MB Photoshop preview chain was stripped 2026-12-15 (V1-L3) |
 | R16 | A user's album needs a hand-written build | **Closed** by RB-1 (§9.2) |
 
 ---
@@ -2540,9 +2540,9 @@ the project makes no claim about those assets' copyright.
 
 | ID | Item | Status | Evidence / what is open |
 |---|---|---|---|
-| V1-L1 | Everything on the ROM's code path is MIT or a listed third-party licence | ❌ | `NOTICE.md` marks `uli-lite`, `uli-lite-gba`, `uli-enc`, `scripts/uli_prep.py` and `scripts/uli_resample.py` "unresolved", and ULI2 is the default codec |
-| V1-L2 | The user guide says what a distributed ROM must carry | ❌ | `agb`'s MPL-2.0 and the fonts' OFL notices (`NOTICE.md`); `ALBUM-BAKE.md` does not mention them |
-| V1-L3 | The tracked cover is stripped of its embedded preview | ❌ | `NOTICE.md`: 17,473,190 B, mostly a Photoshop APP1 preview chain |
+| V1-L1 | Everything on the ROM's code path is MIT or a listed third-party licence | ✅ | Ruled 2026-12-11: all code — including `uli-lite`, `uli-lite-gba`, `uli-enc` and the two prep scripts, **written from scratch for this project** (`gba-audio` is an independent project nothing here derives from) — is first-party under the root MIT licence; `NOTICE.md`'s two "unresolved" rows are resolved. The hand-authored *assets* (audio, cover, pixel art) are licensed separately under `LICENSE-ASSETS.md` (CC BY-NC-SA 4.0), per the author's ruling: code permissive, hand-authored assets source-available and non-commercial, imported assets (fonts) under their shipped licences |
+| V1-L2 | The user guide says what a distributed ROM must carry | ✅ | Ruled 2026-12-11: the guide makes **no claims about the generated ROM** — no warranty, and it does not enumerate distribution obligations. `ALBUM-BAKE.md` carries a short "Licence and distribution" section saying exactly that and pointing at `NOTICE.md` for the components inside the bits (`agb`'s MPL-2.0, the fonts' OFL, the hand-authored assets' CC BY-NC-SA 4.0); whatever terms the bits carry are the distributor's to satisfy, not the tool's to promise |
+| V1-L3 | The tracked cover is stripped of its embedded preview | ✅ | Done 2026-12-15: the cover's 190 chained Photoshop APP1 thumbnail previews and its EXIF/XMP/APP13 metadata were removed by marker surgery — no recompression — taking it from 17,473,190 B to 5,185,584 B. Pixels verified byte-identical through both PIL and ffmpeg (the bake's decoder, sha256 `bc8e623e…` on the raw RGB stream), and `make album-art-check` passes on the stripped file (self-test, two runs agree, blob re-reads) |
 
 ### 17.2 Deferred past v1 *(ruled 2026-12-08)*
 
@@ -2591,4 +2591,5 @@ GitHub issue rather than here.
   its 8-bit instrument render (Q17).
 - [`.gitignore`](.gitignore): where the source-versus-build-output split (§2.3) is enforced, each rule
   with its reason.
-- [`NOTICE.md`](NOTICE.md): third-party licences, and the ULI2 crates' open licence question (V1-L1).
+- [`NOTICE.md`](NOTICE.md): third-party licences, the code/asset licence split, and the ULI2 crates' settled provenance (V1-L1).
+- [`LICENSE-ASSETS.md`](LICENSE-ASSETS.md): the hand-authored assets' licence (CC BY-NC-SA 4.0 — non-commercial, share-alike); the author retains sole ownership of the `bioluminescent` track and the artwork.

@@ -716,7 +716,12 @@ This project is **MIT licensed** (open source). You may use, copy, modify, merge
 distribute, sublicense and sell it, provided the copyright and permission notice travel with
 copies or substantial portions of the Software. The full terms are in [`LICENSE`](LICENSE).
 
+The hand-authored **assets** — the reference audio (including the `bioluminescent` test track),
+the fixture cover, the pixel art and the palettes under `assets/` — are **not** MIT licensed.
+They are source-available under [`LICENSE-ASSETS.md`](LICENSE-ASSETS.md)
+(CC BY-NC-SA 4.0: non-commercial, share-alike), and the author retains sole ownership of them;
+anything derived from them (encoded streams, built ROMs) carries the same term.
+
 Third-party components keep their own licences, listed in [`NOTICE.md`](NOTICE.md) — notably
 `agb` (MPL-2.0), the vendored `opus-rs` (BSD-3-Clause) and the OFL font cuts under
-`assets/fonts/`. The `uli-*` crates derived from the `gba-audio` reference have **unresolved
-licensing** and are not covered by the project licence until that is settled.
+`assets/fonts/`. The `uli-*` crates are first-party code covered by the root MIT licence.

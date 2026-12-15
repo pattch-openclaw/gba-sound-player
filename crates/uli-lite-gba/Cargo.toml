@@ -3,7 +3,9 @@ name = "uli-lite-gba"
 version = "0.1.0"
 edition = "2024"
 description = "GBA overlay for uli-lite: ARM-mode synthesis kernels (measurement realisation)"
-# Licensing of the ULI2 format/reference is unresolved; see ../../ULI2.md.
+# First-party code under the root MIT licence, written from scratch for this project
+# (ruled 2026-12-11; gba-audio is an independent project nothing here derives from).
+# Not published until a standalone format spec exists (ULI2.md U7).
 publish = false
 
 # Standalone workspace, like crates/flac-lite-gba: the root ROM crate's target

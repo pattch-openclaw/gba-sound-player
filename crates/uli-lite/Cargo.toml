@@ -3,7 +3,9 @@ name = "uli-lite"
 version = "0.1.0"
 edition = "2024"
 description = "Minimal no_std, zero-dependency, zero-allocation ULI2 decoder for the ULA2 album container and raw frames"
-# Licensing is unresolved until the gba-audio reference is licensed for reuse; see ULI2.md.
+# First-party code under the root MIT licence, written from scratch for this project
+# (ruled 2026-12-11; gba-audio is an independent project nothing here derives from).
+# Not published until a standalone format spec exists (ULI2.md U7).
 publish = false
 keywords = ["uli2", "audio", "no_std", "decoder", "gba"]
 categories = ["multimedia::audio", "no-std"]

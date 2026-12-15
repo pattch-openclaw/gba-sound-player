@@ -97,3 +97,7 @@ and `focus_ring.rs` loads those tiles through agb's allocator with
 `layout::CHROME_PALETTE`. Editing `assets/palettes/chrome.aseprite` therefore
 re-colours the ring along with the rest of the chrome. `album-sprites-check`
 audits the file as role `chrome-ring`: 4 OBJ tiles and 1 bank.
+
+---
+
+**Licence:** hand-authored project asset under [`LICENSE-ASSETS.md`](../../LICENSE-ASSETS.md) (CC BY-NC-SA 4.0 — non-commercial, share-alike), not the root MIT licence.

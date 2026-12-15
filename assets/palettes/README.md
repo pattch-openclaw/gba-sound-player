@@ -43,3 +43,7 @@ The bake:
 
 Adding a role is a spec edit (a new name in `roles`) plus a new, named palette
 entry at the same position here; slots 8–15 are free.
+
+---
+
+**Licence:** hand-authored project asset under [`LICENSE-ASSETS.md`](../../LICENSE-ASSETS.md) (CC BY-NC-SA 4.0 — non-commercial, share-alike), not the root MIT licence.

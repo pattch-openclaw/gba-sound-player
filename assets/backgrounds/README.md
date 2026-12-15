@@ -34,3 +34,7 @@ These files are not sprites: `assets/sprites/` is audited as OBJ sources by
 | file | size | colours | distinct 8×8 tiles (flips folded) | status |
 |---|---|---|---|---|
 | `pirate-bg.aseprite` | 256 × 128, indexed, 1 layer | 10 | 34 (ship 26 exact, sky and sea merged to 8) | redrawn and merged 2026-12-09; the test album shows it |
+
+---
+
+**Licence:** hand-authored project asset under [`LICENSE-ASSETS.md`](../../LICENSE-ASSETS.md) (CC BY-NC-SA 4.0 — non-commercial, share-alike), not the root MIT licence.
