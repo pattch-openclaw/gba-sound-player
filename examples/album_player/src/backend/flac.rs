@@ -77,7 +77,7 @@ impl FlacSource {
     ///
     /// Nothing is decoded and no container is parsed until the caller names a track with
     /// [`start_track`](PcmSource::start_track), which is where the boot gate runs — so opening an
-    /// album no longer pays to gate track 0 (the PR-3a fixture's track 0 is the 12,293,131-byte full
+    /// album no longer pays to gate track 0 (the fixture's track 0 is the 12,293,131-byte full
     /// master, which the ROM never plays).
     ///
     /// The `Result` is kept so the seam's constructor stays fallible for the next backend arm; there

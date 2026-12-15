@@ -161,7 +161,7 @@ pub const MAX_LINE: usize = layout::SCREEN_COLS as usize;
 /// 480 + ≤256 cells, so it fits this budget in two passes when a paint must spread.
 pub const PAINT_CELLS_PER_PASS: usize = 570;
 
-/// The scene vocabulary lives in `gba-scene` since 2b PR-(4): a scene crate writes cells into
+/// The scene vocabulary lives in `gba-scene`: a scene crate writes cells into
 /// a rectangle and the application owns the backgrounds. Re-exported here so every existing
 /// `surface::Writes` / `surface::Source` use-site (and the 2a host legs) is unchanged.
 pub use gba_scene::{MAX_WRITES, Rect, Source, Write, Writes};
@@ -177,7 +177,7 @@ const _: () = assert!(
 /// §6's progress cell, in `0..=BAR_CELLS`.
 ///
 /// A distinct type because the painted position it is derived from is **samples**, and the two are
-/// both `u32`. Handing a sample count to [`View::bar_cell`] was 2a PR-(3)'s progress-bar bug: a
+/// both `u32`. Handing a sample count to [`View::bar_cell`] was an early progress-bar bug: a
 /// 4.2-million-sample position passed as if it were 0..80 filled every column on the first frame.
 /// The only constructors are [`BarCell::new`] for a cell a caller already has (a test, a fixture),
 /// [`BarCell::from_samples`], which applies the track's §6 reciprocal, and
@@ -408,7 +408,7 @@ pub const BAR: usize = element_index("bar");
 /// (`start`) shows a play/pause drawing chosen at run time.
 pub const KEYART: usize = element_index("keyart");
 
-/// 2b PR-(3)'s title-card spans and picture. `Option`, like [`TITLE`], because a
+/// The title card's spans and picture. `Option`, like [`TITLE`], because a
 /// variant that declares no card (the 8 px instrument, §5.0's A) must still compile —
 /// and then the card scene is not in [`SceneId::IMPLEMENTED`].
 pub const CARD_TITLE: Option<usize> = element_index_opt("card_title");
@@ -515,7 +515,7 @@ pub enum SceneId {
     /// whose answer to every action but `Start` is no, and the only one the `L`/`R` ring cannot reach
     /// (ALBUM-UI.md §7).
     Boot,
-    /// A8: the album's cover in the region (2b PR-(4b)).
+    /// A8: the album's cover in the region (the art leg).
     Art,
     /// A11: the track list (`LIST`) — the one scene with `focus = "items"`.
     List,
@@ -848,7 +848,7 @@ pub struct MarkAt {
 /// A `text_rows` element *is* that many of these at the declared pitch — §5.2's `list` row is 8 lines
 /// of 16 px in a 240×128 region — and every number in here is that element's, derived at compile time
 /// from the generated table. This is the row-based counterpart of [`draw_text_on`]: one write per
-/// cell, the same glyph-or-fill rule, and the same column-not-index rule that 2a PR-(3)'s first
+/// cell, the same glyph-or-fill rule, and the same column-not-index rule an early
 /// hardware run exists to remember. A scene composes rows and calls [`draw`](Self::draw); it does not
 /// walk cells.
 #[derive(Clone, Copy)]
@@ -1402,17 +1402,17 @@ impl Surface {
         );
     }
 
-    /// 2b PR-(3): paint the title card into the scene region.
+    /// Paint the title card into the scene region.
     ///
     /// Every cell the card names is written with an **opaque** tile — the region fill,
     /// not the foreground's transparent page tile — because a scene must cover its
     /// rectangle (§5.2's backing rule, whose first consumer this is). The picture is a
-    /// placeholder fill until `ART1`/`album_art.py` land in 2b PR-(4): the element is
+    /// placeholder fill until `ART1`/`album_art.py` land: the element is
     /// declared and its box painted, so the layout and the pool audit are already the
     /// product's, while the pixels are still a later PR's.
     ///
     /// The counts line is ASCII. §5.5a's cut is U+0020-U+007E and has no middle dot,
-    /// so the separator is `-` — the same finding 2a PR-(2) made about U+2026, stated
+    /// so the separator is `-` — the same finding made about U+2026, stated
     /// once here rather than rediscovered as a blank glyph.
     pub fn paint_card(
         writes: &mut Writes,
@@ -1551,7 +1551,7 @@ impl Surface {
         }
     }
 
-    /// Paint the album cover into the region, centred in the declared box (2b PR-(4b)).
+    /// Paint the album cover into the region, centred in the declared box (the art leg).
     pub fn paint_art(writes: &mut Writes, art: &gba_art::art1::Art1<'_>, base_bank: u8) {
         writes.clear();
         let side = art.tile_cols.min(art.tile_rows);
@@ -1746,7 +1746,7 @@ fn draw_text(cells: &mut Cells, element: usize, text: &str, writes: &mut Writes)
 /// cell a glyph-less position takes: `FILL_PAGE` on the foreground, `FILL_SCENE` on
 /// the scene. Everything else — the cell model, the column-not-index rule, the
 /// tileset-named writes — is shared, because a second copy of this loop is exactly the
-/// bug 2a PR-(3)'s first run found.
+/// bug an early run found.
 fn draw_text_on(
     cells: &mut Cells,
     element: usize,
@@ -1771,7 +1771,7 @@ fn draw_text_on(
             // `col`, not `index`: the character for a cell is decided by its column, and the same
             // character occupies every tile row of its cell (§5.5a's glyph is one 8 px column wide
             // and `TILE_ROWS_PER_LINE` tall). Indexing the string by the row-major cell index was
-            // the bug 2a PR-(3)'s first hardware run found: row 0 drew the line correctly and row 1
+            // the bug the first hardware run found: row 0 drew the line correctly and row 1
             // read past its end, so every glyph lost its bottom half and the screen showed
             // unreadable fragments in the right places.
             let (tile, bank, source) = match bytes.get(col).copied() {
@@ -2105,7 +2105,7 @@ mod arm {
             crate::chrome_obj::arm::apply(writes, |w| set_one(foreground, w, tiles))
         }
 
-        /// Apply a batch of writes to the **scene** map — the title card's layer (2b PR-(3)).
+        /// Apply a batch of writes to the **scene** map — the title card's layer.
         ///
         /// The scene background was written once at construction (the page fill and the
         /// blank fill) and has been static since 2a. A card is the first scene to draw
@@ -2231,7 +2231,7 @@ mod arm {
     /// pointer, bounds check included only in `TileSet::get_tile_data` — which `set_tile` does not
     /// call (`display/tiled/vram_manager.rs:962-1000`, `tile_set.tiles.as_ptr().add(offset)`). So a
     /// glyph index handed to the chrome tileset reads past its end in ROM, silently and without a
-    /// panic: 2a PR-(3)'s first run sent every glyph tile to the 18-tile chrome set, which is exactly
+    /// panic: an early run sent every glyph tile to the 18-tile chrome set, which is exactly
     /// the "correct positions, garbage glyphs" the screen showed. The type now makes that a compile
     /// error rather than a picture.
     /// The album's `ART1`, copied into a 4-byte-aligned static so `TileSet::new`'s alignment
@@ -2244,7 +2244,7 @@ mod arm {
     pub struct Tilesets {
         pub chrome: TileSet,
         pub glyphs: TileSet,
-        /// The album art tileset, built from the parsed `ART1` (2b PR-(4b)). A one-tile
+        /// The album art tileset, built from the parsed `ART1` (the art leg). A one-tile
         /// placeholder when the album has no art, so `Source::Art` is always a valid set.
         pub art: TileSet,
         /// The parsed image, kept for the paint plan and the palette load.

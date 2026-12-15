@@ -32,23 +32,19 @@
 //! [`meta::PRODUCT_RATE_HZ`] and [`geometry::RATE_HZ`] are one fact asserted
 //! against each other in `geometry.rs`.
 //!
-//! 2a PR-(3) adds [`chrome`] and [`surface`]: the screen the player actually draws, from the two
-//! generated modules. Both keep the crate's split — the decision half (what cells hold what tiles,
-//! and which of those changed) is platform-free and host-tested; only the `RegularBackground`s and
-//! the commit are `#[cfg(target_arch = "arm")]`, as in [`keys`] and [`text`].
-//!
-//! PR-2 landed the manifest half; PR-3 step (ii) landed this seam and its geometry, and step (iii)
-//! adds the ROM main (`src/album_play_main.rs`, `[[bin]] album-play`, `make album-rom`). PR-3b-i
-//! adds [`keys`] and [`position`]: the input seam and the 32-bit session clock, both platform-free
-//! in the half that decides anything. PR-3b-ii adds [`transport`]: §4.4's pause/resume contract and
-//! the hand-off gain's schedule and the gain itself, again platform-free. The gain is kept out of
-//! `crates/gba-playback` because the shipped image links that crate and an app PR does not
-//! re-baseline an accepted image. The library is still platform-free: it declares no binary of
-//! its own, and `backend/` links no display or timer registers — the `agb` bootstrap lives in the
-//! bin. [`text`] and [`keys`] are the exceptions in the other direction, because the checks that
-//! matter are on the host: the words, the subset check, the debounce/edge/repeat machine and the
-//! control map are platform-free, and only the drawing half of `text` and the two `KeySource`
-//! implementations of `keys` are `#[cfg(target_arch = "arm")]`.
+//! The crate's split, unchanged by what was added to it: the **decision half**
+//! is platform-free and host-tested — what cells hold what tiles and which
+//! changed ([`chrome`], [`surface`]), the manifest ([`meta`]), the seam and its
+//! geometry ([`geometry`]), the input machine and the session clock ([`keys`],
+//! [`position`]), the transport contract and the hand-off gain ([`transport`]),
+//! the words ([`text`]) — and only the device halves are
+//! `#[cfg(target_arch = "arm")]`: the `RegularBackground`s and the commit, the
+//! drawing half of `text`, the two `KeySource` implementations. The library
+//! declares no binary of its own and `backend/` links no display or timer
+//! registers — the `agb` bootstrap lives in the bin
+//! (`src/album_play_main.rs`, `[[bin]] album-play`, `make album-rom`). The gain
+//! is kept out of `crates/gba-playback` deliberately: the shipped image links
+//! that crate, and nothing here re-baselines an accepted image.
 //!
 //! ## Generated, never tracked
 //!

@@ -1,9 +1,9 @@
 //! `transport.rs` — the playback transport, and §4.4's pause / resume contract.
 //!
-//! PR-3b, step ii-B2a defined pause; ii-B2b adds skip; PR-3c adds the state a resume pressed onto an
+//! Pause, skip, and the state a resume pressed onto an
 //! under-run ring goes through. Every state below is reachable and every one of them has a caller:
 //! `Playing`, `Pausing`, `Paused`, `Resuming`, `Skipping`, `Repriming`, `Buffering`.
-//! `TrackEnd`/`Ended` and the decode-error state are ii-B2b's stage 2 and are not declared before
+//! `TrackEnd`/`Ended` exist. The decode-error state is not declared before
 //! they exist.
 //!
 //! ## The contract, written down here because pause had none anywhere in the record
@@ -29,7 +29,7 @@
 //! `arm_audio_chain`), ramping the gain back up.
 //!
 //! **…unless the ring cannot supply that prime's chunk**, in which case the resume refills first and
-//! arms when the refill is done (PR-3c, the ruling Q18 asked for). The press's second argument is the
+//! arms when the refill is done (the ruling Q18 asked for). The press's second argument is the
 //! ring's own answer — whether `take_chunk` could take anything at all — and a *no* routes the press
 //! through [`State::Buffering`]: the chain stays frozen, the producer decodes to
 //! [`geometry::PREFILL_SAMPLES`] at one frame per pass, and only then does [`Transport::end_buffer`]
@@ -52,7 +52,7 @@
 //! sample after the re-arm is inside the one period the `Resuming` state already lasts. The press →
 //! detect → take legs in front of it are the `reaction` term's, unchanged by this PR.
 //!
-//! **`skip`** is §4.4's six steps with the gain at the hand-off (D4, ii-B2b):
+//! **`skip`** is §4.4's six steps with the gain at the hand-off (D4):
 //!
 //! | step | what happens | who |
 //! |---|---|---|
@@ -150,7 +150,7 @@
 use crate::geometry;
 
 // -------------------------------------------------------------------------------------------------
-// The hand-off gain (ALBUM-PLAYER.md §4.4, PR-3b-ii-B2a's D3)
+// The hand-off gain (ALBUM-PLAYER.md §4.4, D3)
 // -------------------------------------------------------------------------------------------------
 //
 // A fade the listener is meant to hear is applied to the bytes **at the moment they are handed to
@@ -497,7 +497,7 @@ pub enum State {
     /// The fade reached silence and the chain is frozen. The ring and the decoder are untouched.
     ///
     /// Exited only by [`Transport::toggle`]: with `primable = true` the resume arms at once, with
-    /// `primable = false` it refills first (PR-3c, the ruling Q18 asked for — see
+    /// `primable = false` it refills first (the ruling Q18 asked for — see
     /// [`State::Buffering`]). [`tick`](Transport::tick) never acts here: with the chain stopped there is
     /// no period to observe, so the state has no self-closing arm. A skip asked of this machine while
     /// frozen is refused for the reasons [`Transport::skip`]'s doc gives: the ring's head belongs to the
@@ -518,7 +518,7 @@ pub enum State {
     Repriming,
     /// A resume was pressed onto a ring that cannot supply the prime's chunk, so there is nothing to
     /// arm **yet** — and the wait for something to arm is spent filling the ring instead of spent
-    /// refusing the press (PR-3c; Q18's ruling, ALBUM-PLAYER.md §11's PR-3c item).
+    /// refusing the press (Q18's ruling, ALBUM-PLAYER.md §15).
     ///
     /// Not a seek and not a cover: the ring's head is still the sample [`State::Paused`] stopped on,
     /// nothing is consumed while this state runs, and the depth it stops at is the boot prefill's own
@@ -535,7 +535,7 @@ pub enum State {
     /// pass the target is reached. The caller that opened it first answers the one case this route cannot
     /// wait out — a stream that has ended with an **empty** ring, where no pass will ever push another
     /// frame — and ends the press there rather than entering this state, because that is §15 Q13's
-    /// truly-empty album and not this state's shallow ring (§11's PR-3c item keeps it out of scope, and an
+    /// truly-empty album and not this state's shallow ring (Q18's ruling keeps it out of scope, and an
     /// un-waited-out wait would have been a regression against the halt it replaces). So having been
     /// entered, the producer still has work: each pass pushes a whole frame into a ring nothing is
     /// consuming, the target is 16 of 36 chunks, and the wait is bounded by construction rather than by a
@@ -551,7 +551,7 @@ impl State {
     /// runs out and the feeder starves. [`State::Repriming`] is therefore a feeding state, and this
     /// predicate is the one place that judgement lives.
     ///
-    /// PR-3c adds the one exception to the pause half of that rule, and it is bounded three ways, none
+    /// The refill rule adds the one exception to the pause half, and it is bounded three ways, none
     /// of them a timeout: [`State::Buffering`] feeds, because a resume pressed onto a ring that cannot
     /// supply its prime's chunk has to refill that ring before it arms.
     ///
@@ -601,7 +601,7 @@ pub enum Step {
     /// Re-prime the hand-off from the ring head and re-arm the chain; the gain is already ramping
     /// in, and the primed chunk is the ramp's first chunk.
     Prime,
-    /// **PR-3c.** A resume was pressed onto a ring that cannot supply the prime's chunk: keep the
+    /// **Resume onto a shallow ring.** A resume was pressed onto a ring that cannot supply the prime's chunk: keep the
     /// chain frozen, decode one frame per pass to [`geometry::PREFILL_SAMPLES`], and call
     /// [`Transport::end_buffer`] when the target is reached — which answers with the [`Step::Prime`]
     /// the ordinary resume answers with, on the same ring head.
@@ -719,7 +719,7 @@ impl Transport {
     /// `ready() > 0`): not a new threshold, and no new policy either. A `false` does **not** refuse the
     /// press: it routes it to [`State::Buffering`] and [`Step::Buffer`], which refills the ring with the
     /// chain still frozen and then answers with the same `Step::Prime` this arm answers with directly
-    /// (PR-3c, Q18's ruling). See [`end_buffer`](Self::end_buffer) for the close.
+    /// (Q18's ruling). See [`end_buffer`](Self::end_buffer) for the close.
     pub fn toggle(&mut self, toggle: bool, primable: bool) -> Step {
         if !toggle {
             return Step::Idle;
@@ -737,7 +737,7 @@ impl Transport {
                 self.served_silent = false;
                 Step::Prime
             }
-            // The resume's other route (PR-3c): the ring cannot give the prime its first chunk, so
+            // The resume's other route: the ring cannot give the prime its first chunk, so
             // there is nothing to arm — and refusing the press is what this arm replaces. The chain
             // stays frozen exactly as it was while paused; what changes is that the producer may run
             // again (see [`State::feeds`]) until the prefill target is reached, and

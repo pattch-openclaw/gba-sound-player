@@ -17,7 +17,7 @@
 //!   the main loop is the producer's path and the audio IRQ owns the tightest deadline in the
 //!   system (§4.5).
 //! - **It freezes with the chain.** It is incremented *in* the period IRQ, so a stopped timer stops
-//!   the clock. PR-3b-ii's pause stops timers 0/1/2 without dropping the ring, so the displayed time
+//!   the clock. The pause stops timers 0/1/2 without dropping the ring, so the displayed time
 //!   holds still during a pause for free rather than by a compensating subtraction, and resumes
 //!   where it was because nothing was dropped.
 //!
@@ -44,7 +44,7 @@
 //! Two clamps make §4.4's invariants true rather than approximately true:
 //!
 //! - at a track start `committed == 0`, so the subtraction saturates to **0** (the counter is reset
-//!   at the drop — `RingFeed::truncate` and PR-3b-ii's track start own that, and the model here only
+//!   at the drop — `RingFeed::truncate` and the track start own that, and the model here only
 //!   says the map is exact when it does);
 //! - at the track's end `committed == n_samples`, and the position is **`n_samples` exactly**, not
 //!   `n_samples − LEAD_SAMPLES`. That is a deliberate one-period forward step over the last ~69 ms

@@ -1,4 +1,4 @@
-//! PR-3a step (iii): the Album Player's playback ROM — `make album-rom`.
+//! The Album Player's playback ROM — `make album-rom`.
 //!
 //! It boots, verifies its own embedded album, plays **track 1 ("Bioluminescent Clip 1", 240 frames /
 //! 491,520 samples) end to end** through the shipped feeder, and prints a `[album-rom]` ledger that
@@ -7,18 +7,18 @@
 //!
 //! What this ROM is not: no progress bar, no tiles, no sprites, no menu.
 //!
-//! **Track-end auto-advance** is here (PR-3b-iii-A): when a visit's producer has finished and the
+//! **Track-end auto-advance**: when a visit's producer has finished and the
 //! feeder has drained its ring, the run advances to the next track through the skip's hand-off minus
 //! the truncate (there is no stale audio left to drop), and stops at the album's last track instead
 //! of wrapping — §1's start-to-finish. The `traversal:` line states the visit count, the last track
 //! and whether the album's end was reached.
 //!
-//! **Pause and resume** are here (PR-3b-ii-B2a): Start or A fades the hand-off gain to zero and
+//! **Pause and resume**: Start or A fades the hand-off gain to zero and
 //! freezes the chain; a second press primes both DMA buffers from the same ring head, re-arms, and
 //! ramps the gain back up. That contract is [`transport`]'s and is modelled on the host; §4.4 has
 //! its bounds.
 //!
-//! **Skip and restart** are here too (PR-3b-ii-B2b): Right/R and Left/L step to the next and previous
+//! **Skip and restart**: Right/R and Left/L step to the next and previous
 //! track with §5.3's wrap at both album ends, and Down restarts the current one — §4.4's six steps,
 //! with the fade at the hand-off, a truncate whose first silence chunk shares its critical section,
 //! and a measured `to_new` per skip rather than an asserted one ([`Skips`]). A skip while paused is
@@ -110,9 +110,9 @@
 //! alone, which is exactly the "running" screen and is not something to do twice.
 //!
 //! **What this drops.** `arm_tone` was the first code in this application to re-arm the audio chain
-//! after a teardown (`enable_sound` → a primed chunk → `arm_audio_chain`) — the shape PR-3b's §4.4
-//! skip path needs. It was never exercised beyond "the beep drained", so PR-3b derives it properly,
-//! with tests, rather than inheriting an annunciator's rehearsal.
+//! after a teardown (`enable_sound` → a primed chunk → `arm_audio_chain`) — the shape §4.4's
+//! skip path needs, derived properly (with tests) rather than inherited from an annunciator's
+//! rehearsal.
 //!
 //! ## The two folds, and why they are a second pass
 //!
@@ -361,7 +361,7 @@ mod rom {
     // ------------------------------------------------------------------ colors
 
     // The boot screen used to be `COLOR_RUNNING` — full white, "still working", with no text. 2a
-    // PR-(3) replaced it with the surface itself: §5.2's option (c) puts the chrome, the title band
+    // The surface itself replaced it: §5.2's option (c) puts the chrome, the title band
     // and the `blank` region in front of a person before the first sample, so a cart that reached the
     // surface is unmistakably booted by what it *says* rather than by how bright it is. The two
     // verdict hues below are unchanged, and §5.6's rule is why they are the only colours a verdict
@@ -478,7 +478,7 @@ mod rom {
         /// detection, and nothing of the next track.
         advance_starved_at: u32,
         /// Periods the feeder entered with no ring data at all. One of these is the silence
-        /// between a track's last sample and its hand-off (PR-3b-iii-A): `finished` keeps it from
+        /// between a track's last sample and its hand-off: `finished` keeps it from
         /// being an underflow, but it is still a hand-off that carried nothing, so the hand-off
         /// ledger has to count it.
         starved_periods: u32,
@@ -508,7 +508,7 @@ mod rom {
         /// The worst of those latenesses, in samples — timer1 cascades from the sample clock, so its
         /// counter is a sample counter.
         max_delay_samples: u32,
-        // --- the transitions' wire watch (§4.4's "measured at AP-1, not asserted", PR-3b-ii-B2b) ----
+        // --- the transitions' wire watch (§4.4's "measured at AP-1, not asserted") ----
         //
         // The probe's idea, re-implemented in app source: latch the first all-silent chunk handed to
         // the DMA after a hand-off, and the first non-silent one after that, so `to_new` is read off the
@@ -558,7 +558,7 @@ mod rom {
         content_pushed: 0,
     };
 
-    /// The playback transport (§4.4, PR-3b-ii-B2a): the state the main loop drives and the hand-off
+    /// The playback transport (§4.4): the state the main loop drives and the hand-off
     /// gain the feeder applies, in one cell — so "is the hand-off faded?" has exactly one answer.
     /// The feeder and the main loop are the only two borrowers, and each holds it for integer work.
     static TRANSPORT: Mutex<RefCell<Transport>> = Mutex::new(RefCell::new(Transport::new()));
@@ -766,7 +766,7 @@ mod rom {
     /// The vblank handler: sample the keypad, run the input machine, and measure what that cost the
     /// audio clock.
     ///
-    /// **Why the sample lives here.** PR-3b-ii-A measured one producer frame at 1.04–1.09 M cycles of
+    /// **Why the sample lives here.** One producer frame measured 1.04–1.09 M cycles of
     /// uninterruptible decode — 3.7–3.9 of AP-0's 280,896-cycle video frames — so a main loop cannot
     /// observe the keypad once per frame at any poll rate. The vblank handler is the only code in
     /// this system that runs at video rate, so the sample moves here and the main loop consumes what
@@ -960,7 +960,7 @@ mod rom {
     /// The largest gap between two input samples the ROM can show, in video frames: **one**, because
     /// the sample is the vblank handler's and the handler runs on every vblank.
     ///
-    /// PR-3b-ii-A's limit here was five, and it was five for a measured reason: a main-loop poll
+    /// The limit here was five, and it was five for a measured reason: a main-loop poll
     /// cannot happen inside a producer frame's 1.04–1.09 M cycles (3.7–3.9 video frames), so one
     /// poll per frame was unreachable from the loop. Moving the sample into the ISR is exactly what
     /// replaces that number, so the gate tightens to the property the ISR has: a gap of two means a
@@ -1057,7 +1057,7 @@ mod rom {
     /// The producer loop's wedge bound, in passes with a full ring and no frame due. The deepest
     /// legitimate wait is one frame's drain (~3.7 audio periods), so this is the ring's depth plus
     /// two frames' worth of passes — bounded so a wedge fails visibly instead of at the harness
-    /// timeout, which is what PR-3a's `wait_for_room` was bounded for.
+    /// timeout, which is what the bounded `wait_for_room` was for.
     const WEDGE_PASSES: u32 = (RING_CHUNKS as u32 + 2) * 4096;
 
     /// How long a pending scene paint may wait, in video frames, before it is forced onto a pass
@@ -1108,7 +1108,7 @@ mod rom {
     /// [`keys::Sampler`] (machine + pending event + frame stamp), the frame accounting, and the
     /// measurements the log prints.
     ///
-    /// **Inert by design.** PR-3b-ii-B1 has no playback state machine, so a [`ui::Action`] here is
+    /// **Inert by design.** Without a playback state machine a [`ui::Action`] here is
     /// detected, stamped, posted, taken and counted, and changes nothing: pressing Start does not
     /// pause, Right does not skip. That is the step's contract — the sample moved into the ISR, and
     /// the audio numbers are the acceptance test — and it is what lets the sample's cost be measured
@@ -1638,7 +1638,7 @@ mod rom {
     /// Take the newest action the vblank handler posted, if any.
     ///
     /// The ISR owns the seam now, so the consumer's half is a critical section — the same idiom the
-    /// ring and the stats use. **Inert until PR-3b-ii-B2**: the action is counted at the call site to
+    /// ring and the stats use. **Inert at first**: the action was counted at the call site to
     /// witness that the slot is reachable from the main loop, and changes nothing else.
     fn take_action() -> Option<keys::Detected> {
         critical_section::with(|cs| match INPUT.borrow_ref_mut(cs).as_mut() {
@@ -1687,7 +1687,7 @@ mod rom {
     /// §4.5's second per-frame job: the position the UI will paint from, read once per latched video
     /// frame the main loop is awake for, and the monotonicity §4.4 requires of it.
     ///
-    /// The key sample of §4.5's pair moved into the vblank handler (PR-3b-ii-B1); this read stayed
+    /// The key sample of §4.5's pair moved into the vblank handler; this read stayed
     /// the main loop's, because it happens between producer frames. A producer frame is 3.7–3.9 video
     /// frames, so this reads at most as many frames as the ISR sampled and usually fewer — the ROM
     /// prints both numbers (`frames=<read> of <sampled>`). What it witnesses is unchanged: within one
@@ -1705,7 +1705,7 @@ mod rom {
         /// The last painted position, in **samples**, from `position::paint_position`. The bar cell
         /// is derived from it by `surface::BarCell::from_displayed_second` — §9.3's cap, then this
         /// track's §6 reciprocal; it is not itself a cell (the two are both `u32`, which is how 2a
-        /// PR-(3) filled the bar on its first frame by passing this value straight to the draw path).
+        /// An early build filled the bar on its first frame by passing this value straight to the draw path).
         /// The clock beside it counts [`Paint::visit`] instead, and the two differ only where the
         /// position is clamped at a track's end.
         last: u32,
@@ -2264,7 +2264,7 @@ mod rom {
         );
     }
 
-    /// The title card's strings, from the album's own manifest (2b PR-(3)).
+    /// The title card's strings, from the album's own manifest.
     ///
     /// The minutes line rounds **up** and is ASCII: §5.5a's cut has no middle dot, so the
     /// separator is `-`. The sum is over `ALBM1`'s per-track sample counts, and
@@ -2329,7 +2329,7 @@ mod rom {
     ///
     /// A whole history rather than a delta list: "from script frame `F` the mask is `M`", with a
     /// frame and no entry repeating the previous mask. One entry is applied per sample, and since
-    /// PR-3b-ii-B1 samples once per vblank, `F` **is** a video-frame number again. Since `BOOT` it is a
+    /// The handler samples once per vblank, so `F` **is** a video-frame number again. Since `BOOT` it is a
     /// video-frame number of the *whole* run rather than of the audio window: the boot screen samples the
     /// same key machine, so frame 0 is the first vblank of boot and every row keeps the number the boot
     /// loop counts. The seam is still installed only when the chain is armed, and the frames between the
@@ -2449,7 +2449,7 @@ mod rom {
         (2366, 0),
     ];
 
-    /// The gate script plus the card arm's **three** scene edges (2b PR-(3); UI-1d-b moved the cycle
+    /// The gate script plus the card arm's **three** scene edges (the focus model moved the cycle
     /// from `Select` to the `R` shoulder, and `LIST` put the list into the cycle, ALBUM-UI.md §1.5).
     ///
     /// Built from [`GATE_REPLAY_SCRIPT`] by a `const fn` rather than copied, so the card arm cannot
@@ -2987,7 +2987,7 @@ mod rom {
     /// one expression (which is what `bufs.l[bufs.next]` would be) —
     /// `product_play_main.rs:818-860`.
     ///
-    /// `transport` is the hand-off gain's home (§4.4, PR-3b-ii-B2a): `take_chunk` has just copied the
+    /// `transport` is the hand-off gain's home (§4.4): `take_chunk` has just copied the
     /// ring's next chunk into the slot that starts playing on the next `rearm_dma`, so scaling it
     /// *here* — after the copy and before the re-arm, in the same critical section — fades exactly
     /// what is about to be heard and never touches the ring. That is what makes a pause resumable
@@ -3068,7 +3068,7 @@ mod rom {
     /// handed, which is also the race gate — the producer only touches the ring inside a critical
     /// section, so a copy cannot be interleaved by anything.
     ///
-    /// **The hand-off gain is the one addition (PR-3b-ii-B2a), and it is not bracketed.** A bracket
+    /// **The hand-off gain is the one addition, and it is not bracketed.** A bracket
     /// here would be a second timer read pair on the deadline the bracket is protecting, so the
     /// measure of this handler's cost is the audit the reads above already feed: a feeder slower than
     /// the FIFO's 16-sample grace is `late`/`late_max`, and one that misses a period entirely is
@@ -3164,8 +3164,8 @@ mod rom {
         }
         // The session clock (§10.4, ruled option A). It counts what this period actually
         // committed — a whole chunk, a classified tail's real samples, or nothing — so it equals
-        // `RingFeed`'s `consumed` by construction rather than by a parallel computation. PR-3b-i
-        // reads it and prints it; PR-3b-ii drives the bar and the mm:ss readout from it.
+        // `RingFeed`'s `consumed` by construction rather than by a parallel computation: the seam
+        // prints it and the transport drives the bar and the mm:ss readout from it.
         let committed = match verdict {
             Chunk::Full => {
                 stats.tail_padding = 0;
@@ -3236,7 +3236,7 @@ mod rom {
     }
 
     /// Whether the ring can supply the resume's prime **now** — the question `take_chunk` asks, asked
-    /// one level earlier so the transport can route a starved resume instead of refusing it (PR-3c,
+    /// one level earlier so the transport can route a starved resume instead of refusing it (the
     /// Q18's ruling: a product must not stop when a listener asks to hear the track again).
     ///
     /// Not a new threshold and not a second classification: `Chunk::Starved` is exactly what a
@@ -3255,7 +3255,7 @@ mod rom {
 
     /// Whether a starved resume's refill has reached the depth the plan requires before audio may start
     /// at all: [`PREFILL_SAMPLES`], §4.2b's own figure and the boot prefill's target — not a second,
-    /// smaller number to argue about (PR-3c).
+    /// smaller number to argue about.
     ///
     /// The **caller** owns that question: `Transport::end_buffer` has no ring to look at and says so
     /// ("the caller asks when the ring reaches the target and may ask on every pass afterwards"), and the
@@ -3272,13 +3272,13 @@ mod rom {
     }
 
     /// Re-arm the chain from the ring's head: the resume's arm, on either route the transport reached it
-    /// by (the direct prime, or PR-3c's refill — both answer [`Step::Prime`]).
+    /// by (the direct prime, or the starved-resume refill — both answer [`Step::Prime`]).
     ///
     /// The order is the boot path's, for the boot path's reasons (`enable_sound` → prime →
     /// `clear_timer1_if` → the already-installed handler → `arm_audio_chain`), under one critical
     /// section for the reason `freeze_chain` gives: no vblank bracket may straddle the timer reset.
     /// `prime_hand_off` takes its own nested section inside this one, which agb's implementation allows.
-    /// `false` is the truly empty album — §15 Q13's and R5's subject, not PR-3c's, and the caller keeps
+    /// `false` is the truly empty album — §15 Q13's and R5's subject, not the refill rule's, and the caller keeps
     /// its named FAIL for it.
     fn resume_arm(timers: &mut agb::timer::AllTimers<'_>) -> bool {
         critical_section::with(|_cs| {
@@ -3321,7 +3321,7 @@ mod rom {
     /// the ring is emptied (the paused track's queued audio is the skip's stale span, booked in
     /// `dropped` the same way), the visit is closed on the session clock and the target opened, and the
     /// new visit starts on the **same** clock reading, because nothing was played in between. No silence
-    /// cover: a frozen chain cannot starve, so the toggle that follows finds an empty ring and takes PR-3c's
+    /// cover: a frozen chain cannot starve, so the toggle that follows finds an empty ring and takes the
     /// refill route — decode to the prefill's depth, then the same prime a resume always arms with, with
     /// the gain ramping in on the new track's first chunk. Out of line, like [`reset_session`], so its
     /// temporaries stay out of `main`'s frame.
@@ -3371,7 +3371,7 @@ mod rom {
         underflows: u32,
         underflows_at: u32,
         /// The starved periods now, and when the advancing visit's drain was observed: the delta is
-        /// the track boundary's own silence, in whole periods (PR-3b-iii-B). A press adds a
+        /// the track boundary's own silence, in whole periods. A press adds a
         /// press-to-hand-off wait; a drain has none, so this delta is the whole of the machinery's
         /// share of the gap.
         starved: u32,
@@ -3473,7 +3473,7 @@ mod rom {
         /// Samples of silence in the outgoing visit's last chunk: the zero padding of its classified
         /// tail, read inside the hand-off's section so a cover chunk taken by the feeder afterwards
         /// cannot clear it. Zero when the visit ended on a full chunk. This is the sub-period term of
-        /// a track boundary's gap (PR-3b-iii-B).
+        /// a track boundary's gap.
         tail_padding: u32,
         /// The wire-watch slot this hand-off armed. The record opened for the hand-off owns it, and only
         /// that record's own readings ever come out of it.
@@ -3529,7 +3529,7 @@ mod rom {
                 // zero by construction rather than by measurement.
                 0
             };
-            // The wire watch is armed for **both** kinds of hand-off (PR-3b-iii-B), one slot per
+            // The wire watch is armed for **both** kinds of hand-off, one slot per
             // in-flight transition. A press's row uses it to say no stale audio followed the truncate;
             // a track end's uses the same latch to say the same of a drained ring, and to put a number
             // on the boundary's silence. A press adds its own press-to-hand-off wait; a drain has none,
@@ -4074,7 +4074,7 @@ mod rom {
     const ADVANCE_LOG: usize = 16;
 
     /// One track-end auto-advance, in feeder periods and off the same wire watch as a skip's row, so
-    /// the two can be read side by side (PR-3b-iii-B).
+    /// the two can be read side by side.
     ///
     /// Two things a skip's row has are missing here, and both are properties: there is no press, so
     /// no `take_to_handoff` term (the trigger is the drain); and there is no truncate, so `dropped`
@@ -4364,7 +4364,7 @@ mod rom {
     /// (`finished`, set in that push's own critical section) and the feeder has handed every queued
     /// sample over, the classified tail included (`consumed == pushed`).
     ///
-    /// This is the trigger for a track's end (PR-3b-iii-A). It is deliberately *not* "the producer
+    /// This is the trigger for a track's end. It is deliberately *not* "the producer
     /// finished": at that instant up to 1.23 s of the track is still queued, and a hand-off there
     /// would drop the track's own ending.
     fn visit_drained() -> bool {
@@ -4380,7 +4380,7 @@ mod rom {
     /// The feeder is running (the chain is stopped only at teardown), and from the drain until the
     /// hand-off's cover lands its ring is empty, so every period there is `Starved` — with `finished`
     /// set, so none is an underflow. Those periods are the machinery's share of the boundary's
-    /// silence; `transition_hand_off` reads the delta against this baseline (PR-3b-iii-B).
+    /// silence; `transition_hand_off` reads the delta against this baseline.
     fn note_advance_start() {
         critical_section::with(|cs| {
             let mut stats = STATS.borrow_ref_mut(cs);
@@ -4444,12 +4444,12 @@ mod rom {
         /// The pass that served the resume press — the take, whichever route the transport answered by.
         resumed_frame: u32,
         resumed_committed: u32,
-        /// **PR-3c.** The pass that actually re-armed the chain. Equal to `resumed_frame` on the
+        /// The pass that actually re-armed the chain. Equal to `resumed_frame` on the
         /// direct route (the prime *is* the take's step), later when the ring had to be refilled, and
         /// `0` while a refill is still open — which fails the pair, because a burst that never ends is
         /// not a resume.
         armed_frame: u32,
-        /// Whether the resume took PR-3c's refill route (the ring could not give the prime's chunk).
+        /// Whether the resume took the refill route (the ring could not give the prime's chunk).
         refilled: bool,
         /// The session clock at the press that asked for a starved resume. Its equality with
         /// `resumed_committed` is the no-seek invariant seen from the other side: the refill's frames
@@ -4474,7 +4474,7 @@ mod rom {
         /// Pause/resume toggles taken, and the ones ignored because a transition was in flight.
         toggles: u32,
         ignored: u32,
-        /// **PR-3c.** How many of this run's resumes found a ring too short to prime from and took the
+        /// How many of this run's resumes found a ring too short to prime from and took the
         /// refill route. Printed on the summary line even when it is `0`: a branch the fixture never
         /// reaches has to read as an intentional zero rather than as an absent line, or a run that did
         /// meet it looks identical to one that did not (§11 item 2).
@@ -4602,7 +4602,7 @@ mod rom {
             }
         }
 
-        /// A resume was taken on a ring too short to give the prime's chunk (PR-3c, Q18's ruling). The
+        /// A resume was taken on a ring too short to give the prime's chunk (Q18's ruling). The
         /// pair's take frame and the ring head at that instant are recorded **now** — this is the pass
         /// that served the press, and the row's `resume@frame=` has to keep naming the take rather than
         /// the arm — and the chain stays frozen until the ring holds the prefill's depth again.
@@ -4623,7 +4623,7 @@ mod rom {
         /// `press_frame` is the take, `armed_frame` the pass that re-armed, and the two are the same
         /// pass unless `refilled` — which is why the leg between them is the ledger's only new number
         /// and every existing term keeps its meaning. The toggle is counted here, as it was before
-        /// PR-3c, so `pairs * 2 + ignored == toggles` balances on either route; a starved resume that
+        /// so `pairs * 2 + ignored == toggles` balances on either route; a starved resume that
         /// never re-arms is short a pair *and* a toggle, so that check cannot see it and
         /// `record_ok`'s `resumed_frame` term does.
         fn resumed(&mut self, press_frame: u32, armed_frame: u32, committed: u32, refilled: bool) {
@@ -4651,7 +4651,7 @@ mod rom {
 
         /// Video frames between the pass that served the resume press and the pass that re-armed the
         /// chain: **0** on the direct route by construction, `PREFILL_FRAMES` passes' worth when the
-        /// ring had to be refilled. PR-3c's leg, and the first of §4.4's legs whose unit is frames —
+        /// ring had to be refilled. The refill leg, and the first of §4.4's legs whose unit is frames —
         /// there are no periods to count while the chain is frozen.
         fn resume_leg(record: &PauseRecord) -> u32 {
             record.armed_frame.saturating_sub(record.resumed_frame)
@@ -4669,7 +4669,7 @@ mod rom {
         /// [`pause_to_freeze_bound`]: the ledger's exactness, the fade having reached silence, and that
         /// leg lying inside the bound this run's measurements support.
         ///
-        /// `resume_bound` is PR-3c's counterpart, from [`resume_to_audio_bound`]; `None` means this arm
+        /// `resume_bound` is the refill route's counterpart, from [`resume_to_audio_bound`]; `None` means this arm
         /// has no measured pass to price a refill with, and the row prints `bound=not measured` — the
         /// same honesty `reaction`'s `SKIPPED` reaches on the shipped arm. The three terms it adds are
         /// structural and checked on every arm: the re-arm never precedes the take; a refill's ring head
@@ -4834,7 +4834,7 @@ mod rom {
         /// The FIFO byte form the ring carries, per channel.
         bytes_l: Vec<u8>,
         bytes_r: Vec<u8>,
-        /// The track being decoded: this *visit*'s track (PR-3b-ii-B2b's traversal). A visit's
+        /// The track being decoded: this *visit*'s track. A visit's
         /// counters are reset by [`Producer::open_track`], so `frames == total_frames` still means
         /// "this track is complete" and `pushed == total_samples` still means "the ring has every
         /// sample of it" — both were true only by accident of a single-track run before.
@@ -5071,7 +5071,7 @@ mod rom {
         /// **Never hold the `FEED` borrow across the call**: edition-2024 temporaries live to the
         /// end of the enclosing statement, so a borrow held while deciding would deadlock against
         /// the feeder's own borrow in IRQ context. That is also why this is a predicate and not the
-        /// bounded wait PR-3a had: §4.5's loop does the waiting, and it serves the frame latch while
+        /// bounded wait the pre-loop build had: §4.5's loop does the waiting, and it serves the frame latch while
         /// it waits (the bound moved with it — [`WEDGE_PASSES`]).
         fn has_room(&self) -> bool {
             critical_section::with(|cs| {
@@ -5129,7 +5129,7 @@ mod rom {
         /// and the four reads per frame are priced into the phase they bracket. That overhead only
         /// exists in this pass; the producer path carries no clock read at all.
         ///
-        /// **Per track, once a run can skip (PR-3b-ii-B2b).** A skip makes the audio pass cover more
+        /// **Per track, once a run can skip.** A skip makes the audio pass cover more
         /// than one track's bytes, and a single accumulator over two tracks would match neither
         /// track's pin — the strongest witness in this image would fail while the bytes were
         /// perfect. So the passes are per track: the accumulators are reset at each `start_track`,
@@ -5415,7 +5415,7 @@ mod rom {
 
     #[agb::entry]
     fn main(mut gba: agb::Gba) -> ! {
-        agb::println!("[album-rom] entry — the album player's playback path (PR-3a step iii)");
+        agb::println!("[album-rom] entry — the album player's playback path");
         // **The stack must not collide with `.iwram`** (W3.4a's finding): the BIOS leaves SP at
         // 0x03007F00, so every byte `.iwram` claims at the bottom of IWRAM comes straight out of the
         // stack budget, and a frame that overruns it lands *inside* the placed statics — the decoder's
@@ -5461,7 +5461,7 @@ mod rom {
         // before `arm_audio_chain` reprograms the same pair. `CycleCounter` borrows the two timers,
         // so "read the boot total first" is enforced by the borrow checker rather than by this
         // comment. The unit is the CPU cycle; ÷ 16,777,216 is seconds on any GBA, which wall time on
-        // an emulator is not. 2a PR-(3) moved the start above the surface fill: a figure that named
+        // an emulator is not. An earlier build moved the start above the surface fill: a figure that named
         // "boot" while excluding 600 tile writes would be the kind of measurement this file spends
         // its comments refusing to make.
         let mut gfx = gba.graphics.get();
@@ -5504,7 +5504,7 @@ mod rom {
             "[album-rom] NOTE this build does not verify decoded content; it is a player artifact, not a gate artifact"
         );
 
-        // ---- the video clock and the input seam (PR-3b-i, PR-3b-ii-B1, §4.5). Registered here,
+        // ---- the video clock and the input seam §4.5. Registered here,
         // before the boot clock starts, so the boot ledger's `parse=`/`open=`/... spans stay
         // comparable with every earlier run's. The handler allocates (agb boxes the closure), which
         // is why registration is not on any audio deadline — it is boot work, like the Timer1
@@ -5676,11 +5676,11 @@ mod rom {
                 START_TRACK
             );
             // §14 R5's gap, stated rather than implied: R5 promises a named `DATA ERROR`, a skip forward
-            // and a stop at the end when a mid-album decode fails. PR-3b builds none of that — a decode
+            // and a stop at the end when a mid-album decode fails. None of that is built — a decode
             // failure aborts `FAILED` — so the omission is printed in every run's log and cannot be read
             // as an implemented path. Building it is a later PR's work; this line is the whole of it here.
             agb::println!(
-                "[album-rom] error path: not implemented in PR-3b; a mid-album decode failure aborts FAILED (R5 open)"
+                "[album-rom] error path: no recovery; a mid-album decode failure aborts FAILED (R5 open)"
             );
 
             // §D-C rule 2: the generated pins against the manifest, then the arm's own constructor.
@@ -5983,12 +5983,12 @@ mod rom {
             // mid-transition — a pause that is being applied must not be fed another frame. A latched
             // frame is then served before any more decode — the action the vblank handler posted, and
             // one position read — which is everything §4.5 gives the video clock today. The key *sample*
-            // is the handler's (PR-3b-ii-B1), so it keeps happening while the decoder is inside a
+            // is the handler's, so it keeps happening while the decoder is inside a
             // producer frame; this loop only reads what it left. The audio path is untouched by the
             // restructure: the period IRQ takes a chunk, applies the hand-off gain, re-arms the DMA and
             // counts, and the producer's flow control is the same predicate it always was, asked once
             // per pass.
-            // 2b PR-(3): the implemented scene registry, starting on `blank` (2a's boot
+            // The implemented scene registry, starting on `blank` (2a's boot
             // scene, option (c)). `Select` advances `scene` and parks the target in
             // `pending_scene`; the frame slice below paints it, so the card's map write and
             // the chrome's share one commit (§5.7's at-most-one-commit rule).
@@ -5998,7 +5998,7 @@ mod rom {
             // `blank` declares no items — which is an assumption about the boot scene, not a rule.
             panes.show_scene(scene_state_for(scene, &album));
             let mut pending_scene: Option<surface::SceneId> = None;
-            // 2b PR-(3): the scene change is **recorded** here and printed after the drain, never
+            // The scene change is **recorded** here and printed after the drain, never
             // from inside the loop. `agb::println!` is a semihosting trap, and this file's own
             // rule (and the audit at the end of this module) is that no print may sit in a pass
             // that is feeding the DMA.
@@ -6042,9 +6042,9 @@ mod rom {
             // bar and the list's now-playing mark all read `shown_track`), and the resume applies it. One
             // `Option`, not a queue: a later press replaces it. `Some` only while `Paused`.
             let mut paused_target: Option<usize> = None;
-            // Whether that transition is a track's end rather than a press (PR-3b-iii-A). It is the
+            // Whether that transition is a track's end rather than a press. It is the
             // one difference at the hand-off: there is no truncate, because the ring was drained when
-            // the transition started. It has a row of its own all the same (PR-3b-iii-B): the
+            // the transition started. It has a row of its own all the same: the
             // `/advance:` ledger reads the same wire watch a skip's does.
             let mut pending_auto = false;
             // The album reached its last track's end: the loop stops there instead of wrapping (§1).
@@ -6093,7 +6093,7 @@ mod rom {
                 // and the skip rows are gated against (R13: the pass's length belongs to the machine, so
                 // the run measures it rather than borrowing an emulator's). A frozen chain has no clock
                 // to read, so only a pass the transport was feeding from start to end is timed — and
-                // `pass_timeable` is `feeds()` without `Buffering`, because PR-3c's refill pass *is* a pass
+                // `pass_timeable` is `feeds()` without `Buffering`, because the refill pass *is* a pass
                 // and *is* bounded, but its cost is decode rather than a share of an audio period that is
                 // not running: timing it against a stopped counter would book the pass at a few cycles and
                 // lower the very bound the refill's own wait is gated against.
@@ -6107,7 +6107,7 @@ mod rom {
                 // The producer runs while the transport is a feeding state — `Playing`, or `Repriming`,
                 // where the new track's audio has to reach the ring behind the skip's silence cover.
                 if transport_state().feeds() {
-                    // PR-3c: a starved resume's refill is a burst with the chain frozen, so the loop's own
+                    // A starved resume's refill is a burst with the chain frozen, so the loop's own
                     // yield points do not apply to it — there is no audio to keep fed, and the ring is short
                     // by definition. It is held to **one frame per pass** instead, for two reasons this
                     // loop's structure pays for: the burst's price is then one ordinary pass's decode, which
@@ -6162,7 +6162,7 @@ mod rom {
                         }
                     }
                 }
-                // PR-3c: the refill ends where the plan says audio may start — the ring holding
+                // The refill ends where the plan says audio may start — the ring holding
                 // `PREFILL_SAMPLES` again, §4.2b's figure — and `end_buffer` owns the other half: the state,
                 // and the ramp that starts here rather than at the press because a ramp is spent on whatever
                 // the feeder hands over next, and a frozen chain hands over nothing. Its `Prime` is the
@@ -6205,8 +6205,8 @@ mod rom {
                 // The frame slice: the vblank handler detected the edge, stamped it with the frame it
                 // landed on and posted it. Every action §5.3 maps acts here and only here, on the next
                 // period boundary, because changing what the DMA is mid-buffer is the splice §4.4
-                // forbids: Start/A is the pause (PR-3b-ii-B2a), Right/R, Left/L and Down are the skip,
-                // the skip and the restart (ii-B2b).
+                // forbids: Start/A is the pause; Right/R, Left/L and Down are
+                // the skip and the restart.
                 let event = take_action();
                 if event.is_some() {
                     idle = 0;
@@ -6359,7 +6359,7 @@ mod rom {
                         }
                         None => false,
                     };
-                    // The ring's answer, read before the state machine's: PR-3c routes a resume by it, and
+                    // The ring's answer, read before the state machine's: the starved-resume rule routes a resume by it, and
                     // `Transport::toggle`'s doc says why the caller cannot ask afterwards.
                     let primable = ring_primable();
                     match critical_section::with(|cs| {
@@ -6382,7 +6382,7 @@ mod rom {
                             // The one wait this route cannot wait out, and the case it is not: a stream that
                             // has ended *and* a ring that is empty means there is nothing left to hear, so no
                             // pass will ever push the frame the target needs. That is §15 Q13's truly-empty
-                            // album, which §11's PR-3c item keeps out of scope on purpose — and PR-3c must not
+                            // album, which the refill rule keeps out of scope on purpose — and it must not
                             // make it worse, which is what it would do by default: an empty ring cannot reach
                             // PREFILL_SAMPLES, so the run would sit in `Buffering` with a frozen chain and
                             // never print its end lines. The old halt at least terminated. So the press is
@@ -6394,7 +6394,7 @@ mod rom {
                             });
                             if exhausted {
                                 agb::println!(
-                                    "[album-rom] pause: the ring was empty and the stream had ended — nothing is left to hear, so this is the album's end and not a starved resume (Q13's case, out of PR-3c's scope)"
+                                    "[album-rom] pause: the ring was empty and the stream had ended — nothing is left to hear, so this is the album's end and not a starved resume (Q13's case, out of the refill rule's scope)"
                                 );
                                 halt = Some("resume");
                                 break 'frames;
@@ -6690,7 +6690,7 @@ mod rom {
                 if transport_state() != State::Playing {
                     idle = 0;
                 }
-                // A visit's producer finishing is not the album's end (PR-3b-iii-A): its last samples
+                // A visit's producer finishing is not the album's end: its last samples
                 // are still in the ring, and the feeder has to hand them over before the listener has
                 // heard the track. So wait for the drain here, then either post the advance through the
                 // same transport entry a press uses or stop at the album's last track.
@@ -6886,8 +6886,8 @@ mod rom {
                 content_pushed: content,
             } = observed;
             // The per-track ledger, one row per visit: what the run actually did with each track. This is
-            // what makes "the album played track by track" visible per track rather than as one total
-            // (PR-3b-ii-B2b), and its `pushed` column is the figure the content proof and the run's
+            // what makes "the album played track by track" visible per track rather than
+            // as one total, and its `pushed` column is the figure the content proof and the run's
             // arithmetic below are stated on.
             let visits_pushed = visits.pushed_total();
             for (index, visit) in visits.list().iter().enumerate() {
@@ -7005,7 +7005,7 @@ mod rom {
                 late_max,
                 REARM_GRACE_SAMPLES
             );
-            // 2b PR-(3)'s scene summary, printed only with the audio stopped (see the note at the
+            // The scene summary, printed only with the audio stopped (see the note at the
             // loop's state): which scenes `Select` walked, and how many times. `implemented` and
             // `declared` are the registry's own counts, so the line is attributable to a spec.
             agb::println!(
@@ -7178,10 +7178,10 @@ mod rom {
             // The pause rows' action→freeze bound is the same run's measurement (`pause_to_freeze_bound`):
             // the deferral's own period count, one period of boundary alignment, and one more pass — a
             // pause's transition is performed by the main loop rather than by the period ISR, so the loop's
-            // next turn lies inside this leg. The ROM has recorded `fade_periods` since PR-3b-ii-B2a and
+            // next turn lies inside this leg. The ROM has recorded `fade_periods` since the pause landed and
             // compared it to nothing: §4.4's fourth leg, and the one left unbounded.
             let pause_freeze_bound = pause_to_freeze_bound(input.pass_periods());
-            // PR-3c's counterpart for the resume rows. The refill is `PREFILL_FRAMES` producer frames of
+            // The refill route's counterpart for the resume rows. The refill is `PREFILL_FRAMES` producer frames of
             // decode, and the loop takes one of them per pass, so the wait costs that many of *this run's*
             // passes: the same pass ceiling the `reaction` term gates against, in frames, plus the boundary
             // allowance every other leg of §4.4's chain is allowed (`MAX_BOUNDARY_FRAMES`, derived from the
@@ -7200,7 +7200,7 @@ mod rom {
             #[cfg(not(feature = "input-replay"))]
             let resume_bound: Option<u32> = None;
 
-            // ---- the input seam's end-of-run lines (PR-3b-i, extended by PR-3b-ii-B1). The counts are
+            // ---- the input seam's end-of-run lines The counts are
             // what a gate reads: a REPLAY build's script has a known number of edges and repeats, and a
             // HARDWARE build's `presses=0` is the honest reading of a headless run rather than a failure.
             // Which source it was is in the line, always.
@@ -7213,12 +7213,12 @@ mod rom {
                 input.source.edges()
             ));
 
-            // ---- §4.4's pause ledger (PR-3b-ii-B2a): the pairs, and the one line each that says the
+            // ---- §4.4's pause ledger : the pairs, and the one line each that says the
             // position did not move. Printed here, after the teardown, for the reason the key edges are:
             // `agb::println!` is a semihosting trap and the record is filled on the audio path.
             pauses.report(pause_freeze_bound, resume_bound);
 
-            // ---- §4.4's skip ledger (PR-3b-ii-B2b): one row per skip, in the probe's own units, so these
+            // ---- §4.4's skip ledger: one row per skip, in the probe's own units, so these
             // lines can be read against its table ("The deep arm": `to_new = prime + 1`, and 5 periods at
             // prime 4 is 171 ms of silence). Printed after the teardown for the same reason every other
             // record is: `agb::println!` is a semihosting trap and the rows are filled on the audio path.
@@ -7250,7 +7250,7 @@ mod rom {
                 );
             }
 
-            // ---- the track boundaries (PR-3b-iii-B): one row per auto-advance, read off the same wire
+            // ---- the track boundaries : one row per auto-advance, read off the same wire
             // watch a skip's row is, with the boundary's audible gap in periods, samples and ms. This is
             // the derived form of Q4's ruling — the lossless path has inter-track gaps and says so.
             advances.report();
@@ -7315,7 +7315,7 @@ mod rom {
             // than that one's.
             let audit_ok = coalesced == 0 && late == 0;
             // The frame loop's own term: every sample serves exactly one video frame, and the worst gap
-            // is one frame — the sample is the vblank handler's (PR-3b-ii-B1). Its numbers are printed by
+            // is one frame — the sample is the vblank handler's (the vblank handler). Its numbers are printed by
             // `Input::report` above, beside this gate's limit.
             let cadence_ok = input.cadence_ok();
             // The two terms this step is accepted or rejected on: the handler's measured cost against

@@ -520,8 +520,8 @@ pub mod vram {
 
     /// One blank 4bpp tile, for a source the app has a slot for but has not loaded yet.
     ///
-    /// `gba-scene` gained `Source::Art` with 2b PR-(4); the art tileset itself is built from the
-    /// parsed `ART1` in PR-(4b), so until then `Tilesets` carries this valid one-tile set rather
+    /// `gba-scene` owns `Source::Art`; the art tileset itself is built from the
+    /// parsed `ART1`, so an album without art gets this valid one-tile set rather
     /// than an `unreachable!` that would be the only arm a scene could hit.
     static BLANK_WORDS: [u32; 8] = [0; 8];
 
