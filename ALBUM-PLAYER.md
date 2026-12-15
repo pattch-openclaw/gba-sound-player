@@ -1678,8 +1678,8 @@ The phase log that used to live here is in git history. What landed, in one tabl
 | 4 — visualisation | `VIZ`: the `ALVZ1` timeline, the feed, the meter scene and the cover pulse (closed for v1 2026-12-09; R3–R6 are PV-14) | AP-6, `album-viz-check`, `album-viz-test` |
 | 5 — hardware and the second codec | ULI2 as the product codec (W3, closed 2026-12-07), both units, both codecs, `PASSED` by ear | AP-7a, AP-7b |
 
-**Open:** the rest of the UI ladder below, AP-7a's remaining hardware legs, and
-Phase 6's reach items (§12). The v1 cut is §17.1.
+**Open:** the two notes below (their follow-ups), AP-7a's remaining hardware
+legs, and the reach items (§12). The v1 cut is §17.1.
 
 **The rules the ladder is built on.** *(i)* The scene-kind vocabulary is closed and every kind is
 statically derivable, so the budget is exact at bake time (§16, §5.0). *(ii)* Albums select names,
@@ -1734,16 +1734,16 @@ it. W3.3's decision (the ULI2 arm is an adapter) is in §4.2b.
 
 ### 11.2 The UI ladder: what remains
 
-The ladder's specification is [`ALBUM-UI.md`](ALBUM-UI.md) §9. Landed: UI-0…UI-4 (the focus model
-and the ring), UI-5 (the paint budget, §10.6), `LIST`, `BOOT`. Remaining, and each is a v1 row in
-§17.1: **`CHROME-OBJ`** (note (5) below), **`CHROME-ART`** (note (5a)), **`PAUSED-SEEK`** (landed and witnessed on hardware 2026-12-10) and
-**`BADGE`**. `VIZ` closed for v1 on 2026-12-09 (§8). `PRODUCTION` (V1-U10) was delivered by RB-1. `CHROME-ART-1` (the palette) landed on
-2026-12-09, and `CHROME-ART-2` (the patterns and skins) the same day; it left the BG chrome term at 8, so `CHROME-OBJ`, landing after it, derives its pool terms
-(ruling 4) against an unchanged BG term.
-`CHROME-ART-3` (the item drawings) follows `CHROME-OBJ`'s presentation module: the drawings are the
-icons that module moves to OBJ, and their box size is an input to its derived reservation (note (5a)).
-It landed 2026-12-10: four 16 × 16 drawings at `x0 = 21/24/27`, one object an item, and the BG chrome
-term 8 → 4 (note (5a), step 3).
+The ladder itself — every rung, its state, its witness, and the three scoping
+rules that produced it — is [`ALBUM-UI.md`](ALBUM-UI.md) §9. Everything is
+landed except **`BADGE`** (the paused badge sprite, reserved and undrawn) and
+the two follow-ups recorded in the notes below: the bar's cadence question
+(§9.3, note (5) item 6) and the ring's placement re-baseline at the 16 × 16
+icons. That re-baseline's host half landed with `CHROME-ART-3` (the ring on the
+box's own origin, its ink inside its clear window); the hardware look is the
+half still owed. `VIZ` closed for v1 (§8); `PRODUCTION` (V1-U10) was delivered
+by RB-1 (§9.2); `CHROME-ART` closed for v1 2026-12-10 with its hardware look
+witnessed (V1-U9).
 
 #### Note (5): `CHROME-OBJ`, the chrome's presentation path (landed 2026-12-09; hardware 2026-12-11)
 
@@ -2316,7 +2316,7 @@ Each row is a ruling, not an omission. A row moves into §17.1 only by a new rul
 | PV-4 | Gapless ULI2 across track boundaries | §"W3.3 decision": the bake pads each track to whole 512-sample periods. Q4's "gapless by construction" predates that padding | Deferred |
 | PV-5 | Non-ASCII titles: a warning on a lossy fold (#260), transliteration, Latin-1 coverage | Q9, #260 | Deferred |
 | PV-6 | Seek within a track | Q5 | Deferred |
-| PV-7 | The margin-to-failure sweep | `PLAN-OF-RECORD.md`, OPEN item Step 2 | Deferred: the image is within its compute budget |
+| PV-7 | The margin-to-failure sweep | W3.4b (the ruled-out precondition) | Deferred: the image is within its compute budget (90.2 % worst) |
 | PV-8 | A spectrum view from the `bands` analysis data | Q6 | Deferred. Cheaper now that `VIZ` has landed: a `bands` stream in the feed's `Reading` and one more scene file (§8.1) |
 | PV-9 | A second clock / sample rate | `SAMPLE-RATE.md` §4, #218 | Deferred |
 | PV-10 | ULI2 optimisation (W4) | `PLAN-OF-RECORD.md` W4 | Deferred: the image is within its compute budget |
@@ -2327,7 +2327,7 @@ Each row is a ruling, not an omission. A row moves into §17.1 only by a new rul
 | PV-15 | Other ends of an album: `at_end = "repeat"` (wrap to the start track with no prompt) and `"stop"` (stay on the player, idle on the last track) | `ALBUM-UI.md` §7.5 | Deferred (2026-12-10). v1 has two ends, `restart` (the default) and `verdict` |
 
 **Dropped:** the speaker/headphone output profile on `Select` (Q8), and the SRAM diagnostic
-counters (`PLAN-OF-RECORD.md`, OPEN item Step 4). **Not a feature row:** making the verdict screen
+counters (the W3-era SRAM-counter proposal). **Not a feature row:** making the verdict screen
 list every failed term is test tooling, to be taken when a failure needs it, and is tracked as a
 GitHub issue rather than here.
 
