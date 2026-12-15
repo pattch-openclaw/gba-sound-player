@@ -80,7 +80,7 @@ fixture = true
 # or `album-player-flac.gba` for the FLAC arm), and the bake refuses the key (`out-rom-key`).
 [out]
 backend    = "uli2"
-# The stream clock, **declared by name, per codec** (Q22, `SAMPLE-RATE.md` §5). It is not derived
+# The stream clock, **declared by name, per codec** (Q22, `SAMPLE-RATE.md`). It is not derived
 # from the backend and the bake has no default for it: a codec this table does not name is refused
 # with `clock-missing`, and every entry is checked against its codec's admissible clocks whichever
 # arm is baked. A name rather than a number because the number follows from the name on both sides
@@ -90,12 +90,12 @@ backend    = "uli2"
 #
 # **These two values are each codec's default clock, not a property of the codec.** The clock is a
 # configuration choice: baking ULI2 at `c16384`, or FLAC at a faster clock, are legitimate
-# configurations (`SAMPLE-RATE.md` §1, rule 4). Today the bake refuses any other pairing by name
+# configurations (`SAMPLE-RATE.md` §1 rule 4). Today the bake refuses any other pairing by name
 # (`clock-not-admissible`), because each is the only pairing that has been measured. A new
 # pairing becomes legal by admitting and measuring it, never by editing this line alone. Once
 # admitted, this line is the only place the clock is chosen: the build's clock feature, the bake,
-# the encoders and the gates all read it (`SAMPLE-RATE.md` §10h). What each codec would need is
-# `SAMPLE-RATE.md` §11.
+# the encoders and the gates all read it (`SAMPLE-RATE.md` §1 rule 2). What each codec would need is
+# `SAMPLE-RATE.md` §4.
 clock      = { uli2 = "c32768", flac = "c16384" }  # defaults: ULI2 32,768 Hz, FLAC 16,384 Hz
 cart_bytes = 33554432         # 32 MiB, §10.1
 

@@ -37,7 +37,7 @@ from uli_resample import resample
 #: read Rust. One member today. `--rate` is how a caller states the stream's clock (the album bake
 #: passes its declared `[out] clock`), and a rate outside this set is refused rather than resampled
 #: to the one this list happens to hold (Q22, `SAMPLE-RATE.md` §1 rule 3). Growing it is the codec
-#: work `SAMPLE-RATE.md` §11a ("ULI2 at 16,384 Hz") describes.
+#: work `SAMPLE-RATE.md` §4 ("ULI2 at 16,384 Hz") describes.
 ENCODER_RATES = (32768,)
 FS = ENCODER_RATES[0]   # the default when no --rate is given, not an assumption the script makes
 MAX_TRACKS = 32

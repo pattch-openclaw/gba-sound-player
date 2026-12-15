@@ -863,6 +863,61 @@ claim on hardware; the hardware half lives in U5.
 
 ---
 
+## Measured facts of record
+
+Condensed from `crates/uli-lite/RECORD.md` (deleted 2026-12-16; the full per-run
+ledger, the by-difference arms, and the step-by-step optimization narrative are
+in git history at `RECORD.md` and in commit messages). mGBA, WAITCNT 4/2
+(0x0000, no prefetch), 262,144-cycle period, no UI. Every figure is at
+32,768 Hz / hop 512 (`SAMPLE-RATE.md` §3); a different configuration inherits
+none of them.
+
+**Decode wall and gate total (of record, 2026-11-19):** album decode wall
+(worst 194,695 / mean 169,354) = 74.27 % / 64.60 % of the period; gate total
+(decode + convert + IRQ + DMA) 226,152 / 200,624 = 86.27 % / 76.53 %, zero
+starved periods over 16,552. Against the C+ASM reference (decode 69.43 %, gate
+73.63 %) that is **1.070x on the decode wall**; of the 12.6-point gate gap,
+4.84 points are decode and **7.80 are the convert/IRQ/DMA half at ~2.9x C's
+cost** — the output path, not the codec, is the largest remaining difference
+(W4's optional target).
+
+**Kernel attribution (the clean 2026-11-18 table, 129-frame corpus).** Removal
+arms are contaminated (removing a stage charges downstream cost changes to it;
+`pre`'s delta measured 1.61x too large), so the arms *add a second identical
+instance* and stay bit-exact. Mean share of a decode frame, and ratio to C's
+per-channel rows: `fft` 66,079 c (36.3 %, 1.05–1.09x — the only derived row,
+`synth − pre − post − ola`); entropy + dequant 41,972 c (23.0 %, at or below
+C's 42–48k); `ola` 30,120 c (0.98x, ahead); `pre` 17,669 c (0.91x, ahead);
+M/S 2,834 c mean (0.64x, ahead); `post` ~1.03x after its asm landing (18 → 14
+instructions per iteration, −3,061 c on every frame). Kernel cost varies with
+frame content more than the gaps being adjudicated (entropy spread 26x across
+the corpus), so single-frame ratios against C prove nothing; only all-frames
+means on the same corpus do.
+
+**The wins, in order** (frame deltas of real changes, not projections): FFT
+multiply operands reversed (twiddle→Rn, data→Rs; −6,993 mean — the largest win
+since register pinning); the M/S kernel (`asm/ms_arm.s`, worth ~3,300 by
+instruction count, −2,289 mean); frame-pointer omission (the target-spec
+change, `targets/README.md`); asm FFT v5 (−9,516 at f98), `pre` (the
+cursor shape, not the arithmetic, −2,569), `ola` (−3,836), `post` (−3,061);
+the entropy/dequant rewrite plus register-pinned window (`Step 1a/1`) and the
+cursor rewrite; the `ldrh` reader and loose-ends contract sweep (−1,925 mean).
+Three things tried and rejected: register relief in `dec_chan`, the branchless
+clamped reader refill (+1,352 c — the branch stays), folding `bad` per refill.
+
+**Placement (codec arm):** `.iwram` 26,496 B of 32,768 (code + `HotState` 8,192
++ `ClassTables` 560 + `q3`/`clz6` 148); stack high-water 948 B (bench) /
+1,988 B (gate); code tables in `.ewram`. The product image's placement (with
+the app) is `PLAN-OF-RECORD.md` W3.4a and `AGENTS.md` gotcha 13.
+
+**Method that earned these numbers** (apply to any measurement-bearing change
+here): by-difference arms must be bit-exact (double-call, not remove); every
+arm carries a same-image control and two runs identical to the cycle; a kernel
+row is a locator, a frame delta is a result; the pins (`xover=0 hfnz=0`, the
+album folds, the on-target kernel twin) gate every arm.
+
+---
+
 ## Keeping FLAC
 
 FLAC and ULI2 answer different questions:

@@ -8,7 +8,7 @@ understands. Everything that is not the album's own (art style, clock table, car
 layout) is copied from the tracked test album, `examples/album_player/album.toml`.
 
 This is glue. It packs nothing, encodes nothing and emits no geometry, and it states no
-sample rate, period or frame count (SAMPLE-RATE.md §10h): the clock table is copied. Every
+sample rate, period or frame count (SAMPLE-RATE.md §1 rule 2): the clock table is copied. Every
 limit the bake already enforces (track count, art box, clock, sources, clip windows) is
 left to `album_bake.py --check-only`, which `generate.sh` runs on the derived config next,
 so there is one copy of each rule. The refusals here are the album file's own:

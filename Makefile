@@ -1835,7 +1835,7 @@ album-geometry-test: album-bake toolchain-check
 	    --target $(HOST_TRIPLE) --no-default-features --features backend-stub,clock-c16384,clock-c32768 --lib 2>&1); \
 	  echo "$$out" | grep -q 'two clock features are selected' \
 	    || { echo "album-geometry-test: --features clock-c16384,clock-c32768 did not fail with the one-clock rule — a build with two clocks must not link"; exit 1; }; \
-	  echo "  one-clock leg: two clock features at once do not link, and say why (SAMPLE-RATE.md §1b rule 5)"
+	  echo "  one-clock leg: two clock features at once do not link, and say why (SAMPLE-RATE.md §1 rule 5)"
 	@cd $(GATE_NEUTRAL_CWD) && \
 	  $(CARGO) check --manifest-path $(ALBUM_MANIFEST) --target $(HOST_TRIPLE) \
 	    --no-default-features --features backend-uli2,shape-uli2,clock-c32768 --lib \

@@ -50,7 +50,7 @@ pixels verified identical through ffmpeg and the art gate re-run).
 The imported assets keep their shipped licences: the pixel fonts under
 `assets/fonts/` are SIL OFL 1.1 and the other notices in that directory's
 `fusion-pixel-LICENSES/`, and the `opus_spike` reference fixtures are data for an
-evaluation track that is not planned (`OPUS.md`).
+evaluation spike that is closed (`examples/opus_spike/README.md`).
 
 `scripts/data/uli_cross_tracklist.json` — the measurement album's tracklist **and its
 record of provenance**: per track the title, artist, licence and licence URL, source

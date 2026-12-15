@@ -93,7 +93,7 @@ const fn any_profile_describes(profiles: &[&FormatProfile], sample_rate_hz: u32,
 /// Whether **any** declared profile is the configuration of a stream at `sample_rate_hz` whose
 /// frames carry `frame_samples` output samples.
 ///
-/// A **query, not a supplier** (Q22, `SAMPLE-RATE.md` §10): it answers a question about a
+/// A **query, not a supplier** (Q22, `SAMPLE-RATE.md` §2): it answers a question about a
 /// configuration someone else declared, and it is deliberately not a function that *returns* a
 /// rate for a caller to play at. That inversion is the whole ruling — a codec that names the one
 /// rate it supports hands every caller a reason to stop asking, which is how a codec ends up
@@ -145,7 +145,7 @@ pub const NSTEP: usize = 192;
 pub const XLIM: i64 = 1 << 28;
 /// Frames between seek entries ([`DEFAULT_PROFILE`]'s `seek_interval_frames`: 4 seconds at that
 /// clock, because `256 × 512 / 32_768 == 4`). The frames are the declared quantity and the
-/// seconds are derived from it — `SAMPLE-RATE.md` §8's rule about numbers named for a derived
+/// seconds are derived from it — `SAMPLE-RATE.md` §1 rule 2 about numbers named for a derived
 /// quantity.
 pub const SEEK_INTERVAL: u32 = DEFAULT_PROFILE.seek_interval_frames;
 /// Format limit on the number of tracks.

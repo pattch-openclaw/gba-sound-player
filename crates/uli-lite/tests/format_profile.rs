@@ -127,7 +127,7 @@ fn the_set_is_queryable_without_a_stream_and_supplies_nothing() {
     // `admits_stream` exists for one caller: a build deciding whether a backend, a chain shape and a
     // clock are a combination (W3.3's compile-time pairing refusal in `examples/album_player`). What
     // makes it Q22-compatible is its *type*: two numbers in, a bool out. It cannot name a clock, so
-    // it cannot become the thing that owns one — which is exactly the failure `SAMPLE-RATE.md` §2
+    // it cannot become the thing that owns one — which is exactly the failure `SAMPLE-RATE.md` §2b (git history)
     // describes, where "ULI2" was a name for 32,768 Hz in three places that could disagree.
     assert!(
         format::admits_stream(32_768, 512),

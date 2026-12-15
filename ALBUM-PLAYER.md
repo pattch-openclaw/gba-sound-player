@@ -237,7 +237,7 @@ src/backend/uli2.rs   uli-lite / uli-lite-gba / uli-playback   feature "backend-
 src/backend/stub.rs   synthetic PCM, no codec      feature "backend-stub" (host UI tests)
 ```
 
-**Three flags, and a build must agree on all three** (Q22, `SAMPLE-RATE.md` §10; `AGENTS.md`
+**Three flags, and a build must agree on all three** (Q22, `SAMPLE-RATE.md`; `AGENTS.md`
 gotcha 10): a **codec** (`backend-*`), a **chain shape** (`shape-uli2`, or the FLAC shape by
 default) and a **clock** (`clock-c16384` / `clock-c32768`). None implies another.
 `src/backend/mod.rs` asks the selected codec whether it admits the chain's clock and frame size
@@ -1473,7 +1473,7 @@ and length come from the header); the clock is each codec's admitted default.
 **What RB-1 deliberately did not do**, the starting list for RB-2: one crate and one layout-spec path
 (the bake writes its generated modules beside the config, so an album directory elsewhere in the tree
 compiles nothing); no layout variant choice beyond `--variant` naming a declared one; no clock other
-than the codecs' defaults (`SAMPLE-RATE.md` §11); no per-album sprites, scenes, visualiser choice or `[game]` (an album file may ask for `[viz] streams`, §8);
+than the codecs' defaults (`SAMPLE-RATE.md` §4); no per-album sprites, scenes, visualiser choice or `[game]` (an album file may ask for `[viz] streams`, §8);
 titles stay ASCII-folded and the font stays the tracked face; the gates stay fixture-scoped (a
 generated album buys a ROM, not a green `album-check`).
 
@@ -2443,7 +2443,7 @@ Numbered in this file's own space. Ruled questions keep one line; the reasoning 
 | Q19 | Which face draws which element? | A declared per-element field. The product variant's declaration is the answer; the 8 px cut is an instrument and verdict face (`product = false`) only. No raster that is not a design size or a whole multiple of one; no glyph count quoted as a budget |
 | Q20 | Scene build order, the cycle order, and what the title card means mid-album | Built (`LIST`, `BOOT`). The cycle order is a declared registry field; the boot screen is its own scene with `cycle = false` |
 | Q21 | Is full-bleed 240 × 160 art a feature? | **Legal, not default**: `bleed = true` is a declared variant field priced in §7 (600 tiles the regular pool cannot serve). A full-bleed cover declares a safe-area pad; `bleed = false` needs none |
-| Q22 | Does a codec own a sample rate, or does the configuration? | **The configuration** (ruled and implemented 2026-12-01): the clock is declared by profile name, per codec, and a codec only admits or refuses it. `SAMPLE-RATE.md` §1b and §10; §11.1's W3.2 decision |
+| Q22 | Does a codec own a sample rate, or does the configuration? | **The configuration** (ruled and implemented 2026-12-01): the clock is declared by profile name, per codec, and a codec only admits or refuses it. `SAMPLE-RATE.md` §1; §11.1's W3.2 decision |
 | Q23 | Where does a real album live, and what does it track? | **Ruled 2026-12-07**: test albums are tracked fixtures; generated albums track nothing, and their ROMs go to `album-generator/build/` (§9.2). An album directory anywhere in the tree is RB-2 |
 
 ---
@@ -2558,7 +2558,7 @@ Each row is a ruling, not an omission. A row moves into §17.1 only by a new rul
 | PV-6 | Seek within a track | Q5 | Deferred |
 | PV-7 | The margin-to-failure sweep | `PLAN-OF-RECORD.md`, OPEN item Step 2 | Deferred: the image is within its compute budget |
 | PV-8 | A spectrum view from the `bands` analysis data | Q6 | Deferred. Cheaper now that `VIZ` has landed: a `bands` stream in the feed's `Reading` and one more scene file (§8.1) |
-| PV-9 | A second clock / sample rate | `SAMPLE-RATE.md` §11, #218 | Deferred |
+| PV-9 | A second clock / sample rate | `SAMPLE-RATE.md` §4, #218 | Deferred |
 | PV-10 | ULI2 optimisation (W4) | `PLAN-OF-RECORD.md` W4 | Deferred: the image is within its compute budget |
 | PV-11 | The web config UI (A14) and a background toy game (A15) | §12 | Deferred |
 | PV-12 | No codec names above `src/backend/` (AP-9, §4.2 rule 2) | #239 | Deferred: code health, not a functional requirement |
@@ -2580,10 +2580,10 @@ GitHub issue rather than here.
   interaction half, the UI ladder (§9), AP-10's legs. Read it before changing any input, scene or focus
   behaviour.
 - [`album-generator/ALBUM-BAKE.md`](album-generator/ALBUM-BAKE.md): the user guide for baking an album.
-- [`SAMPLE-RATE.md`](SAMPLE-RATE.md): the clock ruling (Q22) and the admission work for a new clock (§11).
+- [`SAMPLE-RATE.md`](SAMPLE-RATE.md): the clock ruling (Q22) and the roadmap for a new clock (§4).
 - [`ULI2.md`](ULI2.md), [`crates/uli-lite/PLAN-OF-RECORD.md`](crates/uli-lite/PLAN-OF-RECORD.md),
-  [`crates/uli-lite/RECORD.md`](crates/uli-lite/RECORD.md): the product codec, its plan and its
-  measurement ledger. Read codec numbers there, not here.
+  [`crates/uli-lite/PLAN-OF-RECORD.md`](crates/uli-lite/PLAN-OF-RECORD.md): the codec's plan and state.
+  Measured facts of record live in [`ULI2.md`](ULI2.md). Read codec numbers there, not here.
 - [`FLAC.md`](FLAC.md), [`flac-docs/`](flac-docs/): the lossless codec.
 - [`examples/album_probe/README.md`](examples/album_probe/README.md): the probe ROMs' measurement record
   (AP-0, AP-3b, AP-3c).

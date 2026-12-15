@@ -585,7 +585,7 @@ class Config:
         # Q22: the clock is **declared**, and there is no default for it here (rule 4).
         # `clock-missing` is the refusal that makes that true rather than a comment: a
         # bake that quietly produced a 16,384 Hz album for a config that never named one
-        # would put this tool back in the position `SAMPLE-RATE.md` §1.3 describes —
+        # would put this tool back in the position `SAMPLE-RATE.md` §1 rule 3 describes —
         # supplying the rate rather than recording one.
         if "rate_hz" in out:
             raise Refusal(

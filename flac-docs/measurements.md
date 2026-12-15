@@ -5,8 +5,8 @@
 > `examples/flac_integration`, `examples/flac_spike` and the `flac-*`/`product-play`/
 > `gafp`/`overlay` Make targets; "the product path" means the **FLAC** one. Nothing
 > here prices, permits or forbids a codec outside FLAC — the sibling tracks keep their
-> own ledgers ([`../ULI2.md`](../ULI2.md), [`../ULC.md`](../ULC.md),
-> [`../OPUS.md`](../OPUS.md)). The *method* is deliberately transferable and is offered
+> own ledger ([`../ULI2.md`](../ULI2.md), whose measurement record is its "Measured facts of
+> record" section). The *method* is deliberately transferable and is offered
 > as something the other tracks may copy, not as a rule that binds them.
 >
 > The narratives behind these rows — the E-series probes, the item-by-item ladder, the

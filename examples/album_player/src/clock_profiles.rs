@@ -123,7 +123,7 @@ pub const DEFAULT: &ClockProfile = &C16384;
 /// ([`crate::meta::Refusal::RateNotThisBuildProfile`]).
 #[cfg(all(feature = "clock-c16384", feature = "clock-c32768"))]
 compile_error!(
-    "two clock features are selected; a build plays at one clock (SAMPLE-RATE.md §1b rule 5)"
+    "two clock features are selected; a build plays at one clock (SAMPLE-RATE.md §1 rule 5)"
 );
 #[cfg(feature = "clock-c32768")]
 pub const ACTIVE: &ClockProfile = &C32768;

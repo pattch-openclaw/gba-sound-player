@@ -27,7 +27,7 @@ use crate::pcm::{AlbumMeta, FrameCostModel, PcmSource, SourceError, TrackMeta};
 /// Whether `flac-lite`, the codec this arm links, would decode a stream at `clock`'s rate with
 /// frames of `frame_samples` samples.
 ///
-/// **A query, never a supplier** (Q22, `SAMPLE-RATE.md` §10). It answers a question about a pair of
+/// **A query, never a supplier** (Q22, `SAMPLE-RATE.md` §2). It answers a question about a pair of
 /// numbers someone else declared — the clock profile and the chain shape — and it is deliberately not
 /// `fn rate_hz() -> u32`, which is the shape that lets a codec own a clock. The set it consults is
 /// the profile's own ([`DEFAULT_PROFILE`]'s `allowed_sample_rates_hz` × `allowed_blocksizes`), so the

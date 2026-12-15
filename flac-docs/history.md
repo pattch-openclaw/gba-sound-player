@@ -4,7 +4,7 @@
 > experiments and closed questions for `crates/flac-lite`, `crates/flac-lite-gba`,
 > `examples/flac_integration`, `examples/flac_spike` and the `GAFP` asset. Nothing here
 > decides anything for the other codec tracks ([`../ULI2.md`](../ULI2.md),
-> [`../ULC.md`](../ULC.md), [`../OPUS.md`](../OPUS.md)); "the product" means the **FLAC**
+> ([`../ULI2.md`](../ULI2.md) is the product codec); "the product" means the **FLAC**
 > product path.
 >
 > This file replaces four working documents that the completion of the work made
