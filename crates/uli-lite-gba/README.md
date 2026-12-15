@@ -6,9 +6,9 @@ ARM-mode Rust with a closed-world bit reader, and `GbaDecoder`, the full-frame
 decoder the player ROMs call.
 
 ULI2 is **GBA-first**: `crates/uli-lite` is the bit-exact reference and oracle
-(host, checked), and this crate is what ships. The plan, gates and the full
-measurement ledger live in
-[`../uli-lite/PLAN-OF-RECORD.md`](../uli-lite/PLAN-OF-RECORD.md).
+(host, checked), and this crate is what ships. The gate claims live in
+[`../../ULI2.md`](../../ULI2.md); the method, the kernel table and the threads
+in [`../uli-lite/PLAN-OF-RECORD.md`](../uli-lite/PLAN-OF-RECORD.md).
 
 ## Current state (2026-11-19)
 
