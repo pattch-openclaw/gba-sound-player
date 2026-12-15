@@ -1,7 +1,7 @@
-# `uli-bench` — ULI2 Phase 1b cycle harness
+# `uli-bench` — the ULI2 cycle harness
 
-The measurement vehicle for the U4 gate (real-time decode) and for every
-hot-path PR that follows. It embeds the committed Phase 0 corpus and:
+The measurement vehicle behind the U4 gate (real-time decode) and every
+hot-path change since. It embeds the committed fixture corpus and:
 
 1. decodes it and checks the C-reference album pins (`e6e87652` / `b3530978`)
    with `xover=0 hfnz=0`;
