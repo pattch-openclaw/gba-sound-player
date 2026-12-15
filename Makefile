@@ -1147,7 +1147,7 @@ ULI_ALBUM_BUDGET ?= 3294000
 # `adversarial-corpus` is E3-a's synthetic density set, `cross-corpus` is E3-b's
 # 12-track album. All three are generated, gitignored assets.
 #
-# W2 (`crates/uli-lite/PLAN-OF-RECORD.md` -> "Remaining ULI2 work — the four
+# W2 (`crates/uli-lite/PLAN-OF-RECORD.md` -> "The four
 # threads") switched these asset targets from the off-tree oracle to
 # `crates/uli-enc` and the Rust pin generator. The C tools remain only as the
 # optional `make uli-accept` / `make uli-oracle-check` oracle; no asset target

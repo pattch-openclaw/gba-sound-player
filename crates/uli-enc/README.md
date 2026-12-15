@@ -166,8 +166,7 @@ plan — five instruments, a 25-row divergence inventory, nine sub-steps — is 
 `uli-adversarial-asset`, `uli-cross-asset`, `uli-two-track-asset`) now build and run this
 encoder, with `scripts/uli_prep.py` and the Rust pin generator; no fresh-clone bake needs the
 sibling checkout. What remains for this crate is **S9** — the `--dacw 1` objective and the
-labelled quality arms; see [`../uli-lite/PLAN-OF-RECORD.md`](../uli-lite/PLAN-OF-RECORD.md) →
-"Remaining ULI2 work — the four threads".
+labelled quality arms; see [`../uli-lite/PLAN-OF-RECORD.md`](../uli-lite/PLAN-OF-RECORD.md) → "The four threads" (W4 / S9).
 
 ## What it is not (yet)
 
