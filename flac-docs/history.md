@@ -7,13 +7,12 @@
 > ([`../ULI2.md`](../ULI2.md) is the product codec); "the product" means the **FLAC**
 > product path.
 >
-> This file replaces four working documents that the completion of the work made
-> redundant — `history.md` (4,055 lines), `history.md` (1,008),
-> `history.md` (1,434) and `history.md` (1,386). Their *conclusions* are
-> here; their dated, per-run, per-image narratives are in git history at
-> `87f1b86` and earlier, and the numbers of record they produced are in
-> [`measurements.md`](measurements.md). Quote this file for what was decided and why;
-> quote git for who measured what on which day.
+> This file holds the track's conclusions. An earlier split consolidated four
+> working notebooks (several thousand lines of dated, per-run, per-image
+> narrative) into this one; those narratives remain in git history at `87f1b86`
+> and earlier, and the numbers of record they produced are in
+> [`measurements.md`](measurements.md). Quote this file for what was decided and
+> why; quote git for who measured what on which day.
 
 ## The acceptance criteria, and where each stands
 
