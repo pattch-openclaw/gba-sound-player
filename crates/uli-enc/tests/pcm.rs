@@ -3,7 +3,7 @@
 //! S1 does not read the samples (frames are content-independent), so what can be
 //! wrong at this boundary is the **album length**, which belongs to the track
 //! table, and the track arithmetic. The length tests below witness the `NS` ruling
-//! (`PLAN-OF-RECORD.md` → "S1 — what the review found"): the oracle computes
+//! (`PLAN-OF-RECORD.md` → S1, the review findings): the oracle computes
 //! `NS = TR[NT-1].start + TR[NT-1].len` and asserts the file matches, and an
 //! encoder that read the length off the file instead would disagree with it on
 //! every byte after the header for reasons that have nothing to do with the codec.

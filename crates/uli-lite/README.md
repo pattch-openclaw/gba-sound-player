@@ -11,9 +11,10 @@ make this crate a cheap, host-testable witness — not because the product must
 be portable. The live plan is
 [`PLAN-OF-RECORD.md`](PLAN-OF-RECORD.md).
 
-This is the Phase 0 core described in [`../../ULI2.md`](../../ULI2.md). It is a
-bit-exact port of the C reference in `gba-audio/src/uli/uli_dec_ref.c` and
-`uli_tables.c`:
+This is the core described in [`../../ULI2.md`](../../ULI2.md). It is bit-exact
+with the C reference in `gba-audio/src/uli/uli_dec_ref.c` and `uli_tables.c`,
+which it consults only as an oracle (nothing here derives from that code; see
+`NOTICE.md`):
 
 - integer/fixed-point only, no float;
 - no allocation; caller-owned [`DecoderState`] and output slices;
@@ -21,9 +22,9 @@ bit-exact port of the C reference in `gba-audio/src/uli/uli_dec_ref.c` and
 - the ULA2 container parser is a separate module, so raw-frame consumers can
   use the codec without the album layer.
 
-The GBA overlay (`uli-lite-gba`) will provide the ARM kernels and the
-`.iwram`/`.ewram` placement. The portable kernels in this crate are the
-correctness reference and the fallback for platforms without the overlay.
+The GBA overlay (`uli-lite-gba`) provides the ARM kernels and the
+`.iwram`/`.ewram` placement. The portable kernels here are the correctness
+reference and the fallback for platforms without the overlay.
 
 ## API shape
 
@@ -56,7 +57,7 @@ instead of constructing a 100 KiB value on the stack.
 
 ## Status and gates
 
-Phase 0 is complete, and the Phase 1 decode-only ROM passes in mGBA:
+The core is complete and green as the oracle:
 
 - the thumbv4t target compiles with `core` only;
 - the committed 2-second corpus decodes bit-exactly against the C reference for
@@ -66,23 +67,14 @@ Phase 0 is complete, and the Phase 1 decode-only ROM passes in mGBA:
 - `examples/uli_bench` decodes the corpus on the target and matches the
   album-wide int8/int16 pins (`e6e87652` / `b3530978`), with `xover=0 hfnz=0`.
 
-That ROM is a correctness witness, not a player. The cycle record is
-`make uli-bench` (`examples/uli_bench`):
-
-- **Phase 1b (2026-11-13)**: worst frame 2,970,042 cycles = 1133% of the
-  262,144-cycle product period with the core kernels in ARM mode (25.3x before
-  that codegen fix; 37x on the kernel sequence).
-- **PR A (2026-11-14)**: the `Kernels` seam lets `Decoder` run a full frame
-  through the product's `ArmKernels`. Measured **1,829,247 worst (698%) /
-  1,322,800 mean (505%)**, both pinned; the same-image core control is
-  2,676,986 (1021%) / 2,171,620 (828%). The overlay frame is exactly
-  `core_rest + 2 × overlay_seq` within 0.02%.
-
-Absolute frame numbers are image-specific at this fetch-dominated scale (the
-core control moved ~8% between the Phase 1b and PR A images with an unchanged
-kernel sequence), so arms are compared within one image. The numbers, caveats
-and revised plan are in [`PLAN-OF-RECORD.md`](PLAN-OF-RECORD.md) and
-[`../../ULI2.md`](../../ULI2.md). No real-time claim is made.
+The cycle record of record is [`../../ULI2.md`](../../ULI2.md) (§Gates U4,
+"Measured facts of record") — **1.070x the C+ASM reference on the decode
+wall**. The early on-target readings (the core-kernel frame at 1133 %, PR A's
+product-arm frame at 698 %) are history and are quoted nowhere as current;
+they live in git and in the plan of record. **Absolute frame numbers are
+image-specific at this fetch-dominated scale** (the core control moved ~8 %
+between images with an unchanged kernel sequence), so arms are compared within
+one image, never across builds or hosts.
 
 `Decoder` is generic over `uli_lite::Kernels` and defaults to
 `PortableKernels`; `uli_lite_gba::ArmKernels` is the product realisation. The
@@ -109,7 +101,8 @@ twinned against.
 
 ## Licensing
 
-The ULI2 format and reference implementation come from the sibling `gba-audio`
-project, which has no LICENSE file. This crate is therefore `publish = false`
-until the format/reference licensing is settled. See [`../../ULI2.md`](../../ULI2.md)
-and the licensing risk section there.
+**Settled 2026-12-11:** this implementation was written from scratch for this
+project and is first-party code under the root MIT licence (`LICENSE`,
+`NOTICE.md`) — `gba-audio` is an independent project whose licence has no
+bearing on it. The crate still carries `publish = false`, pending a standalone
+format specification (ULI2.md, U7/Risk 1).

@@ -23,7 +23,7 @@ pub fn paint(art: &Art1<'_>, rect: Rect, base_bank: u8, writes: &mut Writes) -> 
 /// Paint a crop of `art` starting at `(src_col, src_row)` into `rect`.
 ///
 /// The card's picture is a centre crop of the album's one ART1, so the scene crate needs a
-/// source offset rather than a second image (2b PR-(4b)).
+/// source offset rather than a second image.
 pub fn paint_at(
     art: &Art1<'_>,
     src_col: u32,

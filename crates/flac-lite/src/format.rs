@@ -612,7 +612,7 @@ impl EncodeProfile {
     /// `frame_samples` samples.
     ///
     /// A **query about a configuration someone else declared**, and deliberately not a function that
-    /// hands a caller a rate to play at (Q22, `SAMPLE-RATE.md` §10): the answer is the product of the
+    /// hands a caller a rate to play at (Q22, `SAMPLE-RATE.md` §2): the answer is the product of the
     /// profile's two sets — [`Self::names_rate`] × [`Self::names_block_size`] — which is what this one
     /// line now says out loud. [`validate`](Self::validate) asks the same question of a *manifest it
     /// has parsed*; this asks it of a pair of numbers, which is what lets a caller find out before it
@@ -902,7 +902,7 @@ mod manifest_tests {
         );
     }
 
-    /// Q22's fourth term (`SAMPLE-RATE.md` §10): a caller that has **no stream yet** — a player being
+    /// Q22's fourth term (`SAMPLE-RATE.md` §2): a caller that has **no stream yet** — a player being
     /// asked whether a chain shape and this codec are a buildable combination — has to be able to ask
     /// the codec. `admits_stream` is that question. The risk in having two entry points to one rule is
     /// that they drift, so this test does not enumerate answers of its own: it walks a grid of

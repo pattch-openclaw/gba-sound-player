@@ -17,7 +17,7 @@ here, and the rulings that shaped it, are in
 > and "the product path" here mean the **FLAC** product path
 > (`examples/flac_integration`, `product-play.gba`). The sibling codec tracks keep
 > their own entry points and ledgers — [`ULI2.md`](ULI2.md) (accepted 2026-11-13 as
-> the repository's product codec), [`ULC.md`](ULC.md), [`OPUS.md`](OPUS.md) — and
+> the repository's product codec), and
 > their own senses of the word "product". Do not carry a decision across that
 > boundary in either direction. Where the tracks genuinely share ground (the
 > ring/FIFO feeder, the geometry, the measurement method) it is named as shared.

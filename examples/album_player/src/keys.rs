@@ -39,10 +39,10 @@
 //!   then Start over three frames delivers L's edge before the chord exists. Suppressing that would
 //!   need a time window, which the row above forbids.
 //!
-//! ## The map above is placeholder behaviour, not the design (2026-11-18, PR-3b review)
+//! ## The map above is placeholder behaviour, not the design
 //!
 //! Four actions that reach the transport directly — next, previous, restart — are what the *now
-//! playing* screen needs and all that Phase 1 can witness without a single screen drawn. They are a
+//! playing* screen needs, witnessed without a single screen drawn. They are a
 //! stand-in. The replacement is foreseeable, and it is not a bigger enum: once §5.2's screens exist
 //! (Phase 2's A11 track list and A12 menus), the D-pad navigates **those**, and "Right" stops
 //! meaning *next track* and starts meaning *whatever the focused screen does with Right* — cursor
@@ -70,7 +70,7 @@
 //! [`KeySource`] supplies one mask per video frame. [`HARDWARE`](Hardware) reads `REG_KEYINPUT`
 //! (active-low) with a single volatile load — `agb`'s own address for it is
 //! `agb-0.25.0/src/input.rs:82` — because the sample now happens in the vblank handler and the whole
-//! handler is measured against the audio clock (§4.5, PR-3b-ii-B1). [`Replay`](Replay) — feature
+//! handler is measured against the audio clock (§4.5). [`Replay`](Replay) — feature
 //! `input-replay`, **off by default** — replays a compiled-in `(frame, mask)` script through
 //! `update_with_state` (`agb-0.25.0/src/input.rs:145`), the injection hook agb provides for exactly
 //! this.
@@ -84,7 +84,7 @@
 //!
 //! ## Where the sample runs
 //!
-//! Not in the main loop, since PR-3b-ii-A measured why that cannot work: one producer frame is
+//! Not in the main loop, and a measurement is why that cannot work: one producer frame is
 //! 1.04–1.09 M cycles of uninterruptible decode — 3.7–3.9 video frames — so a loop can observe the
 //! keypad at most once per producer frame. The sample therefore lives in the vblank handler, and
 //! [`Sampler`] is that half: one call per video frame, one pending event stamped with the frame it
@@ -351,7 +351,7 @@ pub struct Detected {
 /// The ISR half of the seam: run [`Keys`] once per video frame, and leave the newest event in a
 /// single slot for the application to take.
 ///
-/// The split is forced by a measurement, not by taste (§4.5, PR-3b-ii-A's finding): one producer
+/// The split is forced by a measurement, not by taste (§4.5): one producer
 /// frame is 1.04–1.09 M cycles of uninterruptible decode — 3.7–3.9 video frames — so a main loop can
 /// never sample the keypad once per frame. The vblank handler is the only code in this system that
 /// runs at video rate, so it owns `source.sample()` → [`Keys::sample`] → post, and the application
@@ -512,7 +512,7 @@ pub trait KeySource {
 /// and a frame with no entry repeats the previous mask. Frames are the source's own count — one per
 /// [`KeySource::sample`] call, i.e. one per **poll** — so an entry's index is the poll index and not
 /// a video-frame number. The distinction is measurable rather than academic: §4.5's loop polls on
-/// the frame latch (PR-3b-ii-A), so a poll happens at the first frame boundary the main loop is awake
+/// the frame latch, so a poll happens at the first frame boundary the main loop is awake
 /// for, but it is **not** awake inside a producer frame, whose pull+convert+push is ~3.7 video frames
 /// at this build's decode cost. The ROM therefore prints its own cadence
 /// (`cadence: video_frames=… input_polls=… ratio=… max_gap=…`) *and* the latch every edge landed on,
@@ -706,7 +706,7 @@ mod hw {
     /// The hardware source: the keypad, read once per frame.
     ///
     /// One volatile load and a complement, because this now runs inside the vblank handler and the
-    /// handler's duration is measured against the audio clock (PR-3b-ii-B1): a
+    /// handler's duration is measured against the audio clock: a
     /// `ButtonController::update()` plus a ten-button mask walk would be the same information at
     /// several times the cost. `agb`'s controller is still what the REPLAY arm drives, so the
     /// scripted path goes through the same state transition the keypad's does.

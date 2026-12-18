@@ -52,7 +52,7 @@ fixture = true
 # backend byte `ALBM1` carries. It names a **codec**: since Q22 it is not what supplies the
 # clock below, and `meta::parse` never asks it what rate it implies.
 backend    = "uli2"
-# The stream clock, declared by name (Q22, `SAMPLE-RATE.md` §5). `c32768` is the profile
+# The stream clock, declared by name (Q22, `SAMPLE-RATE.md`). `c32768` is the profile
 # `clock_profiles::C32768` names, and it is the only profile the ULI2 chain's
 # `admissible_clocks` list holds today — because `crates/uli-lite/src/format.rs` declares its
 # profile at M = 32,768 and every ring, prefill and slice figure here is priced per period.

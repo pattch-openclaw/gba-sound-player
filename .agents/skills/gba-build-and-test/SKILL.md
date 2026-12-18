@@ -43,7 +43,7 @@ make flac-check    # the whole FLAC surface in one command: flac-gates (every fl
                    # crates/gba-playback) + spike-test. Needs `flac` + `metaflac` on PATH.
 make test          # test-rom (the root #[test_case] suite, which collects 0 cases)
                    # + flac-test + uli-test
-make opus-test     # the Opus track's host gate (OPUS.md, not FLAC)
+make opus-test     # the Opus spike's host gate (closed track, not FLAC)
 make album-bake        # on a fresh clone, needed before album-pack-check: writes
                    # assets/albm1.bin + assets/*.gfp + src/{assets,layout,glyphs}.rs
                    # (all gitignored; album.toml is the tracked input).
@@ -259,7 +259,7 @@ exports, so source it before `make`.
   a fourth consumer of the list gets caught), `album-geometry-test` 6, `make check` clean.
   A ULI2 bake deletes the flac arm's `.gfp` set and vice versa — one crate, one asset directory, one
   arm baked at a time (gotcha 4 names the same coupling from the other side).
-- **2026-12-01, same host — Q22's clock split (`SAMPLE-RATE.md` §10), re-measured from a
+- **2026-12-01, same host — Q22's clock split (`SAMPLE-RATE.md`), re-measured from a
   flac-baked tree:** `make album-uli2-pack-check` **exit 0** (register **6** + self-test (four
   clock legs) + **13** host legs under `--features shape-uli2,clock-c32768`; the same
   **611,432 B** `ULA2` stream and the same frame count as the 2026-11-28 row — the encode did not

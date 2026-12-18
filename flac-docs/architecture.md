@@ -3,8 +3,7 @@
 > **Scope: the FLAC line of work.** This file describes `crates/flac-lite`,
 > `crates/flac-lite-gba`, the `GAFP` container and the seam between the portable core and
 > the GBA overlay. It is not a repository-wide architecture document: the other codec
-> tracks live in [`../ULI2.md`](../ULI2.md), [`../ULC.md`](../ULC.md) and
-> [`../OPUS.md`](../OPUS.md), and the baseline audio/input stack in
+> tracks live in [`../ULI2.md`](../ULI2.md), and the baseline audio/input stack in
 > [`../README.md`](../README.md). Numbers live in [`measurements.md`](measurements.md);
 > byte-level format facts in [`format-notes.md`](format-notes.md); how it got here in
 > [`history.md`](history.md).

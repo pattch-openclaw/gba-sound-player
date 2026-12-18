@@ -1,7 +1,7 @@
 //! A host renderer for the surface — the picture the gate's assertions are about, and the one a
 //! person can look at without a cart.
 //!
-//! **Why this exists.** §5.6 makes the legibility witness a person, and until 2a PR-(3) the only way
+//! **Why this exists.** §5.6 makes the legibility witness a person, and until the first build with a chrome the only way
 //! to see the screen was to flash a ROM. That is too late and too slow: a mis-addressed row is
 //! invisible in a log and obvious in a picture. The first hardware run of this phase found exactly
 //! such a bug — every glyph lost its bottom tile row — and this module exists so the next one is
@@ -365,7 +365,7 @@ fn tile_pixel(source: Source, tile: u16, tx: u32, ty: u32) -> u8 {
             let word = glyphs::GLYPHS[at];
             ((word >> (4 * tx)) & 0x0F) as u8
         }
-        // The preview's ART1 compositor is PR-(4b)'s; no art write exists yet.
+        // No art write exists on this path yet, so the preview composes no `ART1`.
         Source::Art => 0,
         Source::Viz => {
             let byte = crate::ui::scene::meter::TILES[tile as usize][(ty * 4 + tx / 2) as usize];

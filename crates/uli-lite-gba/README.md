@@ -6,9 +6,9 @@ ARM-mode Rust with a closed-world bit reader, and `GbaDecoder`, the full-frame
 decoder the player ROMs call.
 
 ULI2 is **GBA-first**: `crates/uli-lite` is the bit-exact reference and oracle
-(host, checked), and this crate is what ships. The plan, gates and the full
-measurement ledger live in
-[`../uli-lite/PLAN-OF-RECORD.md`](../uli-lite/PLAN-OF-RECORD.md).
+(host, checked), and this crate is what ships. The gate claims live in
+[`../../ULI2.md`](../../ULI2.md); the method, the kernel table and the threads
+in [`../uli-lite/PLAN-OF-RECORD.md`](../uli-lite/PLAN-OF-RECORD.md).
 
 ## Current state (2026-11-19)
 
@@ -55,7 +55,7 @@ are asserted before the ROM exists — `tests/premise.rs` checks **`rbits <= 5` 
 every PAIR class** (measured `0,0,0,0,0,0,1,2,3,4,5` on all five corpora; the raw
 digit costs `rbits + 1` bits after the group's refill) and **`esck <= 2`** (escape
 field `t = 2z + 1 + esck <= 13`), and `uli_lite` remains the checked oracle. See
-`ULI2.md`'s decision log (2026-11-19) and `PLAN-OF-RECORD.md` → "The entropy path
+`ULI2.md`'s decision log (2026-11-19) and `PLAN-OF-RECORD.md` → "The closed-world reader
 against the C+ASM reference".
 
 ## Using it

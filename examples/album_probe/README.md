@@ -764,20 +764,17 @@ period is 573,440 and a 2,048-sample frame is 3.657 periods, as geometry pins th
 
 ### §4.4 — `SKIP_PRIME_CHUNKS`: un-chosen, and no longer blocked
 
-*Status 2026-11-15 (updated): the mechanism (truncate the ring at step 2) is ruled and
-**landed** — `RingFeed::truncate()` moved with the §2.2 lift into `crates/gba-playback`, the
-skip ROM's `truncate` arm measures the shipped method, and `make playback-test` witnesses it
-on the host. The constant itself is still un-chosen: it is a Phase-1 product choice, and this
-record is not the place to make it.*
+*The mechanism (truncate the ring at step 2) is ruled, **landed** and shipped:
+`RingFeed::truncate()` in `crates/gba-playback`, measured by the skip ROM's `truncate` arm,
+witnessed on the host by `make playback-test`.*
 
-**What changed, and what did not.** Before the truncate landed, the number §4.4's observable
-turned on was the queue's depth: at the ceiling depth drain and drop both read 39–53 periods
-(1.33–1.81 s) against the ≤ ~0.6 s observable, and the cover accounted for only 2–16 of
-those periods (`to_new ≈ queue + 1 + cover + 1`). With the truncate measured, the queue term
-is gone and `to_new = prime + 1` at every prime in the sweep: **102.5 / 170.9 / 307.6 / 581.1
-ms**, all inside the observable. So the observable no longer constrains the constant; what it
-still buys is the silence the listener hears between tracks, which is a musical decision and
-unmeasured here.
+**What the sweep established.** Before the truncate, the §4.4 observable turned on the
+queue's *depth*: drain and drop both read 39–53 periods (1.33–1.81 s) at the ceiling depth
+against a ≤ ~0.6 s observable, with the cover accounting for only 2–16 of them
+(`to_new ≈ queue + 1 + cover + 1`). With truncate, the queue term is gone and
+`to_new = prime + 1` at every prime in the sweep — **102.5 / 170.9 / 307.6 / 581.1 ms**, all
+inside the observable. The observable no longer constrains the constant; what the constant
+buys is the silence the listener hears between tracks — a musical decision, unmeasured here.
 
 What AP-0 can state, all measured: `underflows=0` and `starved=0` in all 400 skips across the
 20 settings; the old track keeps reaching the DMA for 36 periods (1,230.5 ms) at the ceiling
@@ -790,136 +787,26 @@ drain**, not §4.4's policy at §4.4's depth: the equivalent row here is
 `drain`/`shallow`/prime 4 → 10 periods (341.8 ms) to new-track audio, and the ceiling-depth
 (`deep`) row is 41 periods (1,401.4 ms).
 
-## NOT VERIFIED
+## Standing caveats (read the numbers with these)
 
-Nothing below can be witnessed headless, and this record claims no audio or video
-correctness from an mGBA run.
+- **Nothing here was heard or seen.** A probe run is headless: no waveform is captured, so
+  the fades, the silence cover and any late-re-arm splice are unheard. The skip and present
+  probes' audio claims were settled later on hardware (`ALBUM-PLAYER.md` AP-7a); the probes
+  remain a *cycle* witness.
+- **A probe is a witness, never a gate input** (the `ctor-probe` rule): nothing here is
+  wired into `flac-check` or `test`.
+- **Interrupts are live in the UI arms**, so a feeder period can land inside a `ui` window:
+  the round-to-round deltas on the `obj`/`full` arms are one service each, and the per-frame
+  bases agree across rounds to ~3 cycles. Take the service out before comparing sums;
+  that content-independence is itself one of the measurements (the feeder's per-period cost
+  moved ≤ 1.0 % from silence to tone).
+- **Image-layout sensitivity ~0.2 %**: re-taken sums move the last digit of the derived
+  columns; no claim in this file turns on it.
+- **The UI figure is a lower bound**: the text is composed once and `show`n per frame, so
+  the arm prices the composed background, not glyph layout.
+- **The §10.2 table is half-witnessed here** (UI arm at `underflows=0`); the viz term became
+  `VIZ`'s own (§8.1) and the reserve is only meaningful once every consumer has a number.
 
-- **Real sound.** The synthetic PCM's samples are never captured, so no waveform is
-  checked: the fades, the silence cover, and whether a late-re-arm splice is inaudible are
-  unheard. *Settling run:* boot `album-probe-skip.gba` on an EverDrive in a GBA 001 and a
-  GBA SP with line-out recorded, 20 skips per prime setting, and listen/scope for a click
-  at each seam. (The probes print through mGBA's log, so a hardware run first needs the
-  numbers rendered on screen with the committed font, the `e5_fetch` pattern.)
-- **Real cartridge wait states.** mGBA serves the ROM image at zero wait and the probes
-  never write `WAITCNT`, so every cycle above is a best case for code, tables and the
-  `include_bytes!` blob fetched from ROM. *Settling run:* the same three images on the
-  same two units with `WAITCNT` at the product setting, numbers read off the screen; the
-  tile-write, art-upload and feeder maxima are the terms most at risk.
-- **Real bus contention.** mGBA is not a bus model; the live-vs-disarmed art delta
-  (**+7,044, +2.08%**, one feeder period inside one tile's window) and the tile loop's
-  751–790 spread are emulator artefacts until repeated on hardware. *Settling run:* both
-  art legs on hardware, and the `full` arm's `underflows` and `late_max` under a real
-  DMA/CPU arbitration.
-- **Cross-build comparability of the art numbers.** The art legs move 1–3% when nothing but
-  the image layout changes (measured three ways in the art section: 334,686 with round 1's
-  build, 334,871 with round 1's synth in round 2's build, 337,583 with a 96-byte `.rodata`
-  pad and no code change). mGBA's fetch timing is address-sensitive, so an art cycle count
-  means something only inside one image. *Settling run:* the same three builds on hardware,
-  which charges real wait states and will either repeat the pattern or dissolve it.
-- **What is on the screen.** Objects, three simultaneous backgrounds, the palette fade and
-  the ART1 card are never looked at — the ROMs print numbers about them, which is not the
-  same as showing them. This includes the agb `commit`/DISPCNT trap the ui probe is built
-  around. *Settling run:* `mgba` with a GUI window, boot each image, and confirm by eye (or
-  a screenshot) that all three backgrounds persist every frame, the object animates, the
-  fade moves, and the 120×120 card renders with its colour bars, dither ramp and tile grid.
-- **The 16-sample re-arm grace.** `late_max=0` in the UI and art arms, and `late_max=4`
-  with `late_over_grace=0` over the skip sweep's 11,000 periods: mGBA never delayed the
-  period IRQ meaningfully, so the grace path was never exercised — the probe proves the
-  *normal* path is nowhere near it, nothing more.
-  *Settling run:* hardware, where IRQ latency is real, reading `late_max`/`late_over_grace`
-  and `underflows` with the feeder running; a deliberately shortened period can exercise
-  the window on the emulator but cannot price it.
-- **What a skip sounds like.** The drop's silence and the drain's old-track playout are
-  different *audible* events with the same measured length, and nothing here was heard: the
-  probe can say which bytes went to the DMA, not what they sounded like. *Settling run:* the
-  same skip ROM on hardware with line-out recorded, both policies, listening for the seam and
-  for a click at the discard-to-new-audio boundary.
-- **The truncate now has numbers, and what they still cannot say.** `RingFeed::truncate`
-  landed with the §2.2 lift, so 102.5–581.1 ms is an emulator reading (`to_new` 3/5/9/17
-  periods over 20 skips per prime, `min == max`) rather than the geometry's arithmetic. What
-  is unverified is the part no counter can reach: whether stepping the consumer cursor over
-  a queued span sounds like a clean seam or like the track starting late, which needs the
-  recorded-line-out run below. **And the skip this arm measures is a hard cut, not a faded
-  one:** `truncate_stale` steps over the fade-out chunk along with the rest of the queue, so
-  no fade is delivered, and the chunk already in the DMA when the mark lands is spliced
-  straight into silence. §4.4's observable row — "Clicks / pops at the transition: none:
-  fades, never a mid-waveform splice" — is therefore **not** met by the mechanism this PR
-  lands; it is met by the sequence, and the splice at a truncate is AP-1's to hear (or to
-  re-shape, by truncating to the fade's end rather than to the producer's frontier). The four `playback-test` host tests witness the ring's side of
-  it only (`ready() == 0`, `consumed() == pushed()`, the next frame delivered whole).
-- **A real decoder during a skip's re-prime.** The probe's producer is a synth chunk that
-  costs ~5,000 cycles against a 573,440-cycle period, so "the producer keeps up while the
-  queue is discarded and re-primed" is a property of the probe. The shipped FLAC worst frame
-  is 18.99% of a period, and whether *that* survives a skip's re-prime is AP-1's witness, not
-  this one's.
-- **The product's own queue depth.** "The shipped producer settles at `RING − 2,048` ≈ 32
-  chunks" is read from `product_play_main.rs::wait_for_room`'s demand, not measured by a
-  probe at AP-0. *Settling run:* a `[pp-rom]` line printing `ready()` at a skip would make it
-  a measurement; the deep arm here is the ceiling of the same regime.
-- **Hardware cycle fidelity generally.** One emulator, one host, one tree state. The
-  video period's exact equality, the zero-wait fetches and the deterministic IRQ timing are
-  mGBA properties; re-running on the two units is what turns these into hardware numbers.
-
-## Scope notes and caveats
-
-Deliberately **not built** in Phase 0 (per the brief): no `album_player` crate, no screens
-or UI framework, no bake tool, no `PcmSource`/decoder pairing, no `ALVZ1` viz, no game, no
-`ALBM1` manifest, no PNG/PIL art pipeline. The art card is procedural, the PCM is
-synthesised, the skip's source is the same synth — every one of those is a stand-in chosen
-so a probe can be thrown away.
-
-Caveats that qualify the numbers:
-
-- **The art live-vs-disarmed delta is n=1 per leg, on one emulator.** The first live reading
-  was +158k cycles (+39%) because agb's cold VRAM allocator ran inside the measured window;
-  a discarded warm-up upload now runs first, and round 2's figure is +7,044 (+2.08%), of
-  which one feeder period (5,032) is a named cause and the rest is the layout sensitivity
-  above. One sample, one emulator, warm allocator — an artefact to re-measure, not a budget
-  line.
-- **Drain and drop read almost the same latency and different audio; truncate reads both
-  different.** Measured, not argued: `to_new_periods` is *identical* on the drain and drop
-  deep rows (39/41/45/53) and on the
-  shallow rows at primes 4/8/16 (10/18/34), and within one period at shallow prime 2 — drain
-  mean 6.65 (sum 133, max 19) against drop 6.7 (sum 134, max 20), a difference the first
-  skip's bootstrap prefill explains, not the policy — because consume-and-discard costs one
-  period per queued chunk exactly as playing it does. The drop's contribution is that the
-  window is *silent* instead of the old track. The truncate arm was measured at the deep
-  depth only (that is the ceiling §4.4's row is about), and there it reads 3/5/9/17 periods —
-  the one place the policy itself moves `to_new`.
-  Round 1's "plus ~100 ms of settle" note was wrong: the settling frames cost ~2 periods
-  there, and the play phase is now bounded in periods (≥ 3) instead of frames, so `latency`
-  reads `to_new` plus that play.
-- **The cycle counter is soft-reset between settings** (`Counter::soft_reset`, the
-  instrument's own invariant). Without it one deep-drop window straddled the 32-bit
-  counter's 256 s period in a 342 s sweep and was dropped (`wrap=1`); with it no window can.
-  `feed_wrapped=0` on the totals line is the feeder's own half of the same check.
-- **The UI number is a lower bound** (text composed at setup), and the `none` arm's 295
-  cycles/frame is instrument floor, not work.
-- **The UI probes' `obj` and `full` arms fed silence partway through in round 1.** The
-  synth never left track 0 (65,520 samples = 117 chunks) while the sweep consumes ≈91,000,
-  so `Synth::fill_frame` ran off the end and zero-filled from ~101 periods in — inside the
-  `obj` arm — and the whole `full` arm converted silence. **Fixed in round 2** (the source
-  rolls to the next track, see "the source no longer runs dry" above) and both readings are
-  quoted side by side there: the per-frame UI base and the feeder's per-period cost did not
-  move (≤ 1.0% on the feeder, ≤ 3 cycles/frame on the UI base, the raw arm totals differing
-  by approximately one interleaved feeder service each), so round 1's *numbers* were sound even
-  though what they measured in those two arms' tails was not tone. What round 1 got wrong is
-  what a listener would have heard, and nothing here was heard either way.
-- **The VRAM/OBJ split is the probe's byte accounting**, not a runtime query, and omits the
-  text renderer's allocator-managed glyph tiles.
-- **The skip sweep's feeder max (34,560) is a probe instrument** (the silence-run scan), not
-  a shipped cost; the shipped-feeder figure is the UI probes' 5,260 worst period.
-- **`late_max=0` is one emulator's ordering**, not proof the grace is redundant. The skip
-  sweep's total reads `late_max=4 late_over_grace=0` over 11,000 periods: four services
-  entered up to 4 samples into their period, all twelve samples inside the grace. The marks are
-  cumulative across the sweep (they are not part of `reset_marks`'s per-setting reset), so
-  that is the whole run, not the last setting.
-- **`wait_periods_max=16` at `drain`/`shallow`/prime 2** is the first skip playing out the
-  bootstrap's 16-chunk prefill, not a property of a 2-chunk ring. The same artefact shows on
-  the drop rows at that setting as `silence_periods` max 19 (`dropped` 17 + the 2-chunk
-  cover). `wait_periods_max=0` on every drop row is by construction: the drop never blocks
-  on the queue, so `dropped` (36 at the deep depth) is that window's length instead.
 
 ## Cleanup
 

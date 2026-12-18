@@ -481,7 +481,8 @@ pub struct Track<'a> {
     pub frames: u32,
     /// Highest FIXED predictor order the packer recorded (the blob's byte 7).
     pub max_fixed_order: u8,
-    /// The §12.2 measured cost ceiling; 0 in Phase 1 (no measurement yet).
+    /// The §12.2 measured cost ceiling, in cycles: 0 where nothing has been
+    /// measured for this manifest yet — a ceiling of 0 is informational, never a pass.
     pub cost_ceiling_permille: u16,
     /// The backend selector for this track.
     pub backend: u8,

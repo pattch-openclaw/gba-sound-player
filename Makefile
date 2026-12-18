@@ -1147,7 +1147,7 @@ ULI_ALBUM_BUDGET ?= 3294000
 # `adversarial-corpus` is E3-a's synthetic density set, `cross-corpus` is E3-b's
 # 12-track album. All three are generated, gitignored assets.
 #
-# W2 (`crates/uli-lite/PLAN-OF-RECORD.md` -> "Remaining ULI2 work — the four
+# W2 (`crates/uli-lite/PLAN-OF-RECORD.md` -> "The four
 # threads") switched these asset targets from the off-tree oracle to
 # `crates/uli-enc` and the Rust pin generator. The C tools remain only as the
 # optional `make uli-accept` / `make uli-oracle-check` oracle; no asset target
@@ -1835,7 +1835,7 @@ album-geometry-test: album-bake toolchain-check
 	    --target $(HOST_TRIPLE) --no-default-features --features backend-stub,clock-c16384,clock-c32768 --lib 2>&1); \
 	  echo "$$out" | grep -q 'two clock features are selected' \
 	    || { echo "album-geometry-test: --features clock-c16384,clock-c32768 did not fail with the one-clock rule — a build with two clocks must not link"; exit 1; }; \
-	  echo "  one-clock leg: two clock features at once do not link, and say why (SAMPLE-RATE.md §1b rule 5)"
+	  echo "  one-clock leg: two clock features at once do not link, and say why (SAMPLE-RATE.md §1 rule 5)"
 	@cd $(GATE_NEUTRAL_CWD) && \
 	  $(CARGO) check --manifest-path $(ALBUM_MANIFEST) --target $(HOST_TRIPLE) \
 	    --no-default-features --features backend-uli2,shape-uli2,clock-c32768 --lib \

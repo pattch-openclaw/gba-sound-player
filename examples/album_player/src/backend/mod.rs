@@ -20,7 +20,7 @@
 //! ## The third flag, and the fourth term of the pairing (Q22)
 //!
 //! `backend-uli2` selects a **codec**. It selects no clock (`clock-c32768`) and no chain shape
-//! (`shape-uli2`) — those are the other two flags, and Q22 (`SAMPLE-RATE.md` §10) ruled that they
+//! (`shape-uli2`) — those are the other two flags, and Q22 (`SAMPLE-RATE.md`) ruled that they
 //! stay separate precisely so that a build's configuration can be *checked* rather than assumed.
 //! [`crate::geometry`] refuses a shape at a clock nobody measured it at. What it cannot see is the
 //! codec, and a chain at a rate its linked decoder cannot produce is the same defect one layer down:

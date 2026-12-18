@@ -27,7 +27,7 @@ use crate::pcm::{AlbumMeta, FrameCostModel, PcmSource, SourceError, TrackMeta};
 /// Whether `flac-lite`, the codec this arm links, would decode a stream at `clock`'s rate with
 /// frames of `frame_samples` samples.
 ///
-/// **A query, never a supplier** (Q22, `SAMPLE-RATE.md` §10). It answers a question about a pair of
+/// **A query, never a supplier** (Q22, `SAMPLE-RATE.md` §2). It answers a question about a pair of
 /// numbers someone else declared — the clock profile and the chain shape — and it is deliberately not
 /// `fn rate_hz() -> u32`, which is the shape that lets a codec own a clock. The set it consults is
 /// the profile's own ([`DEFAULT_PROFILE`]'s `allowed_sample_rates_hz` × `allowed_blocksizes`), so the
@@ -77,7 +77,7 @@ impl FlacSource {
     ///
     /// Nothing is decoded and no container is parsed until the caller names a track with
     /// [`start_track`](PcmSource::start_track), which is where the boot gate runs — so opening an
-    /// album no longer pays to gate track 0 (the PR-3a fixture's track 0 is the 12,293,131-byte full
+    /// album no longer pays to gate track 0 (the fixture's track 0 is the 12,293,131-byte full
     /// master, which the ROM never plays).
     ///
     /// The `Result` is kept so the seam's constructor stays fallible for the next backend arm; there

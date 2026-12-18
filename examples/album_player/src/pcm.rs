@@ -41,9 +41,9 @@ pub struct AlbumMeta {
     pub year: u16,
     /// Total album length, in samples at [`PcmSource::rate_hz`].
     pub n_samples: u32,
-    /// Cover art, when the build carries any. Phase 1 carries none — the `ART1` blob and its
-    /// decode are Phase 3's (§8), so this is `None` for every Phase-1 arm rather than a
-    /// zero-length placeholder that a screen might try to draw.
+    /// Cover art, when the build carries any (an album with `[art]`; §8). `None`
+    /// names the absence — it is never a zero-length placeholder a screen might
+    /// try to draw.
     pub art: Option<&'static [u8]>,
 }
 
@@ -261,7 +261,7 @@ pub trait PcmSource {
     /// Position at album sample `s`.
     ///
     /// **A2's follow-up, and deferred past v1 (Q5):** the UI affordance is the work, and the
-    /// granularity is whatever the linked backend offers, so no Phase-1 backend implements it. A
+    /// granularity is whatever the linked backend offers, so no shipped backend implements it. A
     /// backend that does not support it returns
     /// [`SourceError::Unsupported`] with [`Capability::Seek`] — it must not emulate one, because a
     /// seek that silently replays from the track start is a wrong position the session clock would

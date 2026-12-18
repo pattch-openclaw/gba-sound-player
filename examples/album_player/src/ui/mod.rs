@@ -1,15 +1,13 @@
 //! `ui.rs` — what a button *means*: the action vocabulary, the panes, and the one dispatch call.
 //!
-//! This is the layer `keys.rs`'s header has asked for since 2026-11-18 (PR-3b review): the machine
-//! — edges, debounce, autorepeat, the single posted slot — stays in [`crate::keys`] and keeps its
-//! ignorance of screens; what a press *means* lives here, where the context lives.
-//!
-//! **UI-1c moved the map here** (2026-12-01) and **UI-1d-a built the model** (2026-12-02): two panes,
-//! one focus, the chrome ring, the zero state, the scene cycle. **UI-1d-b is the flip**: the ROM
-//! posts masks, calls [`Ui::dispatch`] once per action, and draws the focus it returns. The Phase-1
-//! "now playing" vocabulary (`NowPlaying`/`Cursor`, and the aliases that made `A` ≡ `Start`,
-//! `R` ≡ `Right` and `L` ≡ `Left`) is **deleted with its last consumer replaced** (§9's rule (iii),
-//! §10 C2), so there is one map ([`MAP`]) and no second reading of it.
+//! The split that owns this file: the *machine* — edges, debounce, autorepeat,
+//! the single posted slot — stays in [`crate::keys`] and keeps its ignorance of
+//! screens; what a press *means* lives here, where the context lives: two panes,
+//! one focus, the chrome ring, the zero state, the scene cycle, and the ROM's one
+//! dispatch call. The old "now playing" vocabulary (`NowPlaying`/`Cursor`, and
+//! the aliases that made `A` ≡ `Start`, `R` ≡ `Right` and `L` ≡ `Left`) was
+//! deleted with its last consumer replaced (§9's rule (iii), §10 C2): there is
+//! one map ([`MAP`]) and no second reading of it.
 //!
 //! ## Why a table and not an `if`-chain
 //!

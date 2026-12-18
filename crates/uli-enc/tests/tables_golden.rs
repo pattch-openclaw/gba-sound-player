@@ -1,6 +1,6 @@
 //! The default tables blob, compared **byte for byte against a pinned golden**.
 //!
-//! This is S1's answer to the row leak (`PLAN-OF-RECORD.md` → "S1 — what the review found").
+//! This is S1's answer to the row leak (`PLAN-OF-RECORD.md` → S1, the review findings).
 //! Nothing else in the tree could catch it: `parse_into` picks a class's
 //! coefficient row by `ctype` and never reads the other one, and every round-trip
 //! test hands `uli-lite` the *same* `DefaultTables` object the writer used, so the

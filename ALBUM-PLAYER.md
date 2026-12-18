@@ -237,7 +237,7 @@ src/backend/uli2.rs   uli-lite / uli-lite-gba / uli-playback   feature "backend-
 src/backend/stub.rs   synthetic PCM, no codec      feature "backend-stub" (host UI tests)
 ```
 
-**Three flags, and a build must agree on all three** (Q22, `SAMPLE-RATE.md` §10; `AGENTS.md`
+**Three flags, and a build must agree on all three** (Q22, `SAMPLE-RATE.md`; `AGENTS.md`
 gotcha 10): a **codec** (`backend-*`), a **chain shape** (`shape-uli2`, or the FLAC shape by
 default) and a **clock** (`clock-c16384` / `clock-c32768`). None implies another.
 `src/backend/mod.rs` asks the selected codec whether it admits the chain's clock and frame size
@@ -1473,62 +1473,43 @@ and length come from the header); the clock is each codec's admitted default.
 **What RB-1 deliberately did not do**, the starting list for RB-2: one crate and one layout-spec path
 (the bake writes its generated modules beside the config, so an album directory elsewhere in the tree
 compiles nothing); no layout variant choice beyond `--variant` naming a declared one; no clock other
-than the codecs' defaults (`SAMPLE-RATE.md` §11); no per-album sprites, scenes, visualiser choice or `[game]` (an album file may ask for `[viz] streams`, §8);
+than the codecs' defaults (`SAMPLE-RATE.md` §4); no per-album sprites, scenes, visualiser choice or `[game]` (an album file may ask for `[viz] streams`, §8);
 titles stay ASCII-folded and the font stays the tracked face; the gates stay fixture-scoped (a
 generated album buys a ROM, not a green `album-check`).
 
-#### RB-2: per-album configuration (deferred past v1, high priority: PV-1, PV-2)
+#### RB-2: per-album configuration (deferred past v1; PV-1, PV-2)
 
-**RB-2's first item, ruled 2026-12-08: the boot screen is configurable per album, and a generated
-album skips it.** The "press Start" screen becomes a per-album choice instead of a fixed property of
-the layout. A generated album plays from power-on, as the ROM did before `BOOT`; the test albums keep
-the prompt, because `album-test`'s `BOOT` leg asserts it.
+The reconfigurable surface, opened step by step. Each step widens the album
+file's accepted keys, and a key the build would ignore is never accepted.
 
-- It changes what the ROM does at boot and what the bake emits, so it is a ROM and bake change, not
-  generator glue. The config key, its build plumbing and its refusals (for example a skip asked of a
-  layout whose ring needs the boot screen) are decided when it is planned.
-- **Both of a generated album's images then open on track 0.** The audited image builds for a
-  one-track album, `audited-one-track` is removed, and with no prompt the audited image reaches
-  `verdict PASSED` headless with no key pressed. The test albums keep the gate's track-1 start.
-- **The UI track owns the boot screen's spec** (`ALBUM-UI.md` §7), and #242 moves the boot scene into
-  `ui/scene/boot.rs`. Sequence the two together.
+- **The boot screen becomes a per-album choice** (ruled 2026-12-08; PV-1, the
+  first item). A generated album plays from power-on; the test albums keep the
+  prompt, because `album-test`'s `BOOT` leg asserts it. A ROM and bake change,
+  not generator glue: the config key, its build plumbing and its refusals are
+  decided when it is planned. Both of a generated album's images then open on
+  track 0, `audited-one-track` is removed, and the audited image reaches
+  `verdict PASSED` headless with no key pressed. The UI track owns the boot
+  scene's spec (`ALBUM-UI.md` §7); sequence the two together.
+- **Album folders, the scan, the density key, the fit check, the split — shipped
+  2026-12-10** ahead of PV-1 (generator glue plus one bake key, no ROM code). An
+  album is a folder in `album-generator/albums/` (gitignored);
+  `scripts/album_scan.py` / `generate.sh --scan` writes its `album.toml` from
+  tags and file names with each value's source as a comment and `# check:` lines
+  for disagreements a person should read. The interactive loop
+  (`make album-generate-interactive`) shows what the GBA will show and bakes
+  only through `generate.sh` — there is still one way a ROM is made.
+  `[out] uli2_kbps` lowers the ULI2 density (32 kbit/s .. the product density;
+  `uli2-kbps-above-product` / `uli2-kbps-below-floor`), and **absent, the bake is
+  byte-for-byte what it was**. `--check-only` estimates the cart total before
+  the encode (`over-budget-estimate`, naming the highest `uli2_kbps` that fits);
+  the split menu picks the fewest ROMs at the product density, never inside a
+  track, recommended below 64 kbit/s. **Unmeasured:** fidelity below the product
+  density, and any hardware run at a lowered density — every surface that offers
+  the key says so.
+- **The rest**: per-album scenes and sprites, layout variants beyond
+  `--variant`, `CHROME-ART`'s per-album skin (§11 note (5a)), the choice of
+  visualiser, and an album directory anywhere in the tree (PV-2).
 
-**The rest of RB-2** opens the reconfigurable surface step by step: per-album scenes and sprites,
-layout variants, `CHROME-ART`'s per-album skin (a declared tile menu plus four colours, §11 note
-(5a)), the choice of visualiser, and an album directory anywhere in the tree (lifting item 1 above). Each step widens
-the album file's accepted keys; a key the build would ignore is never accepted.
-
-**RB-2 step: album folders, the scan and the ULI2 density (2026-12-10).** This step ships ahead of
-PV-1 because it is generator glue plus one bake key, and it touches no ROM code.
-- **Album folders and the scan.** An album is a folder in `album-generator/albums/` (gitignored). The
-  folder scan (`scripts/album_scan.py`, `generate.sh --scan`) writes its `album.toml` from the tags
-  and file names, with each value's source as a comment. Disagreements a person should check are
-  written as `# check:` lines: tags against file names, repeated track numbers, several images.
-- **The interactive loop** (`generate.sh --interactive`, `make album-generate-interactive`). It shows
-  what the GBA will show: ASCII folds, shortened titles, the cover as drawn, and whether the album
-  fits. It bakes only through `generate.sh`, so there is still one way a ROM is made.
-- **The density key.** An album may lower ULI2's encode density with `[out] uli2_kbps`, from 32 kbit/s
-  up to the product density. Above the product density it is refused
-  (`uli2-kbps-above-product`), because the hardware decode cost was measured there. Below 32 it is
-  refused as a probable typo (`uli2-kbps-below-floor`). Below the product density the fidelity cost
-  is **unmeasured** (`ULI2.md` "Capacity"), and every surface that offers the key says so.
-  Absent, the bake is byte-for-byte what it was: the product album's encode-cache key is unchanged.
-- **The fit check runs before the encode.** `album_bake.py --check-only` estimates the cart total
-  from the encoder's budget, which its stream never exceeds: measured 7,355,319 B against the real
-  7,353,120 B on the product album. An album that cannot fit is refused before encoding
-  (`over-budget-estimate`), and the refusal names the highest `uli2_kbps` that fits. The bake's own
-  `over-budget` still judges the encoded bytes.
-- **The split.** When the album does not fit at the product density, the menu offers one. It picks
-  the fewest ROMs that each fit at the product density and hold at most `MAX_TRACKS` tracks, then the
-  most even cut. Disc cuts are used when they cost no extra ROM. The split writes sibling folders
-  `<folder> (i of n)/album.toml` that point back at the original's audio and cover. It is
-  *recommended* (listed first) when the density that fits one ROM is below 64 kbit/s, the lowest this
-  tree has baked. It does not cut inside a track, so a track longer than a cart has no split.
-- **What is not measured.** A ROM at a lowered density was baked and host-decoded (64 kbit/s, 2
-  tracks: the encoder wrote 239,780 of a 240,000 B budget). It has not been played on hardware, and
-  no fidelity figure exists below the product density.
-
----
 
 ## 10. Budgets
 
@@ -1697,8 +1678,8 @@ The phase log that used to live here is in git history. What landed, in one tabl
 | 4 — visualisation | `VIZ`: the `ALVZ1` timeline, the feed, the meter scene and the cover pulse (closed for v1 2026-12-09; R3–R6 are PV-14) | AP-6, `album-viz-check`, `album-viz-test` |
 | 5 — hardware and the second codec | ULI2 as the product codec (W3, closed 2026-12-07), both units, both codecs, `PASSED` by ear | AP-7a, AP-7b |
 
-**Open:** the rest of the UI ladder below, AP-7a's remaining hardware legs, and
-Phase 6's reach items (§12). The v1 cut is §17.1.
+**Open:** the two notes below (their follow-ups), AP-7a's remaining hardware
+legs, and the reach items (§12). The v1 cut is §17.1.
 
 **The rules the ladder is built on.** *(i)* The scene-kind vocabulary is closed and every kind is
 statically derivable, so the budget is exact at bake time (§16, §5.0). *(ii)* Albums select names,
@@ -1753,326 +1734,105 @@ it. W3.3's decision (the ULI2 arm is an adapter) is in §4.2b.
 
 ### 11.2 The UI ladder: what remains
 
-The ladder's specification is [`ALBUM-UI.md`](ALBUM-UI.md) §9. Landed: UI-0…UI-4 (the focus model
-and the ring), UI-5 (the paint budget, §10.6), `LIST`, `BOOT`. Remaining, and each is a v1 row in
-§17.1: **`CHROME-OBJ`** (note (5) below), **`CHROME-ART`** (note (5a)), **`PAUSED-SEEK`** (landed and witnessed on hardware 2026-12-10) and
-**`BADGE`**. `VIZ` closed for v1 on 2026-12-09 (§8). `PRODUCTION` (V1-U10) was delivered by RB-1. `CHROME-ART-1` (the palette) landed on
-2026-12-09, and `CHROME-ART-2` (the patterns and skins) the same day; it left the BG chrome term at 8, so `CHROME-OBJ`, landing after it, derives its pool terms
-(ruling 4) against an unchanged BG term.
-`CHROME-ART-3` (the item drawings) follows `CHROME-OBJ`'s presentation module: the drawings are the
-icons that module moves to OBJ, and their box size is an input to its derived reservation (note (5a)).
-It landed 2026-12-10: four 16 × 16 drawings at `x0 = 21/24/27`, one object an item, and the BG chrome
-term 8 → 4 (note (5a), step 3).
+The ladder itself — every rung, its state, its witness, and the three scoping
+rules that produced it — is [`ALBUM-UI.md`](ALBUM-UI.md) §9. Everything is
+landed except **`BADGE`** (the paused badge sprite, reserved and undrawn) and
+the two follow-ups recorded in the notes below: the bar's cadence question
+(§9.3, note (5) item 6) and the ring's placement re-baseline at the 16 × 16
+icons. That re-baseline's host half landed with `CHROME-ART-3` (the ring on the
+box's own origin, its ink inside its clear window); the hardware look is the
+half still owed. `VIZ` closed for v1 (§8); `PRODUCTION` (V1-U10) was delivered
+by RB-1 (§9.2); `CHROME-ART` closed for v1 2026-12-10 with its hardware look
+witnessed (V1-U9).
 
-#### Note (5): `CHROME-OBJ`, the presentation path (shape ruled 2026-12-08)
+#### Note (5): `CHROME-OBJ`, the chrome's presentation path (landed 2026-12-09; hardware 2026-12-11)
 
-The chrome's hot set (clock, title, state word, item icons, bar) moves to OBJ, presented by DMA3 at
-VBlank, so a chrome-only change takes no `commit` and no VBlank wait (§5.7). Must not re-baseline: the
-`Write` plan and cell geometry, the host geometry legs, or the list's BG model (30 × 8 = 240 cells is
-more than 128 OAM entries).
+The chrome's hot set (clock, title, state word, item icons, bar) moves to OBJ,
+presented by DMA3 at VBlank, so a chrome-only change takes no `commit` and no
+VBlank wait (§5.7). What the change had to get right, and what was measured:
 
-1. **OAM has two owners, and the app re-publishes after any commit.** agb's `OamFrame::commit` writes
-   its own slots and hides every slot above them, so any BG commit erases a table the app wrote. The
-   ring stays on agb's object path in slot 0 (`focus_ring.rs` and `album-sprites-check` unchanged); the
-   app's table is slots `1..N`; every `frame.commit()` is followed at once by a re-publish of that range,
-   inside the same VBlank. One owner for all of OAM is blocked today because a generated sprite's tiles
-   cannot be placed at an app-chosen index in agb 0.25.0; revisit when `CHROME-ART-1` emits raw tile bytes.
-2. **One range shadow, and a write never races its own DMA.** The entry term × 8 B — **432 B for the
-   derived 54** (the 448 B this ruling first wrote down was the hand-typed 56; nothing allocates either
-   yet, and the code that does must read `layout::OBJ_CHROME_ENTRIES`), persistent, written
-   sparsely. No double buffer (with sparse writes it is strictly more work). At write time, if DMA3 is in
-   flight, mark dirty again and present next VBlank. The present is 108 words at ~8 c a word, **~864 c,
-   ≈ 0.31 % of a video frame** (arithmetic from arms B/C and D2's measured coefficient, read at the
-   derived entry term; no range-scoped
-   present has run yet). The `obj:` row prints `deferred=`, which decides whether Phase 4 needs a second
-   buffer. The product handler must not spin on the DMA: it shares a priority with the audio IRQ (§4.5).
-3. **Nothing in this change belongs in IWRAM.** The shadow defaults to `.bss` (EWRAM). Owed: the A/B
-   with the shadow in `.iwram`, reading the `obj:` VBlank cost and the pass and producer-frame worsts,
-   and the memory gate re-run. Move the data only if the pair says to (§10.3).
-   **The A/B, 2026-12-10: the shadow stays in EWRAM.** Same image (`make album-test`'s ULI2 gate build),
-   one arm with the `obj-shadow-iwram` measurement feature. The `obj: present cost` row times each copy to
-   the cycle in the vblank handler (`audio_cycles_now`; a bracket a period boundary landed in is counted
-   as `preempted`, not timed):
+1. **OAM has two owners, and the app re-publishes after any commit.** agb's
+   `OamFrame::commit` writes its own slots and hides every slot above them, so
+   any BG commit erases a table the app wrote. The ring stays on agb's object
+   path in slot 0; the app's table is slots `1..N`; every `frame.commit()` is
+   followed at once by a re-publish of that range, inside the same VBlank. One
+   owner for all of OAM is blocked today because a generated sprite's tiles
+   cannot be placed at an app-chosen index in agb 0.25.0.
+2. **One range shadow, and a write never races its own DMA.** The entry term
+   × 8 B, persistent, written sparsely — read `layout::OBJ_CHROME_ENTRIES`,
+   never a typed count. If DMA3 is in flight at write time, mark dirty and
+   present next VBlank (the `obj:` row prints `deferred=`). The product handler
+   must not spin on the DMA: it shares a priority with the audio IRQ (§4.5).
+3. **The shadow stays in EWRAM — a measured pair, not an assumption**
+   (`obj-shadow-iwram` arm, same image, 555 presents, both `PASSED`):
+   present mean/worst **973 / 1,030 c** in EWRAM vs **434 / 535 c** in IWRAM;
+   handler worst 5 vs 4 samples of a 16-sample grace; producer-frame and pass
+   worsts unchanged. IWRAM saves ~540 c per present — about once a displayed
+   second — and costs 432 B of the stack, the budget gotcha 13 names as the
+   tight one. The pair does not say to move it. Re-weigh if a per-frame OBJ
+   consumer presents every vblank.
+4. **The OBJ reservation is derived from the spec; the declared ceiling is a
+   ceiling.** `obj_chrome_entries / _tiles / _per_line` used to be typed and
+   audited; now `_obj_term()` builds entries, tiles and banks from the declared
+   boxes of every hot element and item, refuses when the declared ceiling is
+   below the derived value (`obj-term-over-ceiling`, `obj-line-over-ceiling`),
+   and emits `OBJ_CHROME_*` beside `OBJ_CHROME_*_CEILING` with `const` asserts.
+   Measured on the shipped variants: B **54 / 201 / 30**, A **33 / 207 / 30**,
+   ceilings 56 / 218 / 64. Two confusions the ruling killed: `OBJ_CHROME_BANKS_NAMED`
+   counts the BG *map* bank ids the hot cells name (one generated table loads
+   into two of them) and says nothing about OBJ palette memory — keeping two
+   identical BG banks or setting one is a palette decision (C20), not a bug to
+   "fix"; and the meter (`VIZ`) is a *scene* band element outside the hot set by
+   construction, its term is BG `POOL_VIZ` — the derived chrome term does not
+   move whether it is declared or not.
+   **Ruling 4b — the index plan is the same walk that counted**, not a table the
+   module copies: per hot element `[obj_start, +rows × stride)` from its own box
+   and `obj_rows_per_glyph`; items take one entry each after the elements, in
+   declared order; the handout starts after agb's ring slots. Tiles are three
+   verbatim blocks (glyph atlas, item drawings, bar patterns) at the *top* of
+   OBJ tile memory (`OBJ_TILE_BASE + tiles = 1,024`), because agb's allocator
+   bumps up from the bottom — two owners that cannot meet by arithmetic, not by
+   load order. `surface::obj_entry`, `obj_entry_for_item`, `obj_tile_for_glyph
+   / _icon / _bar` are the only places an OBJ index is named outside the
+   generated module, and the module re-asserts the whole plan as `const`
+   (`obj_entry_ranges_are_the_hot_set`).
+   **The focus ring joined the theme (#275, 2026-12-10)**: `[chrome_ring]` maps
+   its three colours onto roles, names `stroke = "accent"` and the roles it is
+   drawn `over`, and the bake holds the stroke to the contrast floor *on each of
+   those* (4.63:1 on `chrome_light`, against 4.5 — which is why the ring is
+   judged against what it is drawn on, not every surface; `accent` reaches only
+   3.2:1 on `bar_track`). The bake emits `CHROME_RING_TILES`;
+   `DynamicSprite16::from_bytes` builds the sprite at boot; no
+   `include_aseprite!` remains.
+5. **The freed foreground BG stays, empty.** Deleting it saves one map block
+   nothing else can use; keeping it costs one page fill and no per-frame cycles.
+   Its buyer is AP-6's "each viz alone and paired with art" (C22).
+6. **The ladder and its witnesses.** Arm D: writes are 974–1,263 c a cell (480
+   cells = 2.16 video frames); the dominant cost of a frame-paced path is the
+   `commit` wait; a 2 KiB map block by DMA from the handler costs 4,282 c. The
+   product PR landed 2026-12-09: `obj: commits 163 → 17`, chrome-only passes
+   282–303 c, boot re-entry 5,358 c, `deferred=0`, producer frame unchanged;
+   the `focus:` ledger is the regression witness, and `obj-over-budget` refuses
+   a ceiling below the derived term. **Hardware (2026-12-11, V1-U13): all four
+   runs passed** (ULI2 and FLAC on both units) — the sprite chrome's first run
+   on real CPU timing and cartridge wait states.
+   **The one open follow-up is the bar's cadence**: on the short demo clips the
+   1 Hz cap jumps in visibly large steps (80 cells over a 30 s track ≈ 2.7
+   cells/s, so each move skips several); on the product album the cap is inert
+   (~1 cell every 3 s). The caller's read is that the cap could go above 1 Hz —
+   a possible follow-up to §9.3, not a ruling; a faster cadence spends more
+   DMA3 presents (~1,000 c each), and `album-short-test`'s `max_per_second=1`
+   leg and the surface cadence legs would move with it.
+7. **The bar centred on the title band (landed 2026-12-10).** `[[variant.element]]
+   dy_px` (B's bar: `-4`), applied where the sprite's y is computed; the cell,
+   the `Write` plan, the entry and the tile are unchanged. `_obj_term()` counts
+   screen pixel lines, not tile rows, and two refusals join the register with
+   legs (`offset-on-bg-element`, `offset-leaves-band` — a sprite is not clipped
+   to its band; `album-layout-test` 28/28). B still derives 54 / 201 / 30: the
+   title's 8×16 objects already cover the lines the moved bar spans. A position
+   change only — a styled bar is a separate question nobody has asked — and
+   deliberately not built on BG, where an offset costs two tiles a column.
 
-   | | EWRAM (default) | `.iwram` |
-   |---|---|---|
-   | present, mean / worst | 973 c / 1,030 c | 434 c / 535 c |
-   | vblank handler worst | 5 samples | 4 samples (grace 16) |
-   | producer frame worst | 235,520 c | 235,520 c |
-   | pass worst | 498,176 c | 497,664 c |
-   | `.iwram` / stack under 0x03007F00 | 26,120 B / 6,392 B | 26,552 B / 5,960 B |
-
-   Both arms `PASSED`, `underflows=0`, `deferred=0`, 555 presents. IWRAM saves ~540 c per present —
-   about once a displayed second, 0.2 % of a video frame — and moves neither worst that the period or
-   the pass bounds are written against; the handler's bracket keeps 11 of its 16 samples free in EWRAM.
-   What it costs is 432 B of the stack, the budget gotcha 13 names as the tight one on this arm. The pair
-   does not say to move it. The first measured present cost replaces the ~864 c arithmetic above (EWRAM's
-   16-bit bus reads each word in two halves); revisit if a per-frame OBJ consumer (R5) presents every
-   vblank, where ~1 k c a frame is the number to weigh.
-4. **The OBJ reservation is derived from the spec, and the bake refuses what does not fit.** As it was
-   ruled, `obj_chrome_entries = 56` / `obj_chrome_tiles = 206` were typed by hand and `obj-over-budget`
-   audited that
-   copy. Build the OBJ term the way the BG term is built: entries, tiles and banks from the declared
-   `clock`, `keylabels`, `keyart`, `title_text` and `bar` boxes plus every `[[variant.item]]` at its own
-   box size; refuse when the declared ceiling is below the derived value; emit the derived counts into
-   `layout.rs` with `const` asserts; print them in the bake report. This is about declared geometry and
-   pools, not strings: a long title stays a printed note.
-   **Landed 2026-12-09 as a pre-term of (b)** (ruled that day: the derived reservation joins the cap as a
-   term that rides *before* the module, because it moves no pixel and touches no presentation path — and
-   it is the term `VIZ` needs settled, since the OAM pool is the one the visualiser spends). What it is:
-   `VariantFacts._obj_term()` in `scripts/album_bake.py`, and the hot set is a **declaration** — every
-   element and item in an **always-shown band** (§5.0's `always = true`: the chrome and title bands), which
-   is exactly the set whose content changes while audio plays; the scene region's elements stay BG as this
-   note's own ruling says. Two exclusions are arithmetic, not taste: an `art` element is a *container* for
-   item cells (counting the box and its items would count them twice), and the band backdrops and region
-   backing are BG fills, so they are not duplicated into OBJ VRAM — which is why this term and
-   `chrome_derived` (the BG chrome term, 8) are deliberately different numbers. Object shape comes from the
-   declared pitch: `row_px / tile_px` is the tile rows one glyph occupies, and at both shipped faces that
-   is 2 = one 8×16 object per text column; at a 1-row pitch it is 8×8 per cell; a larger pitch takes
-   ⌈rows/2⌉ objects per glyph. A `bar` element is 8×8 per cell of its box, an item one 8×8 at its own cell.
-   **Derived, and now the number of record:** variant B **54 entries / 201 tiles / 30 on a worst line**
-   against declared ceilings of 56 / 206 / 64; variant A 33 / 195 / 24. The parts are printed
-   (`OBJ_GLYPH_TILES` + `OBJ_ICON_TILES` + `OBJ_BAR_TILES`) and the ceilings survive as
-   `OBJ_CHROME_*_CEILING`, so the gap between what a layout asks for and what a variant will pay is
-   readable. Two refusals, each with a leg in `--layout-self-test`: `obj-term-over-ceiling` and
-   `obj-line-over-ceiling` (the register went 22 → 24 rows, all fired). The generated module re-asserts the
-   same three inequalities as `const`, so a ROM build cannot carry a term past its ceiling.
-   **Two places the prose was wrong, found by deriving it:** the worst scanline is **30, not 26** — the
-   title element's two tile rows and the bar's row are the same two scanlines, and a per-line budget is
-   spent by boxes that never touch; and the duplication is **201 tiles, not ~202**, because the glyph term
-   is the atlas of the faces the *chrome* names, not of every face the variant draws (they coincide here —
-   the chrome and the list share a face — which is why the old figure was nearly right). The bank term was
-   the one part left declared: it counted the palette banks the chrome's elements *name* (text, and the
-   authored art of the box each item sits in) and printed that against the declared `OBJ_CHROME_BANKS = 1`
-   as a mismatch. **Ruling 4b found that this count answers a different question** — it is the BG *map* bank
-   ids a `Write` names, and since `CHROME-ART-1` one generated table is loaded into more than one of them.
-   It is emitted as `OBJ_CHROME_BG_BANK_IDS` now, and the OBJ bank count is derived (4b, below).
-   `make album-test`'s `obj:` row prints the derived term, its parts, both bank figures under their own
-   names, and the worst line, so the running artifact reports the same derived numbers the bake refused on.
-   **Re-checked against `VIZ`, which landed the same week:** the meter is a `viz` *scene* in the **scene**
-   band, so it is outside the hot set by construction, and its term is BG (`POOL_VIZ`, 15 tiles) — the
-   derived chrome term is 54 / 201 / 30 with the meter declared or not, which is what §8.1's "OBJ: no
-   reservation" line states as a fact about R1/R2. R5 (the beat critter) is the first visualiser that
-   would add to this term, and after this ruling that is a spec edit and a ceiling, not a surprise in a
-   run.
-
-   **Ruling 4b — the index plan, landed the same day as the module's second pre-term (2026-12-09).**
-   Ruling 4 derived the *counts*; a renderer still has to decide which cell owns which entry, and a table
-   typed there would repeat the same mistake one level down — a count and a picture that agree by chance.
-   So the plan is not a table the module will copy: it is the **same walk** that counted, handing out what
-   it counted. For every hot element the bake records
-   `[obj_entry_start, +rows × row_stride)` with `row_stride = wt × ⌈rows_per_glyph / 2⌉`, and
-   `obj_rows_per_glyph` — the declared pitch in tile rows — so the entry and the object's height come from
-   one number rather than two that happen to agree. Items take one entry each **after** the elements, in
-   the declared item order, which is the order the item ring already walks. The handout starts after
-   `obj_focus_entries`, not at 0: agb's managed object path keeps the ring's slots (`OBJ_ENTRY_FIRST`,
-   `OBJ_ENTRY_LIMIT`), so the plan says which slots the app may write instead of shifting by one somewhere
-   and hoping nothing collided. The generated module re-asserts all of it as `const`
-   (`obj_entry_ranges_are_the_hot_set`): ranges contiguous and in element order, non-hot elements
-   (`OBJ_ENTRY_NONE`) zero everywhere, each element's rows and stride equal to its own box and pitch, and
-   the item block ending exactly at the derived entry count — so the module cannot be handed a plan that
-   is not the count.
-   Tiles are three contiguous blocks — the glyph atlas, the item drawings, the bar patterns — placed at
-   the **top** of OBJ tile memory (`OBJ_TILE_BASE = 823` on variant B, `+201 = 1,024`), because agb's
-   sprite allocator bumps upward from the bottom of that pool and the ring's tiles are allocated there:
-   the two owners cannot meet, and that is arithmetic rather than a load order. Each block is a verbatim
-   copy of a table that already exists, so the mapping is one add and there is no second index table:
-   `surface::obj_entry`, `obj_entry_for_item` and `obj_tile_for_glyph` / `_icon` / `_bar` are the only
-   places an OBJ index is named outside the generated module, and `chrome.rs` now asserts that its own
-   icon run *is* the reserved block and starts where the plan offsets from. Six `album_surface_host`
-   legs hold the plan where the module will read it — totality and disjointness through the mapping, not
-   the table; nothing outside a hot box owns an entry; object heights that **add up to the declared
-   pitch**; every mapped tile coming from a table that exists; the atlas at the top of the pool, out of
-   the loader's reach; and the palette bank likewise. The floor moves 38 → 44 on the merged base — the
-   38 is `CHROME-ART-2`'s own skin leg, not this note's. **Nothing moved:** the
-   chrome still composites on BG, and `make album-rom`'s gate is unchanged
-   (`.iwram` 26,120 B, EWRAM 129,420 — +108 B, the wider generated tables).
-   The bank question ruling 4 left open is settled **for the OBJ side** by the same walk, and what it
-   printed turns out to have been a naming error rather than an unresolved need. OBJ palette memory is a
-   separate 16-bank space, and agb allocates sprite palettes by taking the first free bank scanning
-   upward (`display/object/sprites/sprite_allocator/palette.rs:81-95`) — the focus indicator's palette,
-   derived from the ring's own `.aseprite`, is one it allocates, so the ring's bank is a **low** index
-   (bank 0 today). The plan therefore takes the chrome's bank from the **top**, `OBJ_BANK_BASE` (15 on
-   the product variant), for the same reason the tile atlas is at the top of OBJ tile memory, and
-   `OBJ_BANK_BASE >= OBJ_FOCUS_BANKS` is a compile error rather than a reading of what agb happened to
-   allocate. How many banks the chrome needs is arithmetic, not a decision: its blocks are verbatim copies
-   of BG bytes whose colour indexes are the single `[chrome_palette]` role table, one 4bpp bank holds 16
-   colours, and the palette rule refuses a table wider than that — so `OBJ_BANKS_NEEDED = 1`, the variant's
-   `obj_chrome_banks` is a **ceiling on a derived number** rather than a knob, and the bank's contents are
-   `layout::CHROME_PALETTE` copied in at boot: 32 bytes once, a third copy of one table because the two
-   address spaces are separate. The duplication this item buys is the 201 tiles, not that. The unit is
-   named rather than assumed — `OBJ_PALETTE_ENTRIES` (16) is generated beside the count, and the generated
-   `const fn` that places the bank is the thing that checks the role table fits it. What the assert
-   compares against is the **declared** ring footprint (`OBJ_FOCUS_BANKS`, from `layout_spec.toml`), so the
-   claim is only as current as that declaration: `make sprites-check` — which since #273 knows which
-   `.aseprite` sources are BG (read by the bake as a `[[chrome_pattern]]`) and which are sprites, and
-   reports the OBJ tiles and palette banks the sprite ones need — is where a second object would appear
-   before that premise went stale. `surface::
-   obj_palette_bank()` is the only place the bank is named outside the generated module, and the sixth
-   surface leg holds both the placement and the "one bank is enough" premise — including that
-   `chrome::PALETTE_TEXT` and `PALETTE_CHROME` are the same array, which is what makes one bank the right
-   answer rather than a coincidence of two tables agreeing.
-   What `CHROME-ART-1` left open is a **BG-side** question, and the bake now says so in its own names:
-   the figure printed as `OBJ_CHROME_BANKS_NAMED = 2` counts the BG *map* bank ids the hot cells name —
-   one generated table loaded into two of them — and says nothing about OBJ palette memory. Keeping two
-   identical BG banks or setting one stays a palette decision (C20); the printed figures no longer invite
-   anyone to "fix" a difference that is only a name. The one genuinely unthemed chrome colour is the focus
-   indicator's own: its palette comes from `assets/sprites/focus-ring.aseprite` through `include_aseprite!`
-   (3 colours + transparent, one bank — `make sprites-check` is the instrument), is not named by any role,
-   and is not covered by `palette-contrast-below-floor`, while the ring is drawn on the chrome's own row.
-   Whether to bring it into the theme is issue #275, deliberately outside this item.
-   **Themed 2026-12-10 (#275, option (a) with (b)'s loading):** the spec's `[chrome_ring]` maps the
-   ring's three colours, dark to light, onto `chrome_dark` / `ink_dim` / `accent` (the theme's accent,
-   drawn by nothing before). It names `stroke = "accent"` and the roles the ring is drawn `over`
-   (`chrome_dark`, `chrome_mid`, `chrome_light`). The bake holds the stroke to the contrast floor on each
-   of those (8.19 / 6.71 / **4.63**:1 against 4.5) and refuses a skin whose chrome-band fill draws any
-   other role (`palette-contrast-below-floor`). `accent` reaches only 3.2:1 on `bar_track`, which is why
-   the ring is judged against what it is drawn on rather than against every surface.
-   The bake emits `layout::CHROME_RING_TILES`. `focus_ring.rs` builds the sprite from them with
-   `DynamicSprite16::from_bytes` and a `static Palette16` of `CHROME_PALETTE`, through agb's
-   allocator, so the ring stays on agb's object path in slot 0 (ruling 1) and its `obj_focus_*` term is
-   unchanged (1 entry, 4 tiles, 1 bank). No `include_aseprite!` call remains.
-   The layout self-test's ring legs are three refusals: the stroke below the floor, a skin fill outside
-   `over`, and unmapped colours. `album_surface_host` (51) checks that the ring draws only its declared
-   roles, including its stroke, and never covers an item drawing's ink. `album-test` (ULI2) passes:
-   producer frame 235,520 c, `.iwram` 26,120 B unchanged, boot surface setup +37 k c once (the sprite
-   is now built at boot rather than linked).
-5. **The freed foreground BG stays, empty.** Deleting it saves one map block nothing else can use and
-   costs a DISPCNT change and several legs; keeping it costs one page fill and no per-frame cycles. Its
-   buyer is AP-6's "each viz alone and paired with art": a BG-shaped viz over a cover needs a second
-   region layer. The item cells go with the chrome's hot set (ruled 2026-12-08), so this layer draws
-   nothing until a viz claims it (`ALBUM-UI.md` C22).
-6. **The ladder.**
-   - *(a)* **Arm D, landed 2026-12-08** (`present_probe`'s `present paced` and `present map_vblank`
-     rows). Writes are 974–1,263 c a cell (480 cells = 2.16 video frames); the dominant cost of a
-     frame-paced path is the `commit` wait; no row underflowed the producer. Presenting a 2 KiB map block
-     by DMA from the handler costs 4,282 c (arm D2).
-   - *(b)* **The product PR, undivided**: the OAM/atlas/VPAL/DMA module, ~~the derived entry table~~
-     (ruling 4, landed 2026-12-09 as a pre-term — see ruling 4), a loop
-     that stops committing for a chrome-only change, the `obj:` ledger, and the OBJ half of `preview.rs`
-     with the surface legs (the preview snapshots change in the same commit, so it cannot be split). Its
-     green: a chrome-only pass takes no commit, `commits=` on the `focus:` row falls, the producer and
-     pass bounds hold or improve. **Two terms ride inside it (ruled 2026-12-08), cap first as a bisect
-     point — and the cap has landed (2026-12-08), as this PR's first commit:** the bar cell is derived from
-     the displayed second (`BarCell::from_displayed_second`, one call site; no latch, no state,
-     `paint.last` and §4.5's witnesses untouched), and the test album is tracked as
-     `examples/album_player/album_short.toml` (3 s, 2 s, 1 s, 0.5 s, 0.25 s, 10 ms clips of the tracked
-     master, played through with `replay-script-a` at the ULI2 triple — the three ≥ 1 s tracks are kept off
-     the end for the reason below) under **`make album-short-test`**: the name that was open is taken. It
-     reads the new `bar:` row (`moves= max_per_second= fills= ends_short= final_cell=`); on the fixture
-     that is `moves=3 max_per_second=1 fills=3 ends_short=0` with `underflows=0` and `PASSED` — three
-     completions and three empty bars, which is §9.3's *two* claims (the bar follows the song and stands
-     full at its end; at most one move a displayed second) rather than a rate alone. The same row on the
-     product album reads `moves=167 max_per_second=1 fills=2 ends_short=0` and on `album_uli2.toml`'s gate
-     and card scripts `moves=50 max_per_second=1`, all `[PASS]` and with the producer frame unchanged at
-     235,520–236,544 c — on album-length tracks the cap is near-inert by arithmetic (§6), which is why
-     the fixture, not the product run, is where it is proved.
-     **Found wiring it:** an album's **closing** track publishes no end position — the display follows what
-     reached the DMA and the drain ends when the ring empties — so a final frame is a *presentation*
-     question, this PR's and not the cap's; §9.3 records it, and `final_cell=` is informational.
-     **(b) landed 2026-12-10: the module, the loop, the `obj:` ledger and `preview.rs`'s OBJ half.**
-     `src/chrome_obj.rs` routes each foreground `Write` the unchanged diff produces to the OAM entry the
-     derived plan gives its cell (`chrome_obj::route`: one 8×16 object per glyph column keyed by its top
-     cell — the atlas stores a glyph's rows as consecutive tiles, which is what a 1D-mapped tall object
-     reads, so the lower row's write is `Covered`; an 8×8 per bar cell and per item; a blank column
-     **hides** its object). The shadow is `ObjShadow`, 432 B in EWRAM (`.data`: its initial value is
-     "every entry hidden"), written sparsely. The vblank handler presents it with one immediate DMA3 of
-     108 words when it is dirty and the main loop is not inside a write; otherwise it counts a deferral
-     and presents next vblank — it never spins. `Painted::commit` re-publishes the range right after
-     agb's `frame.commit()`, which disables every slot it did not write. The boot upload writes the three
-     tile blocks verbatim to OBJ tiles 823–1023 and `CHROME_PALETTE` to OBJ bank 15. The main loop
-     commits only for a scene paint, a focus move (the ring stays on agb's path, ruling 1) or a write the
-     OBJ path could not take (`Refresh::bg`, 0 on the product variant); the drain likewise. The takeover
-     and every boot refusal stop the range first.
-     **Measured (`make album-test`, ULI2, against `main` the same day):** `commits=` **570 → 17** (the
-     17 are the script's focus moves), `chrome_only=553` passes changed the chrome and took no commit,
-     `presents=554 deferred=0 bg=0`; producer frame worst **235,520 c, unchanged**; worst pass
-     517,120 → **497,664 c**; the vblank handler's worst bracket **3 → 5 samples** of the 16-sample grace
-     (the 108-word DMA is inside it); `underflows=0`, `coalesced=0 late=0`, `verdict PASSED`. `.iwram`
-     26,120 B, unchanged. The `obj: present` row is read by `album-test`, `album-card-test`,
-     `album-short-test` and `album-viz-test` (`album_obj_check`: a chrome-only pass, a present, `bg=0`,
-     the shadow = derived entries × 8 B, and fewer commits than chrome-only passes). **The preview
-     snapshots did not move**, and that is the witness rather than an omission: the plan expected them to
-     change in this commit, but the OBJ composite is the BG composite pixel for pixel (a new
-     `album_surface_host` leg draws every chrome batch both ways and compares), so `album-preview-check`
-     is byte-identical through the OBJ path. Surface floor 44 → **49**. Also measured with it: `album-card-test`
-     (`commits=20`), `album-short-test` (`chrome_only=21 commits=0`), `album-viz-test` (handler worst 5
-     samples, producer frame 236,544 c), `album-geometry-test`, and `album-test BACKEND=flac` (`commits=17`,
-     handler worst 3 samples) all pass. **ACT-3's FLAC script was re-timed** (ruled by the caller
-     2026-12-10): the chrome's per-second commits had been slowing the post-skip refill enough for the `R`
-     at frame 248 to be forced onto a shallow ring; without them the refill finished first and the entry
-     painted whole (`spread=0`, `underflows=0`) — the rule working, with nothing left to witness. The FLAC
-     arm's `R` moved to 240, which reads `spread=1 forced=2 max_cells=570 wait_max=17` again, as on
-     `main`; the ULI2 arm's script and expectation are unchanged, and no gate term moved.
-     **Found, not caused:** `album-list-test` is red on `main` too — the same run, number for number
-     (`underflows=2` on the `→track 3` skip after the 960-cell list window, `FAILED LEDGER`) — so it is
-     recorded here and left for its own fix. **Ruling 3's A/B ran 2026-12-10** (results under ruling
-     3). (c)'s hardware run followed on 2026-12-10 (below).
-   - *(c)* **AP-7a's legs**: the bus contention in §5.7's cost list, the ring's placement re-baselined
-     with the 16 × 16 icons, and whether a bar that moves at most once a displayed second still reads as
-     playing.
-     **Run on hardware 2026-12-10.** The images were built from the (d) tree, which has the same app
-     source, bake and spec as #278's head. Each ran the tracked `examples/album_player/album_hardware.toml`:
-     the product album's two 30 s clips, with its cover, `[viz]`, backdrop, layout and per-codec clocks.
-     They were built with `make album-player-rom`, so the content proofs are skipped and each run takes
-     about a minute.
-
-     **All four runs passed** (ULI2 and FLAC on both units; the caller's report). That is the sprite
-     chrome's first run on real CPU timing and cartridge wait states, which mGBA does not model, so it
-     is the hardware witness for §5.7's bus contention on both codecs.
-
-     **The bar's cadence reads as playing** (the caller, the same day). It looks fine, but it jumps in
-     visibly large steps on these clips. That follows from the arithmetic: 80 cells over a 30 s track
-     is about 2.7 cells a displayed second, so each once-a-second move skips several cells. On the
-     product album's 4.3-minute tracks it is about one cell every 3 s, the cap never binds, and each
-     move is one cell.
-
-     The caller's read is that the cap could safely go above 1 Hz. That is a possible follow-up to
-     §9.3's cap, not a ruling. A faster cadence spends more presents (one DMA3 copy each,
-     ~1,000 c, ruling 3's A/B), and its gate legs (`album-short-test`'s `max_per_second=1`, the surface
-     cadence legs) would move with it.
-
-     **Still owed:** the ring's placement re-baselined with the 16 × 16 icons. That needs `CHROME-ART-3`'s
-     drawings, so it moves to that PR. The host half landed with it on 2026-12-10 (the ring on the box's
-     own origin, 194 of 194 ink pixels inside its clear window; note (5a), step 3); the hardware look is
-     what is still owed.
-   - *(d)* **Follow-up: the bar centred on the title band (asked by the caller 2026-12-09).** On B the
-     bar sits in the title band's lower tile row (pixels 136–143 of the band's 128–143). The aim is the
-     band's vertical middle: the same 8 px bar moved **4 px up**, so it straddles the band's two rows by
-     4 px each (132–139). This is a **position change only**: the bar keeps its full 8 px height and its
-     9 patterns, and a styled bar (a thinner stroke, a patterned track, rounded ends) is a separate
-     question nobody has asked. It is a follow-up to (b), not part of it: on BG the offset would cost two
-     tiles a column (18 patterns, not 9), a two-row element box and two writes per moved column, all of
-     which (b) replaces, so it is **not built on BG**. After (b) a sprite takes any pixel y, and the work
-     is:
-     - a declared per-element pixel offset in the spec (e.g. `dy_px = -4` on B's `bar`), applied where
-       the sprite's y is computed (`y*8 + dy_px`);
-     - `_obj_term()`'s worst-scanline count reading pixel spans, not tile rows, so an offset box is
-       counted on the lines it really covers (B's 30 should hold: the title's 8 × 16 objects already
-       cover both rows);
-     - a bake refusal for an offset on an element still drawn on BG, rather than ignoring it;
-     - `preview.rs`'s OBJ half placing the sprite at the same pixel y, and the snapshots re-baselined.
-     Together with `CHROME-ART-3`'s 16 × 16 item drawings, this is the polish the chrome is owed after
-     (b): small in cost, large in how finished the screen looks.
-     **(d) landed 2026-12-10, as planned.** `[[variant.element]]` takes `dy_px` (B's `bar`:
-     `dy_px = -4`), emitted as `Element::dy_px`, and `chrome_obj::route` adds it to the object's y.
-     The cell, the `Write` plan, the entry and the tile are unchanged. `_obj_term()` counts screen
-     pixel lines (the refusal text prints runs such as `y132..139 30`). B still derives
-     **54 entries / 201 tiles / 30 on a line**, because the title's 8 × 16 objects already cover the
-     scanlines the moved bar now spans. Two new register rows, each with a leg, are now fired by
-     `album-layout-test` (**28 of 28**):
-     - `offset-on-bg-element`: a `dy_px` on a scene or art element, which is drawn on BG.
-     - `offset-leaves-band`: a drawing moved outside its band. A sprite is not clipped to its band.
-
-     The preview needed no change because it reads each object's y from its attributes. Only the two
-     boot snapshots moved, in pixel rows 132–135 and 140–143. The composite leg now holds an offset
-     element to the map's ink moved by `dy_px`, and to the backdrop where the bar used to sit. A new
-     leg checks that each bar column's object is drawn at its cell row + `dy_px`, at its own planned
-     entry, inside the band. The surface floor is 49 → **50**. The ROM gates:
-     - `album-test` (ULI2): `PASSED`, `underflows=0`, `commits=17`, producer frame 235,520 c,
-       `bar: moves=167 max_per_second=1`.
-     - `album-short-test`: `bar: moves=3 fills=3`; its producer frame of 250,368 c is the same on the
-       (b) tree.
 
 #### Note (5a): `CHROME-ART`, the chrome's look (scope drawn 2026-12-07)
 
@@ -2443,7 +2203,7 @@ Numbered in this file's own space. Ruled questions keep one line; the reasoning 
 | Q19 | Which face draws which element? | A declared per-element field. The product variant's declaration is the answer; the 8 px cut is an instrument and verdict face (`product = false`) only. No raster that is not a design size or a whole multiple of one; no glyph count quoted as a budget |
 | Q20 | Scene build order, the cycle order, and what the title card means mid-album | Built (`LIST`, `BOOT`). The cycle order is a declared registry field; the boot screen is its own scene with `cycle = false` |
 | Q21 | Is full-bleed 240 × 160 art a feature? | **Legal, not default**: `bleed = true` is a declared variant field priced in §7 (600 tiles the regular pool cannot serve). A full-bleed cover declares a safe-area pad; `bleed = false` needs none |
-| Q22 | Does a codec own a sample rate, or does the configuration? | **The configuration** (ruled and implemented 2026-12-01): the clock is declared by profile name, per codec, and a codec only admits or refuses it. `SAMPLE-RATE.md` §1b and §10; §11.1's W3.2 decision |
+| Q22 | Does a codec own a sample rate, or does the configuration? | **The configuration** (ruled and implemented 2026-12-01): the clock is declared by profile name, per codec, and a codec only admits or refuses it. `SAMPLE-RATE.md` §1; §11.1's W3.2 decision |
 | Q23 | Where does a real album live, and what does it track? | **Ruled 2026-12-07**: test albums are tracked fixtures; generated albums track nothing, and their ROMs go to `album-generator/build/` (§9.2). An album directory anywhere in the tree is RB-2 |
 
 ---
@@ -2556,9 +2316,9 @@ Each row is a ruling, not an omission. A row moves into §17.1 only by a new rul
 | PV-4 | Gapless ULI2 across track boundaries | §"W3.3 decision": the bake pads each track to whole 512-sample periods. Q4's "gapless by construction" predates that padding | Deferred |
 | PV-5 | Non-ASCII titles: a warning on a lossy fold (#260), transliteration, Latin-1 coverage | Q9, #260 | Deferred |
 | PV-6 | Seek within a track | Q5 | Deferred |
-| PV-7 | The margin-to-failure sweep | `PLAN-OF-RECORD.md`, OPEN item Step 2 | Deferred: the image is within its compute budget |
+| PV-7 | The margin-to-failure sweep | W3.4b (the ruled-out precondition) | Deferred: the image is within its compute budget (90.2 % worst) |
 | PV-8 | A spectrum view from the `bands` analysis data | Q6 | Deferred. Cheaper now that `VIZ` has landed: a `bands` stream in the feed's `Reading` and one more scene file (§8.1) |
-| PV-9 | A second clock / sample rate | `SAMPLE-RATE.md` §11, #218 | Deferred |
+| PV-9 | A second clock / sample rate | `SAMPLE-RATE.md` §4, #218 | Deferred |
 | PV-10 | ULI2 optimisation (W4) | `PLAN-OF-RECORD.md` W4 | Deferred: the image is within its compute budget |
 | PV-11 | The web config UI (A14) and a background toy game (A15) | §12 | Deferred |
 | PV-12 | No codec names above `src/backend/` (AP-9, §4.2 rule 2) | #239 | Deferred: code health, not a functional requirement |
@@ -2567,7 +2327,7 @@ Each row is a ruling, not an omission. A row moves into §17.1 only by a new rul
 | PV-15 | Other ends of an album: `at_end = "repeat"` (wrap to the start track with no prompt) and `"stop"` (stay on the player, idle on the last track) | `ALBUM-UI.md` §7.5 | Deferred (2026-12-10). v1 has two ends, `restart` (the default) and `verdict` |
 
 **Dropped:** the speaker/headphone output profile on `Select` (Q8), and the SRAM diagnostic
-counters (`PLAN-OF-RECORD.md`, OPEN item Step 4). **Not a feature row:** making the verdict screen
+counters (the W3-era SRAM-counter proposal). **Not a feature row:** making the verdict screen
 list every failed term is test tooling, to be taken when a failure needs it, and is tracked as a
 GitHub issue rather than here.
 
@@ -2580,10 +2340,10 @@ GitHub issue rather than here.
   interaction half, the UI ladder (§9), AP-10's legs. Read it before changing any input, scene or focus
   behaviour.
 - [`album-generator/ALBUM-BAKE.md`](album-generator/ALBUM-BAKE.md): the user guide for baking an album.
-- [`SAMPLE-RATE.md`](SAMPLE-RATE.md): the clock ruling (Q22) and the admission work for a new clock (§11).
+- [`SAMPLE-RATE.md`](SAMPLE-RATE.md): the clock ruling (Q22) and the roadmap for a new clock (§4).
 - [`ULI2.md`](ULI2.md), [`crates/uli-lite/PLAN-OF-RECORD.md`](crates/uli-lite/PLAN-OF-RECORD.md),
-  [`crates/uli-lite/RECORD.md`](crates/uli-lite/RECORD.md): the product codec, its plan and its
-  measurement ledger. Read codec numbers there, not here.
+  [`crates/uli-lite/PLAN-OF-RECORD.md`](crates/uli-lite/PLAN-OF-RECORD.md): the codec's plan and state.
+  Measured facts of record live in [`ULI2.md`](ULI2.md). Read codec numbers there, not here.
 - [`FLAC.md`](FLAC.md), [`flac-docs/`](flac-docs/): the lossless codec.
 - [`examples/album_probe/README.md`](examples/album_probe/README.md): the probe ROMs' measurement record
   (AP-0, AP-3b, AP-3c).
