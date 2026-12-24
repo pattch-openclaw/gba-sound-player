@@ -869,10 +869,15 @@ opus-test: toolchain-check
 # integrated yet; these targets build/run the stub structure that a future engine
 # will plug into.
 
+# TTS_BACKEND selects which engine to build. Default is "stub" (no real engine).
+# Future: TTS_BACKEND=glottis builds with --features backend-glottis, etc.
+TTS_BACKEND ?= stub
+TTS_FEATURES := $(if $(filter stub,$(TTS_BACKEND)),,--features backend-$(TTS_BACKEND))
+
 tts-bench-rom: format
-	cd $(TTS_BENCH_DIR) && $(CARGO) build --release --target $(TARGET_SPEC)
+	cd $(TTS_BENCH_DIR) && $(CARGO) build --release --target $(TARGET_SPEC) $(TTS_FEATURES)
 	agb-gbafix $(TTS_BENCH_BIN) -o $(TTS_BENCH_ROM)
-	@echo "TTS bench ROM built: $(TTS_BENCH_ROM)"
+	@echo "TTS bench ROM built: $(TTS_BENCH_ROM) (backend: $(TTS_BACKEND))"
 	@echo "  run: timeout -k 5 300 $(GBA_TEST_RUNNER) $(TTS_BENCH_ROM) | tee $(TTS_BENCH_LOG)"
 	@echo "  judge by the log's '[tts-bench] PASS' line, never by the exit status"
 

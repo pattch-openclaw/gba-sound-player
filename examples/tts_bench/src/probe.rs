@@ -21,6 +21,12 @@
 ///
 /// Analogous to album_player's `PcmSource`, but simpler — no tracks, no seeking,
 /// just a stream of samples from synthesized speech.
+///
+/// **Backend swapping**: implementations are selected at build time via Cargo
+/// features (see `Cargo.toml`). Each backend lives in its own module and is
+/// gated behind a feature flag, so only one engine's code is linked into any
+/// given ROM. The `synthesize_to_buffer` walk is generic over `impl TtsSource`,
+/// so the same measurement harness drives every backend without modification.
 pub trait TtsSource {
     /// Feed text into the synthesizer. Returns when synthesis of this chunk
     /// is complete (all samples produced and available via [`pull_frame`](Self::pull_frame)).
@@ -175,6 +181,11 @@ impl TtsSource for StubSource {
 /// This is the walk that both the host witness and the ROM cycle harness will
 /// use. It calls [`TtsSource::synthesize`] then drains via [`TtsSource::pull_frame`]
 /// until end of stream.
+///
+/// **Fair comparison**: this function is generic over `impl TtsSource`, so the
+/// exact same measurement path drives every backend. When swapping engines, the
+/// only thing that changes is which concrete type is passed in — the walk, the
+/// timing windows, and the stats fold are identical across backends.
 ///
 /// Returns the number of samples written to `buffer`, or an error if the buffer
 /// is too small or synthesis fails.

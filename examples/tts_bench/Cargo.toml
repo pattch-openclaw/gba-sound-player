@@ -48,6 +48,22 @@ bench = false
 
 [workspace]
 
+# Feature flags for swapping TTS backends. Each backend is a separate feature
+# so that only one engine's code is linked into any given ROM build. The default
+# is "stub" (no real engine); future engines add their own features here.
+#
+# Usage:
+#   make tts-bench-rom                    # builds with default (stub)
+#   make tts-bench-rom TTS_BACKEND=glottis  # future: builds with glottis
+#
+# The Makefile passes --features based on TTS_BACKEND, so only one engine's
+# dependencies are pulled in and only one implementation is linked.
+[features]
+default = ["backend-stub"]
+backend-stub = []
+# Future: backend-glottis = ["dep:glottis"]
+# Future: backend-mbrola = ["dep:mbrola-rs"]
+
 # Same profile choices as examples/opus_spike/: the release build is what
 # later PRs measure, so optimization must match what ships to the emulator.
 [profile.dev.build-override]

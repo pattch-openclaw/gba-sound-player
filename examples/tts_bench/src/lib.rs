@@ -35,5 +35,17 @@ pub mod checksum;
 pub mod probe;
 pub mod stats;
 
+// Backend modules are gated behind Cargo features. Only one backend is linked
+// into any given ROM build. The default feature ("backend-stub") selects the
+// stub source; future engines add their own features and modules here.
+//
+// Example for a future glottis backend:
+//   #[cfg(feature = "backend-glottis")]
+//   pub mod glottis_backend;
+//
+// Each backend module implements TtsSource and is selected at build time via
+// --features. The measurement harness (synthesize_to_buffer, cycle windows)
+// is generic over impl TtsSource, so it drives every backend identically.
+
 // assets module will be generated once the corpus is embedded.
 // #[path = "assets.rs"] pub mod assets;

@@ -91,11 +91,57 @@ tts-test         # host witness suite (correctness pins)
 - [`examples/opus_spike/README.md`](../opus_spike/README.md): the opus perf-gate spike (a precedent for this pattern)
 - [`examples/uli_bench/`](../uli_bench/): the ULI2 decoder cycle harness (the measurement discipline template)
 
+## Backend Swapping (Fair Comparison)
+
+The scaffold is designed for **fair benchmarking across multiple TTS engines**. The key mechanisms:
+
+1. **Feature-gated backends**: Each engine lives behind a Cargo feature (`backend-stub`, `backend-glottis`, etc.). Only one engine's code is linked into any given ROM build.
+
+2. **Generic measurement harness**: `synthesize_to_buffer()` is generic over `impl TtsSource`, so the exact same walk, timing windows, and stats fold drive every backend. No per-engine special cases in the measurement path.
+
+3. **Identical corpus**: All backends synthesize the same embedded text (once the corpus is added). Same input → comparable output.
+
+4. **Same build profile**: `opt-level = 3`, `lto = "fat"` for all backends. No engine gets a faster build than another.
+
+5. **Makefile integration**: `TTS_BACKEND=glottis make tts-bench-rom` builds with the glottis feature; default is `stub`.
+
+### Adding a New Backend
+
+1. Add the engine's dependency to `Cargo.toml` under a new feature:
+   ```toml
+   [features]
+   backend-glottis = ["dep:glottis"]
+   
+   [dependencies]
+   glottis = { version = "...", optional = true }
+   ```
+
+2. Create a module implementing `TtsSource`:
+   ```rust
+   // src/glottis_backend.rs
+   pub struct GlottisSource { /* engine state */ }
+   impl TtsSource for GlottisSource { /* ... */ }
+   ```
+
+3. Gate it in `lib.rs`:
+   ```rust
+   #[cfg(feature = "backend-glottis")]
+   pub mod glottis_backend;
+   ```
+
+4. Build and benchmark:
+   ```sh
+   TTS_BACKEND=glottis make tts-bench-rom
+   make tts-bench
+   ```
+
+The measurement discipline (IRQ-off windows, empty-window calibration, division-free stats) applies identically to every backend.
+
 ## Next steps (not in this scaffold)
 
 1. Vendor glottis-tts, attempt a thumbv4t build, document any patches in `PATCHES.md`
 2. Generate the benchmark corpus (Moby Dick excerpt) and embed it with FNV pins
 3. Implement the real `TtsSource` backend over glottis
 4. Wire up the cycle harness in `main.rs`
-5. Add Makefile targets
-6. Run on mGBA and document the verdict and baseline numbers
+5. Run on mGBA and document the verdict and baseline numbers
+6. Add additional backends (MBROLA, Klatt, etc.) for comparison

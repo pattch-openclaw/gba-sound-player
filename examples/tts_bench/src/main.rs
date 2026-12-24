@@ -66,17 +66,20 @@ mod rom {
         let mut gfx = gba.graphics.get();
         gfx.set_background_palette_colour(0, 0, COLOR_PENDING);
 
-        // --- Scaffold stub: no real synthesis yet ---------------------------
+        // --- Backend selection -----------------------------------------------
         //
-        // This section will be replaced with:
-        // 1. Audio chain initialization at ticks_per_sample = 761
-        // 2. Real TTS engine integration (glottis or other)
-        // 3. Cycle harness timing the synthesis
-        // 4. RTF computation and verdict
+        // The active backend is chosen at build time via Cargo features. Only one
+        // backend's code is linked into any given ROM. To swap engines:
+        //   1. Add the engine's dependency to Cargo.toml under a feature flag
+        //   2. Implement TtsSource for the engine's type in a new module
+        //   3. Gate that module behind the feature in lib.rs
+        //   4. Pass --features backend-<name> when building
         //
-        // For now, we just print a stub message and loop.
+        // The measurement harness (synthesize_to_buffer, cycle windows, stats fold)
+        // is identical across backends — only the concrete TtsSource type changes.
+        // This ensures fair comparison: same corpus, same walk, same timing discipline.
 
-        agb::println!("[tts-bench] scaffold status: no TTS engine integrated");
+        agb::println!("[tts-bench] scaffold status: no real engine integrated (stub backend)");
         agb::println!("[tts-bench] sample rate plan: ticks_per_sample={} ({}.{:02} Hz)",
             TTS_TICKS_PER_SAMPLE,
             GBA_CLOCK_HZ / u32::from(TTS_TICKS_PER_SAMPLE),
