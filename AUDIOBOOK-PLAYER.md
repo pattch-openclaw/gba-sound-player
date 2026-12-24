@@ -43,10 +43,6 @@ text-to-speech engine that can run in real time on GBA hardware.
    - Target: clear enough for listening, not necessarily natural-sounding
    - Formant synthesis or similar low-footprint approaches preferred over high-fidelity models
 
-5. **License compatible**: Must allow redistribution in a GBA ROM
-   - MIT, Apache-2.0, BSD, or similar permissive licenses acceptable
-   - Copyleft licenses (GPL, AGPL) require legal review before adoption
-
 ### Inspiration and reference points
 
 These are **not candidates** but rather conceptual references for what lightweight TTS can look like.
