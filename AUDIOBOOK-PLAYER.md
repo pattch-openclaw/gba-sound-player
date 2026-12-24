@@ -94,6 +94,144 @@ Search for existing implementations that meet the pure-Rust no_std requirement:
    - Papers with accompanying code (even in C) that could guide Rust implementation
    - Focus on algorithms, not direct porting targets
 
+---
+
+### Survey Results (2026-12-24)
+
+**Comprehensive landscape survey completed.** The following candidates were identified across multiple search directions: crates.io, GitHub, academic literature, and embedded TTS implementations.
+
+#### Category 1: Existing no_std Rust TTS Engines
+
+| Candidate | Status | License | Approach | Key Limitation | Feasibility |
+|-----------|--------|---------|----------|----------------|-------------|
+| [glottis-tts](https://github.com/rommix0/glottis-tts) | Active (2026-12-23) | MIT/Apache-2.0 | Formant synthesis (Klatt-style) | Uses **f32 arithmetic**; designed for CPUs with FPU, but ARM7TDMI would need software emulation | ⚠️ Needs empirical validation |
+| [espeak-ng-rs](https://github.com/eugenehp/espeak-ng-rs) | Active (2026-12-23) | GPL-3.0 | Pure Rust port of eSpeak NG | Depends on `libc`, `rayon`, `tokio` — not no_std | ❌ Not suitable |
+| [fry](https://github.com/TTWNO/fry) | Archived (2024-07-15) | None specified | Concatenative (pre-recorded letters) | "Only spells words, does not speak them" — proof-of-concept only | ❌ Not a real TTS engine |
+
+**Verdict**: No existing no_std Rust TTS engine is *proven* suitable for ARM7TDMI. glottis-tts is designed for FPU-equipped hardware, but its performance on ARM7TDMI is an empirical question — the f32 operations would need software emulation, which could be slow, but we don't know how slow until we measure it.
+
+---
+
+#### Category 2: C-Based TTS Engines (Porting Candidates)
+
+| Candidate | Status | License | Approach | Language | Key Features | Feasibility |
+|-----------|--------|---------|----------|----------|--------------|-------------|
+| [MBROLA](https://github.com/numediart/MBROLA) | Active (2026-12-19), 320 stars | AGPL-3.0 | Diphone concatenation | C (315 KB) | Outputs signed 16-bit samples at 16 kHz; proven on embedded (Mimbrola ESP32 port exists); 100–500 diphones per voice | ✅ **Strong candidate** |
+| [Klatt synthesizer](https://github.com/espeak-ng/klatt) | Multiple implementations | GPL-3.0 | Cascade/parallel formant synthesis | C (originally Fortran) | Well-understood algorithm; reference implementation for study | ✅ Reference material |
+| [sanoTTS](https://github.com/Ampixa/sanoTTS) | Active (2026-12-24), 1154 stars | GPL-3.0 | Neural TTS (VITS-based) | C99 runtime (`mcu/src/snt_tiny.c`) | Runs on ESP32-S3 at 0.22× RTF; int8 quantized; "no malloc, 25–40 KB arena" | ⚠️ Risky for ARM7TDMI |
+
+**Verdict**: MBROLA is the strongest porting candidate. sanoTTS is interesting but risky (see neural TTS findings below).
+
+---
+
+#### Category 3: Rust TTS Components (Building Blocks)
+
+| Candidate | Status | License | Approach | Key Features | Feasibility |
+|-----------|--------|---------|----------|--------------|-------------|
+| [phoneme-synth](https://crates.io/crates/phoneme-synth) | Active (2026-07-02) | MIT/Apache-2.0 | Source-filter model with formant resonators | "Engine-agnostic speech-sound synthesis" | ✅ Useful as reference/component |
+| [grail-rs](https://github.com/Dimev/grail-rs) | Active (2026-08-13), 34 stars | MIT/Apache-2.0 | Simple formant speech synthesizer | No dependencies; pure Rust | ✅ Reference implementation |
+| [nanoaudio](https://github.com/AlixANNERAUD/nanoaudio) | Active | (check license) | Allocation-free no_std audio for embedded Rust | "Forces fixed-point processing by default" | ✅ Useful for audio pipeline infrastructure |
+
+**Verdict**: These are useful building blocks but not complete TTS engines.
+
+---
+
+#### Category 4: Fixed-Point Arithmetic Libraries for Rust
+
+| Candidate | Status | License | Approach | Key Features | Feasibility |
+|-----------|--------|---------|----------|--------------|-------------|
+| [fixed](https://crates.io/crates/fixed) | Active, mature | (check license) | Fixed-point numbers with saturating arithmetic | Well-tested; suitable for ARM7TDMI | ✅ Suitable |
+| [ufix](https://crates.io/crates/ufix) | Active (2025-03-17) | (check license) | Binary fixed-point arithmetic optimized for FPU-less hardware | Explicitly designed for embedded | ✅ Suitable |
+| [fpa](https://crates.io/crates/fpa) | Active | (check license) | Fixed-point arithmetic library | "Consider using fixed numbers on systems where there's no FPU" | ✅ Suitable |
+
+**Verdict**: Multiple mature fixed-point libraries available for ARM7TDMI.
+
+---
+
+#### Category 5: Neural TTS on Embedded (sanoTTS Findings)
+
+The [sanoTTS paper](https://arxiv.org/html/2608.21378) (July 2026) provides critical data on neural TTS for FPU-less microcontrollers:
+
+> "On the ESP32-C3 (RV32IMC, no FPU), RTF is **5.72×** — meaning it takes 5.72 seconds of CPU time to generate 1 second of audio"
+> 
+> "floating-point support code, rather than int8 MACs, dominates runtime"
+
+**Translation**: Even with int8 quantization, neural TTS struggles on FPU-less hardware because the support code (normalization, activation functions) still uses floating point.
+
+**Verdict**: ⚠️ Neural approach is risky for ARM7TDMI unless we can eliminate all f32 operations. The ESP32-C3 has an FPU-less RISC-V core and still struggles; the GBA's ARM7TDMI is even more constrained.
+
+---
+
+### Candidate Ranking by Feasibility
+
+Based on the survey, here are the candidates ranked by their current suspected feasibility for ARM7TDMI:
+
+| Rank | Candidate | Category | Feasibility | Rationale |
+|------|-----------|----------|-------------|----------|
+| **1** | [MBROLA](https://github.com/numediart/MBROLA) | C-based (port to Rust) | ✅ **High** | Already uses integer arithmetic (16-bit samples); proven on embedded (Mimbrola ESP32 port); diphone concatenation is simpler than formant synthesis; active codebase (315 KB C) |
+| **2** | [Klatt synthesizer](https://github.com/espeak-ng/klatt) | C-based (port to Rust) | ✅ **Medium-High** | Well-understood algorithm; multiple C implementations available; can use fixed-point throughout; higher quality than simple formant synthesis |
+| **3** | Build from scratch (formant synthesis) | New implementation | ✅ **Medium** | Full control over arithmetic; minimal ROM footprint (~50 KB); well-understood algorithm; but higher development effort |
+| **4** | [sanoTTS](https://github.com/Ampixa/sanoTTS) | C-based (port to Rust) | ⚠️ **Low-Medium** | Neural approach could yield better quality; already has int8 quantization; but ARM7TDMI may be too slow; f32 support code dominates runtime on FPU-less hardware |
+| **5** | [glottis-tts](https://github.com/rommix0/glottis-tts) | Existing Rust (port to fixed-point) | ⚠️ **Unknown — needs measurement** | Active and well-designed; uses f32 arithmetic throughout; ARM7TDMI would need software emulation of f32, which could be slow but we don't know how slow until we benchmark it. Could also be ported to fixed-point, but that's a significant refactoring effort. |
+
+---
+
+### Recommended Path Forward
+
+**Start with MBROLA port to Rust.**
+
+Rationale:
+1. **Proven algorithm** — diphone concatenation is well-understood and produces intelligible speech
+2. **Integer arithmetic** — already uses 16-bit samples, no f32 in the core synthesis
+3. **Embedded precedent** — [Mimbrola](https://github.com/ethanak/Mimbrola) proves it works on microcontrollers (ESP32)
+4. **Moderate effort** — porting C → Rust is more tractable than implementing from scratch
+5. **Quality** — diphone synthesis sounds better than formant synthesis for intelligibility
+
+**Next steps**:
+1. Study MBROLA's architecture (`Engine/mbrola.c`, `Engine/diphone.h`)
+2. Assess ROM footprint for a minimal English voice pack (100–500 diphones)
+3. Prototype a Rust port of the core synthesis loop
+4. Benchmark on mGBA to verify real-time performance
+5. If MBROLA proves infeasible, fall back to Klatt synthesizer or build from scratch
+
+---
+
+### Benchmarking Strategy
+
+**Benchmark platform**: **mGBA** (not real hardware)
+
+Rationale:
+- Faster iteration cycle than flashing to real GBA hardware
+- mGBA models the ARM7TDMI CPU accurately enough for cycle-count measurements
+- This project already uses mGBA for codec benchmarks (`uli_bench`, `flac_integration`)
+- Real hardware validation can come later, once we have a working prototype
+
+**Benchmark corpus**: **Moby Dick by Herman Melville** (public domain)
+
+Rationale:
+- Public domain, no licensing concerns
+- Interesting opening text ("Call me Ishmael...")
+- Representative of audiobook content: prose, dialogue, varied vocabulary
+- Available as plain text from Project Gutenberg
+
+**Benchmark metrics**:
+1. **Real-time factor**: Can TTS synthesize audio faster than real-time playback?
+   - Target: RTF ≤ 1.0 (synthesize 1 second of audio in ≤ 1 second of CPU time)
+   - Stretch goal: RTF ≤ 0.5 for headroom
+2. **Memory footprint**: How much EWRAM/IWRAM does the synthesis engine use?
+   - Target: < 100 KB EWRAM (leaves room for text storage and UI)
+3. **ROM footprint**: How much ROM does the voice pack + synthesis code occupy?
+   - Target: < 500 KB (leaves room for book text)
+4. **Audio quality**: Is the output intelligible and acceptable for listening?
+   - Subjective assessment via mGBA audio output
+
+**Benchmark procedure**:
+1. Implement a minimal TTS engine prototype (MBROLA port or alternative)
+2. Create a test harness that synthesizes a fixed corpus (first few paragraphs of Moby Dick)
+3. Measure cycle counts per phoneme/word using mGBA's cycle counting
+4. Calculate RTF: (cycles to synthesize) / (samples in output × cycles per sample at target rate)
+5. Document results and iterate on optimization if needed
+
 ### Research tasks
 
 **Phase 0a: Landscape survey** (understand what exists)
