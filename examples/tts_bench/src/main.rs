@@ -8,19 +8,29 @@
 //! will be replaced once an engine is chosen. The structure follows uli_bench /
 //! opus_spike patterns:
 //!
-//! 1. Boot and initialize the audio chain at 16,384 Hz (ticks_per_sample = 1,024)
+//! 1. Boot and initialize the audio chain at the backend's declared rate
 //! 2. Synthesize a fixed corpus through the TTS seam
 //! 3. Time the synthesis inside IRQ-off windows using `gba_audio_hw::CycleCounter`
 //! 4. Compute RTF = cycles / (samples × ticks_per_sample), target ≤ 1.0
 //! 5. Print verdict and loop forever (mgba-test-runner kills on timeout)
 //!
-//! **Sample rate**: 16,384 Hz — `ticks_per_sample = 1,024`, derived in
-//! [`tts_bench::rate`] rather than stated here. It divides the mixer clock exactly,
-//! which is what the repo's rate rule requires, and it is the clock every cost
-//! figure in this repository is already priced at (`AUDIOBOOK-PLAYER.md` §9.3
-//! recommends starting TTS there). An earlier draft used 761 ticks/sample to sit
-//! near glottis's native 22,050 Hz; that rate does not divide `2^24`, so no timer
-//! reload lands on it exactly.
+//! **Sample rate**: a per-engine choice, not a constant of this ROM. Each backend is
+//! benchmarked at a rate that minimizes *its* resampling cost, because a cycle spent
+//! converting samples is a cycle the engine did not spend synthesizing — and charging
+//! one engine for a conversion another never needs makes their RTF figures
+//! incomparable.
+//!
+//! [`tts_bench::rate`] holds the scaffold's default arm: 16,384 Hz,
+//! `ticks_per_sample = 1,024`, derived rather than stated. That is the product clock
+//! every existing cost figure in this repository is priced at (`AUDIOBOOK-PLAYER.md`
+//! §9.3), so it is the right default while no engine is integrated.
+//!
+//! The example that motivates the per-engine rule is glottis-tts: it synthesizes at
+//! 22,050 Hz natively, and `ticks_per_sample = 761` plays that straight through with
+//! **no resampling**, within −0.3 cents of native pitch (~20× below the pitch JND).
+//! Resampling it to 16 kHz instead costs ~0.8–2% of an audio period — affordable, but
+//! worth paying only if the engine has headroom to spare. Which arm a glottis build
+//! takes is a decision for its measurement, not for this scaffold.
 //!
 //! **Hardware**: the register map, sound enable and timer-chain arming are
 //! `crates/gba-audio-hw`'s, not transcribed here. So is [`CycleCounter`] — the

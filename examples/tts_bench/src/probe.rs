@@ -42,10 +42,10 @@ pub trait TtsSource {
     ///
     /// Samples are mono, signed 16-bit, at the synthesis engine's native rate.
     ///
-    /// The chain plays them at [`crate::rate::RATE_HZ`] (16,384 Hz,
-    /// `ticks_per_sample = 1,024`), so an engine whose native rate differs has to
-    /// resample to it — a rate that does not divide the mixer clock cannot be
-    /// played back exactly. See [`crate::rate`] for why.
+    /// An implementation resamples to the chain's rate **inside this call**, so the
+    /// conversion is charged to the backend that needs it and the measurement harness
+    /// sees one shape either way. Which rate the chain runs at is a per-engine choice
+    /// — see [`crate::rate`] for the rule and glottis's 22,050 Hz case.
     fn pull_frame(&mut self, out: &mut [i16]) -> Result<usize, TtsError>;
 
     /// Reset to beginning (for re-synthesis or pause/resume).

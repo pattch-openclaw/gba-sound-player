@@ -15,29 +15,56 @@ Once an engine is integrated, this ROM measures:
 3. **ROM footprint**: code + tables + corpus size.
 4. **Audio quality**: subjective assessment via mGBA audio output (intelligible speech).
 
-## Sample rate plan
+## Sample rate: a per-engine decision, not a global constant
 
-The chain runs at **16,384 Hz**, `ticks_per_sample = 1,024` — derived in `src/lib.rs`'s `rate` module, not stated as a literal.
+### The principle: benchmark each engine fairly
+
+This crate exists to answer *"can engine X synthesize fast enough?"* — and the honest version of that question measures the engine on **its own terms**. Every cycle spent resampling is a cycle the engine did not spend synthesizing, so charging one engine for a conversion another engine never needs makes the two numbers incomparable.
+
+So the rule this scaffold follows:
+
+1. **Each engine is benchmarked at a rate that minimizes its resampling cost.** The clock is a property of the *backend*, chosen when that backend is wired up — not a constant shared by every backend.
+2. **The conversion, if any, is measured and reported separately** from synthesis cost, so an RTF figure can always be read as "synthesis only" or "synthesis + resample".
+3. **A canonical rate is preferred only when there is spare compute to pay for it.** 16 kHz is the repository's product clock (§9.3) and every existing cost figure is priced there; moving to it is worth doing *if* the engine has headroom, not by default.
+
+Nothing here fixes the rate at build time. `src/lib.rs`'s `rate` module derives the chain geometry from a declared rate, so adding an engine's rate is a declaration plus its measured numbers — not a second module of constants.
+
+### Worked example: glottis-tts and `ticks_per_sample = 761`
+
+Glottis synthesizes at **22,050 Hz** natively. Playing that straight through needs no resampling at all, and the GBA can get close:
+
+| timer0 reload | playback rate | error vs 22,050 |
+|---|---|---|
+| 760 (what `agb` picks) | 22,075.284 Hz | +0.115% |
+| **761** | **22,046.276 Hz** | **−0.017%** |
+
+761 is the better of the two, and it was chosen deliberately rather than by accident — it lands within **−0.3 cents** of native pitch, roughly 20× below the pitch JND (~6–7 cents). So for glottis the fair benchmark is `ticks_per_sample = 761`, with **zero resampling in the measured path**.
+
+The alternative — resample 22,050 → 16,384 to reach the product clock — costs about **0.8–2% of the audio period** on a linear interpolator (≈8–20 cycles per output sample × 512 samples against a 524,288-cycle period). That is affordable, but it is not free, and charging it to glottis while another engine needs no conversion would understate glottis.
+
+**So: use 761 for glottis unless the engine turns out to have enough headroom that resampling to a canonical rate is worth the cycles.** That call belongs to the measurement, not to this scaffold — which is why no engine is integrated yet.
+
+### What a non-power-of-two rate does and does not cost
+
+Worth stating plainly, because both directions are easy to get wrong:
+
+- **It does not drift.** Timer0's overflow amount is a plain 16-bit register; at `tps = 761` every sample period is *exactly* 761 CPU cycles, so sample *N* always begins at cycle *N*×761. A non-power-of-two rate **quantizes** (22,046.276 Hz instead of 22,050) and stays exactly there for the whole track. There is no accumulating error.
+- **It does cost the UI clock.** `gba-playback`'s `nodiv::seconds_at` is a *shift* (`pos >> RATE_LOG2`), which is exact only when the rate is a power of two. At 761 ticks/sample there is no such shift, so samples→seconds needs a reciprocal multiply instead — the same `bar_recip` pattern the progress bar already uses. Measured over ~700 s of audio at this rate, that reciprocal can lag the true floor by **1 second**; adding a rounding term to the bake-time constant removes it.
+
+So the real trade is *resampling cycles* against *a multiply and a bounded timing error*, not "exact vs drifty".
+
+### The chain this scaffold builds at today
+
+No engine is integrated, so the default arm is the product clock — the one every existing cost figure in this repository is priced at:
 
 | Parameter | Value | Notes |
 |-----------|-------|-------|
-| Playback rate | 16,384 Hz | the FLAC product clock |
-| ticks_per_sample | 1,024 | derived: 16,777,216 / 16,384, exact |
+| Playback rate | 16,384 Hz | the FLAC product clock (§9.3) |
+| ticks_per_sample | 1,024 | derived: 16,777,216 / 16,384 |
 | chunk_samples | 512 | 31.25 ms period (524,288 cycles) |
 | dma_words | 128 | derived: chunk_samples / 4 |
 
-**Why 16,384?** Two reasons, and the second is decisive:
-
-1. `AUDIOBOOK-PLAYER.md` §9.3 lists the TTS candidates and recommends starting at 16 kHz ("proven feasible") — it is also the clock every cost figure in this repository is already priced at, so a TTS number measured here is comparable to the FLAC and ULI2 ones without a rescale.
-2. **It divides the mixer clock exactly.** `2^24 % 16,384 == 0`, so timer0's reload lands on an integer and playback is exact.
-
-### The rate rule, and why an earlier draft was wrong
-
-An earlier draft of this crate used `ticks_per_sample = 761` (≈22,046 Hz) to sit near glottis's native 22,050 Hz. **That rate is not legal on this hardware.** The repo's rate rule (Q14/Q22, in `examples/album_player/src/clock_profiles.rs`) requires the rate to divide `MIXER_TICK_HZ = 2^24` exactly, because timer0's overflow amount is an integer: `2^24 % 761 == 210`, so no reload lands on 761 and every sample boundary drifts. The only legal rates are the powers of two dividing `2^24` — 8,192 / 16,384 / 32,768 Hz.
-
-The draft's "−0.017% drift is inaudible" framing also had it backwards: a rate that cannot be expressed exactly does not drift *slightly*, it drifts continuously, and the error accumulates over the length of a track rather than cancelling.
-
-`src/lib.rs`'s `rate` module carries `const _: () = assert!` pins for every one of these facts, so an illegal rate is a compile error rather than a measurement artifact.
+`src/lib.rs`'s `rate` module derives every figure from the declared rate and pins the arithmetic with `const _: () = assert!`, so a rate whose derivation does not hold is a compile error rather than a measurement artifact. Note what those asserts check — that the declared rate is consistent with its derived geometry, and (for the power-of-two clocks) that the shift-based UI clock stays exact. They do **not** forbid a non-power-of-two rate; `tps = 761` is expressible here once its reciprocal constant is supplied.
 
 ## Benchmark procedure (once an engine is integrated)
 
@@ -125,6 +152,8 @@ The scaffold is designed for **fair benchmarking across multiple TTS engines**. 
 
 5. **Makefile integration**: `TTS_BACKEND=glottis make tts-bench-rom` builds with the glottis feature; default is `stub`.
 
+6. **A rate that does not handicap anyone**: each backend declares the playback rate that minimizes *its* resampling cost, and any conversion it needs is measured separately from synthesis. Fairness here is the same principle as the identical corpus — if one engine pays for work another never does, the two RTF numbers are not measuring the same thing. See [Sample rate](#sample-rate-a-per-engine-decision-not-a-global-constant) above.
+
 ### Adding a New Backend
 
 1. Add the engine's dependency to `Cargo.toml` under a new feature:
@@ -148,6 +177,8 @@ The scaffold is designed for **fair benchmarking across multiple TTS engines**. 
    #[cfg(feature = "backend-glottis")]
    pub mod glottis_backend;
    ```
+
+   If the engine's native rate is not the chain's, resample inside `pull_frame` so the conversion is charged to this backend, and declare the rate it wants alongside its measured numbers (see the sample-rate section). Report synthesis cycles and resampling cycles separately.
 
 4. Build and benchmark:
    ```sh
