@@ -19,52 +19,112 @@ How to read this file:
 ## 0. OPEN QUESTION: TTS Engine Selection (research required)
 
 **This section must be resolved before any implementation begins.** The audiobook player requires a
-text-to-speech engine that can run in real time on GBA hardware with Rust compatibility.
+text-to-speech engine that can run in real time on GBA hardware.
 
 ### Requirements
 
-1. **Rust compatible**: Must be written in Rust or have Rust bindings/FFI available
+1. **Pure Rust, no-std**: Must be written entirely in Rust with `#![no_std]` compatibility.
+   - No reliance on standard library features unavailable in bare-metal ARM7TDMI targets
+   - The target triple is `thumbv4t-none-eabi`: only `core` and `alloc` are available, no prebuilt std
+   - Assembly acceleration (`.iwram`, hand-written kernels) is acceptable if needed for performance
+   - **Critical**: Even Rust-compatible TTS engines may be unsuitable if they depend on std libs,
+     OS services, or dynamic allocation patterns incompatible with GBA constraints
+
 2. **Real-time capable**: Must synthesize audio fast enough for continuous playback without underruns
-3. **Memory efficient**: Must fit within GBA constraints (no large model files baked into ROM)
+   - Measured against the same budget discipline as codec decoders (ALBUM-PLAYER.md §10)
+   - Worst-case frame cost must fit within the audio period with headroom for UI/rendering
+
+3. **Memory efficient**: Must fit within GBA constraints
+   - No large model files baked into ROM (unlike neural TTS which may require MBs of weights)
+   - Working memory limited to EWRAM (256 KB) + IWRAM (32 KB fast code/data)
+   - Code size matters: every KB of synthesis logic competes with text storage and UI assets
+
 4. **Quality acceptable**: Must produce intelligible speech at reasonable quality
+   - Target: clear enough for listening, not necessarily natural-sounding
+   - Formant synthesis or similar low-footprint approaches preferred over high-fidelity models
+
 5. **License compatible**: Must allow redistribution in a GBA ROM
+   - MIT, Apache-2.0, BSD, or similar permissive licenses acceptable
+   - Copyleft licenses (GPL, AGPL) require legal review before adoption
 
-### Candidate engines to research
+### Inspiration and reference points
 
-#### SanoTTS (https://github.com/Ampixa/sanoTTS)
+These are **not candidates** but rather conceptual references for what lightweight TTS can look like.
+They inform the kind of approach we might need to implement or port:
 
-- **Language**: C (not Rust)
+#### SanoTTS (https://github.com/Ampixa/sanoTTS) — inspiration only
+
+- **Language**: C (not Rust, not no_std compatible as-is)
 - **Approach**: Lightweight TTS, likely formant-based or concatenative
-- **Concerns**: 
-  - Would require FFI bindings or porting to Rust
-  - Unclear if it meets real-time requirements on ARM7TDMI
-  - Need to verify license compatibility
+- **Why it's relevant**: Demonstrates that compact TTS is feasible on constrained hardware
+- **Why it's not a direct candidate**: Written in C; would require full rewrite to Rust with no_std,
+  or extensive FFI work. Use as a *reference implementation* to understand algorithmic approaches,
+  not as code to port directly.
+- **Action**: Study its architecture (phoneme dictionary, synthesis pipeline, memory layout) to
+  inform design of a native Rust alternative.
 
-#### Other potential candidates
+#### Other conceptual references
 
-Research the following categories:
+Research these categories for algorithmic inspiration:
 
 1. **Formant synthesis engines** (smaller memory footprint, lower quality)
-   - Examples: EPDC, Formant synthesizers from academic papers
+   - Examples: EPDC, Klatt synthesizer, academic papers on GBA-formant approaches
+   - Relevant because: Minimal ROM/RAM footprint, deterministic compute cost
    
-2. **Concatenative TTS** (requires pre-recorded phonemes, larger ROM footprint)
-   - Could work if we bake a small voice pack
+2. **Concatenative TTS with small voice packs**
+   - Pre-recorded phonemes/diphones stored in ROM (~100-500 KB for basic English)
+   - Could work if we bake a minimal voice pack and implement simple selection logic
+   - Trade-off: Larger ROM usage vs simpler synthesis algorithm
    
 3. **Neural TTS on GBA**: Likely infeasible due to compute requirements
-   - Unless heavily quantized/pruned models exist
+   - Even quantized/pruned models probably exceed ARM7TDMI capabilities
+   - Keep as long-term research goal, not v1 target
 
-4. **Existing Rust TTS projects** (none known as of 2026-12-23)
-   - Search crates.io for `tts`, `speech`, `synthesis`
-   - Check if any are `no_std` compatible
+### Candidate engines to evaluate
+
+Search for existing implementations that meet the pure-Rust no_std requirement:
+
+1. **Crates.io survey** (as of 2026-12-23)
+   - Search terms: `tts`, `speech-synthesis`, `formant`, `phoneme`
+   - Filter for: `no_std` compatible, no std dependencies, ARM-friendly
+   - Known result: **None found** as of this writing (to be re-verified during research phase)
+
+2. **GitHub exploration**
+   - Search: "rust tts no_std", "embedded speech synthesis rust"
+   - Look for experimental/embedded-focused projects, even if incomplete
+   - Check recent activity and maintenance status
+
+3. **Academic/embedded TTS implementations**
+   - Papers with accompanying code (even in C) that could guide Rust implementation
+   - Focus on algorithms, not direct porting targets
 
 ### Research tasks
 
-- [ ] Survey existing open-source TTS engines written in C/C++ that could be ported
-- [ ] Evaluate SanoTTS: read source, estimate cycle cost per phoneme, check license
-- [ ] Search for Rust-native TTS implementations (even experimental)
-- [ ] Benchmark a candidate on desktop to estimate GBA performance
-- [ ] Decide: port existing engine vs write minimal formant synthesizer from scratch
-- [ ] Document decision with measured numbers and rationale
+**Phase 0a: Landscape survey** (understand what exists)
+
+- [ ] Survey crates.io for Rust TTS/speech projects; document findings (likely empty)
+- [ ] Search GitHub for experimental/embedded Rust TTS implementations
+- [ ] Study SanoTTS architecture: phoneme handling, synthesis pipeline, memory layout
+      (treat as reference material, not porting target)
+- [ ] Review academic literature on lightweight/formant TTS algorithms suitable for embedded systems
+- [ ] Document findings in a research log (separate from this plan)
+
+**Phase 0b: Feasibility assessment** (can we build/find something?)
+
+- [ ] If candidate found: verify no_std compatibility, estimate cycle cost per phoneme/word
+- [ ] If no candidate: sketch minimal formant synthesizer design based on SanoTTS-inspired approach
+- [ ] Benchmark reference implementation (SanoTTS or similar) on desktop to establish baseline
+- [ ] Estimate GBA performance: cycles/phoneme × words/sec vs available CPU budget
+- [ ] Assess memory requirements: code size, lookup tables, working buffer
+
+**Phase 0c: Decision** (choose path forward)
+
+- [ ] Decide: use existing engine (if found) vs implement from scratch vs hybrid approach
+- [ ] Document decision with measured numbers, rationale, and risk assessment
+- [ ] Update this §0 section with RESOLVED status and chosen approach
+- [ ] Create implementation plan for chosen TTS strategy (separate document or extend §4)
+
+**Gate**: All three phases complete, decision documented, feasibility demonstrated.
 
 ### Fallback plan
 
