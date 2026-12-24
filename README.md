@@ -57,6 +57,14 @@ for agents, [`AGENTS.md`](AGENTS.md) is the working document.
 
 5. **Upstream higher sample rates.** Support for higher rates (65 kHz+) in the
    upstream `agb` library. Open goal.
+6. **Audio books (TTS on GBA).** Generalize the album player to support long-form
+   text content (40+ hour audiobooks) via real-time text-to-speech synthesis instead
+   of pre-baked audio. This would store book text in ROM and synthesize speech on-the-fly,
+   with word-level highlighting synchronized to playback. **Status: planning phase** —
+   see [`AUDIOBOOK-PLAYER.md`](AUDIOBOOK-PLAYER.md) for the full plan. The blocking question
+   is TTS engine selection (§0 of that document): we need a Rust-compatible engine that can
+   run in real time on ARM7TDMI. Research into candidates (including porting C-based engines
+   like SanoTTS) must complete before implementation begins.
 
 ## The map: two pipelines, one driver
 
