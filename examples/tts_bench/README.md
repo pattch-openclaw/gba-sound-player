@@ -67,7 +67,9 @@ No engine is integrated, so the default arm is the placeholder above:
 | chunk_samples | 512 | 31.25 ms period (524,288 cycles) |
 | dma_words | 128 | derived: chunk_samples / 4 |
 
-`src/lib.rs`'s `rate` module derives every figure from the declared rate and pins the arithmetic with `const _: () = assert!`, so a rate whose derivation does not hold is a compile error rather than a measurement artifact. Those asserts check that the declared rate is consistent with its derived geometry, and (for power-of-two clocks) that the shift-based UI clock stays exact. They do **not** forbid a non-power-of-two rate; `tps = 761` is expressible here once its reciprocal constant is supplied.
+`src/lib.rs`'s `rate` module derives every figure from the declared rate and pins the arithmetic with `const _: () = assert!`, so a rate whose derivation does not hold is a compile error rather than a measurement artifact.
+
+**The module cannot yet express a per-engine rate.** It derives *rate → ticks_per_sample*, and its asserts pin the rate to a power-of-two divisor of 2²⁴ — so declaring `tps = 761` today is a **build failure, not a measurement**, and there is no per-backend clock selection. The hardware is not the limit: the playback chain programs timer0 from an arbitrary `u16` reload via `gba-audio-hw`, so any rate near 22 kHz is reachable within ~0.07%. Restructuring the module to be tps-first, and making the clock a per-feature selection, is tracked as **#304**.
 
 ## Benchmark procedure (once an engine is integrated)
 
@@ -130,13 +132,16 @@ corpus into an actual measurement needs a bake step that normalizes it and pins 
 checksum — described in [`assets/README.md`](assets/README.md) and in the `CORPUS`
 docs in `src/main.rs`.
 
-## Makefile targets (to be added)
+## Makefile targets
 
 ```makefile
 tts-bench-rom    # build + agb-gbafix the ROM
 tts-bench        # run headless in mGBA, write log, grep for PASS
 tts-test         # host witness suite (correctness pins)
 ```
+
+`make tts-bench` judges by the log's `[tts-bench] PASS` line, never by the exit status — the ROM loops
+forever and mGBA kills it on timeout.
 
 ## Dependencies
 
@@ -178,7 +183,7 @@ The scaffold is designed for **fair benchmarking across multiple TTS engines**. 
 
 5. **Makefile integration**: `TTS_BACKEND=glottis make tts-bench-rom` builds with the glottis feature; default is `stub`.
 
-6. **A rate that does not handicap anyone**: each backend declares the playback rate that minimizes *its* resampling cost, and any conversion it needs is measured separately from synthesis. Fairness here is the same principle as the identical corpus — if one engine pays for work another never does, the two RTF numbers are not measuring the same thing. See [Sample rate](#sample-rate-a-per-engine-decision-not-a-global-constant) above.
+6. **A rate that does not handicap anyone**: each backend declares the playback rate that minimizes *its* conversion cost, and any conversion it needs is measured separately from synthesis. Fairness here is the same principle as the identical corpus — if one engine pays for work another never does, the two RTF numbers are not measuring the same thing. See [Sample rate](#sample-rate) above.
 
 ### Adding a New Backend
 
@@ -214,7 +219,21 @@ The scaffold is designed for **fair benchmarking across multiple TTS engines**. 
 
 The measurement discipline (IRQ-off windows, empty-window calibration, division-free stats) applies identically to every backend.
 
-## Next steps (not in this scaffold)
+## Known gaps — must close before a first measurement
+
+This scaffold builds, boots and passes its gates, but three structural gaps mean it cannot yet produce a
+trustworthy number. Each is tracked as an issue; none blocks the scaffolding merge.
+
+| Issue | Gap |
+|---|---|
+| [#302](https://github.com/pattch-openclaw/gba-sound-player/issues/302) | The seam is **batch-shaped**; the measurement is streaming. The corpus is ~1.5 M samples against a 4,096-sample buffer, so a first run silently truncates to 2.7% — and batch RTF cannot show a live underflow either way. |
+| [#303](https://github.com/pattch-openclaw/gba-sound-player/issues/303) | `main.rs` instantiates `StubSource` unconditionally; the backend feature system is a comment. A `TTS_BACKEND=<engine>` build would link the engine, run the stub, and print `PASS`. |
+| [#304](https://github.com/pattch-openclaw/gba-sound-player/issues/304) | The `rate` module derives rate→tps and pins to power-of-two divisors of 2²⁴, so a per-engine rate is a build failure — and there is no per-backend clock selection. |
+
+**#302 lands first**: it changes the trait an engine would be written against, so settling it afterwards
+means rewriting that integration.
+
+## Next steps (after the above)
 
 1. Vendor glottis-tts, attempt a thumbv4t build, document any patches in `PATCHES.md`
 2. Bake `assets/moby-dick-stub.txt` into a generated module with an FNV pin, and check that pin on target before synthesizing

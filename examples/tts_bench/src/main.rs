@@ -155,9 +155,15 @@ mod rom {
         // The smoke string is what this scaffold synthesizes; the baked corpus is
         // linked in and reported so a build proves it carried the real text, but it
         // is not measured until baking and the pin check exist.
-        agb::println!("[tts-bench] smoke text: {} chars", SMOKE_TEXT.len());
+        //
+        // `len()` is the UTF-8 **byte** length, not the character count — the corpus
+        // carries non-ASCII punctuation (em dash, curly apostrophe), so the two differ
+        // (1,507 bytes / 1,497 chars). Labelled "bytes" rather than counting characters:
+        // `chars().count()` would be a runtime loop over the text on the ROM's boot path,
+        // and the byte count is what the bake's checksum will actually fold.
+        agb::println!("[tts-bench] smoke text: {} bytes", SMOKE_TEXT.len());
         agb::println!(
-            "[tts-bench] baked corpus linked: {} chars (not yet measured)",
+            "[tts-bench] baked corpus linked: {} bytes (not yet measured)",
             CORPUS.len()
         );
 

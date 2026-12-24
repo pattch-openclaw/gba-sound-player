@@ -275,6 +275,43 @@ If no suitable TTS engine is found, consider:
 **Decision gate**: This section must be marked RESOLVED with a chosen engine and measured feasibility
 before proceeding to §1.
 
+### Measurement vehicle (built 2026-12-24, PR #301)
+
+The scaffold this section's benchmarks run on now exists: **`examples/tts_bench/`**, built by
+`make tts-bench-rom` / `make tts-bench` (ROM in mGBA) and `make tts-test` (host witness suite).
+It reuses `crates/gba-playback` for the FNV-1a output pins and `crates/gba-audio-hw` for the sound
+chain (`AudioChain`, `CycleCounter`) rather than carrying its own copies.
+
+The corpus of record is **`examples/tts_bench/assets/moby-dick-stub.txt`** — the first two paragraphs
+of chapter 1, cut verbatim from the vendored `assets/moby-dick.txt`. 266 words, ~90–105 s of speech,
+and deliberately non-ASCII (em dash U+2014, curly apostrophe U+2019) so an engine's text front-end is
+exercised and not only its synthesis loop. **Changing that file invalidates every RTF figure reported
+against it.** See `examples/tts_bench/assets/README.md` for provenance and the intended bake pipeline.
+
+The benchmark metrics above stand, with one refinement the scaffold made explicit: **RTF is a secondary,
+comparable figure**. The product question is whether the ring stays fed while the chain plays, so the
+numbers that decide it are per-chunk worst-case cost against chunk duration and the underflow count
+under a live FIFO — the discipline `examples/album_player` already gates on. See #302.
+
+#### Open before an engine is integrated
+
+Three structural gaps were found reviewing #301. Each is a place where the scaffold's docs promise
+something its structure does not yet do, and each blocks the *first measurement* rather than the merge:
+
+| Issue | Gap | Why it blocks |
+|---|---|---|
+| **#302** | The `TtsSource` seam is batch-shaped (`synthesize` + drain into a fixed buffer); the measurement is streaming | The corpus is ~1.5 M samples against a 4,096-sample buffer — a first run silently truncates to 2.7% and reports an RTF for it. Batch RTF also cannot show a live underflow. |
+| **#303** | `main.rs` instantiates `StubSource` unconditionally; the backend feature system exists only as a comment | A `TTS_BACKEND=<engine>` build would link the engine, run the stub, and print `PASS` — the gate goes green on an engine never exercised. |
+| **#304** | The `rate` module derives rate→tps and pins the rate to a power-of-two divisor of 2²⁴ | A per-engine rate such as `tps = 761` is a compile error today, and there is no per-backend clock selection — though the README's fairness section makes one a pillar. |
+
+None requires new hardware capability: the playback chain already programs timer0 from an arbitrary
+`u16` reload via `gba-audio-hw`, so the rate-expressing layer exists and #304 is a restructuring of
+`tts_bench`'s own module, not a custom mixer.
+
+**Ordering**: #302 first — it changes the trait an engine would be written against, so settling it after
+an integration means rewriting that integration. #303 is small and can land alongside either. #304 can
+follow once an engine's native rate is known.
+
 ---
 
 ## 1. The product in one paragraph
@@ -351,9 +388,12 @@ complicates the build. Decision needed after §0 resolution.
 
 ### 4.2 The TTS seam (new trait)
 
-Analogous to `PcmSource`, we need a `TtsSource` trait:
+Analogous to `PcmSource`, we need a `TtsSource` trait. **The shape below is the original design sketch;
+the seam actually implemented in `examples/tts_bench` differs from it**, and the difference is tracked as
+open work rather than silently reconciled:
 
 ```rust
+// Original sketch (word-level):
 pub trait TtsSource {
     fn synthesize_word(&mut self, word: &str) -> Result<(), TtsError>;
     fn get_audio_frame(&mut self, out: &mut [i16]) -> Result<usize, TtsError>;
@@ -361,6 +401,26 @@ pub trait TtsSource {
     fn current_word_complete(&self) -> bool;  // Has the current word finished synthesizing?
 }
 ```
+
+```rust
+// Implemented in examples/tts_bench (chunk-level):
+pub trait TtsSource {
+    fn synthesize(&mut self, text: &str) -> Result<(), TtsError>;
+    fn pull_frame(&mut self, out: &mut [i16]) -> Result<usize, TtsError>;
+    fn reset(&mut self);
+    fn current_word_boundary(&self) -> Option<u32>;  // sample index; None if unsupported
+}
+```
+
+The implemented seam is **chunk-level** (whole text in, samples drained) rather than word-level. Two
+consequences are open, not settled:
+
+- **Streaming vs batch.** The chunk-level shape as implemented drains into a fixed buffer, which cannot
+  express "keep the ring fed while the chain plays" — and the corpus does not fit any practical buffer.
+  Tracked as **#302**.
+- **Word boundaries.** `current_word_boundary()` returns a sample index rather than a completion flag,
+  which is what §6.1's highlighting needs, but it is optional: engines that do not track word boundaries
+  return `None`. Whether word-level synthesis belongs in the seam at all is still open.
 
 **Design question**: Should the seam be word-level or phoneme-level? Word-level is simpler but less flexible.
 Phoneme-level allows better prosody control but requires a dictionary. Decide after TTS engine selection.
@@ -591,6 +651,13 @@ Follows the same pattern as `album_bake.py`:
 
 **Verdict pattern**: Refuse bad input by name (like album bake refuses invalid audio).
 
+**The benchmark corpus is a smaller instance of the same job.** `examples/tts_bench` needs one fixed text
+baked into a ROM with a checksum pin, and its intended pipeline — host-side bake to a generated module,
+embed so a stale corpus is a compile error, verify the pin on target *before* synthesizing — is described
+in [`examples/tts_bench/assets/README.md`](examples/tts_bench/assets/README.md). The verification step is
+the part worth carrying into `audiobook_bake.py`: without it, "host and ROM agree" can be true of two
+different corpora.
+
 ### 8.2 Text preprocessing
 
 Steps:
@@ -665,7 +732,12 @@ TTS output sample rate? Options:
 
 ### Phase 0: TTS engine research (§0) — BLOCKING
 
-- [ ] Survey candidates
+- [x] Survey candidates (2026-12-24; results in §0)
+- [x] Build the measurement vehicle (`examples/tts_bench`, PR #301)
+- [ ] Close the three structural gaps that block a first measurement: **#302** (streaming seam),
+      **#303** (ROM ignores the backend features and would print PASS for an engine it never ran),
+      **#304** (rate module cannot express a per-engine rate). Order matters: #302 changes the trait an
+      engine is written against, so it lands first.
 - [ ] Prototype/benchmark top candidate
 - [ ] Decision: which engine, measured feasibility
 - [ ] **Gate**: §0 marked RESOLVED

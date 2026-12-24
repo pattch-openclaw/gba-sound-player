@@ -47,9 +47,24 @@ text in its first ~28 KB, ahead of chapter 1; that front matter travels with the
 so extraction has to start at the text rather than at byte 0.
 
 This is an **imported** asset, not a hand-authored one: it is outside the scope of
-[`LICENSE-ASSETS.md`](../../../LICENSE-ASSETS.md) (which covers the audio and art this
-project wrote) and carries no licence of its own. The stub cut from it inherits the
-same public-domain status.
+[`LICENSE-ASSETS.md`](../../../LICENSE-ASSETS.md), which covers the audio and art this
+project wrote.
+
+Two different terms apply to two different parts of the file, and conflating them is
+the mistake worth avoiding:
+
+- **Melville's text** is public domain — copyright expired in 1901-era terms and has
+  long since lapsed everywhere it matters. The stub cut from it inherits that status.
+- **The Gutenberg front matter** (header, licence text, footer) *does* carry terms: PG
+  distributes its files under a licence governing redistribution of *their* edition,
+  and their trademark is restricted. That applies to the front matter, not to Melville.
+
+So the accurate claim is "the text is public domain; the vendored file carries PG's
+front matter with it", not "carries no licence". The cleanest resolution — which the bake
+step should take anyway, since it has to normalize the encoding — is to **strip the front
+matter and vendor only the body**, leaving a file with no third-party terms attached.
+Until then, this file is kept as-is for provenance: the stub's verbatim relationship to
+the source is checkable against it.
 
 ## Baking this into a ROM
 
