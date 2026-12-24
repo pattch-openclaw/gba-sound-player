@@ -40,9 +40,12 @@ pub trait TtsSource {
     /// than `out.len()` if the buffer is partially drained). Returns `Ok(0)` at
     /// end of stream (no more samples available).
     ///
-    /// Samples are mono, signed 16-bit, at the synthesis engine's native rate
-    /// (22,050 Hz for glottis). The GBA audio chain will play them at
-    /// ticks_per_sample = 761 → 22,046.28 Hz, a −0.017% drift that is inaudible.
+    /// Samples are mono, signed 16-bit, at the synthesis engine's native rate.
+    ///
+    /// The chain plays them at [`crate::rate::RATE_HZ`] (16,384 Hz,
+    /// `ticks_per_sample = 1,024`), so an engine whose native rate differs has to
+    /// resample to it — a rate that does not divide the mixer clock cannot be
+    /// played back exactly. See [`crate::rate`] for why.
     fn pull_frame(&mut self, out: &mut [i16]) -> Result<usize, TtsError>;
 
     /// Reset to beginning (for re-synthesis or pause/resume).
@@ -77,20 +80,31 @@ pub enum TtsError {
 
 /// A deterministic synthetic TTS source for scaffolding tests.
 ///
-/// This is NOT a real TTS engine — it produces a simple triangle wave whose
-/// frequency and amplitude depend on the input text's length. It exists so the
-/// seam, the cycle harness, and the host witness can be tested without waiting
-/// for a real engine integration.
+/// This is NOT a real TTS engine — it produces a triangle wave whose amplitude
+/// and period are derived from the input text. It exists so the seam, the cycle
+/// harness, and the host witness can be tested without waiting for a real engine
+/// integration.
 ///
 /// The output is deterministic: the same input always produces the same output,
 /// which is what the FNV pins require.
+///
+/// ## Why the text has to reach the samples
+///
+/// An earlier draft generated `sample_at(pos)` from `pos` alone, so the waveform
+/// was a function of position only and *two different texts of the same length
+/// produced byte-identical output*. That made the stub useless as a stand-in for
+/// an engine — a correctness pin over it would pass for any text at all, which is
+/// exactly what a pin is supposed to catch. Every sample now folds in a per-text
+/// seed derived from the bytes, so distinct inputs give distinct samples.
 pub struct StubSource {
-    /// The text currently being synthesized (for determinism).
-    current_text: Option<&'static str>,
     /// Position within the current synthesis (sample index).
     position: u32,
     /// Total samples produced for the current text.
     total_samples: u32,
+    /// Per-text seed folded into every sample, so different text gives different
+    /// output even at equal length. Derived from the text's bytes in
+    /// [`synthesize`](TtsSource::synthesize).
+    seed: u32,
     /// Whether we've hit end of stream.
     eos: bool,
 }
@@ -100,9 +114,9 @@ impl StubSource {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            current_text: None,
             position: 0,
             total_samples: 0,
+            seed: 0,
             eos: true,
         }
     }
@@ -114,8 +128,37 @@ impl StubSource {
         text.len() as u32 * 100
     }
 
-    /// Generate one sample at position `pos` (triangle wave).
-    const fn sample_at(pos: u32) -> i16 {
+    /// Fold the text's bytes into a seed, so the waveform depends on *what* was
+    /// synthesized and not only on how long it was.
+    ///
+    /// A local FNV-1a fold over `&[u8]`, deliberately **not** the checksum module:
+    /// this is a waveform parameter, not an output pin, and keeping it here stops a
+    /// change to the pin's basis from silently changing every stub sample. Mixing
+    /// constants rather than the FNV prime keeps the multiply off the critical path
+    /// and spreads the bits.
+    const fn seed_for_text(text: &str) -> u32 {
+        let bytes = text.as_bytes();
+        let mut h: u32 = 0x811C_9DC5;
+        // Index loop rather than an iterator: `const fn` may not call
+        // `slice::iter` on this toolchain, and the seed is computed once per
+        // synthesize() call so the difference is irrelevant.
+        let mut i = 0;
+        while i < bytes.len() {
+            h ^= bytes[i] as u32;
+            h = h.wrapping_mul(0x0100_0193);
+            h ^= h >> 13;
+            i += 1;
+        }
+        // Never zero: a zero seed would collapse the amplitude term to silence.
+        if h == 0 { 1 } else { h }
+    }
+
+    /// Generate one sample at position `pos` for a text seeded with `seed`.
+    ///
+    /// Triangle wave of period 200 samples, amplitude scaled by the seed. The
+    /// period is fixed so the waveform keeps its shape; the seed scales the
+    /// amplitude, which is what makes two texts of equal length differ.
+    const fn sample_at(pos: u32, seed: u32) -> i16 {
         // Triangle wave: period 200 samples, amplitude ±1000.
         let phase = pos % 200;
         let value = if phase < 100 {
@@ -123,7 +166,11 @@ impl StubSource {
         } else {
             3000 - (phase as i32) * 20
         };
-        value as i16
+        // Scale the ±1000 triangle by the seed's low byte: `amp` is in [1, 256],
+        // so the output spans [-1004, 1003] at the widest — comfortably inside
+        // i16, and never identically zero (amp >= 1 keeps the wave alive).
+        let amp = 1 + (seed & 0xFF);
+        ((value * (amp as i32)) / 255) as i16
     }
 }
 
@@ -135,13 +182,13 @@ impl Default for StubSource {
 
 impl TtsSource for StubSource {
     fn synthesize(&mut self, text: &str) -> Result<(), TtsError> {
-        // For the stub, we just record the text and compute the sample count.
-        // We can't store a &str with a lifetime tied to `self`, so for scaffolding
-        // we'll use a static str or just track the length.
+        // For the stub, we derive a seed from the text and compute the sample count.
+        // We can't store a &str with a lifetime tied to `self`, so the seed carries
+        // what the text contributed into every sample instead.
         //
         // NOTE: This is a simplification. A real engine would parse the text,
         // build a phoneme sequence, and synthesize samples. The stub just counts.
-        self.current_text = None; // Can't store &str with arbitrary lifetime
+        self.seed = Self::seed_for_text(text);
         self.total_samples = Self::samples_for_text(text);
         self.position = 0;
         self.eos = false;
@@ -157,7 +204,7 @@ impl TtsSource for StubSource {
         let n = remaining.min(out.len() as u32) as usize;
 
         for i in 0..n {
-            out[i] = Self::sample_at(self.position + i as u32);
+            out[i] = Self::sample_at(self.position + i as u32, self.seed);
         }
 
         self.position += n as u32;
@@ -169,7 +216,7 @@ impl TtsSource for StubSource {
     }
 
     fn reset(&mut self) {
-        self.current_text = None;
+        self.seed = 0;
         self.position = 0;
         self.total_samples = 0;
         self.eos = true;

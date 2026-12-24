@@ -10,9 +10,22 @@
 //! the engine's output against a host-side reference (the correctness-before-speed
 //! rule).
 
-use tts_bench::checksum::{Fnv1a64, fnv1a64, fold_i16_slice};
+use gba_playback::checksum::{Fnv1a64, fnv1a64};
 use tts_bench::probe::{StubSource, TtsSource, synthesize_to_buffer};
 use tts_bench::stats::{SynthCost, WORST_WRAPPED, cycles_between};
+
+/// Fold a mono i16 window into the running hash, little-endian per sample — the
+/// byte order `gba-playback`'s checksum documents for reference PCM blobs.
+///
+/// Written here rather than in the library because `gba_playback::checksum`
+/// exposes `update_i16le` (which takes an `i32`) and a stereo interleave helper,
+/// neither of which is this crate's mono shape; the fold itself is one line over
+/// the shared implementation, so there is no second hash to disagree with.
+fn fold_mono_i16le(hash: &mut Fnv1a64, samples: &[i16]) {
+    for &s in samples {
+        hash.update_i16le(i32::from(s));
+    }
+}
 
 // --- Checksum tests ---------------------------------------------------------
 
@@ -23,32 +36,36 @@ fn fnv1a64_empty_is_offset_basis() {
 
 #[test]
 fn fnv1a64_canonical_vectors() {
-    // FNV-1a 64-bit test vectors from the reference implementation.
-    assert_eq!(fnv1a64(b"a"), 0xaf63_dc4c_8601_ec8c);
-    assert_eq!(fnv1a64(b"foobar"), 0x8594_4171_f739_67e8);
+    // The vectors of record for `gba_playback::checksum` — the implementation this
+    // crate reuses. Pinned here too so a swap of the underlying basis is a red
+    // test rather than a silent change to every TTS output pin.
+    assert_eq!(fnv1a64(b"a"), 0x7688_568A_8EB3_B7A2);
+    assert_eq!(fnv1a64(b"foobar"), 0xBE02_4B72_1F26_767E);
 }
 
 #[test]
-fn fold_i16_slice_deterministic() {
+fn fold_mono_i16le_is_deterministic() {
     let samples = [1i16, -1, 0, i16::MAX, i16::MIN, 42, -100];
     let mut h1 = Fnv1a64::new();
-    fold_i16_slice(&mut h1, &samples);
+    fold_mono_i16le(&mut h1, &samples);
 
     let mut h2 = Fnv1a64::new();
-    fold_i16_slice(&mut h2, &samples);
+    fold_mono_i16le(&mut h2, &samples);
 
     assert_eq!(h1.finish(), h2.finish());
 }
 
 #[test]
-fn fold_i16_slice_matches_manual_bytes() {
+fn fold_mono_i16le_matches_manual_bytes() {
+    // The fold must be the shared implementation's per-sample LE form, byte for
+    // byte — that is what makes a TTS pin comparable to a FLAC/ULI one.
     let samples = [0x0102i16, -1i16, i16::MAX];
     let mut folded = Fnv1a64::new();
-    fold_i16_slice(&mut folded, &samples);
+    fold_mono_i16le(&mut folded, &samples);
 
     let mut manual = Fnv1a64::new();
     for &s in &samples {
-        manual.write_bytes(&s.to_le_bytes());
+        manual.update(&s.to_le_bytes());
     }
     assert_eq!(folded.finish(), manual.finish());
 }
@@ -183,13 +200,13 @@ fn full_scaffold_walk_produces_deterministic_hash() {
     assert!(n > 0);
 
     let mut hash = Fnv1a64::new();
-    fold_i16_slice(&mut hash, &buffer[..n]);
+    fold_mono_i16le(&mut hash, &buffer[..n]);
     let h1 = hash.finish();
 
     // Run again: same input → same hash.
     let n2 = synthesize_to_buffer(&mut source, text, &mut buffer).unwrap();
     let mut hash2 = Fnv1a64::new();
-    fold_i16_slice(&mut hash2, &buffer[..n2]);
+    fold_mono_i16le(&mut hash2, &buffer[..n2]);
     let h2 = hash2.finish();
 
     assert_eq!(h1, h2, "same input must produce same output hash");
@@ -205,10 +222,15 @@ fn different_text_produces_different_hash() {
     let n2 = synthesize_to_buffer(&mut source, "world", &mut buf2).unwrap();
 
     let mut h1 = Fnv1a64::new();
-    fold_i16_slice(&mut h1, &buf1[..n1]);
+    fold_mono_i16le(&mut h1, &buf1[..n1]);
 
     let mut h2 = Fnv1a64::new();
-    fold_i16_slice(&mut h2, &buf2[..n2]);
+    fold_mono_i16le(&mut h2, &buf2[..n2]);
 
+    // Equal length on purpose: the stub's sample count is 100 per character, so
+    // unequal-length inputs would differ by length alone and this would pass even
+    // if the waveform ignored the text entirely — which is exactly the defect it
+    // exists to catch.
+    assert_eq!(n1, n2, "both texts must synthesize the same sample count");
     assert_ne!(h1.finish(), h2.finish(), "different text → different hash");
 }

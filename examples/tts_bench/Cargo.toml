@@ -27,16 +27,26 @@ edition = "2024"
 # The root ROM crate stays TTS-free; the baseline .gba never sees this code.
 
 [dependencies]
-# libm is already in the lockfile (via ttf-parser → core_maths). glottis will
-# need it for soft-float math on ARM7TDMI. Declared here so the dependency is
-# visible and version-pinned, but not yet used (no engine integrated).
-libm = "0.2.16"
+# The playback data path, lifted out of the instrument that measured it
+# (`crates/gba-playback`). This crate reuses its FNV-1a 64 fold rather than
+# carrying a second copy: TTS output pins have to meet the FLAC/ULI reference
+# blobs' pins eventually, and two implementations of the same hash with
+# different offset bases never do. `gba-playback` is platform-free `no_std`
+# core-only, so it builds for both the host gate and the ROM.
+gba-playback = { path = "../../crates/gba-playback" }
 
 # agb exists only for the GBA target, and it cannot build for the host triple
 # — while the host tests (make tts-test) compile this crate's lib natively.
 # Gate by architecture, mirroring examples/opus_spike/.
 [target.'cfg(target_arch = "arm")'.dependencies]
 agb = "0.25.0"
+
+# The arm-only sound-hardware bootstrap (`crates/gba-audio-hw`): the register
+# map, `enable_sound`, the DMA re-arm and the timer-chain arming, plus
+# `CycleCounter` — the free-running 32-bit cycle counter this crate's harness
+# times synthesis with. Gated to arm for the same reason as `agb`: it names
+# `agb::timer::AllTimers` unconditionally.
+gba-audio-hw = { path = "../../crates/gba-audio-hw" }
 
 [[bin]]
 name = "tts-bench"

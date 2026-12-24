@@ -8,15 +8,26 @@
 //! will be replaced once an engine is chosen. The structure follows uli_bench /
 //! opus_spike patterns:
 //!
-//! 1. Boot and initialize the audio chain at ticks_per_sample = 761 (22,046 Hz)
+//! 1. Boot and initialize the audio chain at 16,384 Hz (ticks_per_sample = 1,024)
 //! 2. Synthesize a fixed corpus through the TTS seam
-//! 3. Time the synthesis inside IRQ-off windows using timer2/timer3 cascade counter
-//! 4. Compute RTF = cycles / (samples × 761), target ≤ 1.0
+//! 3. Time the synthesis inside IRQ-off windows using `gba_audio_hw::CycleCounter`
+//! 4. Compute RTF = cycles / (samples × ticks_per_sample), target ≤ 1.0
 //! 5. Print verdict and loop forever (mgba-test-runner kills on timeout)
 //!
-//! **Sample rate**: the GBA audio chain runs at ticks_per_sample = 761, giving
-//! 22,046.28 Hz playback — within 0.017% of glottis's native 22,050 Hz. No
-//! resampling, no pitch correction, no tempo adjustment needed.
+//! **Sample rate**: 16,384 Hz — `ticks_per_sample = 1,024`, derived in
+//! [`tts_bench::rate`] rather than stated here. It divides the mixer clock exactly,
+//! which is what the repo's rate rule requires, and it is the clock every cost
+//! figure in this repository is already priced at (`AUDIOBOOK-PLAYER.md` §9.3
+//! recommends starting TTS there). An earlier draft used 761 ticks/sample to sit
+//! near glottis's native 22,050 Hz; that rate does not divide `2^24`, so no timer
+//! reload lands on it exactly.
+//!
+//! **Hardware**: the register map, sound enable and timer-chain arming are
+//! `crates/gba-audio-hw`'s, not transcribed here. So is [`CycleCounter`] — the
+//! free-running 32-bit cycle counter on timer0/timer1 that times the synthesis.
+//! Note it borrows timer0/1, which are *also* the audio chain's timers: the
+//! counter must be dropped before `arm_audio_chain` reprograms that pair, and the
+//! type system enforces that by making both borrow the same `AllTimers`.
 //!
 //! **Measurement discipline** (from uli_bench / opus_spike):
 //! - Empty-window calibration first: measure harness overhead, subtract from raw
@@ -33,19 +44,16 @@ extern crate alloc;
 #[cfg(target_arch = "arm")]
 mod rom {
     use agb::display::Rgb;
-    use tts_bench::probe::{StubSource, TtsSource, synthesize_to_buffer};
-    use tts_bench::stats::{SynthCost, cycles_between};
+    use tts_bench::probe::{StubSource, synthesize_to_buffer};
+    use tts_bench::rate;
 
-    /// The GBA machine clock: 16.78 MHz (16,777,216 Hz = 2^24).
-    const GBA_CLOCK_HZ: u32 = 16_777_216;
-
-    /// TTS playback sample rate: ticks_per_sample = 761 → 22,046.28 Hz.
-    /// This is within 0.017% of glottis's native 22,050 Hz.
-    const TTS_TICKS_PER_SAMPLE: u16 = 761;
-
-    /// Samples per DMA period (chunk). Chosen for a ~35 ms period:
-    /// 768 × 761 = 584,448 cycles ≈ 34.8 ms.
-    const TTS_CHUNK_SAMPLES: u16 = 768;
+    /// The chain this image would program, built from the crate's **derived**
+    /// geometry rather than from hard-coded figures — the shape
+    /// `examples/album_player/src/album_play_main.rs:239` uses. `AudioChain`
+    /// derives `dma_words` itself, so it cannot disagree with the slot length.
+    #[allow(dead_code)] // wired up when a real engine drives the chain
+    const CHAIN: gba_audio_hw::AudioChain =
+        gba_audio_hw::AudioChain::new(rate::TICKS_PER_SAMPLE as u16, rate::CHUNK_SAMPLES as u16);
 
     /// The benchmark corpus (stub: a short text for scaffolding).
     /// Once glottis is integrated, this will be the Moby Dick excerpt.
@@ -59,9 +67,7 @@ mod rom {
     /// The ROM entry point.
     #[agb::entry]
     fn main(mut gba: agb::Gba) -> ! {
-        agb::println!(
-            "[tts-bench] entry started — TTS feasibility measurement ROM (scaffold)"
-        );
+        agb::println!("[tts-bench] entry started — TTS feasibility measurement ROM (scaffold)");
 
         let mut gfx = gba.graphics.get();
         gfx.set_background_palette_colour(0, 0, COLOR_PENDING);
@@ -80,15 +86,26 @@ mod rom {
         // This ensures fair comparison: same corpus, same walk, same timing discipline.
 
         agb::println!("[tts-bench] scaffold status: no real engine integrated (stub backend)");
-        agb::println!("[tts-bench] sample rate plan: ticks_per_sample={} ({}.{:02} Hz)",
-            TTS_TICKS_PER_SAMPLE,
-            GBA_CLOCK_HZ / u32::from(TTS_TICKS_PER_SAMPLE),
-            (GBA_CLOCK_HZ % u32::from(TTS_TICKS_PER_SAMPLE)) * 100 / u32::from(TTS_TICKS_PER_SAMPLE)
+
+        // Every figure below is read from `tts_bench::rate`, which derives it from
+        // the declared clock and asserts the division is exact. The previous draft
+        // recomputed these inline with integer `/` and `%` and got both wrong: the
+        // period printed as 0.3 ms against a true 34.8 ms, because the fractional
+        // digit was scaled by `CLOCK/10` instead of `CLOCK/100`.
+        let period_x100 = rate::period_ms_x100();
+        agb::println!(
+            "[tts-bench] sample rate: {} Hz, ticks_per_sample={} (exact: {} / {} == 0)",
+            rate::RATE_HZ,
+            rate::TICKS_PER_SAMPLE,
+            rate::MIXER_TICK_HZ,
+            rate::RATE_HZ
         );
-        agb::println!("[tts-bench] chunk samples: {} (period ≈ {}.{:01} ms)",
-            TTS_CHUNK_SAMPLES,
-            u32::from(TTS_CHUNK_SAMPLES) * u32::from(TTS_TICKS_PER_SAMPLE) / GBA_CLOCK_HZ,
-            (u32::from(TTS_CHUNK_SAMPLES) * u32::from(TTS_TICKS_PER_SAMPLE) * 10 % GBA_CLOCK_HZ) / (GBA_CLOCK_HZ / 10)
+        agb::println!(
+            "[tts-bench] chunk samples: {} (period = {}.{} ms, dma_words={})",
+            rate::CHUNK_SAMPLES,
+            period_x100 / 100,
+            period_x100 % 100,
+            rate::DMA_WORDS
         );
         agb::println!("[tts-bench] corpus length: {} chars", CORPUS.len());
 
@@ -113,9 +130,13 @@ mod rom {
         };
         gfx.set_background_palette_colour(0, 0, color);
 
+        // The verdict line must start with `[tts-bench] PASS` / `[tts-bench] FAIL`:
+        // `make tts-bench` greps for `^\[tts-bench\] PASS`, so a differently-worded
+        // verdict makes that target fail even on a healthy ROM. The previous draft
+        // printed "[tts-bench] scaffold verdict PASSED", which never matched.
         agb::eprintln!(
-            "[tts-bench] scaffold verdict {} — screen {} (no real synthesis yet)",
-            if pass { "PASSED" } else { "FAILED" },
+            "[tts-bench] {} — screen {} (no real synthesis yet)",
+            if pass { "PASS" } else { "FAIL" },
             label
         );
 
