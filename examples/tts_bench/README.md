@@ -102,10 +102,33 @@ examples/tts_bench/
   tests/
     tts_witness.rs        # host witness: correctness pins
   assets/
-    (corpus.txt)          # future: Moby Dick excerpt, embedded with FNV pin
+    moby-dick.txt         # source: the complete novel (1.2 MB), for cutting excerpts
+    moby-dick-stub.txt    # THE CORPUS OF RECORD: ch.1 first two paragraphs
 ```
 
 The checksum is **not** a local module — see Dependencies below.
+
+## The benchmark corpus
+
+Every engine is measured on the same text, so their RTF figures are comparable:
+
+| File | Role |
+|---|---|
+| [`assets/moby-dick-stub.txt`](assets/moby-dick-stub.txt) | **The canonical benchmark text** — first two paragraphs of chapter 1. 266 words, ~90–105 s of speech. |
+| [`assets/moby-dick.txt`](assets/moby-dick.txt) | The source: the complete novel, for cutting a different or longer excerpt. Not benchmarked directly. |
+
+The excerpt is public-domain prose with real rhythm and word-length distribution, and
+it contains non-ASCII punctuation (em dash U+2014, curly apostrophe U+2019) — so it
+exercises an engine's text front-end and not only its synthesis loop. See
+[`assets/README.md`](assets/README.md) for the full rationale.
+
+**Changing that file invalidates every number this crate has reported.**
+
+Today `src/main.rs` synthesizes a short smoke string (`"Hello, world! This is a test."`)
+to prove the seam runs, and links the corpus in without measuring it. Turning the
+corpus into an actual measurement needs a bake step that normalizes it and pins its
+checksum — described in [`assets/README.md`](assets/README.md) and in the `CORPUS`
+docs in `src/main.rs`.
 
 ## Makefile targets (to be added)
 
@@ -149,7 +172,7 @@ The scaffold is designed for **fair benchmarking across multiple TTS engines**. 
 
 2. **Generic measurement harness**: `synthesize_to_buffer()` is generic over `impl TtsSource`, so the exact same walk, timing windows, and stats fold drive every backend. No per-engine special cases in the measurement path.
 
-3. **Identical corpus**: All backends synthesize the same embedded text (once the corpus is added). Same input → comparable output.
+3. **Identical corpus**: All backends synthesize `assets/moby-dick-stub.txt`. Same input → comparable output.
 
 4. **Same build profile**: `opt-level = 3`, `lto = "fat"` for all backends. No engine gets a faster build than another.
 
@@ -194,7 +217,7 @@ The measurement discipline (IRQ-off windows, empty-window calibration, division-
 ## Next steps (not in this scaffold)
 
 1. Vendor glottis-tts, attempt a thumbv4t build, document any patches in `PATCHES.md`
-2. Generate the benchmark corpus (Moby Dick excerpt) and embed it with FNV pins
+2. Bake `assets/moby-dick-stub.txt` into a generated module with an FNV pin, and check that pin on target before synthesizing
 3. Implement the real `TtsSource` backend over glottis
 4. Wire up the cycle harness in `main.rs`
 5. Run on mGBA and document the verdict and baseline numbers

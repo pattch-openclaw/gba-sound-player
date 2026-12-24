@@ -51,9 +51,58 @@ mod rom {
     const CHAIN: gba_audio_hw::AudioChain =
         gba_audio_hw::AudioChain::new(rate::TICKS_PER_SAMPLE as u16, rate::CHUNK_SAMPLES as u16);
 
-    /// The benchmark corpus (stub: a short text for scaffolding).
-    /// Once glottis is integrated, this will be the Moby Dick excerpt.
-    const CORPUS: &str = "Call me Ishmael. Some years ago—never mind how long precisely—having little or no money in my purse, and nothing particular to interest me on shore, I thought I would sail about a little and see the watery part of the world.";
+    /// The smoke-test string: enough text to prove the seam runs end to end.
+    ///
+    /// This is **not** the benchmark corpus — see [`CORPUS`] below for what it will
+    /// be, and `assets/moby-dick-stub.txt` for the text of record. A short fixed
+    /// string is enough to check that synthesis is reached and returns samples; it
+    /// says nothing about whether an engine keeps up.
+    const SMOKE_TEXT: &str = "Hello, world! This is a test.";
+
+    /// The benchmark corpus, once baking exists.
+    ///
+    /// **The canonical text is `assets/moby-dick-stub.txt`** — the first two
+    /// paragraphs of chapter 1 of Moby Dick (266 words, ~90–105 s of speech at a
+    /// normal pace), taken verbatim from `assets/moby-dick.txt`. Every engine is
+    /// measured on that same text so their RTF figures are comparable; changing it
+    /// changes every number this crate has ever reported.
+    ///
+    /// Two properties make that excerpt worth pinning rather than substituting a
+    /// synthetic string: it is public-domain prose of ordinary length and rhythm,
+    /// and it contains non-ASCII punctuation (em dash U+2014, curly apostrophe
+    /// U+2019), so it exercises an engine's text handling and not only its synthesis
+    /// loop. An ASCII-only front-end that transliterates or rejects those is a real
+    /// result, and a corpus without them would hide it.
+    ///
+    /// ## How the text gets into the ROM
+    ///
+    /// Today this is a `const &str` compiled into the image. That is fine for the
+    /// smoke test and wrong for measurement: the corpus has to be *the same bytes on
+    /// host and target*, or the host witness proves nothing about what ran on hardware.
+    ///
+    /// The pipeline this crate will grow, following the pattern `examples/album_player`
+    /// already uses for its album blob:
+    ///
+    /// 1. **Bake** — a host-side step (a `scripts/` tool, like `album_bake.py`) reads
+    ///    `assets/moby-dick-stub.txt`, normalizes it to the one encoding the engine
+    ///    accepts, and emits a generated `src/corpus.rs` holding the text plus its
+    ///    FNV-1a 64 pin. Generated output is gitignored; the `.txt` beside it is the
+    ///    source of record.
+    /// 2. **Embed** — the ROM links that generated module (`include_str!`/`include_bytes!`
+    ///    over the blob), so a missing or stale corpus is a compile error rather than a
+    ///    silent fallback to a shorter string.
+    /// 3. **Verify on target** — the ROM folds the text it was given through the same
+    ///    checksum and compares against the pin the bake emitted, *before* synthesizing.
+    ///    A mismatch means the image and the host witness measured different bytes.
+    /// 4. **Synthesize** — the verified text goes through [`TtsSource`] unchanged, so
+    ///    the measurement path sees exactly what the host proved.
+    ///
+    /// Step 3 is the one that matters: without it, "the host and ROM agree" can be
+    /// true of two different corpora. The checksum module this crate already reuses
+    /// from `gba-playback` supplies the fold; what is missing is the bake step and the
+    /// generated module.
+    #[allow(dead_code)] // wired up when baking lands; the smoke test uses SMOKE_TEXT
+    const CORPUS: &str = include_str!("../assets/moby-dick-stub.txt");
 
     /// Screen colors for verdict indication.
     const COLOR_PENDING: agb::display::Rgb15 = Rgb::new(128, 0, 255).to_rgb15();
@@ -103,12 +152,19 @@ mod rom {
             period_x100 % 100,
             rate::DMA_WORDS
         );
-        agb::println!("[tts-bench] corpus length: {} chars", CORPUS.len());
+        // The smoke string is what this scaffold synthesizes; the baked corpus is
+        // linked in and reported so a build proves it carried the real text, but it
+        // is not measured until baking and the pin check exist.
+        agb::println!("[tts-bench] smoke text: {} chars", SMOKE_TEXT.len());
+        agb::println!(
+            "[tts-bench] baked corpus linked: {} chars (not yet measured)",
+            CORPUS.len()
+        );
 
         // Stub: synthesize with the stub source to prove the seam works.
         let mut source = StubSource::new();
         let mut buffer = [0i16; 4096];
-        match synthesize_to_buffer(&mut source, CORPUS, &mut buffer) {
+        match synthesize_to_buffer(&mut source, SMOKE_TEXT, &mut buffer) {
             Ok(n) => {
                 agb::println!("[tts-bench] stub synthesis: {} samples produced", n);
             }
