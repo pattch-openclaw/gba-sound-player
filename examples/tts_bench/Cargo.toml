@@ -1,0 +1,59 @@
+[package]
+name = "tts-bench"
+version = "0.1.0"
+edition = "2024"
+
+# TTS benchmarking scaffold (AUDIOBOOK-PLAYER.md §0).
+#
+# This crate is the measurement vehicle for TTS engine feasibility on ARM7TDMI.
+# It answers one question: can a TTS engine synthesize speech fast enough to keep
+# a playback buffer fed, in real time, on the GBA's 16.78 MHz CPU?
+#
+# The scaffold is deliberately minimal: no TTS engine is integrated yet. The
+# structure follows opus_spike / uli_bench patterns:
+#   - lib.rs: platform-free seam (TtsSource trait, checksum, stats)
+#   - main.rs: ROM entry with cycle harness (stub until engine is integrated)
+#   - tests/: host witness suite (correctness-before-speed)
+#
+# Standalone workspace (own Cargo.toml + [workspace]), config INHERITED from
+# the repo root — do NOT add a local .cargo/config.toml: cargo concatenates
+# target.<triple>.rustflags across config layers, and a local re-declaration
+# links `-Tgba.ld` twice (FLAC.md, "Second leak variant").
+#
+#   make tts-bench-rom   build + fix the ROM (this host)
+#   make tts-bench       run headless in mGBA, write log, grep for PASS
+#   make tts-test        host witness suite (correctness pins)
+#
+# The root ROM crate stays TTS-free; the baseline .gba never sees this code.
+
+[dependencies]
+# libm is already in the lockfile (via ttf-parser → core_maths). glottis will
+# need it for soft-float math on ARM7TDMI. Declared here so the dependency is
+# visible and version-pinned, but not yet used (no engine integrated).
+libm = "0.2.16"
+
+# agb exists only for the GBA target, and it cannot build for the host triple
+# — while the host tests (make tts-test) compile this crate's lib natively.
+# Gate by architecture, mirroring examples/opus_spike/.
+[target.'cfg(target_arch = "arm")'.dependencies]
+agb = "0.25.0"
+
+[[bin]]
+name = "tts-bench"
+path = "src/main.rs"
+# `cargo test` must not build the ROM bin: it is a no_main GBA binary whose
+# entry exists only under agb. The host tests link against the lib alone.
+test = false
+bench = false
+
+[workspace]
+
+# Same profile choices as examples/opus_spike/: the release build is what
+# later PRs measure, so optimization must match what ships to the emulator.
+[profile.dev.build-override]
+opt-level = 3
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+debug = true

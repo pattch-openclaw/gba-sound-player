@@ -103,6 +103,11 @@
 # the thumbv4t gate builds with (flac_spike tracks its Cargo.lock — same rule).
 !/examples/opus_spike/Cargo.lock
 
+# The TTS bench crate (examples/tts_bench/ — own workspace, same pattern as
+# opus_spike). No vendored engine yet; when glottis (or another) is vendored,
+# its target/ will need the same treatment.
+/examples/tts_bench/target/
+
 # Python bytecode caches (scripts/*.py); never commit.
 __pycache__/
 
@@ -295,3 +300,7 @@ __pycache__/
 /album-viz-test.log
 # `make album-viz-test`'s headless run log (AP-6): the card walk plus one `R` onto the meter.
 /album-viz-rom-test.log
+
+# TTS bench ROM and log (AUDIOBOOK-PLAYER.md §0 scaffold): build output, never source.
+/tts-bench.gba
+/tts-bench.log

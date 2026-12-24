@@ -4,7 +4,7 @@
         overlay-objdump overlay-kernel-rom overlay-kernel-test overlay-gates \
         test test-rom flac-test flac-test-wide flac-test-crc flac-test-scan \
         flac-test-rice flac-gates flac-portable-check gafp-check gafp-pack-check \
-        product-play-test opus-test opus-rom uli-test uli-check uli-fixture \
+        product-play-test opus-test opus-rom tts-test tts-bench-rom tts-bench uli-test uli-check uli-fixture \
         uli-default-tables uli-mdct-fixture uli-band-rdo-fixture uli-band-rdo-fixture-clean \
         uli-probe uli-plan-diff uli-frame-diff uli-dump-plan uli-train-diff \
         uli-rd-ab uli-accept uli-oracle-check \
@@ -433,6 +433,15 @@ OPUS_ROM := opus-spike.gba
 OPUS_PROBE_ROM := ctor-probe.gba
 OPUS_CRATE_BIN := $(OPUS_CRATE_DIR)/target/$(TARGET)/release/opus-spike
 
+# --- the TTS feasibility measurement vehicle (AUDIOBOOK-PLAYER.md §0) --------
+# The scaffold for measuring whether a TTS engine can run in real time on GBA.
+# No engine is integrated yet; this is the structure that one will plug into.
+TTS_BENCH_DIR := examples/tts_bench
+TTS_BENCH_MANIFEST := $(abspath examples/tts_bench/Cargo.toml)
+TTS_BENCH_ROM := tts-bench.gba
+TTS_BENCH_LOG ?= tts-bench.log
+TTS_BENCH_BIN := $(TTS_BENCH_DIR)/target/$(TARGET)/release/tts-bench
+
 # --- the Album Player's Phase 0 probes (ALBUM-PLAYER.md §11, §13 AP-0) -------
 # Three throwaway probe ROMs and one host gate, all from examples/album_probe/
 # (its own workspace, same pattern). The shared modules are `#[path]` includes of
@@ -463,7 +472,7 @@ ALBUM_PROBE_ART_TOOL := scripts/album_probe_art.py
 WORKSPACES := . crates/flac-lite crates/flac-lite-gba crates/gba-playback crates/gba-scene crates/gba-art crates/gba-viz \
               crates/gba-audio-hw \
               examples/flac_spike \
-              examples/overlay-kernel-check examples/opus_spike \
+              examples/overlay-kernel-check examples/opus_spike examples/tts_bench \
               crates/uli-lite crates/uli-lite-gba examples/uli_bench \
               crates/uli-playback examples/uli_player \
               examples/album_probe
@@ -854,6 +863,29 @@ opus-test: toolchain-check
 	cd $(GATE_NEUTRAL_CWD) && \
 	  $(CARGO) test --manifest-path $(OPUS_CRATE_MANIFEST) --target $(HOST_TRIPLE)
 	@echo "opus-test passed: opus spike scaffold pins hold on the host"
+
+# --- TTS feasibility measurement vehicle (AUDIOBOOK-PLAYER.md §0) ------------
+# The scaffold for measuring TTS engine feasibility on ARM7TDMI. No engine is
+# integrated yet; these targets build/run the stub structure that a future engine
+# will plug into.
+
+tts-bench-rom: format
+	cd $(TTS_BENCH_DIR) && $(CARGO) build --release --target $(TARGET_SPEC)
+	agb-gbafix $(TTS_BENCH_BIN) -o $(TTS_BENCH_ROM)
+	@echo "TTS bench ROM built: $(TTS_BENCH_ROM)"
+	@echo "  run: timeout -k 5 300 $(GBA_TEST_RUNNER) $(TTS_BENCH_ROM) | tee $(TTS_BENCH_LOG)"
+	@echo "  judge by the log's '[tts-bench] PASS' line, never by the exit status"
+
+tts-bench: tts-bench-rom
+	timeout -k 5 300 $(GBA_TEST_RUNNER) $(TTS_BENCH_ROM) 2>&1 | tee $(TTS_BENCH_LOG) || true
+	@grep -q '^\[tts-bench\] PASS' $(TTS_BENCH_LOG) || { echo "tts-bench: harness/pin failure — see $(TTS_BENCH_LOG)"; exit 1; }
+	@echo "tts-bench done: $(TTS_BENCH_LOG)"
+
+tts-test: toolchain-check
+	@mkdir -p $(GATE_NEUTRAL_CWD)
+	cd $(GATE_NEUTRAL_CWD) && \
+	  $(CARGO) test --manifest-path $(TTS_BENCH_MANIFEST) --target $(HOST_TRIPLE)
+	@echo "tts-test passed: TTS bench scaffold pins hold on the host"
 
 uli-test: toolchain-check
 	cd crates/uli-lite && \
@@ -3717,6 +3749,7 @@ help:
 	@echo "      uli-gate (the gate total: decode + convert + IRQ + DMA)."
 	@echo "      ULI_CORPUS_FEATURE= selects the corpus for the bench/gate."
 	@echo "    Opus (OPUS.md): native-opus-rom, opus-test"
+	@echo "    TTS (AUDIOBOOK-PLAYER.md §0): tts-test, tts-bench-rom, tts-bench (scaffold; no engine yet)"
 	@echo "    Album Player gates in detail (ALBUM-PLAYER.md §9.0 A3a, §4.2b; the product targets are at the top):"
 	@echo "      album-pack-check (two byte-identical bakes, the four refusals, the ALBM1 host gate),"
 	@echo "      album-seam-test (the seam's host gate: derived geometry vs the shipped figures, both"
