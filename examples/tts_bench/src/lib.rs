@@ -14,37 +14,23 @@
 //!
 //! ## What is reused rather than re-implemented
 //!
-//! The checksum is `crates/gba-playback`'s, not a local copy. That crate's FNV-1a
-//! 64 offset basis (`0xCBF4_3CE9_5DE6_84B7`) is the one the FLAC/ULI reference
-//! blobs are pinned against; an earlier draft of this crate carried its own copy
-//! with a *different* basis, which meant its pins could never meet any other pin
-//! in the repository. One implementation is the whole point.
+//! The checksum is `crates/gba-playback`'s, not a local copy: an earlier draft of
+//! this crate carried its own with a *different* offset basis, so its pins could
+//! never meet any other pin in the repository. One implementation is the point.
 //!
-//! ## Sample rate is a per-engine decision
+//! ## Sample rate
 //!
-//! This crate benchmarks TTS engines, so the fair comparison measures each one at
-//! a rate that **minimizes its resampling cost** — a cycle spent converting samples
-//! is a cycle the engine did not spend synthesizing, and charging one engine for a
-//! conversion another never needs makes their numbers incomparable.
-//!
-//! The clock is therefore a property of the backend, chosen when that backend is
-//! wired up. [`rate`] holds the scaffold's default arm (16,384 Hz, the product
-//! clock every existing cost figure is priced at) and derives its geometry from it;
-//! an engine declares its own rate alongside its measured numbers.
-//!
-//! The worked example is glottis-tts: it synthesizes at 22,050 Hz natively, and
-//! `ticks_per_sample = 761` plays that with **no resampling**, within −0.3 cents of
-//! native pitch. Resampling to the canonical 16 kHz instead costs ~0.8–2% of an
-//! audio period — worth paying only if the engine has the headroom for it. See
-//! [`rate`] for both sides, and the README's "Sample rate" section for the full
-//! reasoning.
+//! This crate synthesizes audio in real time and decodes no codec, so no encoded
+//! stream constrains the chain: the playback rate is a free variable and belongs to
+//! whichever engine is being measured. [`rate::RATE_HZ`] declares a placeholder so
+//! the scaffold builds and boots; it is not a claim about what TTS wants here.
 //!
 //! **Benchmark procedure** (once an engine is integrated):
 //! 1. Host witness: synthesize corpus on host, pin output hash
 //! 2. ROM decode proof: same synthesis on-target, verify hash matches
 //! 3. Cycle harness: time synthesis inside IRQ-off windows
 //! 4. Verdict: RTF = cycles / (samples × ticks_per_sample), target ≤ 1.0 — with any
-//!    resampling reported separately from synthesis cost
+//!    rate-conversion work reported separately from synthesis cost
 
 #![cfg_attr(not(test), no_std)]
 #![cfg_attr(not(test), forbid(unsafe_code))]
@@ -57,68 +43,50 @@ extern crate alloc;
 
 /// FNV-1a 64-bit output pins — `crates/gba-playback`'s implementation.
 ///
-/// Re-exported rather than duplicated, so a TTS output pin and a FLAC/ULI
-/// reference pin are the same hash of the same bytes. The module's own docs
-/// carry the anti-corruption rationale and the i16 fold rules; `fold_i16le_stereo`
-/// there also *checks* that each sample fits 16 bits before folding it, which a
-/// local copy did not.
+/// Re-exported rather than duplicated, so there is one hash of a given byte
+/// sequence. The module's own docs carry the rationale and the i16 fold rules;
+/// `fold_i16le_stereo` there also *checks* that each sample fits 16 bits before
+/// folding it, which a local copy did not.
 pub use gba_playback::checksum;
 
-/// The audio-chain geometry this crate plays at — **derived, never transcribed**.
+/// The audio-chain geometry: `ticks_per_sample` is derived from [`RATE_HZ`] rather
+/// than stated independently, and every figure below is arithmetic on the two.
 ///
-/// The arithmetic is `examples/album_player/src/geometry.rs`'s, restated here only
-/// because that module lives inside the album app and §2.2 forbids reaching into
-/// another example's sources. What is *not* restated is the shape of it:
-/// `ticks_per_sample` is a consequence of the declared rate rather than an
-/// independent constant, and every figure downstream is arithmetic on those two.
+/// ## The rate belongs to the engine being measured
 ///
-/// ## The rate is a per-engine choice
+/// Nothing here synthesizes or decodes a fixed format, so no stream dictates the
+/// chain's rate — it is a free variable, and one of the knobs available for fitting
+/// an engine's compute budget. [`RATE_HZ`] is a placeholder; configure it per engine.
 ///
-/// This crate benchmarks TTS engines, and the fair comparison measures each one at
-/// a rate that minimizes *its* resampling cost — a cycle spent converting is a
-/// cycle the engine did not spend synthesizing. So the clock belongs to the
-/// backend, not to this module.
+/// An engine whose native rate differs from the chain's has three ways to bridge the
+/// gap, in rough order of preference: **move the chain's rate** toward the engine's
+/// (no conversion at all), **play at the mismatched rate** (free, but audio runs fast
+/// or slow by the ratio — fine when the rates are close), or **resample** (costs
+/// cycles per output sample, preserves pitch and tempo).
 ///
-/// The worked example is glottis-tts, which synthesizes at 22,050 Hz natively:
-/// `ticks_per_sample = 761` plays that with **no resampling at all**, landing
-/// within −0.3 cents of native pitch (~20× below the pitch JND). Resampling it to
-/// the 16 kHz product clock instead costs ~0.8–2% of an audio period on a linear
-/// interpolator — affordable, but not free, and not something to charge to one
-/// engine while another needs no conversion.
+/// glottis-tts is an example of the first: it synthesizes at 22,050 Hz natively, and
+/// `ticks_per_sample = 761` programs the chain to 22,046.276 Hz — within −0.3 cents,
+/// inaudible, with no conversion anywhere.
 ///
 /// **A non-power-of-two rate is expressible here.** Timer0's overflow amount is a
-/// plain 16-bit register, so at `tps = 761` every sample period is *exactly* 761
-/// CPU cycles: the rate quantizes to 22,046.276 Hz and holds there for the whole
-/// track, with no accumulating error. What it costs instead is the UI clock —
-/// `gba-playback`'s `nodiv::seconds_at` is a shift, exact only for power-of-two
-/// rates, so such a rate needs a reciprocal multiply (the `bar_recip` pattern) and
-/// carries a bounded ~1 s timing error unless its bake-time constant is rounded.
-///
-/// The asserts below therefore pin the *arithmetic* — that the declared rate is
-/// consistent with its derived geometry, and that the shift-based clock stays exact
-/// for the power-of-two clocks this module ships. They deliberately do **not**
-/// forbid a non-power-of-two rate; supplying one means declaring it here together
-/// with its reciprocal constant.
+/// plain 16-bit register, so at `tps = 761` every sample period is *exactly* 761 CPU
+/// cycles: the rate quantizes and holds for the whole track. What it costs instead is
+/// the UI clock — `gba-playback`'s `nodiv::seconds_at` is a shift, exact only for
+/// power-of-two rates, so such a rate needs a reciprocal multiply (the `bar_recip`
+/// pattern) and carries a bounded ~1 s timing error unless its bake-time constant is
+/// rounded.
 pub mod rate {
     /// The GBA mixer clock: 16.78 MHz / 16 exactly, i.e. `2^24` Hz.
     ///
     /// `agb` 0.25.0 drives its mixer from this value (`sound/mixer/hw.rs:100`
-    /// sets the reload as `16777216 / frequency`) without naming it; the shipped
-    /// product geometry states it at `examples/flac_integration/src/geometry.rs:59`
-    /// for the same reason.
+    /// sets the reload as `16777216 / frequency`) without naming it.
     pub const MIXER_TICK_HZ: u32 = 16_777_216;
 
-    /// The declared playback rate, Hz: the FLAC product clock.
+    /// The playback rate, Hz. **A starting point, not a recommendation.**
     ///
-    /// This is the scaffold's **default arm**, not a ruling that every engine plays
-    /// here. `AUDIOBOOK-PLAYER.md` §9.3 recommends starting TTS at 16 kHz ("proven
-    /// feasible"), and it is the clock every existing cost figure in this repository
-    /// is priced at — so it is the right default while no engine is integrated, and
-    /// the one a backend with spare compute should move to.
-    ///
-    /// A backend whose native rate differs pays for a resample to get here; see the
-    /// module docs for glottis's 22,050 Hz case and why `ticks_per_sample = 761`
-    /// avoids that cost entirely.
+    /// This value exists so the scaffold has some working geometry to build and boot
+    /// with; it is a fallback until an engine is integrated, and each TTS engine
+    /// should be configured at whatever rate its own measurements point to.
     pub const RATE_HZ: u32 = 16_384;
 
     /// Timer ticks per output sample: `MIXER_TICK_HZ / RATE_HZ`, exact.

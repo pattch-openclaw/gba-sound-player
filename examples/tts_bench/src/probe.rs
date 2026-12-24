@@ -19,9 +19,6 @@
 
 /// The TTS synthesis seam: text in, samples out.
 ///
-/// Analogous to album_player's `PcmSource`, but simpler — no tracks, no seeking,
-/// just a stream of samples from synthesized speech.
-///
 /// **Backend swapping**: implementations are selected at build time via Cargo
 /// features (see `Cargo.toml`). Each backend lives in its own module and is
 /// gated behind a feature flag, so only one engine's code is linked into any

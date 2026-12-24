@@ -14,23 +14,10 @@
 //! 4. Compute RTF = cycles / (samples × ticks_per_sample), target ≤ 1.0
 //! 5. Print verdict and loop forever (mgba-test-runner kills on timeout)
 //!
-//! **Sample rate**: a per-engine choice, not a constant of this ROM. Each backend is
-//! benchmarked at a rate that minimizes *its* resampling cost, because a cycle spent
-//! converting samples is a cycle the engine did not spend synthesizing — and charging
-//! one engine for a conversion another never needs makes their RTF figures
-//! incomparable.
-//!
-//! [`tts_bench::rate`] holds the scaffold's default arm: 16,384 Hz,
-//! `ticks_per_sample = 1,024`, derived rather than stated. That is the product clock
-//! every existing cost figure in this repository is priced at (`AUDIOBOOK-PLAYER.md`
-//! §9.3), so it is the right default while no engine is integrated.
-//!
-//! The example that motivates the per-engine rule is glottis-tts: it synthesizes at
-//! 22,050 Hz natively, and `ticks_per_sample = 761` plays that straight through with
-//! **no resampling**, within −0.3 cents of native pitch (~20× below the pitch JND).
-//! Resampling it to 16 kHz instead costs ~0.8–2% of an audio period — affordable, but
-//! worth paying only if the engine has headroom to spare. Which arm a glottis build
-//! takes is a decision for its measurement, not for this scaffold.
+//! **Sample rate**: nothing here decodes a fixed format, so no stream dictates the
+//! chain's rate — it is a free variable and one of the knobs available for fitting an
+//! engine's compute budget. [`tts_bench::rate::RATE_HZ`] declares 16,384 Hz purely so
+//! this ROM builds and boots; configure it per engine once measured.
 //!
 //! **Hardware**: the register map, sound enable and timer-chain arming are
 //! `crates/gba-audio-hw`'s, not transcribed here. So is [`CycleCounter`] — the
@@ -57,10 +44,9 @@ mod rom {
     use tts_bench::probe::{StubSource, synthesize_to_buffer};
     use tts_bench::rate;
 
-    /// The chain this image would program, built from the crate's **derived**
-    /// geometry rather than from hard-coded figures — the shape
-    /// `examples/album_player/src/album_play_main.rs:239` uses. `AudioChain`
-    /// derives `dma_words` itself, so it cannot disagree with the slot length.
+    /// The chain this image would program, built from [`tts_bench::rate`]'s derived
+    /// geometry rather than hard-coded figures. `AudioChain` derives `dma_words`
+    /// itself, so it cannot disagree with the slot length.
     #[allow(dead_code)] // wired up when a real engine drives the chain
     const CHAIN: gba_audio_hw::AudioChain =
         gba_audio_hw::AudioChain::new(rate::TICKS_PER_SAMPLE as u16, rate::CHUNK_SAMPLES as u16);
