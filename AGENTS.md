@@ -317,6 +317,7 @@ on a bare checkout.
 - ULI2 measured facts of record: `ULI2.md` → "Measured facts of record"
 - FLAC path: `FLAC.md`, `flac-docs/`
 - Album player: `ALBUM-PLAYER.md`
+- **The hardware-only crash (open): `HARDWARE-CRASH.md`** — the reported failure signature (silent/garbled audio, dead UI, green screen, no panic screen, mid-song on real carts, not on mGBA), what it rules out, the ranked hypotheses each with the test that kills it, the screen-as-log instruments (a cart has no `println!`), and the falsification rule every fix must carry. Docs-only so far; companion defects #310/#311/#312.
 - Encoder crate docs: `crates/uli-enc/README.md`
 - Acceptance corpus generation and use: `ULI2.md` → "The measurement corpus";
   `examples/uli_bench/README.md` → "The corpus"
