@@ -221,21 +221,22 @@ The measurement discipline (IRQ-off windows, empty-window calibration, division-
 
 ## Known gaps — must close before a first measurement
 
-This scaffold builds, boots and passes its gates, but three structural gaps mean it cannot yet produce a
-trustworthy number. Each is tracked as an issue; none blocks the scaffolding merge.
+This scaffold builds, boots and passes its gates, but two structural gaps remain before it can produce
+a trustworthy number. Each is tracked as an issue.
 
-The research that informs #302's redesign — what MBROLA, Mimbrola and glottis-tts actually
-do at their synthesis boundary, and what that means for the seam — is documented in
-[`RESEARCH-STREAMING-SHAPE.md`](RESEARCH-STREAMING-SHAPE.md).
+**Issue #302 (streaming seam) landed 2026-12-25.** The `TtsSource` trait now uses the A1 streaming
+shape (`feed` + `pull_frame` + `is_finished`), the ROM harness drives it through a `RingFeed` with
+flow control, and the host witness validates output against an FNV-1a pin. See:
+- [`DESIGN-302-STREAMING-SEAM.md`](DESIGN-302-STREAMING-SEAM.md): design decisions and rationale
+- [`LADDER-302-IMPLEMENTATION.md`](LADDER-302-IMPLEMENTATION.md): four-commit implementation plan
+- [`RESEARCH-STREAMING-SHAPE.md`](RESEARCH-STREAMING-SHAPE.md): research findings from MBROLA,
+  Mimbrola and glottis-tts that informed the design
 
-| Issue | Gap |
-|---|---|
-| [#302](https://github.com/pattch-openclaw/gba-sound-player/issues/302) | The seam is **batch-shaped**; the measurement is streaming. The corpus is ~1.5 M samples against a 4,096-sample buffer, so a first run silently truncates to 2.7% — and batch RTF cannot show a live underflow either way. |
-| [#303](https://github.com/pattch-openclaw/gba-sound-player/issues/303) | `main.rs` instantiates `StubSource` unconditionally; the backend feature system is a comment. A `TTS_BACKEND=<engine>` build would link the engine, run the stub, and print `PASS`. |
-| [#304](https://github.com/pattch-openclaw/gba-sound-player/issues/304) | The `rate` module derives rate→tps and pins to power-of-two divisors of 2²⁴, so a per-engine rate is a build failure — and there is no per-backend clock selection. |
-
-**#302 lands first**: it changes the trait an engine would be written against, so settling it afterwards
-means rewriting that integration.
+| Issue | Gap | Status |
+|---|---|---|
+| ~~[#302](https://github.com/pattch-openclaw/gba-sound-player/issues/302)~~ | ~~The seam is **batch-shaped**; the measurement is streaming.~~ | ✅ **Landed** (commits `07cd2f1`, `3eb863a`, `e69f5c0`) |
+| [#303](https://github.com/pattch-openclaw/gba-sound-player/issues/303) | `main.rs` instantiates `StubSource` unconditionally; the backend feature system is a comment. A `TTS_BACKEND=<engine>` build would link the engine, run the stub, and print `PASS`. | Open |
+| [#304](https://github.com/pattch-openclaw/gba-sound-player/issues/304) | The `rate` module derives rate→tps and pins to power-of-two divisors of 2²⁴, so a per-engine rate is a build failure — and there is no per-backend clock selection. | Open |
 
 ## Next steps (after the above)
 
