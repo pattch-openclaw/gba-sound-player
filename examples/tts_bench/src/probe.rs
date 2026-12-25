@@ -4,38 +4,59 @@
 //! the *same* functions, so the code the later decode proof and cycle harness
 //! measure is the code the host witness exercised.
 //!
-//! **Scaffold status**: no TTS engine is integrated yet. This module defines
-//! the seam (the [`TtsSource`] trait) and stub implementations that will be
-//! replaced once an engine is chosen. The structure follows AUDIOBOOK-PLAYER.md
-//! §4.2's `TtsSource` design, adapted for benchmarking:
+//! **Streaming seam (Issue #302)**: this module defines the [`TtsSource`] trait
+//! using the A1 streaming shape decided in
+//! [`DESIGN-302-STREAMING-SEAM.md`](../DESIGN-302-STREAMING-SEAM.md). Text is fed
+//! incrementally via [`feed`](TtsSource::feed); samples are drained via
+//! [`pull_frame`](TtsSource::pull_frame); end-of-stream is queried via
+//! [`is_finished`](TtsSource::is_finished). This replaces the earlier batch-shaped
+//! `synthesize` + fixed-buffer drain, which could not express "keep the ring fed
+//! while the chain plays" and silently truncated long corpora.
 //!
-//! - [`TtsSource`]: the trait a TTS engine must implement
-//! - [`StubSource`]: a deterministic synthetic source for scaffolding tests
-//! - [`synthesize_to_buffer`]: the walk that drives synthesis into a buffer
+//! **Scaffold status**: no TTS engine is integrated yet. [`StubSource`] provides
+//! a deterministic synthetic source for scaffolding tests. Once glottis (or another
+//! engine) is integrated, a concrete implementation will live here or in a sibling
+//! module, and the ROM/host will drive it through this same seam.
 //!
-//! Once glottis (or another engine) is integrated, a concrete implementation
-//! will live here or in a sibling module, and the ROM/host will drive it
-//! through this same seam.
+//! See also:
+//! - [`RESEARCH-STREAMING-SHAPE.md`](../RESEARCH-STREAMING-SHAPE.md): research findings
+//!   that informed the design
+//! - [`LADDER-302-IMPLEMENTATION.md`](../LADDER-302-IMPLEMENTATION.md): implementation plan
 
-/// The TTS synthesis seam: text in, samples out.
+/// The TTS synthesis seam: text in, samples out, streaming.
 ///
 /// **Backend swapping**: implementations are selected at build time via Cargo
 /// features (see `Cargo.toml`). Each backend lives in its own module and is
 /// gated behind a feature flag, so only one engine's code is linked into any
-/// given ROM. The `synthesize_to_buffer` walk is generic over `impl TtsSource`,
-/// so the same measurement harness drives every backend without modification.
+/// given ROM. The measurement harness is generic over `impl TtsSource`, so the
+/// same walk drives every backend without modification.
+///
+/// **Streaming contract**: [`feed`](Self::feed) may be called repeatedly with
+/// successive chunks of text; more text may follow at any time. Samples are
+/// produced lazily and drained via [`pull_frame`](Self::pull_frame), which returns
+/// however many samples are available right now (possibly zero). End-of-stream is
+/// a distinct state queried via [`is_finished`](Self::is_finished), not signaled
+/// through `pull_frame`'s return value.
 pub trait TtsSource {
-    /// Feed text into the synthesizer. Returns when synthesis of this chunk
-    /// is complete (all samples produced and available via [`pull_frame`](Self::pull_frame)).
+    /// Feed text into the synthesizer. May be called repeatedly; more text may
+    /// follow at any time. This does not block or synthesize immediately — it
+    /// queues the text for processing. Samples become available via
+    /// [`pull_frame`](Self::pull_frame) as the engine produces them.
     ///
-    /// Implementations may buffer internally; `pull_frame` drains that buffer.
-    fn synthesize(&mut self, text: &str) -> Result<(), TtsError>;
+    /// Implementations may buffer internally; the caller should interleave calls
+    /// to this method with calls to [`pull_frame`](Self::pull_frame) to keep
+    /// memory bounded.
+    fn feed(&mut self, text: &str) -> Result<(), TtsError>;
 
     /// Pull up to `out.len()` samples from the synthesis output.
     ///
     /// Returns `Ok(n)` where `n` is the number of samples written (may be less
-    /// than `out.len()` if the buffer is partially drained). Returns `Ok(0)` at
-    /// end of stream (no more samples available).
+    /// than `out.len()` if fewer are available). Returns `Ok(0)` when the engine
+    /// has nothing ready right now but is **not** finished — the caller should
+    /// retry later (e.g., after feeding more text or yielding to other work).
+    ///
+    /// End-of-stream is queried separately via [`is_finished`](Self::is_finished);
+    /// `Ok(0)` alone does not mean synthesis is complete.
     ///
     /// Samples are mono, signed 16-bit, at the synthesis engine's native rate.
     ///
@@ -45,20 +66,29 @@ pub trait TtsSource {
     /// — see [`crate::rate`] for the rule and glottis's 22,050 Hz case.
     fn pull_frame(&mut self, out: &mut [i16]) -> Result<usize, TtsError>;
 
+    /// Whether synthesis is complete and no more samples will ever be produced.
+    ///
+    /// Returns `true` when all fed text has been fully synthesized and drained.
+    /// The caller should stop calling [`pull_frame`](Self::pull_frame) once this
+    /// returns `true`. After [`reset`](Self::reset), this returns `false` again.
+    fn is_finished(&self) -> bool;
+
     /// Reset to beginning (for re-synthesis or pause/resume).
     ///
     /// Clears any internal buffer and resets the synthesis state. After reset,
-    /// [`synthesize`](Self::synthesize) can be called again from the start.
+    /// [`feed`](Self::feed) can be called again from the start, and
+    /// [`is_finished`](Self::is_finished) returns `false`.
     fn reset(&mut self);
 
     /// Current word boundary in samples (for highlighting sync).
     ///
-    /// Returns `None` if no word is active (e.g., between words or at end).
-    /// The returned value is the sample index of the *end* of the current word,
-    /// so the ROM can highlight the next word when its position counter reaches
-    /// this value.
+    /// Returns `None` if no word is active (e.g., between words or at end), or if
+    /// the engine does not track word boundaries. The returned value is the sample
+    /// index of the *end* of the current word, so the ROM can highlight the next
+    /// word when its position counter reaches this value.
     ///
     /// This is optional: engines that don't track word boundaries return `None`.
+    /// See DESIGN-302-STREAMING-SEAM.md §"Word Boundaries Are Optional".
     fn current_word_boundary(&self) -> Option<u32> {
         None
     }
@@ -178,13 +208,14 @@ impl Default for StubSource {
 }
 
 impl TtsSource for StubSource {
-    fn synthesize(&mut self, text: &str) -> Result<(), TtsError> {
+    fn feed(&mut self, text: &str) -> Result<(), TtsError> {
         // For the stub, we derive a seed from the text and compute the sample count.
         // We can't store a &str with a lifetime tied to `self`, so the seed carries
         // what the text contributed into every sample instead.
         //
         // NOTE: This is a simplification. A real engine would parse the text,
-        // build a phoneme sequence, and synthesize samples. The stub just counts.
+        // build a phoneme sequence, and synthesize samples incrementally. The stub
+        // just counts and generates deterministically from position + seed.
         self.seed = Self::seed_for_text(text);
         self.total_samples = Self::samples_for_text(text);
         self.position = 0;
@@ -212,6 +243,14 @@ impl TtsSource for StubSource {
         Ok(n)
     }
 
+    fn is_finished(&self) -> bool {
+        // Finished when all fed text has been fully synthesized and drained.
+        // Initial/reset state (eos=true, total_samples=0): not finished yet —
+        // the caller hasn't fed anything. After feed(), eos becomes false;
+        // after draining all samples, eos becomes true again → finished.
+        self.eos && self.total_samples > 0
+    }
+
     fn reset(&mut self) {
         self.seed = 0;
         self.position = 0;
@@ -222,34 +261,40 @@ impl TtsSource for StubSource {
 
 /// Drive synthesis into a buffer, returning the total samples produced.
 ///
-/// This is the walk that both the host witness and the ROM cycle harness will
-/// use. It calls [`TtsSource::synthesize`] then drains via [`TtsSource::pull_frame`]
-/// until end of stream.
+/// **Deprecated**: this batch-shaped helper is retained only for backward
+/// compatibility during the #302 transition. New code should use the streaming
+/// seam directly: call [`feed`](TtsSource::feed) with text chunks, then drain via
+/// [`pull_frame`](TtsSource::pull_frame) in a loop gated by
+/// [`is_finished`](TtsSource::is_finished). See DESIGN-302-STREAMING-SEAM.md
+/// for the rationale.
 ///
-/// **Fair comparison**: this function is generic over `impl TtsSource`, so the
-/// exact same measurement path drives every backend. When swapping engines, the
-/// only thing that changes is which concrete type is passed in — the walk, the
-/// timing windows, and the stats fold are identical across backends.
-///
-/// Returns the number of samples written to `buffer`, or an error if the buffer
-/// is too small or synthesis fails.
+/// This function calls [`feed`](TtsSource::feed) once then drains via
+/// [`pull_frame`](TtsSource::pull_frame) until the buffer is full or synthesis
+/// finishes. It cannot express incremental feeding or backpressure.
+#[deprecated(
+    since = "0.1.0",
+    note = "use streaming feed/pull/is_finished directly; see DESIGN-302-STREAMING-SEAM.md"
+)]
 pub fn synthesize_to_buffer(
     source: &mut impl TtsSource,
     text: &str,
     buffer: &mut [i16],
 ) -> Result<usize, TtsError> {
     source.reset();
-    source.synthesize(text)?;
+    source.feed(text)?;
 
     let mut written = 0;
     loop {
+        if source.is_finished() {
+            break;
+        }
         let space = buffer.len() - written;
         if space == 0 {
             break;
         }
         let n = source.pull_frame(&mut buffer[written..])?;
-        if n == 0 {
-            break; // End of stream
+        if n == 0 && source.is_finished() {
+            break;
         }
         written += n;
     }
@@ -261,49 +306,98 @@ pub fn synthesize_to_buffer(
 mod tests {
     use super::*;
 
+    /// Helper: drain all samples from a source into a Vec using the streaming API.
+    #[allow(dead_code)]
+    fn drain_all(source: &mut StubSource) -> Vec<i16> {
+        let mut out = Vec::new();
+        let mut buf = [0i16; 512];
+        loop {
+            if source.is_finished() {
+                break;
+            }
+            match source.pull_frame(&mut buf).unwrap() {
+                0 => {
+                    // Nothing ready right now; for the stub this means done.
+                    if source.is_finished() {
+                        break;
+                    }
+                }
+                n => out.extend_from_slice(&buf[..n]),
+            }
+        }
+        out
+    }
+
     #[test]
-    fn stub_source_deterministic() {
-        let mut source = StubSource::new();
+    fn stub_source_deterministic_streaming() {
         let text = "hello";
-        let mut buf1 = [0i16; 1000];
-        let mut buf2 = [0i16; 1000];
 
-        let n1 = synthesize_to_buffer(&mut source, text, &mut buf1).unwrap();
-        let n2 = synthesize_to_buffer(&mut source, text, &mut buf2).unwrap();
+        let mut source1 = StubSource::new();
+        source1.feed(text).unwrap();
+        let samples1 = drain_all(&mut source1);
 
-        assert_eq!(n1, n2);
-        assert_eq!(&buf1[..n1], &buf2[..n2]);
+        let mut source2 = StubSource::new();
+        source2.feed(text).unwrap();
+        let samples2 = drain_all(&mut source2);
+
+        assert_eq!(samples1, samples2);
     }
 
     #[test]
-    fn stub_source_sample_count() {
+    fn stub_source_sample_count_streaming() {
         let mut source = StubSource::new();
-        let text = "abc"; // 3 chars → 300 samples
-        let mut buf = [0i16; 1000];
-
-        let n = synthesize_to_buffer(&mut source, text, &mut buf).unwrap();
-        assert_eq!(n, 300);
+        source.feed("abc").unwrap(); // 3 chars → 300 samples
+        let samples = drain_all(&mut source);
+        assert_eq!(samples.len(), 300);
     }
 
     #[test]
-    fn stub_source_reset() {
+    fn stub_source_reset_streaming() {
         let mut source = StubSource::new();
-        let mut buf = [0i16; 1000];
-
-        synthesize_to_buffer(&mut source, "test", &mut buf).unwrap();
+        source.feed("test").unwrap();
+        let _ = drain_all(&mut source);
         source.reset();
 
-        // After reset, pull_frame should return 0 (eos).
+        // After reset, is_finished should be false (initial empty state).
+        assert!(!source.is_finished());
+
+        // pull_frame should return 0 in initial state.
+        let mut buf = [0i16; 100];
         let n = source.pull_frame(&mut buf).unwrap();
         assert_eq!(n, 0);
     }
 
     #[test]
-    fn synthesize_to_buffer_respects_buffer_size() {
+    fn stub_source_is_finished_tracking() {
+        let mut source = StubSource::new();
+
+        // Initial state: not finished (never fed).
+        assert!(!source.is_finished());
+
+        // After feed but before drain: not finished.
+        source.feed("hi").unwrap();
+        assert!(!source.is_finished());
+
+        // Partial drain: still not finished.
+        let mut buf = [0i16; 50];
+        let n = source.pull_frame(&mut buf).unwrap();
+        assert!(n > 0);
+        assert!(!source.is_finished());
+
+        // Drain everything: now finished.
+        let samples = drain_all(&mut source);
+        assert!(samples.len() + n as usize == 200); // "hi" = 2 chars * 100
+        assert!(source.is_finished());
+    }
+
+    #[test]
+    fn synthesize_to_buffer_deprecated_compat() {
+        // Verify the deprecated helper still works for backward compat.
         let mut source = StubSource::new();
         let text = "hello world"; // 11 chars → 1100 samples
         let mut buf = [0i16; 500]; // Only room for 500
 
+        #[allow(deprecated)]
         let n = synthesize_to_buffer(&mut source, text, &mut buf).unwrap();
         assert_eq!(n, 500); // Filled the buffer, didn't overflow
     }
