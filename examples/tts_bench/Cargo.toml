@@ -71,8 +71,13 @@ bench = false
 [features]
 default = ["backend-stub"]
 backend-stub = []
-# Future: backend-glottis = ["dep:glottis"]
-# Future: backend-mbrola = ["dep:mbrola-rs"]
+# Engine backends (#303). Declared here so the cfg guard in probe.rs and the
+# mutual-exclusion check in main.rs can name them; each is empty until its engine
+# is vendored, at which point it gains the engine's dependency:
+#   backend-glottis = ["dep:glottis"]
+#   backend-mbrola  = ["dep:mbrola-rs"]
+backend-glottis = []
+backend-mbrola = []
 
 # Same profile choices as examples/opus_spike/: the release build is what
 # later PRs measure, so optimization must match what ships to the emulator.

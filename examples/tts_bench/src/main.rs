@@ -43,8 +43,38 @@ mod rom {
     use agb::display::Rgb;
     use gba_playback::checksum::Fnv1a64;
     use gba_playback::playback::{RingFeed, fifo_byte};
-    use tts_bench::probe::{StubSource, TtsSource};
+    use tts_bench::probe::{Backend, TtsSource};
     use tts_bench::rate;
+
+    // --- Backend selection (#303) ---------------------------------------------
+    //
+    // The active backend is chosen at build time via Cargo features; exactly one
+    // must be on. `tts_bench::probe` refuses to compile with none selected, so an
+    // unconfigured build fails at compile time rather than silently running the
+    // stub and printing PASS. Two or more selected is caught here by name.
+    //
+    // To add an engine: declare its feature in Cargo.toml, implement `Backend`
+    // for it (a `NAME` and a source constructor) beside its `TtsSource` impl,
+    // list the feature in the guard's `any(..)` in probe.rs, and build with
+    // `--features backend-<name>` (the Makefile's `TTS_BACKEND=<name>` does this).
+    // The measurement harness below is identical across backends — only the
+    // concrete source type changes — so every engine is measured on the same
+    // corpus, walk and timing discipline.
+
+    #[cfg(feature = "backend-glottis")]
+    use tts_bench::probe::GlottisBackend as ActiveBackend;
+    #[cfg(not(feature = "backend-glottis"))]
+    #[cfg(feature = "backend-mbrola")]
+    use tts_bench::probe::MbrolaBackend as ActiveBackend;
+    #[cfg(not(any(feature = "backend-glottis", feature = "backend-mbrola")))]
+    use tts_bench::probe::StubBackend as ActiveBackend;
+
+    // Exactly one backend: if two engine features are somehow on together, the
+    // build fails here naming both, rather than picking one silently.
+    #[cfg(all(feature = "backend-glottis", feature = "backend-mbrola"))]
+    compile_error!(
+        "tts_bench: backend-glottis and backend-mbrola are mutually exclusive; select exactly one backend (issue #303)"
+    );
 
     /// Ring buffer size in samples per channel. Chosen generously (4096 = ~0.25 seconds
     /// at 16kHz) to ensure the stub source keeps up without underflows during the smoke
@@ -133,18 +163,11 @@ mod rom {
 
         // --- Backend selection -----------------------------------------------
         //
-        // The active backend is chosen at build time via Cargo features. Only one
-        // backend's code is linked into any given ROM. To swap engines:
-        //   1. Add the engine's dependency to Cargo.toml under a feature flag
-        //   2. Implement TtsSource for the engine's type in a new module
-        //   3. Gate that module behind the feature in lib.rs
-        //   4. Pass --features backend-<name> when building
-        //
-        // The measurement harness (synthesize_to_buffer, cycle windows, stats fold)
-        // is identical across backends — only the concrete TtsSource type changes.
-        // This ensures fair comparison: same corpus, same walk, same timing discipline.
-
-        agb::println!("[tts-bench] scaffold status: no real engine integrated (stub backend)");
+        // The active backend's name is printed first, before anything else: for
+        // these targets the log is the verdict, not the exit status, so "which
+        // engine produced this number" must be answerable from the log alone
+        // (issue #303).
+        agb::println!("[tts-bench] backend: {}", ActiveBackend::NAME);
 
         // Every figure below is read from `tts_bench::rate`, which derives it from
         // the declared clock and asserts the division is exact. The previous draft
@@ -192,8 +215,8 @@ mod rom {
 
         agb::eprintln!("[tts-bench] DEBUG: entering streaming section");
 
-        agb::eprintln!("[tts-bench] DEBUG: creating StubSource");
-        let mut source = StubSource::new();
+        agb::eprintln!("[tts-bench] DEBUG: creating {} source", ActiveBackend::NAME);
+        let mut source = ActiveBackend::new_source();
         agb::eprintln!("[tts-bench] DEBUG: creating RingFeed<{}>", RING_SAMPLES);
         let mut feed = RingFeed::<RING_SAMPLES>::new();
         let mut hl = Fnv1a64::new();
@@ -303,21 +326,21 @@ mod rom {
         // pin requires baking infrastructure (future work). The important thing is that
         // the streaming path runs end-to-end without errors.
         let pass = total_samples > 0;
-        let (color, label) = if pass {
-            (COLOR_PASS, "BLUE")
-        } else {
-            (COLOR_FAIL, "RED")
-        };
+        let color = if pass { COLOR_PASS } else { COLOR_FAIL };
         gfx.set_background_palette_colour(0, 0, color);
 
         // The verdict line must start with `[tts-bench] PASS` / `[tts-bench] FAIL`:
         // `make tts-bench` greps for `^\[tts-bench\] PASS`, so a differently-worded
         // verdict makes that target fail even on a healthy ROM. The previous draft
         // printed "[tts-bench] scaffold verdict PASSED", which never matched.
+        //
+        // The backend name rides along (#303): a surviving log artifact says which
+        // engine produced the number, and a stub run is labelled as such so its
+        // PASS can never be read as an engine measurement.
         agb::eprintln!(
-            "[tts-bench] {} — screen {} (no real synthesis yet)",
+            "[tts-bench] {} — backend={} (no real synthesis yet)",
             if pass { "PASS" } else { "FAIL" },
-            label
+            ActiveBackend::NAME
         );
 
         // Loop forever: mgba-test-runner kills on timeout, and the log's
