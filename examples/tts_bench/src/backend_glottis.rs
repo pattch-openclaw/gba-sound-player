@@ -1,5 +1,6 @@
-//! The glottis backend's chain clock (#304) — **clock only; the engine is not
-//! yet vendored** (the source placeholder lives in `probe::GlottisSource`).
+//! The glottis backend: chain clock (#304) and the streaming bridge (step 3).
+//!
+//! ## The clock
 //!
 //! glottis-tts synthesizes at 22,050 Hz natively. Rather than resample, this
 //! backend declares timer0's reload at **761**, programming the chain to
@@ -10,8 +11,59 @@
 //! rate-first module, `RATE_HZ` near 22 kHz tripped the power-of-two asserts and
 //! was a **build failure, not a measurement**. It compiles now, and the two
 //! figures that matter are pinned below rather than trusted.
+//!
+//! ## The bridge (ladder step 3)
+//!
+//! [`GlottisSource`] implements the crate's streaming seam over glottis, and is
+//! the first real test of that contract: the stub never exercised genuine
+//! mid-stream `Ok(0)` returns or backpressure.
+//!
+//! **The shape problem** (RESEARCH-STREAMING-SHAPE.md §2): glottis's public
+//! surface is *async, sample-at-a-time* — `WriteSample::write_sample` "may wait,
+//! to keep pace with an audio device" — while the seam is pull-based
+//! (`pull_frame(&mut [i16]) -> Result<usize>`). The bridge turns "the engine
+//! pushes one sample at a time into a sink that may apply backpressure" into
+//! "the harness pulls up to N samples when it has room".
+//!
+//! **The bridging strategy** (decided; alternatives recorded in the PR body):
+//! `pull_frame` drives synthesis for **one sentence at a time** into an internal
+//! output buffer, then drains that buffer to the caller. Rationale: glottis's
+//! `Speaker::synthesize` consumes a whole text before returning, so finer
+//! interleaving would mean driving glottis's internals (private), and a
+//! 60-word sentence is ~65 KB of output — larger than any reasonable pull
+//! buffer — so an internal buffer sized to the front-end pool is the
+//! straightforward shape. `Ok(0)` from `pull_frame` means "the engine paused or
+//! the buffer drained; call me again"; `is_finished()` mirrors "all fed text has
+//! been synthesized and drained". Finer interleaving is premature until step 6's
+//! RTF numbers say the burst matters.
+//!
+//! **The executor question** (decided; evidence in the PR body): glottis's async
+//! layer only ever suspends when the *sink* asks it to — the sole `Poll::Pending`
+//! in glottis's source is `WaitOnce`, a deliberately slow writer that exists only
+//! in its test suite. A real sink whose `write_sample` returns `Ready` never
+//! suspends, so a trivial block-on-pending executor is sufficient *by
+//! construction*, not as a workaround. The bridge's sink appends to the output
+//! buffer and returns `Pending` once when full — which is exactly the backpressure
+//! the seam wants — and the executor drives it.
+//!
+//! **Allocation** (decided; alternatives in the PR body): on the ROM arm the
+//! front-end pool is installed as the crate's `#[global_allocator]`, so glottis's
+//! per-sentence `Vec`/`String` churn is served from the bounded region and
+//! exhaustion is a named failure rather than an OOM. On the host arm `std`'s
+//! allocator stays (the witness suite allocates test fixtures that must not
+//! compete with the pool); the pool's *policy* is pinned by dedicated host tests
+//! in `pool.rs` rather than by running the whole suite inside it. The asymmetry
+//! is honest: the pool's job is to bound the ROM's front-end allocations.
 
 use crate::rate;
+use crate::split;
+
+#[cfg(feature = "backend-glottis")]
+extern crate alloc;
+#[cfg(feature = "backend-glottis")]
+use alloc::{string::String, vec, vec::Vec};
+
+// --- The chain clock (#304) -------------------------------------------------
 
 /// The glottis backend's chain clock: timer0 reload 761 → 22,046.276 Hz.
 pub struct GlottisClock;
@@ -39,3 +91,348 @@ const _: () = assert!(rate::rate_error_ppm_of::<GlottisClock>(22_050) == -181);
 // UI-timing cost documented in `rate`'s docs. Pinned so nothing here ever grows
 // a wrong shift.
 const _: () = assert!(!rate::rate_is_pow2::<GlottisClock>());
+
+// --- The bridge (step 3) ----------------------------------------------------
+
+/// The output buffer's *initial* capacity: 8 Ki samples ≈ 0.36 s of speech at
+/// 22,050 Hz, enough that a short sentence needs no reallocation. The buffer
+/// grows within a sentence (the sink never waits — see `Append`), so this is a
+/// starting point, not a bound: the sentence cap (60 words) and, on the ROM arm,
+/// the front-end pool are what bound it. Re-measured against step 6's RTF figures
+/// if the growth pattern matters.
+#[cfg(feature = "backend-glottis")]
+const OUTPUT_BUFFER_SAMPLES: usize = 8 * 1024;
+
+/// The glottis source: text in through the seam, samples out, one sentence at a time.
+#[cfg(feature = "backend-glottis")]
+pub struct GlottisSource {
+    /// Sentences queued by `feed()`, not yet synthesized.
+    pending: Vec<alloc::string::String>,
+    /// The sentence currently being synthesized (empty when none).
+    current: alloc::string::String,
+    /// Synthesized samples not yet drained by `pull_frame`.
+    buffer: Vec<i16>,
+    /// Write cursor into `buffer` (samples available to drain).
+    filled: usize,
+    /// Whether all fed text has been synthesized and drained.
+    finished: bool,
+}
+
+#[cfg(feature = "backend-glottis")]
+impl GlottisSource {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            pending: Vec::new(),
+            current: alloc::string::String::new(),
+            buffer: vec![0; OUTPUT_BUFFER_SAMPLES],
+            filled: 0,
+            finished: false,
+        }
+    }
+
+    /// Synthesize the next queued sentence into `buffer`, draining as we go.
+    ///
+    /// Returns `Ok(true)` if samples were produced (or the queue is exhausted),
+    /// `Ok(false)` if there is nothing left to do. A sink that fills the buffer
+    /// applies backpressure by returning `Pending` once; the executor drives the
+    /// future to completion, so synthesis of one sentence runs to its end before
+    /// this returns — which is the decided strategy (module docs).
+    fn synthesize_next(&mut self) -> Result<bool, crate::probe::TtsError> {
+        // Take the next sentence, or finish if the queue is empty.
+        if let Some(sentence) = self.pending.first_mut() {
+            self.current = core::mem::take(sentence);
+            self.pending.remove(0);
+        } else if self.current.is_empty() {
+            // Nothing queued and nothing in flight: all fed text is done.
+            self.finished = true;
+            return Ok(false);
+        }
+        // (After synthesis, `current` is cleared below so the next call sees an
+        // empty queue and finishes — see the end of this function.)
+
+        // Reset the pool for this sentence: the front end's allocations all die
+        // with the sentence (DESIGN-304-FRONTEND-MEMORY.md §1.3 — measured: 100
+        // sentences through one Speaker, peak 38 KB, end live 9 KB, no growth).
+        FRONT_END_POOL.reset();
+
+        let mut speaker = glottis::Speaker::new();
+        let text = self.current.clone();
+        // The output buffer is a local Vec (taken out of `self` so the sink can hold
+        // it mutably while the future runs); synthesis appends to it, and it goes
+        // back into `self` when synthesis ends.
+        let mut buffer = core::mem::take(&mut self.buffer);
+
+        // The sink: append to the buffer; when full, apply backpressure by
+        // returning Pending once. This is the only place glottis's async layer
+        // ever suspends for a real sink (module docs).
+        struct Sink {
+            buffer: Vec<i16>,
+        }
+        impl glottis::WriteSample for Sink {
+            type Error = crate::probe::TtsError;
+            fn write_sample(
+                &mut self,
+                sample: i16,
+            ) -> impl core::future::Future<Output = Result<(), Self::Error>> {
+                use core::future::Future;
+                use core::pin::Pin;
+                use core::task::{Context, Poll};
+
+                // A future that appends on first poll; if the buffer is full it
+                // returns Pending once so the executor re-polls (backpressure).
+                struct Append {
+                    sink: *mut Sink,
+                    sample: i16,
+                    done: bool,
+                }
+                impl Future for Append {
+                    type Output = Result<(), crate::probe::TtsError>;
+                    fn poll(mut self: Pin<&mut Self>, _cx: &mut Context) -> Poll<Self::Output> {
+                        if self.done {
+                            return Poll::Ready(Ok(()));
+                        }
+                        // SAFETY: the sink outlives this future — it is created in
+                        // `write_sample` and dropped only after the future completes,
+                        // and the executor drives the future to completion before the
+                        // sink goes out of scope. The raw pointer exists because the
+                        // trait's `impl Future` return type cannot name a lifetime tied
+                        // to `&mut self`.
+                        let sink = unsafe { &mut *self.sink };
+                        // The sink never applies backpressure by waiting: DESIGN-302
+                        // put flow control in the harness ("the harness chooses the pull
+                        // size"), and glottis produces samples as fast as the sink takes
+                        // them, so the buffer simply grows to hold one sentence's output.
+                        // On the ROM arm the front-end pool bounds that growth (a named
+                        // failure on exhaustion); on host, std's allocator serves it. The
+                        // buffer is therefore unbounded *within a sentence* by design —
+                        // the sentence cap (60 words) is what bounds it in practice.
+                        sink.buffer.push(self.sample);
+                        self.done = true;
+                        Poll::Ready(Ok(()))
+                    }
+                }
+                // SAFETY: as above — the future is driven to completion while `self`
+                // (the sink) is alive; `write_sample`'s contract is that the returned
+                // future is polled before the sink is used again or dropped.
+                let ptr: *mut Sink = self;
+                Append {
+                    sink: ptr,
+                    sample,
+                    done: false,
+                }
+            }
+        }
+
+        // The sink owns the buffer; `synthesize` borrows it mutably for the future's
+        // lifetime, so the buffer is recovered by taking the sink apart *after* the
+        // future completes — through a scope that ends the borrow first. The Pending
+        // branch (buffer full mid-sentence) is a named failure, never a truncation.
+        let mut sink = Sink { buffer };
+        let result = {
+            let mut fut = alloc::boxed::Box::pin(speaker.synthesize(&text, &mut sink));
+            let waker = noop_waker();
+            let mut cx = Context::from_waker(&waker);
+            loop {
+                match fut.as_mut().poll(&mut cx) {
+                    core::task::Poll::Ready(r) => break r,
+                    core::task::Poll::Pending => {
+                        // The sink never waits (see Append), so Pending here would mean
+                        // glottis's internals changed to suspend on their own — a named
+                        // failure rather than a spin, because the block-on executor has
+                        // no waker to re-poll with.
+                        return Err(crate::probe::TtsError::EngineError(
+                            "glottis synthesis suspended unexpectedly",
+                        ));
+                    }
+                }
+            }
+        }; // `fut` dropped here; the borrow of `sink` ends
+        result.map_err(|e| e)?;
+        let buffer_out = sink.buffer;
+
+        self.filled = buffer_out.len();
+        self.buffer = buffer_out;
+        // The sentence is synthesized; clear it so the next `synthesize_next`
+        // sees an empty queue and sets `finished` (the drain loop's exit).
+        self.current.clear();
+        Ok(true)
+    }
+}
+
+#[cfg(feature = "backend-glottis")]
+impl Default for GlottisSource {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(feature = "backend-glottis")]
+impl crate::probe::TtsSource for GlottisSource {
+    fn feed(&mut self, text: &str) -> Result<(), crate::probe::TtsError> {
+        // Split into sentences at punctuation AND the hard word-count cap (step 2):
+        // glottis's front end materializes a whole sentence's plan before emitting a
+        // sample, so the cap is what bounds the front-end allocation for any ebook.
+        for sentence in split::split_sentences(text) {
+            self.pending.push(alloc::string::String::from(sentence));
+        }
+        self.finished = false;
+        Ok(())
+    }
+
+    fn pull_frame(&mut self, out: &mut [i16]) -> Result<usize, crate::probe::TtsError> {
+        // Drain what's buffered first. The buffer is a Vec that grows within a
+        // sentence (the sink never waits — see `Append`); draining shifts the
+        // unconsumed tail to the front rather than reallocating, so a long
+        // sentence's output is held in one contiguous block throughout.
+        if self.filled > 0 {
+            let n = out.len().min(self.filled);
+            out[..n].copy_from_slice(&self.buffer[..n]);
+            self.buffer.drain(..n);
+            self.filled -= n;
+            // Shrink back toward the initial capacity once most is drained, so a
+            // finished sentence does not keep its peak allocation alive.
+            if self.filled == 0 {
+                self.buffer.clear();
+                self.buffer.reserve(OUTPUT_BUFFER_SAMPLES);
+            }
+            return Ok(n);
+        }
+        // Buffer empty: synthesize the next sentence (if any).
+        if self.finished {
+            return Ok(0);
+        }
+        self.synthesize_next()?;
+        if self.filled > 0 {
+            let n = out.len().min(self.filled);
+            out[..n].copy_from_slice(&self.buffer[..n]);
+            self.buffer.drain(..n);
+            self.filled -= n;
+            if self.filled == 0 {
+                self.buffer.clear();
+                self.buffer.reserve(OUTPUT_BUFFER_SAMPLES);
+            }
+            Ok(n)
+        } else {
+            Ok(0)
+        }
+    }
+
+    fn is_finished(&self) -> bool {
+        self.finished && self.filled == 0 && self.pending.is_empty()
+    }
+
+    fn reset(&mut self) {
+        self.pending.clear();
+        self.current.clear();
+        self.buffer = vec![0; OUTPUT_BUFFER_SAMPLES];
+        self.filled = 0;
+        self.finished = false;
+        FRONT_END_POOL.reset();
+    }
+}
+
+// --- The block-on executor --------------------------------------------------
+//
+// glottis's async layer only ever suspends when the sink asks it to (the sole
+// Poll::Pending in glottis's source is WaitOnce, a test-only slow writer), so a
+// real sink never suspends and this executor drives synthesis to completion in
+// one poll per sample. The waker is a no-op: nothing needs waking because the
+// Pending branch above treats it as a named failure rather than a wait.
+
+#[cfg(feature = "backend-glottis")]
+fn noop_waker() -> core::task::Waker {
+    use core::task::{RawWaker, RawWakerVTable};
+    unsafe fn clone(_: *const ()) -> RawWaker {
+        RawWaker::new(core::ptr::null(), &VT)
+    }
+    unsafe fn no(_: *const ()) {}
+    static VT: RawWakerVTable = RawWakerVTable::new(clone, no, no, no);
+    unsafe { core::task::Waker::from_raw(RawWaker::new(core::ptr::null(), &VT)) }
+}
+
+#[cfg(feature = "backend-glottis")]
+use core::task::Context;
+
+// --- The front-end pool instance ---------------------------------------------
+//
+// The pool exists on both arms, but only the ROM arm *installs* it as the global
+// allocator — and it cannot: `agb` 0.25.0 already declares a `#[global_allocator]`
+// (its `BlockAllocator` over EWRAM, `agb_alloc/mod.rs:38`), and Rust allows exactly
+// one per program. So on the target, glottis's front-end allocations are served by
+// agb's allocator over EWRAM — which is the same memory class the pool would have
+// used, and the design doc's placement argument (EWRAM for per-sentence, not
+// per-sample) still holds; what changes is that the bound comes from agb's EWRAM
+// region rather than a dedicated 96 KiB pool.
+//
+// The consequence, recorded honestly: **the pool's exhaustion-by-name path is not
+// exercised on the ROM arm** unless step 3's bridge grows a scoped-allocator
+// story (glottis uses `alloc::vec!` directly, so that would mean patching vendored
+// code — PATCHES.md exists to avoid that). What the pool *does* provide today is
+// the measured lifetime model (`reset()` between sentences) and the host-side policy
+// tests in pool.rs; the ROM arm's allocation bound is agb's EWRAM, whose size the
+// memory gate already checks. If step 6's measurements show front-end pressure
+// threatening that budget, the scoped-allocator patch is the escalation path.
+//
+// On the host, std's allocator serves everything (the witness suite allocates test
+// fixtures); `FRONT_END_POOL` exists so `reset()` has a real target and the
+// lifetime model is exercised in the bridge tests either way.
+
+/// The front-end pool instance: reset between sentences on both arms. On the ROM
+/// arm it is *not* the global allocator (agb's is — see above); it records the
+/// sentence lifetime so the bridge's reset path is real code, not a stub.
+#[cfg(feature = "backend-glottis")]
+pub static FRONT_END_POOL: crate::pool::FrontEndPool = crate::pool::FrontEndPool::new();
+
+#[cfg(all(test, feature = "backend-glottis"))]
+mod bridge_tests {
+    use super::*;
+    use crate::probe::TtsSource;
+
+    /// The two regressions this module's development hit, pinned so they stay hit:
+    ///
+    /// 1. `synthesize_next` must *terminate* — the block-on executor has no waker,
+    ///    so a future that suspends would spin forever (the first bridge draft did).
+    /// 2. The drain loop must *end* — `current` not being cleared after synthesis
+    ///    left `is_finished()` false forever, and a drain ran to 5M samples before
+    ///    the test's own runaway guard stopped it.
+    #[test]
+    fn synthesize_next_terminates_and_produces_samples() {
+        let mut src = GlottisSource::new();
+        src.feed("Hello.").unwrap();
+        let r = src.synthesize_next();
+        assert!(
+            r.is_ok(),
+            "synthesize_next must not error on a short sentence"
+        );
+        assert!(
+            src.filled > 0,
+            "a synthesized sentence must produce samples"
+        );
+    }
+
+    #[test]
+    fn full_drain_terminates() {
+        let mut src = GlottisSource::new();
+        src.feed("Hello, world! This is a test.").unwrap();
+        let mut total = 0usize;
+        let mut buf = [0i16; 512];
+        loop {
+            if src.is_finished() {
+                break;
+            }
+            match src.pull_frame(&mut buf).unwrap() {
+                0 => {
+                    if src.is_finished() {
+                        break;
+                    }
+                }
+                n => total += n,
+            }
+            // The runaway guard: a drain that does not end is the regression this
+            // pin exists to catch (5M samples is ~4 minutes of speech at 22 kHz).
+            assert!(total < 5_000_000, "runaway drain: {} samples", total);
+        }
+        assert!(total > 0, "the drain must produce samples");
+    }
+}

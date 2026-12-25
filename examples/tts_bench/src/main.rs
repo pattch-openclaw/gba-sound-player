@@ -244,11 +244,17 @@ mod rom {
 
         // Drain via streaming loop with ring flow control.
         //
-        // For the smoke test, the stub source produces all samples immediately after
-        // feed(), so is_finished() will be false until we've drained everything. The
-        // ring is large enough (16384 samples) that free_samples() never hits zero for
-        // this short text (~2900 samples), so the flow-control branch is exercised but
-        // never actually blocks.
+        // The stub source produces all samples immediately after feed(), so its
+        // is_finished() flips once everything is drained and the ring (4096 samples)
+        // never fills for the ~2900-sample smoke text. A real engine (glottis, step 3)
+        // produces far more samples than the ring holds, so the ring-full branch is
+        // reached for real: nothing drains the FIFO here (no audio chain is armed in
+        // the scaffold), so once the ring fills the loop must *stop* rather than spin —
+        // spinning burned 23.8M warning lines on the glottis arm before this was fixed.
+        // The verdict is still reachable: total_samples counts what was pushed, and the
+        // hash folds what was synthesized, so a full ring ends the walk with a real
+        // (if partial) measurement rather than an endless one.
+        let mut ring_full_noted = false;
         loop {
             if source.is_finished() {
                 break;
@@ -257,10 +263,17 @@ mod rom {
             // Flow control: only pull if ring has room.
             let free = feed.free_samples();
             if free == 0 {
-                // Ring full; in a real player this would yield to vblank/DMA.
-                // For the smoke test with stub, this shouldn't happen (ring >> text).
-                agb::println!("[tts-bench] WARNING: ring full, spinning");
-                continue;
+                // Ring full and nothing drains it (the scaffold arms no audio chain):
+                // stop the walk. One line, then exit — not a spin.
+                if !ring_full_noted {
+                    agb::println!(
+                        "[tts-bench] ring full ({} samples pushed); stopping the walk — \
+                         the scaffold arms no audio chain to drain it",
+                        total_samples
+                    );
+                    ring_full_noted = true;
+                }
+                break;
             }
 
             let batch = staging.len().min(free);
@@ -341,11 +354,19 @@ mod rom {
         //
         // The backend name rides along (#303): a surviving log artifact says which
         // engine produced the number, and a stub run is labelled as such so its
-        // PASS can never be read as an engine measurement.
+        // PASS can never be read as an engine measurement. The label tracks the
+        // backend: the stub synthesizes nothing real, while glottis (step 3) does —
+        // so "no real synthesis yet" is true of one and false of the other, and a
+        // log that says the same thing for both would misreport the glottis run.
+        #[cfg(feature = "backend-glottis")]
+        let label = "real synthesis, not yet measured";
+        #[cfg(not(feature = "backend-glottis"))]
+        let label = "no real synthesis yet";
         agb::eprintln!(
-            "[tts-bench] {} — backend={} (no real synthesis yet)",
+            "[tts-bench] {} — backend={} ({})",
             if pass { "PASS" } else { "FAIL" },
-            ActiveBackend::NAME
+            ActiveBackend::NAME,
+            label
         );
 
         // Loop forever: mgba-test-runner kills on timeout, and the log's

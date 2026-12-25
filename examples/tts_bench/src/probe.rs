@@ -295,44 +295,22 @@ impl Backend for StubBackend {
     }
 }
 
-/// The glottis backend — **not yet implemented** (placeholder, #303).
+/// The glottis backend — the real engine, wired through the streaming seam
+/// (ladder step 3). The placeholder this replaces refused loudly at the seam;
+/// [`crate::backend_glottis::GlottisSource`] now synthesizes for real.
 ///
-/// The feature exists so the selection machinery is exercised end to end before
-/// any engine is vendored: `TTS_BACKEND=glottis make tts-bench-rom` compiles and
-/// fails *here*, at the seam, rather than linking an engine and running the stub.
-/// Vendoring glottis-tts replaces this body with a real `TtsSource` impl over the
-/// engine; until then it refuses loudly instead of pretending to synthesize.
-///
-/// Its chain clock is already declared (#304): see [`crate::backend_glottis`].
+/// Its chain clock is declared (#304): see [`crate::backend_glottis`].
 #[cfg(feature = "backend-glottis")]
 pub struct GlottisBackend;
 
 #[cfg(feature = "backend-glottis")]
 impl Backend for GlottisBackend {
     const NAME: &'static str = "glottis";
-    type Source = GlottisSource;
+    type Source = crate::backend_glottis::GlottisSource;
 
-    fn new_source() -> GlottisSource {
-        unimplemented!("glottis backend not yet vendored (issue #303 guard)")
+    fn new_source() -> Self::Source {
+        crate::backend_glottis::GlottisSource::new()
     }
-}
-
-/// Placeholder source for [`GlottisBackend`]; replaced when glottis is vendored.
-#[cfg(feature = "backend-glottis")]
-pub struct GlottisSource;
-
-#[cfg(feature = "backend-glottis")]
-impl TtsSource for GlottisSource {
-    fn feed(&mut self, _text: &str) -> Result<(), TtsError> {
-        Err(TtsError::EngineError("glottis backend not yet vendored"))
-    }
-    fn pull_frame(&mut self, _out: &mut [i16]) -> Result<usize, TtsError> {
-        Err(TtsError::EngineError("glottis backend not yet vendored"))
-    }
-    fn is_finished(&self) -> bool {
-        false
-    }
-    fn reset(&mut self) {}
 }
 
 // --- The backend-selection guard (#303) -------------------------------------
