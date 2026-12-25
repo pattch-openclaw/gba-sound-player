@@ -224,6 +224,10 @@ The measurement discipline (IRQ-off windows, empty-window calibration, division-
 This scaffold builds, boots and passes its gates, but three structural gaps mean it cannot yet produce a
 trustworthy number. Each is tracked as an issue; none blocks the scaffolding merge.
 
+The research that informs #302's redesign — what MBROLA, Mimbrola and glottis-tts actually
+do at their synthesis boundary, and what that means for the seam — is documented in
+[`RESEARCH-STREAMING-SHAPE.md`](RESEARCH-STREAMING-SHAPE.md).
+
 | Issue | Gap |
 |---|---|
 | [#302](https://github.com/pattch-openclaw/gba-sound-player/issues/302) | The seam is **batch-shaped**; the measurement is streaming. The corpus is ~1.5 M samples against a 4,096-sample buffer, so a first run silently truncates to 2.7% — and batch RTF cannot show a live underflow either way. |
