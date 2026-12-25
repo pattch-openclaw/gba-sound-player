@@ -50,14 +50,27 @@ extern crate alloc;
 /// folding it, which a local copy did not.
 pub use gba_playback::checksum;
 
-/// The audio-chain geometry: `ticks_per_sample` is derived from [`RATE_HZ`] rather
-/// than stated independently, and every figure below is arithmetic on the two.
+/// The audio-chain geometry: **`ticks_per_sample` is declared, the rate is derived**
+/// (issue #304). Every figure below is arithmetic on the declaration.
 ///
-/// ## The rate belongs to the engine being measured
+/// ## Why tps-first
+///
+/// The hardware's primitive is timer0's overflow amount — a plain 16-bit register:
+/// `rate = MIXER_TICK_HZ / reload`. An earlier draft of this module went the other
+/// way (declare `RATE_HZ`, derive `tps`) and pinned the rate to a power-of-two
+/// divisor of 2²⁴, which made "declare `tps = 761`, get ≈22,046 Hz" a **compile
+/// error** — exactly the per-engine rate the crate's fairness rule asks for. The
+/// declaration is now the reload itself; the rate is what it means.
+///
+/// ## The clock belongs to the backend being measured (#304)
 ///
 /// Nothing here synthesizes or decodes a fixed format, so no stream dictates the
 /// chain's rate — it is a free variable, and one of the knobs available for fitting
-/// an engine's compute budget. [`RATE_HZ`] is a placeholder; configure it per engine.
+/// an engine's compute budget. Each backend declares its own clock through the
+/// [`Clock`] trait (see `backend_stub` / `backend_glottis`); the crate-level
+/// [`TICKS_PER_SAMPLE`] etc. are re-exports of the **selected** backend's clock, so
+/// the ROM and any harness code read one set of figures regardless of which engine
+/// is linked.
 ///
 /// An engine whose native rate differs from the chain's has three ways to bridge the
 /// gap, in rough order of preference: **move the chain's rate** toward the engine's
@@ -69,13 +82,14 @@ pub use gba_playback::checksum;
 /// `ticks_per_sample = 761` programs the chain to 22,046.276 Hz — within −0.3 cents,
 /// inaudible, with no conversion anywhere.
 ///
-/// **A non-power-of-two rate is expressible here.** Timer0's overflow amount is a
-/// plain 16-bit register, so at `tps = 761` every sample period is *exactly* 761 CPU
-/// cycles: the rate quantizes and holds for the whole track. What it costs instead is
-/// the UI clock — `gba-playback`'s `nodiv::seconds_at` is a shift, exact only for
-/// power-of-two rates, so such a rate needs a reciprocal multiply (the `bar_recip`
-/// pattern) and carries a bounded ~1 s timing error unless its bake-time constant is
-/// rounded.
+/// **A non-power-of-two rate is expressible here.** At `tps = 761` every sample
+/// period is *exactly* 761 CPU cycles: the rate quantizes and holds for the whole
+/// track, with no accumulating drift. What it costs instead is the UI clock —
+/// `gba-playback`'s `nodiv::seconds_at` is a shift, exact only for power-of-two
+/// rates, so such a rate needs a reciprocal multiply (the `bar_recip` pattern) and
+/// carries a bounded ~1 s timing error unless its bake-time constant is rounded.
+/// [`RATE_LOG2`] is `None` for those clocks: there is no shift to take, and the
+/// consumer must bring its own reciprocal rather than silently truncating.
 pub mod rate {
     /// The GBA mixer clock: 16.78 MHz / 16 exactly, i.e. `2^24` Hz.
     ///
@@ -83,90 +97,218 @@ pub mod rate {
     /// sets the reload as `16777216 / frequency`) without naming it.
     pub const MIXER_TICK_HZ: u32 = 16_777_216;
 
-    /// The playback rate, Hz. **A starting point, not a recommendation.**
+    /// A backend's declared chain clock: timer0's overflow amount, in CPU ticks per
+    /// output sample.
     ///
-    /// This value exists so the scaffold has some working geometry to build and boot
-    /// with; it is a fallback until an engine is integrated, and each TTS engine
-    /// should be configured at whatever rate its own measurements point to.
-    pub const RATE_HZ: u32 = 16_384;
+    /// This is the *declaration*; [`rate_of`] derives what it means. Each backend
+    /// declares one (issue #304); the selected backend's clock is re-exported at
+    /// crate level as [`TICKS_PER_SAMPLE`], [`RATE_HZ_X1000`] and friends.
+    pub trait Clock {
+        /// Timer0 overflow amount: CPU ticks per output sample. The hardware takes
+        /// a plain `u16`, so any value in range is expressible — 761 included.
+        const TICKS_PER_SAMPLE: u16;
 
-    /// Timer ticks per output sample: `MIXER_TICK_HZ / RATE_HZ`, exact.
-    ///
-    /// Derived, not declared. This is timer0's overflow amount and the RTF
-    /// denominator (`cycles / (samples × TICKS_PER_SAMPLE)`).
-    pub const TICKS_PER_SAMPLE: u32 = MIXER_TICK_HZ / RATE_HZ;
+        /// Samples per DMA period (one feeder chunk). Must be a whole number of
+        /// 4-sample FIFO words, because the sound DMA transfers words.
+        const CHUNK_SAMPLES: u32;
+    }
 
-    /// Samples per DMA period (one feeder chunk). Must be a whole number of
-    /// 4-sample FIFO words, because the sound DMA transfers words.
-    pub const CHUNK_SAMPLES: u32 = 512;
+    /// The playback rate in **milli-Hz** for a declared clock: `MIXER_TICK_HZ ×
+    /// 1000 / tps`, truncated. A rational, not an approximation of one — the exact
+    /// rate is `MIXER_TICK_HZ / tps` Hz; this is its integer millihertz form for
+    /// printing and comparison without floats.
+    #[must_use]
+    pub const fn rate_of_x1000<C: Clock>() -> u32 {
+        (MIXER_TICK_HZ as u64 * 1_000 / C::TICKS_PER_SAMPLE as u64) as u32
+    }
 
-    /// Cycles one period of audio costs: `CHUNK_SAMPLES × TICKS_PER_SAMPLE`.
-    pub const PERIOD_CYCLES: u32 = CHUNK_SAMPLES * TICKS_PER_SAMPLE;
+    /// The playback rate in Hz for a declared clock, truncated (`MIXER_TICK_HZ /
+    /// tps`). Exact only when `tps` divides the mixer clock; [`rate_of_x1000`] and
+    /// [`rate_error_ppm_of`] carry the rest.
+    #[must_use]
+    pub const fn rate_of<C: Clock>() -> u32 {
+        MIXER_TICK_HZ / C::TICKS_PER_SAMPLE as u32
+    }
 
-    /// 32-bit words per DMA transfer: `CHUNK_SAMPLES / 4`.
-    pub const DMA_WORDS: u32 = CHUNK_SAMPLES / 4;
+    /// The signed error of a declared clock against an engine's native rate, in
+    /// parts per million: `(rate_of − native_hz) × 10⁶ / native_hz`. This is the
+    /// figure that decides whether "move the chain toward the engine" is acceptable
+    /// (glottis at `tps = 761`: −17 ppm, i.e. −0.3 cents — inaudible).
+    #[must_use]
+    pub const fn rate_error_ppm_of<C: Clock>(native_hz: u32) -> i64 {
+        ((rate_of::<C>() as i64 - native_hz as i64) * 1_000_000) / native_hz as i64
+    }
 
-    /// log2 of [`RATE_HZ`] — the shift arithmetic in `gba-playback::nodiv` needs
-    /// the rate to be a power of two, which this clock is.
-    pub const RATE_LOG2: u32 = 14;
+    /// Whether the derived rate is a power of two — i.e. whether
+    /// `gba-playback::nodiv`'s shift arithmetic (`seconds_at`) is exact for this
+    /// clock. `false` for every other declaration: the consumer must bring a
+    /// reciprocal (`bar_recip`) rather than silently truncating through a wrong
+    /// shift.
+    #[must_use]
+    pub const fn rate_is_pow2<C: Clock>() -> bool {
+        rate_of::<C>().is_power_of_two()
+    }
 
-    // The rate contract, checked here rather than trusted. These pin the
-    // *arithmetic*: that the derived figures agree with the declared rate, and that
-    // the shift-based UI clock is exact for a power-of-two clock.
-    //
-    // They are deliberately NOT a ban on non-power-of-two rates — `tps = 761` is a
-    // legal timer reload and the point of the per-engine rule above. A rate that
-    // does not divide [`MIXER_TICK_HZ`] exactly simply has to bring its own
-    // reciprocal for `seconds_at`, which is why the exactness asserts below are
-    // scoped to this module's declared clock rather than to every possible one.
+    /// log2 of the derived rate, **only when the rate is a power of two** — the
+    /// shift arithmetic in `gba-playback::nodiv` needs it, and only such clocks have
+    /// one. `None` for every other declaration: the consumer must bring a reciprocal
+    /// (`bar_recip`) rather than silently truncating through a wrong shift.
+    #[must_use]
+    pub const fn rate_log2_of<C: Clock>() -> Option<u32> {
+        let r = rate_of::<C>();
+        if r.is_power_of_two() {
+            Some(r.ilog2())
+        } else {
+            None
+        }
+    }
+
+    /// Cycles one period of audio costs for a declared clock:
+    /// `CHUNK_SAMPLES × TICKS_PER_SAMPLE`.
+    #[must_use]
+    pub const fn period_cycles_of<C: Clock>() -> u32 {
+        C::CHUNK_SAMPLES * C::TICKS_PER_SAMPLE as u32
+    }
+
+    /// 32-bit words per DMA transfer for a declared clock: `CHUNK_SAMPLES / 4`.
+    #[must_use]
+    pub const fn dma_words_of<C: Clock>() -> u32 {
+        C::CHUNK_SAMPLES / 4
+    }
+
+    // The contract, checked here rather than trusted — scoped to each declaration's
+    // own arithmetic, not to one global power-of-two rate (#304).
     const _: () = assert!(MIXER_TICK_HZ == 1 << 24);
-    const _: () = assert!(
-        MIXER_TICK_HZ % RATE_HZ == 0,
-        "this arm's rate must divide the mixer clock exactly"
-    );
-    const _: () = assert!(TICKS_PER_SAMPLE * RATE_HZ == MIXER_TICK_HZ);
-    const _: () = assert!(1 << RATE_LOG2 == RATE_HZ);
-    const _: () = assert!(RATE_HZ >= 8_192 && RATE_HZ <= 65_536);
-    const _: () = assert!(
-        CHUNK_SAMPLES % 4 == 0,
-        "the sound DMA transfers whole words"
-    );
-    const _: () = assert!(DMA_WORDS * 4 == CHUNK_SAMPLES);
 
-    /// Period length in milliseconds, derived from [`PERIOD_CYCLES`].
+    /// Period length in milliseconds for a declared clock, derived from
+    /// [`period_cycles_of`].
     ///
     /// Integer arithmetic on a compile-time constant: the ROM prints this once at
     /// boot, so the divide is not on any measured path.
     #[must_use]
-    pub const fn period_ms() -> u32 {
-        PERIOD_CYCLES * 1_000 / MIXER_TICK_HZ
+    pub const fn period_ms<C: Clock>() -> u32 {
+        period_cycles_of::<C>() * 1_000 / MIXER_TICK_HZ
     }
 
     /// Period length in milliseconds scaled by 100, for a two-decimal print without
     /// a float: `period_ms_x100()` of 3125 means 31.25 ms.
     ///
-    /// Widened to `u64` because `PERIOD_CYCLES × 100_000` overflows `u32` at this
-    /// clock (524,288 × 100,000); the result fits easily.
+    /// Widened to `u64` because `period_cycles × 100_000` overflows `u32` at the
+    /// largest legal clocks (65,535 × 512 × 100,000); the result fits easily.
     #[must_use]
-    pub const fn period_ms_x100() -> u32 {
-        ((PERIOD_CYCLES as u64) * 100_000 / (MIXER_TICK_HZ as u64)) as u32
+    pub const fn period_ms_x100<C: Clock>() -> u32 {
+        ((period_cycles_of::<C>() as u64) * 100_000 / (MIXER_TICK_HZ as u64)) as u32
+    }
+
+    /// The per-declaration contract, as a const fn so every backend's clock gets
+    /// checked by calling it from its own module:
+    ///
+    /// - `tps` fits the hardware's `u16` reload (it does by type) and lands the
+    ///   derived rate in the range this crate's chain supports (8,192–65,536 Hz);
+    /// - the chunk is a whole number of DMA words.
+    #[must_use]
+    pub const fn check<C: Clock>() {
+        assert!(
+            rate_of::<C>() >= 8_192 && rate_of::<C>() <= 65_536,
+            "declared tps lands the rate outside 8,192–65,536 Hz"
+        );
+        assert!(
+            C::CHUNK_SAMPLES % 4 == 0,
+            "the sound DMA transfers whole words"
+        );
+        assert!(dma_words_of::<C>() * 4 == C::CHUNK_SAMPLES);
     }
 }
+
+// --- The selected backend's clock (#304) ------------------------------------
+//
+// Exactly one `backend-*` feature is on per build (probe.rs refuses otherwise),
+// so exactly one of these re-exports is live. ROM and harness code read these
+// names regardless of which engine is linked — the same discipline as #303's
+// backend selection, applied to the clock.
+
+// The re-export is keyed on the engine features alone, and `backend-stub` is
+// defined as *not* an engine feature (it names no engine dependency). That keeps
+// the two guards orthogonal: probe.rs refuses a build with no backend at all,
+// main.rs refuses two *engine* features together, and this line picks the engine
+// when one is on — so `--features backend-stub,backend-glottis` resolves to
+// glottis here and trips main.rs's mutual-exclusion error by name, rather than
+// silently selecting stub or failing to resolve at all.
+#[cfg(feature = "backend-glottis")]
+pub use crate::backend_glottis::GlottisClock as SelectedClock;
+#[cfg(not(feature = "backend-glottis"))]
+pub use crate::backend_stub::StubClock as SelectedClock;
+
+/// The selected backend's declared timer0 overflow amount (ticks per sample).
+pub const fn ticks_per_sample() -> u16 {
+    <SelectedClock as rate::Clock>::TICKS_PER_SAMPLE
+}
+
+/// The selected backend's playback rate in Hz (truncated).
+#[must_use]
+pub const fn rate_hz() -> u32 {
+    rate::rate_of::<SelectedClock>()
+}
+
+/// The selected backend's playback rate in milli-Hz.
+#[must_use]
+pub const fn rate_hz_x1000() -> u32 {
+    rate::rate_of_x1000::<SelectedClock>()
+}
+
+/// Whether the selected backend's rate is a power of two (the shift-exact case).
+#[must_use]
+pub const fn rate_is_pow2() -> bool {
+    rate::rate_is_pow2::<SelectedClock>()
+}
+
+/// log2 of the selected backend's rate, `None` when it is not a power of two.
+#[must_use]
+pub const fn rate_log2() -> Option<u32> {
+    rate::rate_log2_of::<SelectedClock>()
+}
+
+/// Samples per DMA period for the selected backend's clock.
+pub const fn chunk_samples() -> u32 {
+    <SelectedClock as rate::Clock>::CHUNK_SAMPLES
+}
+
+/// Cycles one period of audio costs, for the selected backend's clock.
+#[must_use]
+pub const fn period_cycles() -> u32 {
+    rate::period_cycles_of::<SelectedClock>()
+}
+
+/// 32-bit words per DMA transfer, for the selected backend's clock.
+#[must_use]
+pub const fn dma_words() -> u32 {
+    rate::dma_words_of::<SelectedClock>()
+}
+
+// The selection contract: the chosen backend's clock must satisfy the same
+// per-declaration checks every backend's does (#304).
+const _: () = rate::check::<SelectedClock>();
 
 pub mod probe;
 pub mod stats;
 
 // Backend modules are gated behind Cargo features. Only one backend is linked
-// into any given ROM build. The default feature ("backend-stub") selects the
-// stub source; future engines add their own features and modules here.
+// into any given ROM build, and each declares the chain clock it wants (#304):
+// its `Clock` impl carries `TICKS_PER_SAMPLE` / `CHUNK_SAMPLES`, and lib.rs
+// re-exports the selected backend's figures under stable names.
 //
-// Example for a future glottis backend:
-//   #[cfg(feature = "backend-glottis")]
-//   pub mod glottis_backend;
+//   #[cfg(feature = "backend-stub")]    pub mod backend_stub;
+//   #[cfg(feature = "backend-glottis")] pub mod backend_glottis;
+//   #[cfg(feature = "backend-mbrola")]  pub mod backend_mbrola;
 //
-// Each backend module implements TtsSource and is selected at build time via
-// --features. The measurement harness (synthesize_to_buffer, cycle windows)
-// is generic over impl TtsSource, so it drives every backend identically.
+// Each backend module implements `TtsSource` and `rate::Clock`, and is selected
+// at build time via --features. The measurement harness drives every backend
+// identically through the streaming seam.
+
+#[cfg(feature = "backend-glottis")]
+pub mod backend_glottis;
+#[cfg(feature = "backend-stub")]
+pub mod backend_stub;
 
 // The corpus module will be generated by a bake step (see assets/README.md):
 // it carries `assets/moby-dick-stub.txt` normalized to the engine's encoding, plus
