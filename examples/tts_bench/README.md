@@ -235,7 +235,7 @@ flow control, and the host witness validates output against an FNV-1a pin. See:
 | Issue | Gap | Status |
 |---|---|---|
 | ~~[#302](https://github.com/pattch-openclaw/gba-sound-player/issues/302)~~ | ~~The seam is **batch-shaped**; the measurement is streaming.~~ | ✅ **Landed** (commits `07cd2f1`, `3eb863a`, `e69f5c0`) |
-| [#303](https://github.com/pattch-openclaw/gba-sound-player/issues/303) | `main.rs` instantiates `StubSource` unconditionally; the backend feature system is a comment. A `TTS_BACKEND=<engine>` build would link the engine, run the stub, and print `PASS`. | Open |
+| ~~[#303](https://github.com/pattch-openclaw/gba-sound-player/issues/303)~~ | ~~`main.rs` instantiates `StubSource` unconditionally; the backend feature system is a comment. A `TTS_BACKEND=<engine>` build would link the engine, run the stub, and print `PASS`.~~ | ✅ **Landed** — exactly one `backend-*` feature must be selected (none = `compile_error!`, two engines = `compile_error!`), and every log's first line and verdict name the active backend (`backend: stub` / `backend=stub`). The `CORPUS` loose end is deferred to the baking step below. |
 | [#304](https://github.com/pattch-openclaw/gba-sound-player/issues/304) | The `rate` module derives rate→tps and pins to power-of-two divisors of 2²⁴, so a per-engine rate is a build failure — and there is no per-backend clock selection. | Open |
 
 ## Next steps (after the above)

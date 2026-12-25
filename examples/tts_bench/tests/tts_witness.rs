@@ -201,7 +201,11 @@ fn streaming_deterministic_hash_pin() {
     let mut hash2 = Fnv1a64::new();
     fold_mono_i16le(&mut hash2, &samples2);
 
-    assert_eq!(pin, hash2.finish(), "same input must produce same output hash");
+    assert_eq!(
+        pin,
+        hash2.finish(),
+        "same input must produce same output hash"
+    );
 
     // Print the pin so it can be recorded for ROM verification.
     // (This is informational; the assertion above is the gate.)
@@ -228,7 +232,11 @@ fn streaming_different_text_produces_different_hash() {
     // unequal-length inputs would differ by length alone and this would pass even
     // if the waveform ignored the text entirely — which is exactly the defect it
     // exists to catch.
-    assert_eq!(samples1.len(), samples2.len(), "both texts must synthesize the same sample count");
+    assert_eq!(
+        samples1.len(),
+        samples2.len(),
+        "both texts must synthesize the same sample count"
+    );
     assert_ne!(h1.finish(), h2.finish(), "different text → different hash");
 }
 

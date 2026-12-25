@@ -259,6 +259,100 @@ impl TtsSource for StubSource {
     }
 }
 
+/// The build's active backend, selected by Cargo features.
+///
+/// Issue #303: the ROM must never be able to report a measurement for an engine
+/// it did not run. Exactly one `backend-*` feature may be on per build; if none
+/// is, the crate does not compile (see the `compile_error!` below) rather than
+/// silently falling back to a stub and printing PASS.
+pub trait Backend: 'static {
+    /// The backend's name, as it must appear in every log line of a measurement
+    /// run — "which engine produced this number" is answerable from the log alone.
+    const NAME: &'static str;
+
+    /// Construct a fresh source for this backend.
+    fn new_source() -> Self::Source;
+
+    /// The concrete streaming source type this backend drives.
+    type Source: TtsSource;
+}
+
+/// The stub backend — the scaffold's deterministic synthetic source.
+///
+/// It is a *named* backend, not an absence of one: selecting it compiles and
+/// runs like any other, but its log lines say `backend=stub` so a number
+/// produced by it can never be mistaken for an engine measurement (#303).
+#[cfg(feature = "backend-stub")]
+pub struct StubBackend;
+
+#[cfg(feature = "backend-stub")]
+impl Backend for StubBackend {
+    const NAME: &'static str = "stub";
+    type Source = StubSource;
+
+    fn new_source() -> StubSource {
+        StubSource::new()
+    }
+}
+
+/// The glottis backend — **not yet implemented** (placeholder, #303).
+///
+/// The feature exists so the selection machinery is exercised end to end before
+/// any engine is vendored: `TTS_BACKEND=glottis make tts-bench-rom` compiles and
+/// fails *here*, at the seam, rather than linking an engine and running the stub.
+/// Vendoring glottis-tts replaces this body with a real `TtsSource` impl over the
+/// engine; until then it refuses loudly instead of pretending to synthesize.
+#[cfg(feature = "backend-glottis")]
+pub struct GlottisBackend;
+
+#[cfg(feature = "backend-glottis")]
+impl Backend for GlottisBackend {
+    const NAME: &'static str = "glottis";
+    type Source = GlottisSource;
+
+    fn new_source() -> GlottisSource {
+        unimplemented!("glottis backend not yet vendored (issue #303 guard)")
+    }
+}
+
+/// Placeholder source for [`GlottisBackend`]; replaced when glottis is vendored.
+#[cfg(feature = "backend-glottis")]
+pub struct GlottisSource;
+
+#[cfg(feature = "backend-glottis")]
+impl TtsSource for GlottisSource {
+    fn feed(&mut self, _text: &str) -> Result<(), TtsError> {
+        Err(TtsError::EngineError("glottis backend not yet vendored"))
+    }
+    fn pull_frame(&mut self, _out: &mut [i16]) -> Result<usize, TtsError> {
+        Err(TtsError::EngineError("glottis backend not yet vendored"))
+    }
+    fn is_finished(&self) -> bool {
+        false
+    }
+    fn reset(&mut self) {}
+}
+
+// --- The backend-selection guard (#303) -------------------------------------
+//
+// A build with no `backend-*` feature selected used to link the stub anyway and
+// print PASS — a gate that goes green on an engine that was never exercised.
+// That failure mode is now a compile error. Exactly one backend may be on; if
+// none is, the crate refuses to build. (Two or more is caught by the ROM's
+// `const _: ()` asserts in main.rs, which name both features.)
+
+#[cfg(not(any(
+    feature = "backend-stub",
+    feature = "backend-glottis",
+    feature = "backend-mbrola"
+)))]
+compile_error!(
+    "tts_bench: no TTS backend selected. Build with exactly one of \
+     --features backend-stub (the scaffold's synthetic source), or a future \
+     engine feature such as backend-glottis / backend-mbrola. An unselected \
+     build must not silently run the stub and report PASS (issue #303)."
+);
+
 /// Drive synthesis into a buffer, returning the total samples produced.
 ///
 /// **Deprecated**: this batch-shaped helper is retained only for backward
