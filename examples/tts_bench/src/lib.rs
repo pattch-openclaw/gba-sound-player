@@ -303,6 +303,16 @@ pub mod probe;
 pub mod split;
 pub mod stats;
 
+// The generated corpus module (ladder step 4): written by
+// scripts/tts_corpus_bake.py from the tracked assets/moby-dick-stub.txt, carrying
+// the text plus its FNV-1a 64 pin. Gitignored — a function of a tracked input —
+// so a fresh clone has none; `make tts-test`/`tts-bench-rom` bake it first, and
+// scripts/fmt_with_generated_stub.sh's GENERATED override covers `make check`.
+// The ROM links it and verifies the pin *before* synthesizing, so "host and ROM
+// synthesized the same bytes" is a checked fact rather than a hope.
+#[path = "corpus.rs"]
+pub mod corpus;
+
 // Backend modules are gated behind Cargo features. Only one backend is linked
 // into any given ROM build, and each declares the chain clock it wants (#304):
 // its `Clock` impl carries `TICKS_PER_SAMPLE` / `CHUNK_SAMPLES`, and lib.rs
