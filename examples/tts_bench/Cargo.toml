@@ -56,7 +56,11 @@ path = "src/main.rs"
 test = false
 bench = false
 
+# Standalone workspace: this crate plus the vendored engine (step 1 of
+# LADDER-GLOTTIS-INTEGRATION.md). Config is INHERITED from the repo root — do
+# NOT add a local .cargo/config.toml (see the header comment).
 [workspace]
+members = [".", "vendor/glottis-tts"]
 
 # Feature flags for swapping TTS backends. Each backend is a separate feature
 # so that only one engine's code is linked into any given ROM build. The default
@@ -72,12 +76,21 @@ bench = false
 default = ["backend-stub"]
 backend-stub = []
 # Engine backends (#303). Declared here so the cfg guard in probe.rs and the
-# mutual-exclusion check in main.rs can name them; each is empty until its engine
-# is vendored, at which point it gains the engine's dependency:
-#   backend-glottis = ["dep:glottis"]
-#   backend-mbrola  = ["dep:mbrola-rs"]
-backend-glottis = []
+# mutual-exclusion check in main.rs can name them. A backend feature gains its
+# engine's dependency when the engine is vendored (ladder step 1):
+#
+#   backend-glottis = ["dep:glottis"]   # vendored at vendor/glottis-tts/ (step 1)
+#   backend-mbrola  = ["dep:mbrola-rs"] # not yet vendored
+backend-glottis = ["dep:glottis"]
 backend-mbrola = []
+
+[dependencies.glottis]
+# Vendored source, pinned commit recorded in PATCHES.md. Path dependency so the
+# ROM build is reproducible without network; the workspace member list below
+# makes cargo treat it as part of this workspace.
+path = "vendor/glottis-tts"
+optional = true
+default-features = false
 
 # Same profile choices as examples/opus_spike/: the release build is what
 # later PRs measure, so optimization must match what ships to the emulator.
