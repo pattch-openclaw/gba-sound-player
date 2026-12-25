@@ -873,6 +873,10 @@ opus-test: toolchain-check
 # Future: TTS_BACKEND=glottis builds with --features backend-glottis, etc.
 TTS_BACKEND ?= stub
 TTS_FEATURES := $(if $(filter stub,$(TTS_BACKEND)),,--features backend-$(TTS_BACKEND))
+# The host witness takes the same arm selection as the ROM build, but spelled
+# with --no-default-features so exactly one backend is on (the crate's #303
+# guard refuses none and main.rs refuses two engines together).
+TTS_TEST_FEATURES := $(if $(filter stub,$(TTS_BACKEND)),,--no-default-features --features backend-$(TTS_BACKEND))
 
 tts-bench-rom: format
 	cd $(TTS_BENCH_DIR) && $(CARGO) build --release --target $(TARGET_SPEC) $(TTS_FEATURES)
@@ -886,11 +890,17 @@ tts-bench: tts-bench-rom
 	@grep -q '^\[tts-bench\] PASS' $(TTS_BENCH_LOG) || { echo "tts-bench: harness/pin failure — see $(TTS_BENCH_LOG)"; exit 1; }
 	@echo "tts-bench done: $(TTS_BENCH_LOG)"
 
+# TTS_BACKEND selects the arm this target tests (stub by default, like
+# tts-bench-rom): `make tts-test TTS_BACKEND=glottis` runs the host witness
+# against the vendored engine. The neutral-cwd shape is not cosmetic: run from
+# inside the repo, the root config's build-std leaks to the host target and a
+# source-built core collides with std's prebuilt one (E0152) — the same hazard
+# flac-test's comment names, and the reason every host gate here takes this shape.
 tts-test: toolchain-check
 	@mkdir -p $(GATE_NEUTRAL_CWD)
 	cd $(GATE_NEUTRAL_CWD) && \
-	  $(CARGO) test --manifest-path $(TTS_BENCH_MANIFEST) --target $(HOST_TRIPLE)
-	@echo "tts-test passed: TTS bench scaffold pins hold on the host"
+	  $(CARGO) test --manifest-path $(TTS_BENCH_MANIFEST) --target $(HOST_TRIPLE) $(TTS_TEST_FEATURES)
+	@echo "tts-test passed: TTS bench scaffold pins hold on the host ($(TTS_BACKEND) arm)"
 
 uli-test: toolchain-check
 	cd crates/uli-lite && \

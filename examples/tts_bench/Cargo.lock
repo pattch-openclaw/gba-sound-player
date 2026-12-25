@@ -321,6 +321,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "glottis"
+version = "1.3.0"
+dependencies = [
+ "libm",
+]
+
+[[package]]
 name = "hashbrown"
 version = "0.15.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -651,6 +658,7 @@ dependencies = [
  "agb",
  "gba-audio-hw",
  "gba-playback",
+ "glottis",
 ]
 
 [[package]]

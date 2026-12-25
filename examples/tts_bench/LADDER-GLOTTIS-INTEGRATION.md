@@ -55,6 +55,8 @@ Steps 1–2 are go/no-go shaped: if step 1 finds the dependency tree cannot be m
 
 ## Step 2: Allocator story for the front end
 
+**Design document**: [`DESIGN-304-FRONTEND-MEMORY.md`](DESIGN-304-FRONTEND-MEMORY.md) — the measurements that decide this step (peak heap is ~1 KB/word of *sentence* length, unbounded in glottis; the same text split into sentences costs 15× less; the Speaker retains nothing across calls), the design they point to (harness-owned sentence splitting with a hard word-count cap + a fixed bump pool over reserved EWRAM, not a general allocator), the IWRAM-vs-EWRAM placement rule (hot per-sample state in IWRAM where an A/B says so; the per-sentence pool in EWRAM), and the cap as a declared tuning constant (60 words default, tuned by measurement).
+
 **Goal**: decide and document how glottis's front-end allocations (`Reading` holds `Vec<u8>` tokens and `Vec<String>` texts — RESEARCH §2) are served on target, because the bench has no heap yet (`no_std` + `alloc` is declared in `lib.rs` but nothing supplies one — RESEARCH §4).
 
 **Why it is its own step**: this is a memory-budget decision, and this repo's measured history (AGENTS.md gotcha 13) says placement and lifetime are performance facts, not tidiness. The front end allocates *per sentence*; the synthesis path does not allocate (that is glottis's property worth preserving). So the question is narrow: what serves per-sentence `Vec`/`String`, how big must it be, when is it freed, and what happens on exhaustion?

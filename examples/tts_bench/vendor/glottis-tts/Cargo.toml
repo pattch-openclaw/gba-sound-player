@@ -1,0 +1,46 @@
+[package]
+name = "glottis"
+version = "1.3.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT OR Apache-2.0"
+description = "A no_std formant text-to-speech synthesizer for English and Spanish"
+repository = "https://github.com/rommix0/glottis-tts"
+keywords = ["tts", "text-to-speech", "speech-synthesis", "formant", "speech"]
+categories = ["multimedia::audio", "accessibility", "embedded", "no-std"]
+# the example stays in so its [[example]] target still resolves in the published package
+include = ["/src/**", "/tts_demo.rs", "/README.md", "/LICENSE-*"]
+
+[dependencies]
+libm = "0.2.16"
+
+[features]
+# build at 44100 Hz instead of 22050 Hz, for music hosts: twice the DSP work
+rate-44100 = []
+
+# --- vendoring notes (gba-sound-player, step 1 of LADDER-GLOTTIS-INTEGRATION.md) ---
+#
+# Vendored verbatim from rommix0/glottis-tts @ 8ab2697f63a5765b41d1f212150cb6905b44602b
+# (main, 2026-12-24) with exactly two changes, both recorded in PATCHES.md:
+#   1. the [[example]]/dev-dependency block below is commented out — the example
+#      needs `hound` (a std WAV writer) and this workspace builds for
+#      thumbv4t-gba, where a std example cannot build; the library itself is
+#      no_std + alloc and builds clean for the target unpatched.
+#   2. [profile.dev] is dropped — profiles in a non-workspace-root manifest are
+#      ignored by cargo anyway, and leaving it out avoids a warning.
+#
+# The example stays in the tree (tts_demo.rs) so re-vendoring is a diff, not a
+# merge; run it from an upstream checkout if you want to hear the engine.
+
+# [dev-dependencies]
+# # WAV output for the tts_demo example
+# hound = "3.5.1"
+
+# # the command line for trying the library by hand: cargo run --release --example tts_demo -- "text to speak."
+# [[example]]
+# name = "tts_demo"
+# path = "tts_demo.rs"
+
+# # speech in a plain cargo run or cargo test is too slow to wait on unoptimized
+# [profile.dev]
+# opt-level = 3
