@@ -10,24 +10,66 @@ The go/no-go measurement scaffold for TTS-on-GBA (AUDIOBOOK-PLAYER.md §0). It a
 
 Once an engine is integrated, this ROM measures:
 
-1. **Real-time factor (RTF)**: cycles to synthesize / (samples × 761). Target: RTF ≤ 1.0 (synthesize 1 second of audio in ≤ 1 second of CPU time). Stretch goal: RTF ≤ 0.5 for headroom.
+1. **Real-time factor (RTF)**: cycles to synthesize / (samples × `ticks_per_sample`). Target: RTF ≤ 1.0 (synthesize 1 second of audio in ≤ 1 second of CPU time). Stretch goal: RTF ≤ 0.5 for headroom.
 2. **Memory footprint**: EWRAM and IWRAM usage via `size -A` on the linked ROM.
 3. **ROM footprint**: code + tables + corpus size.
 4. **Audio quality**: subjective assessment via mGBA audio output (intelligible speech).
 
-## Sample rate plan
+## Sample rate
 
-The GBA audio chain will run at **ticks_per_sample = 761**, giving **22,046.28 Hz** playback — within **0.017%** of glottis's native 22,050 Hz. This is inaudible drift: no resampling, no pitch correction, no tempo adjustment needed.
+This crate synthesizes audio in real time — it decodes no codec, so there is no encoded stream whose rate constrains the chain. The playback rate is a free variable, and it belongs to whichever TTS engine is being measured.
+
+**The default is a starting point, not a recommendation.** `src/lib.rs` declares 16,384 Hz so the scaffold has *some* working geometry to build and boot with; it is a sanity-check fallback until an engine is integrated. Nothing here claims that rate is sane for TTS on this hardware, and each engine should be configured at whatever rate suits it once measured.
+
+### Why the rate is per-engine
+
+The question this crate answers is whether an engine can synthesize fast enough to keep a playback buffer fed. Sample rate is one of the knobs available to fit that compute budget — but whether it *is* a knob, and where it should sit, depends entirely on the engine. So:
+
+1. **Configure the rate per engine**, at whatever value that engine's measurements point to.
+2. **Report any rate-conversion work separately** from synthesis cost, so an RTF figure can be read as "synthesis only" or "synthesis + conversion".
+
+### Playing at a rate the engine does not use
+
+An engine whose native rate differs from the chain's has more than one way to bridge the gap, and resampling is only one of them:
+
+| mechanism | cost | effect |
+|---|---|---|
+| **Resample** to the chain's rate | cycles per output sample (~8–20 for linear interpolation) | pitch/tempo preserved; bandwidth limited by the chain's Nyquist |
+| **Play at the wrong rate** — push frames unchanged | none | audio runs fast or slow by the ratio of the two rates |
+| **Move the chain's rate** toward the engine's | none in the audio path | no conversion at all |
+
+The middle option is a real tradeoff, not a mistake: if the two rates are close, the pitch/tempo error is small enough to ignore and it costs nothing. Pushing 22,050 Hz frames through a 16,384 Hz chain runs ~34% fast (about half a semitone), which would be unacceptable — but a fraction of a percent is inaudible.
+
+### Worked example: glottis-tts at `ticks_per_sample = 761`
+
+Glottis synthesizes at **22,050 Hz** natively. Rather than convert, the chain can simply be programmed near that rate:
+
+| timer0 reload | playback rate | error vs 22,050 |
+|---|---|---|
+| 760 (what `agb` picks) | 22,075.284 Hz | +0.115% (+2.0 cents) |
+| **761** | **22,046.276 Hz** | **−0.017%** (−0.3 cents) |
+
+Both are inaudible; 761 is the closer of the two. This needs no resampling and no rate mismatch — it is the third row of the table above, chosen over the other two.
+
+### What a non-power-of-two rate does and does not cost
+
+- **It does not drift.** Timer0's overflow amount is a plain 16-bit register; at `tps = 761` every sample period is *exactly* 761 CPU cycles, so sample *N* always begins at cycle *N*×761. The rate quantizes (22,046.276 Hz rather than 22,050) and holds there for the whole track.
+- **It does cost the UI clock.** `gba-playback`'s `nodiv::seconds_at` is a *shift* (`pos >> RATE_LOG2`), exact only when the rate is a power of two. At 761 ticks/sample there is no such shift, so samples→seconds needs a reciprocal multiply instead — the `bar_recip` pattern. Measured over ~700 s of audio at this rate that reciprocal can lag the true floor by **1 second**; a rounding term on the bake-time constant removes it.
+
+### The chain this scaffold builds at today
+
+No engine is integrated, so the default arm is the placeholder above:
 
 | Parameter | Value | Notes |
 |-----------|-------|-------|
-| ticks_per_sample | 761 | u16, fits in timer0 overflow |
-| Playback rate | 22,046.28 Hz | 16,777,216 / 761 |
-| Drift from glottis native | −0.017% | Inaudible |
-| chunk_samples | 768 | ~34.8 ms period (584,448 cycles) |
-| Cycles per sample | 761 | The RTF denominator |
+| Playback rate | 16,384 Hz | placeholder default — see above |
+| ticks_per_sample | 1,024 | derived: 16,777,216 / 16,384 |
+| chunk_samples | 512 | 31.25 ms period (524,288 cycles) |
+| dma_words | 128 | derived: chunk_samples / 4 |
 
-**Why not 16,384 or 32,768 Hz?** Those are the album player's declared clock profiles, but they introduce −25.7% or +48.6% pitch/tempo drift. For a benchmark, we want to measure the engine as-is, without confounding artifacts. For the full audiobook player later, we can revisit (the drift is acceptable for speech per the AUDIOBOOK-PLAYER.md discussion).
+`src/lib.rs`'s `rate` module derives every figure from the declared rate and pins the arithmetic with `const _: () = assert!`, so a rate whose derivation does not hold is a compile error rather than a measurement artifact.
+
+**The module cannot yet express a per-engine rate.** It derives *rate → ticks_per_sample*, and its asserts pin the rate to a power-of-two divisor of 2²⁴ — so declaring `tps = 761` today is a **build failure, not a measurement**, and there is no per-backend clock selection. The hardware is not the limit: the playback chain programs timer0 from an arbitrary `u16` reload via `gba-audio-hw`, so any rate near 22 kHz is reachable within ~0.07%. Restructuring the module to be tps-first, and making the clock a per-feature selection, is tracked as **#304**.
 
 ## Benchmark procedure (once an engine is integrated)
 
@@ -39,11 +81,13 @@ Following the repo's correctness-before-speed discipline:
 
 3. **ROM decode proof**: Run the same synthesis on-target, verify the output hash matches the host pin. A fast wrong decode measures nothing.
 
-4. **Cycle harness** (`make tts-bench`): Time the synthesis inside IRQ-off windows using the timer2/timer3 cascade counter (same mechanism as `uli_bench`). Report:
+4. **Cycle harness** (`make tts-bench`): Time the synthesis inside IRQ-off windows using `gba_audio_hw::CycleCounter` — the free-running 32-bit counter on timer0/timer1 that `crates/gba-audio-hw` already provides, with a tearing-safe re-read. Report:
    - Total cycles for the corpus
    - Samples produced
-   - RTF = total_cycles / (samples × 761)
+   - RTF = total_cycles / (samples × ticks_per_sample)
    - Min/max/sum with worst-index (division-free fold, from `stats.rs`)
+
+   Note that `CycleCounter` borrows timer0/timer1, which are *also* the audio chain's timers: drop the counter before `arm_audio_chain` reprograms that pair. The type system enforces this by making both borrow the same `AllTimers`.
 
 5. **Verdict**: Print `[tts-bench] PASS` or `FAIL` with the numbers. The gate is the log's content, not the exit status.
 
@@ -53,18 +97,42 @@ Following the repo's correctness-before-speed discipline:
 examples/tts_bench/
   Cargo.toml              # standalone workspace, inherits root config
   src/
-    lib.rs                # no_std library: seam, checksum, stats
+    lib.rs                # no_std library: rate derivation, seam re-export, stats
     main.rs               # ROM entry: cycle harness + verdict (stub)
     probe.rs              # TtsSource trait + stub implementation
-    checksum.rs           # FNV-1a 64-bit for output pins
     stats.rs              # division-free min/max/sum fold
   tests/
     tts_witness.rs        # host witness: correctness pins
   assets/
-    (corpus.txt)          # future: Moby Dick excerpt, embedded with FNV pin
+    moby-dick.txt         # source: the complete novel (1.2 MB), for cutting excerpts
+    moby-dick-stub.txt    # THE CORPUS OF RECORD: ch.1 first two paragraphs
 ```
 
-## Makefile targets (to be added)
+The checksum is **not** a local module — see Dependencies below.
+
+## The benchmark corpus
+
+Every engine is measured on the same text, so their RTF figures are comparable:
+
+| File | Role |
+|---|---|
+| [`assets/moby-dick-stub.txt`](assets/moby-dick-stub.txt) | **The canonical benchmark text** — first two paragraphs of chapter 1. 266 words, ~90–105 s of speech. |
+| [`assets/moby-dick.txt`](assets/moby-dick.txt) | The source: the complete novel, for cutting a different or longer excerpt. Not benchmarked directly. |
+
+The excerpt is public-domain prose with real rhythm and word-length distribution, and
+it contains non-ASCII punctuation (em dash U+2014, curly apostrophe U+2019) — so it
+exercises an engine's text front-end and not only its synthesis loop. See
+[`assets/README.md`](assets/README.md) for the full rationale.
+
+**Changing that file invalidates every number this crate has reported.**
+
+Today `src/main.rs` synthesizes a short smoke string (`"Hello, world! This is a test."`)
+to prove the seam runs, and links the corpus in without measuring it. Turning the
+corpus into an actual measurement needs a bake step that normalizes it and pins its
+checksum — described in [`assets/README.md`](assets/README.md) and in the `CORPUS`
+docs in `src/main.rs`.
+
+## Makefile targets
 
 ```makefile
 tts-bench-rom    # build + agb-gbafix the ROM
@@ -72,10 +140,20 @@ tts-bench        # run headless in mGBA, write log, grep for PASS
 tts-test         # host witness suite (correctness pins)
 ```
 
+`make tts-bench` judges by the log's `[tts-bench] PASS` line, never by the exit status — the ROM loops
+forever and mGBA kills it on timeout.
+
 ## Dependencies
 
-- **libm 0.2.16**: already in the lockfile (via ttf-parser → core_maths). glottis will need it for soft-float math on ARM7TDMI.
-- **agb 0.25.0**: GBA target only (ROM entry, timers, println). Host tests don't link it.
+- **`gba-playback`** (`../../crates/gba-playback`): the playback data path, and the source of this crate's FNV-1a 64 checksum. Platform-free `no_std`, so it builds for both the host gate and the ROM.
+- **`agb` 0.25.0**: GBA target only (ROM entry, timers, println). Host tests don't link it.
+- **`gba-audio-hw`** (`../../crates/gba-audio-hw`): arm-only sound-hardware bootstrap — the register map, `enable_sound`, the DMA re-arm, timer-chain arming, and `CycleCounter`. Gated to arm for the same reason as `agb`.
+
+### Why the checksum is reused rather than local
+
+An earlier draft carried its own FNV-1a 64 module. It was a near-copy of `gba-playback`'s, but with a **different offset basis** (`0xcbf29ce484222325` against `0xCBF4_3CE9_5DE6_84B7`). Both were internally consistent, so both sets of tests passed — but the two hashes never meet, which defeats the purpose of a pin: two implementations of "the same" hash cannot be compared.
+
+`src/lib.rs` re-exports `gba_playback::checksum`, so there is one implementation. The witness suite pins that crate's canonical vectors too, so swapping the basis later is a red test rather than a silent change to every TTS pin.
 
 ## What this gives us
 
@@ -99,11 +177,13 @@ The scaffold is designed for **fair benchmarking across multiple TTS engines**. 
 
 2. **Generic measurement harness**: `synthesize_to_buffer()` is generic over `impl TtsSource`, so the exact same walk, timing windows, and stats fold drive every backend. No per-engine special cases in the measurement path.
 
-3. **Identical corpus**: All backends synthesize the same embedded text (once the corpus is added). Same input → comparable output.
+3. **Identical corpus**: All backends synthesize `assets/moby-dick-stub.txt`. Same input → comparable output.
 
 4. **Same build profile**: `opt-level = 3`, `lto = "fat"` for all backends. No engine gets a faster build than another.
 
 5. **Makefile integration**: `TTS_BACKEND=glottis make tts-bench-rom` builds with the glottis feature; default is `stub`.
+
+6. **A rate that does not handicap anyone**: each backend declares the playback rate that minimizes *its* conversion cost, and any conversion it needs is measured separately from synthesis. Fairness here is the same principle as the identical corpus — if one engine pays for work another never does, the two RTF numbers are not measuring the same thing. See [Sample rate](#sample-rate) above.
 
 ### Adding a New Backend
 
@@ -129,6 +209,8 @@ The scaffold is designed for **fair benchmarking across multiple TTS engines**. 
    pub mod glottis_backend;
    ```
 
+   If the engine's native rate is not the chain's, resample inside `pull_frame` so the conversion is charged to this backend, and declare the rate it wants alongside its measured numbers (see the sample-rate section). Report synthesis cycles and resampling cycles separately.
+
 4. Build and benchmark:
    ```sh
    TTS_BACKEND=glottis make tts-bench-rom
@@ -137,10 +219,24 @@ The scaffold is designed for **fair benchmarking across multiple TTS engines**. 
 
 The measurement discipline (IRQ-off windows, empty-window calibration, division-free stats) applies identically to every backend.
 
-## Next steps (not in this scaffold)
+## Known gaps — must close before a first measurement
+
+This scaffold builds, boots and passes its gates, but three structural gaps mean it cannot yet produce a
+trustworthy number. Each is tracked as an issue; none blocks the scaffolding merge.
+
+| Issue | Gap |
+|---|---|
+| [#302](https://github.com/pattch-openclaw/gba-sound-player/issues/302) | The seam is **batch-shaped**; the measurement is streaming. The corpus is ~1.5 M samples against a 4,096-sample buffer, so a first run silently truncates to 2.7% — and batch RTF cannot show a live underflow either way. |
+| [#303](https://github.com/pattch-openclaw/gba-sound-player/issues/303) | `main.rs` instantiates `StubSource` unconditionally; the backend feature system is a comment. A `TTS_BACKEND=<engine>` build would link the engine, run the stub, and print `PASS`. |
+| [#304](https://github.com/pattch-openclaw/gba-sound-player/issues/304) | The `rate` module derives rate→tps and pins to power-of-two divisors of 2²⁴, so a per-engine rate is a build failure — and there is no per-backend clock selection. |
+
+**#302 lands first**: it changes the trait an engine would be written against, so settling it afterwards
+means rewriting that integration.
+
+## Next steps (after the above)
 
 1. Vendor glottis-tts, attempt a thumbv4t build, document any patches in `PATCHES.md`
-2. Generate the benchmark corpus (Moby Dick excerpt) and embed it with FNV pins
+2. Bake `assets/moby-dick-stub.txt` into a generated module with an FNV pin, and check that pin on target before synthesizing
 3. Implement the real `TtsSource` backend over glottis
 4. Wire up the cycle harness in `main.rs`
 5. Run on mGBA and document the verdict and baseline numbers
