@@ -34,12 +34,21 @@
 //!    rate-conversion work reported separately from synthesis cost
 
 #![cfg_attr(not(test), no_std)]
-#![cfg_attr(not(test), forbid(unsafe_code))]
+// `pool.rs` is a `GlobalAlloc` over a static region: it needs `unsafe impl Sync`, an `unsafe fn`
+// trait impl and pointer arithmetic, and there is no safe way to express a bump allocator. The
+// crate keeps `forbid(unsafe_code)` everywhere else; this is the one named exception, in the same
+// shape flac-lite's `.iwram` pin attributes are (a ratified, documented exception rather than a
+// widened gate). `deny` rather than `forbid` so the module-level `allow` below can name it.
+#![cfg_attr(not(test), deny(unsafe_code))]
+#![allow(
+    unsafe_code,
+    reason = "pool.rs: the front-end bump allocator is the crate's one ratified unsafe surface"
+)]
 
 #[cfg(test)]
 extern crate std;
 
-#[cfg(target_arch = "arm")]
+#[cfg(any(test, target_arch = "arm"))]
 extern crate alloc;
 
 /// FNV-1a 64-bit output pins — `crates/gba-playback`'s implementation.
@@ -289,7 +298,9 @@ pub const fn dma_words() -> u32 {
 // per-declaration checks every backend's does (#304).
 const _: () = rate::check::<SelectedClock>();
 
+pub mod pool;
 pub mod probe;
+pub mod split;
 pub mod stats;
 
 // Backend modules are gated behind Cargo features. Only one backend is linked
