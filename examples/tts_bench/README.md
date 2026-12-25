@@ -240,6 +240,8 @@ flow control, and the host witness validates output against an FNV-1a pin. See:
 
 ## Next steps (after the above)
 
+Sequenced into PRs by [`LADDER-GLOTTIS-INTEGRATION.md`](LADDER-GLOTTIS-INTEGRATION.md): vendor + thumbv4t build assessment → allocator story → `GlottisSource` bridge + host pins → corpus bake + on-target pin check → ROM decode proof → cycle harness + first RTF → mGBA timing fidelity check. The list below is the same work in README order; the ladder adds the gates and the go/no-go shape.
+
 1. Vendor glottis-tts, attempt a thumbv4t build, document any patches in `PATCHES.md`
 2. Bake `assets/moby-dick-stub.txt` into a generated module with an FNV pin, and check that pin on target before synthesizing
 3. Implement the real `TtsSource` backend over glottis
