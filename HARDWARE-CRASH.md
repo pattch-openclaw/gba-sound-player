@@ -110,7 +110,7 @@ Ranked by fit to the signature and by cheapness of the falsification, not by con
 **not the deepest call beneath it** — the boot's first `start_track` goes ~1.96 KB below `main`, so the
 measured worst is ~4.4 KB of 6,392, about 1.9 KB free (V1-C2, measured in #228).
 
-**Three facts make this the leading hypothesis:**
+**Four facts make this the leading hypothesis:**
 
 1. **The IRQ trampoline keeps the same stack.** agb 0.25.0's `InterruptHandler`
    (`src/interrupt_handler.s`) switches to system mode and keeps running on the interrupted code's `SP`
@@ -129,6 +129,12 @@ measured worst is ~4.4 KB of 6,392, about 1.9 KB free (V1-C2, measured in #228).
    frame, and the fix left ~1.9 KB of margin. The documented failure signature of an overrun is a jump
    to a data value — `Jumped to invalid address: <a data value>` — which is not a panic and renders no
    screen.
+4. **The margin is now measured to be zero.** The `crash-probe` instrument (§6, `make
+   album-crash-probe-rom`) guards the band above `__iwram_end` and samples SP at every IRQ entry and
+   producer chunk. On every mGBA run the stack **touches `__iwram_end` during boot's prefill decode** —
+   while the SP high-water (`min_sp = 0x03006DE8`) sits ~2 KB shallower, so the sampler never sees the
+   true peak and only the guard catches it. The arm's deepest moment has **zero margin**, matching #236's
+   documented 6,444-of-6,392 breach (§11): H1's mechanism is observed, not assumed.
 
 **Mechanism fit.** An overflow corrupts `.iwram` statics (and, deep enough, the top of EWRAM — the
 heap). What gets hit first depends on what is there and when:
@@ -223,7 +229,9 @@ That is exactly what H1's mechanism produces, and exactly what §6's instruments
 `0x04FF_F780` (`is_running_in_mgba`); on a cart the handshake fails and every `[album-rom]` line is
 dropped. **Every diagnostic the gates read is invisible on the machine where it crashes.** The only
 observables on a cart are the screen and agb's panic renderer — so the instrument is the screen. All
-four instruments below are feature-flagged diagnostic builds, never product paths.
+four instruments below are feature-flagged diagnostic builds, never product paths. **Instruments 1 and 2
+are built and verified on mGBA** as the `crash-probe` feature (`make album-crash-probe-rom`); §11 records
+what they found.
 
 1. **State-canary HUD.** A reserved cell row (or one OBJ) repainted ~1 Hz with: the frame latch, current
    scene, transport state, last action, producer frame count, and — critically — **the minimum SP seen
@@ -234,6 +242,8 @@ four instruments below are feature-flagged diagnostic builds, never product path
    track boundary; paint `STACK OK` / `STACK SMASHED` on the canary — and better, make a smash **fatal
    by name**: a controlled halt that paints the smashed address rather than continuing into a wild jump.
    On a crashing run: intact ⇒ H1 dead; smashed ⇒ H1 confirmed, and the address identifies the victim.
+   *(The built probe logs the touch and **continues** instead of halting: boot's own prefill reaches the
+   boundary on every run, so a fatal halt there would hide the mid-song crash it exists to find — §11.)*
 3. **VRAM checksum HUD** (the green-screen identifier). A 1 Hz HUD cell carrying checksums of: the
    palette banks in use, a few map cells of the scene region, and `DISPCNT`. On a crashing run, compare
    the last-good frame's checksums against what the screen showed: checksums changed *before* the UI
@@ -246,6 +256,9 @@ four instruments below are feature-flagged diagnostic builds, never product path
    reporter's ears suffice.
 
 ## 7. The experiment sequence (cheapest first)
+
+**Status after the reporter's answers (§11): E0 closed, E1 answered, E4 built as the `crash-probe`
+feature (`make album-crash-probe-rom`).**
 
 - **E0 — Run the shipped artifact on mGBA.** `make album-player-rom` produces `album-player-fast.gba`
   (`product-start`, **no** `deep-audit`, **no** `input-replay`) — and **no gate runs that binary on
@@ -311,9 +324,11 @@ are not crash causes:
 ## 10. Open questions for the reporter
 
 1. **Crash position:** which track, roughly how far in, and is the position stable across runs? (§6.4 /
-   E1 — the single cheapest split.)
+   E1 — the single cheapest split.) → **Answered (§11): clustered, never frame-exact — content gates
+   *where* the deep-decode window opens, the IRQ phase decides *when* it crosses; E3 is not the next move.**
 2. **Which binary was the "does not reproduce on mGBA" run?** The audited `album-rom` build, or the
-   shipped `album-player-fast.gba`? (E0.)
+   shipped `album-player-fast.gba`? (E0.) → **Answered (§11): the shipped fast ROM, and it never crashed
+   on mGBA — E0 closed, the "wrong binary" possibility is dead.**
 3. **Photos** of each crash state, if available: solid green vs blocks, and the block cell size,
    distinguish palette corruption from map corruption from a DISPCNT change.
 4. **The album's `[viz]` config as baked** (`[viz] streams`, `backdrop`, `cover_pulse`), and whether any
@@ -321,3 +336,43 @@ are not crash causes:
 5. Whether the crash ever coincides with a **track change** in progress (the reporter says no — worth
    confirming, because a crash only at hand-offs would redirect the whole investigation to the
    skip/seek path).
+
+## 11. The reporter's answers, and what the probe found
+
+Two of §10's open questions are answered, and the E4 instrument is built and verified on mGBA.
+
+**Answer 1 — crash position (§10 Q1 / E1): clustered, never frame-exact.** The crash recurs around the
+same regions of the album — particular tracks, similar spots within them — but the exact frame varies run
+to run. That splits §6.4's space: *content gates **where** the deep-decode window opens* (the same dense
+passages each run), while *the IRQ phase decides **when** inside that window the stack crosses* (the
+run-to-run variance). It rules out same-frame content determinism, so **E3 (host-decode the same stream)
+is not the next move** — a deterministic host repro would not fire on a crash that is not frame-exact. It
+sharpens H1: the trigger is decode depth (content) × IRQ timing (phase), the mechanism §4 H1 names.
+
+**Answer 2 — the "does not reproduce on mGBA" binary (§10 Q2 / E0): the shipped `album-player-fast.gba`,**
+which the reporter ran on mGBA and which never crashed. **E0 is closed:** the "wrong binary" possibility
+is dead — the crash is genuinely hardware-only, not an artifact of testing a different build. The
+investigation stays on the cart.
+
+**The E4 instrument is built and verified.** `make album-crash-probe-rom` produces
+`album-crash-probe.gba` (`product-start` + a new `crash-probe` feature): a guard band above `__iwram_end`,
+per-context SP high-water sampling (vblank handler, feeder, producer, pass tail), and a 1 Hz state HUD
+(frame, pushes, scene, transport, `min_sp`, guard) in the scene's text region — the screen is the only log
+a cart has, so every reading is also mirrored to `agb::println!` for the mGBA self-proof. Verified under
+`input-replay`: the guard arms, catches the touch, logs it once, and the run continues; the HUD ticks
+through playback (`pushes` climbing, transport flipping P/U, `guard=HIT`).
+
+**The finding, and it strengthens H1.** On every run the stack **touches `__iwram_end` — the bottom of the
+free stack — during boot's prefill decode**, while the SP high-water (`min_sp = 0x03006DE8`) sits ~2 KB
+shallower: the sampler never sees the true peak, and the arm has **zero margin** at its deepest moment
+(§4 H1 fact 4; #236's documented 6,444-of-6,392 breach). The two answers then read as one mechanism:
+boot's zero-margin descent proves the deep-decode window reaches the boundary; mid-song the same
+content-dense passages reopen it, and an IRQ landing in it — hardware phase, run to run — is what crosses.
+The guard cannot see *below* `__iwram_end`, so a mid-song overflow that corrupts fatally before the next
+check presents as the run dying with the last HUD frame as its state — that frozen frame is the cart
+run's evidence.
+
+**What the cart run yields.** On the reporter's cart, their album baked into `album-crash-probe.gba`, play
+to the crash and read the last HUD frame: `min_sp` (how deep the stack got), `guard` (HIT = the boundary
+was reached), frame/scene/transport. Guard HIT with a deep `min_sp` ⇒ H1 confirmed on the machine that
+crashes. Guard OK but the screen still goes green ⇒ the VRAM-checksum leg (§6.3) is next.
