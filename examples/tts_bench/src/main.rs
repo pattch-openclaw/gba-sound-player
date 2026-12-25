@@ -88,12 +88,14 @@ mod rom {
     /// large enough to amortize overhead. Matches the host witness's drain buffer.
     const PULL_BATCH: usize = 512;
 
-    /// The chain this image would program, built from [`tts_bench::rate`]'s derived
-    /// geometry rather than hard-coded figures. `AudioChain` derives `dma_words`
-    /// itself, so it cannot disagree with the slot length.
+    /// The chain this image would program, built from the selected backend's
+    /// declared clock (#304) rather than hard-coded figures. `AudioChain` derives
+    /// `dma_words` itself, so it cannot disagree with the slot length.
     #[allow(dead_code)] // wired up when a real engine drives the chain
-    const CHAIN: gba_audio_hw::AudioChain =
-        gba_audio_hw::AudioChain::new(rate::TICKS_PER_SAMPLE as u16, rate::CHUNK_SAMPLES as u16);
+    const CHAIN: gba_audio_hw::AudioChain = gba_audio_hw::AudioChain::new(
+        <tts_bench::SelectedClock as tts_bench::rate::Clock>::TICKS_PER_SAMPLE,
+        <tts_bench::SelectedClock as tts_bench::rate::Clock>::CHUNK_SAMPLES as u16,
+    );
 
     /// The smoke-test string: enough text to prove the seam runs end to end.
     ///
@@ -169,25 +171,28 @@ mod rom {
         // (issue #303).
         agb::println!("[tts-bench] backend: {}", ActiveBackend::NAME);
 
-        // Every figure below is read from `tts_bench::rate`, which derives it from
-        // the declared clock and asserts the division is exact. The previous draft
-        // recomputed these inline with integer `/` and `%` and got both wrong: the
-        // period printed as 0.3 ms against a true 34.8 ms, because the fractional
-        // digit was scaled by `CLOCK/10` instead of `CLOCK/100`.
-        let period_x100 = rate::period_ms_x100();
+        // Every figure below is read from `tts_bench`, which re-exports the
+        // *selected backend's* declared clock (#304): tps is the declaration, the
+        // rate is derived. The previous draft recomputed these inline with integer
+        // `/` and `%` and got both wrong: the period printed as 0.3 ms against a
+        // true 34.8 ms, because the fractional digit was scaled by `CLOCK/10`
+        // instead of `CLOCK/100`.
+        let tps = tts_bench::ticks_per_sample();
+        let rate_x1000 = tts_bench::rate_hz_x1000();
+        let period_x100 = tts_bench::rate::period_ms_x100::<tts_bench::SelectedClock>();
         agb::println!(
-            "[tts-bench] sample rate: {} Hz, ticks_per_sample={} (exact: {} / {} == 0)",
-            rate::RATE_HZ,
-            rate::TICKS_PER_SAMPLE,
-            rate::MIXER_TICK_HZ,
-            rate::RATE_HZ
+            "[tts-bench] sample rate: {}.{} Hz (ticks_per_sample={}, mixer clock {} Hz)",
+            rate_x1000 / 1_000,
+            rate_x1000 % 1_000,
+            tps,
+            rate::MIXER_TICK_HZ
         );
         agb::println!(
             "[tts-bench] chunk samples: {} (period = {}.{} ms, dma_words={})",
-            rate::CHUNK_SAMPLES,
+            tts_bench::chunk_samples(),
             period_x100 / 100,
             period_x100 % 100,
-            rate::DMA_WORDS
+            tts_bench::dma_words()
         );
         // The smoke string is what this scaffold synthesizes; the baked corpus is
         // linked in and reported so a build proves it carried the real text, but it

@@ -62,14 +62,14 @@ No engine is integrated, so the default arm is the placeholder above:
 
 | Parameter | Value | Notes |
 |-----------|-------|-------|
-| Playback rate | 16,384 Hz | placeholder default — see above |
-| ticks_per_sample | 1,024 | derived: 16,777,216 / 16,384 |
-| chunk_samples | 512 | 31.25 ms period (524,288 cycles) |
+| ticks_per_sample | 1,024 | **declared** (`backend_stub::StubClock`) — timer0's reload is the primitive |
+| Playback rate | 16,384 Hz | derived: 16,777,216 / 1,024 (exact) |
+| chunk_samples | 512 | declared per backend; 31.25 ms period (524,288 cycles) |
 | dma_words | 128 | derived: chunk_samples / 4 |
 
-`src/lib.rs`'s `rate` module derives every figure from the declared rate and pins the arithmetic with `const _: () = assert!`, so a rate whose derivation does not hold is a compile error rather than a measurement artifact.
+`src/lib.rs`'s `rate` module is **tps-first** (#304): each backend declares `ticks_per_sample` through the `Clock` trait, and every other figure — rate (as a milli-Hz rational), period, DMA words, the power-of-two test for `nodiv`'s shift clock — is derived from that declaration and pinned with `const _: () = assert!`, so a declaration whose arithmetic does not hold is a compile error rather than a measurement artifact.
 
-**The module cannot yet express a per-engine rate.** It derives *rate → ticks_per_sample*, and its asserts pin the rate to a power-of-two divisor of 2²⁴ — so declaring `tps = 761` today is a **build failure, not a measurement**, and there is no per-backend clock selection. The hardware is not the limit: the playback chain programs timer0 from an arbitrary `u16` reload via `gba-audio-hw`, so any rate near 22 kHz is reachable within ~0.07%. Restructuring the module to be tps-first, and making the clock a per-feature selection, is tracked as **#304**.
+**The clock is a per-backend selection.** The selected backend's `Clock` impl is re-exported at crate level (`SelectedClock`, `ticks_per_sample()`, `rate_hz_x1000()`, …), so the ROM reads one set of figures regardless of which engine is linked. The stub declares `tps = 1,024` (16,384 Hz, power-of-two — the shift clock is exact); glottis declares **`tps = 761`** (22,046.275 Hz, −181 ppm against its native 22,050 Hz — the worked example above, now expressible as a declaration rather than a build failure). A non-power-of-two clock reports `rate_log2() == None`: there is no shift for `nodiv::seconds_at`, and a consumer must bring its own reciprocal (`bar_recip`) — the bounded ~1 s UI-timing cost documented in `rate`'s docs.
 
 ## Benchmark procedure (once an engine is integrated)
 
@@ -236,7 +236,7 @@ flow control, and the host witness validates output against an FNV-1a pin. See:
 |---|---|---|
 | ~~[#302](https://github.com/pattch-openclaw/gba-sound-player/issues/302)~~ | ~~The seam is **batch-shaped**; the measurement is streaming.~~ | ✅ **Landed** (commits `07cd2f1`, `3eb863a`, `e69f5c0`) |
 | ~~[#303](https://github.com/pattch-openclaw/gba-sound-player/issues/303)~~ | ~~`main.rs` instantiates `StubSource` unconditionally; the backend feature system is a comment. A `TTS_BACKEND=<engine>` build would link the engine, run the stub, and print `PASS`.~~ | ✅ **Landed** — exactly one `backend-*` feature must be selected (none = `compile_error!`, two engines = `compile_error!`), and every log's first line and verdict name the active backend (`backend: stub` / `backend=stub`). The `CORPUS` loose end is deferred to the baking step below. |
-| [#304](https://github.com/pattch-openclaw/gba-sound-player/issues/304) | The `rate` module derives rate→tps and pins to power-of-two divisors of 2²⁴, so a per-engine rate is a build failure — and there is no per-backend clock selection. | Open |
+| ~~[#304](https://github.com/pattch-openclaw/gba-sound-player/issues/304)~~ | ~~The `rate` module derives rate→tps and pins to power-of-two divisors of 2²⁴, so a per-engine rate is a build failure — and there is no per-backend clock selection.~~ | ✅ **Landed** — `rate` is tps-first (each backend declares `ticks_per_sample` via the `Clock` trait; rate/period/DMA figures derive from it), the clock is a per-feature selection re-exported at crate level, and glottis's worked example (`tps = 761` → 22,046.275 Hz, −181 ppm) is now a compiling declaration with its figures pinned by `const` asserts. |
 
 ## Next steps (after the above)
 

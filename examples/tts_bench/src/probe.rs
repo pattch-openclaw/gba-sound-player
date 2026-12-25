@@ -302,6 +302,8 @@ impl Backend for StubBackend {
 /// fails *here*, at the seam, rather than linking an engine and running the stub.
 /// Vendoring glottis-tts replaces this body with a real `TtsSource` impl over the
 /// engine; until then it refuses loudly instead of pretending to synthesize.
+///
+/// Its chain clock is already declared (#304): see [`crate::backend_glottis`].
 #[cfg(feature = "backend-glottis")]
 pub struct GlottisBackend;
 
