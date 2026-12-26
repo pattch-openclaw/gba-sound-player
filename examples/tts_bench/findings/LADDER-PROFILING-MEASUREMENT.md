@@ -1,260 +1,146 @@
 # Profiling and Measurement Ladder
 
-**Status**: steps 1–2 executed; step 3 onward blocked on a harness fix  
-**Correction, 2026-12-26**: step 2 produced a *wrong conclusion* that was later withdrawn. The window
-wrapped the bridge's `pull_frame`, which either synthesizes a whole sentence or drains 512 samples from an
-already-built buffer depending on internal state — and of the run's 32 pulls, exactly one synthesized
-anything. The "steady-state" figure measured `Vec::drain`, not DSP. See
-[`FINDINGS-PROFILING-STEPS-1-2.md`](FINDINGS-PROFILING-STEPS-1-2.md) for the corrected reading.
-
-**What this means for the ladder below**: step 1 (verify the counter) is done and its result stands — the
-counter reads CPU cycles. Step 2 (phase breakdown) ran cleanly but answered the wrong question, because
-nothing in the harness distinguished synthesis from draining. **Before steps 3+ run, the harness must be
-fixed** to time synthesis separately from draining and to report how many syntheses a run performed;
-otherwise step 3 can reproduce the same class of error against a different denominator.
-**Date**: 2026-12-26  
-**Companion to**: [`TTS_PLAN.md`](../TTS_PLAN.md) (Track 2), `ANALYSIS-FP-MEMORY-PROFILE.md`, `FINDINGS-ALLOCATOR-INVESTIGATION.md`, [`DESIGNS.md`](../DESIGNS.md) §7 (measurement discipline)
-
-## The Problem
-
-The measured RTF is 125x slower than real time (1.56 billion cycles for one sentence ≈ 93 seconds). The arithmetic profile predicts ~0.44x RTF (faster than real time) — a **~98x gap** between estimate and measurement.
-
-Two hypotheses have been investigated and ruled out:
-1. **Allocator pressure**: Untestable by swapping the global allocator (Rust allows only one per program; agb already declares one). See `FINDINGS-ALLOCATOR-INVESTIGATION.md`.
-2. **FP support + memory profile**: The arithmetic profile says glottis should be comfortably real-time. See `ANALYSIS-FP-MEMORY-PROFILE.md`.
-
-This ladder proposes a sequence of PRs to **measure exactly where the compute budget is going**, rather than guessing.
+**Status**: steps 1–2 executed (one result stands, one conclusion withdrawn); steps 3+ re-planned below  
+**Date**: 2026-12-26 (re-planned 2026-12-26)  
+**Companion to**: [`TTS_PLAN.md`](../TTS_PLAN.md) (Track 2), [`FINDINGS-PROFILING-STEPS-1-2.md`](FINDINGS-PROFILING-STEPS-1-2.md), [`DESIGNS.md`](../DESIGNS.md) §7 (measurement discipline)
 
 ---
 
-## Ladder Overview
+## Where this stands
 
-| Step | Title | Shape | Gate |
-|------|-------|-------|------|
-| 1 | Verify the cycle counter | Implementation + measurement | A known-cost loop measures within ±5% of expected cycles |
-| 2 | Phase breakdown: front-end vs synthesis vs ring push | Implementation + measurement | Each phase's cost is reported separately; the sum matches the total |
-| 3 | Per-frame vs per-sample split | Implementation + measurement | The float (per-frame) and DSP (per-sample) costs are reported separately |
-| 4 | Front-end breakdown: normalization, dictionary, LTS | Implementation + measurement | Each front-end phase's cost is reported; the sum matches the front-end total |
-| 5 | Synthesis loop instrumentation | Research + measurement | A cycle-accurate profile of the DSP loop (if mGBA supports it) or a hardware run |
+**Step 1 (verify the counter) — done, result stands.** A known-cost loop measures 3.5× its prediction:
+not a power of two, so no prescaler and no wrong quantity. Empty-window overhead is 35 cycles. Pull 0's
+window (1.545B) is below the 2³² wrap threshold, so it is a valid single reading. **The counter reads CPU
+cycles.**
 
-Steps 1–2 are the cheapest and most likely to explain the gap. Step 3 refines the split. Steps 4–5 are deeper investigations if the first three don't explain the discrepancy.
+**Step 2 (phase breakdown) — ran cleanly, answered the wrong question.** The window wrapped the bridge's
+`pull_frame`, which either synthesizes a whole sentence or drains 512 samples from an already-built buffer
+depending on internal state. Of the run's 32 pulls, **exactly one synthesized anything**; the other
+thirty-one memmoved. The "steady-state" figure measured `Vec::drain`, not DSP. See
+[`FINDINGS-PROFILING-STEPS-1-2.md`](FINDINGS-PROFILING-STEPS-1-2.md) for the corrected reading and the
+arithmetic that shows why 297k cycles per drain is plausible for a memmove.
+
+**What survives**: the counter, and the observation that the scaffold's own overhead is small (conversion,
+hashing, ring push and flow control together cost 6.8M cycles against 1.56B; drift between phase parts and
+the whole window is 0.0%).
+
+**What does not survive**: any synthesis rate. The only real measurement is pull 0 minus its own drain —
+1,544,989,202 cycles for 47,868 samples, **32,276 cycles/sample, ~42× real time, 97× over the budget
+estimate**.
 
 ---
 
-## Step 1: Verify the Cycle Counter
+## Why the old steps 3–5 are obsolete
 
-**Goal**: Confirm that `CycleCounter` is reading CPU cycles correctly, not garbage or a different quantity.
+They were written to explain "why is synthesis 125× too slow" as a single aggregate. That framing was
+wrong twice over: the figure wasn't a rate, and even a correct one would have said nothing actionable.
 
-**Why first**: The counter borrows timer0/timer1, which are *also* the audio chain's timers. If the counter is misconfigured (e.g. it's counting timer overflows instead of CPU cycles, or it's wrapping mid-synthesis), every measurement after it is suspect.
+**"Synthesis for this sentence is slow" is a diagnosis, not a direction.** It does not tell us whether to
+optimize text processing, phone setup, or the resonator loop — three different codebases with three
+different fixes. The ladder below is built around getting that distinction instead of another total.
 
-**Files touched**:
-- `examples/tts_bench/src/main.rs` — add a calibration witness before the synthesis loop
+---
 
-**Changes**:
-1. Add a tight loop with a known iteration count (e.g. 10,000 iterations of a simple integer operation).
-2. Measure the cycles with `CycleCounter` before and after the loop.
-3. Compute the expected cycles: iterations × cycles_per_iteration (estimated from the assembly or measured on host).
-4. Print both figures and compare.
+## The synthesis path has five distinguishable stages
 
-**Example witness**:
-```rust
-// Calibration: measure a known-cost loop
-let cal_start = synth_counter.read();
-let mut acc = 0u32;
-for i in 0..10_000 {
-    acc = acc.wrapping_add(i);
-}
-let cal_end = synth_counter.read();
-let cal_cycles = cal_end.wrapping_sub(cal_start);
+Reading `speak()` → `read_english()` → `marked_sentence()` in glottis:
 
-// Expected: ~5 cycles per iteration (load, add, store, loop overhead)
-let expected_cycles = 10_000 * 5;
-agb::println!(
-    "[tts-bench] calibration: {} cycles measured, {} expected (ratio {:.2})",
-    cal_cycles,
-    expected_cycles,
-    cal_cycles as f32 / expected_cycles as f32
-);
+| # | stage | what it does | cost driver |
+|---|---|---|---|
+| 1 | **Lex** | `_text::engine::lex` over a `cbuf`, char by char | text length |
+| 2 | **Front end** | `read_in` per char → dictionary lookup, LTS, morphological analysis; builds `Draft{tokens, texts}` | words × vocabulary hits |
+| 3 | **Plan** | `Utterance::build_in`, `apply_rates`, `_dur::assign`, `give_phones`, `split_trills` | segments (phones) |
+| 4 | **Per-phone setup** | `engine::load` → `refresh`, `advance`, `set_formant_targets`, `set_duration_markers`, `set_exit_markers` | phones × markers |
+| 5 | **DSP loop** | `run_synth`: per sample `synth.sample(f0)` + one sink call; per 32 samples a float frame update | samples, frames |
 
-// If the ratio is within ±5%, the counter is correct.
-// If it's way off, the counter is reading something else.
+**Only stages 4–5 are "the DSP."** Stages 1–3 scale with *words*; stage 4 scales with *phones*; stage 5
+scales with *samples*. That distinction is the whole optimization question: if cost tracks words, shorter
+sentences don't help; if it tracks phones or samples, they do.
+
+---
+
+## The metrics that would actually direct work
+
+| metric | what it answers | why it matters |
+|---|---|---|
+| **Per-stage cycles** (the five above) | which stage dominates | decides *which* codebase to optimize |
+| **Per-sample vs per-frame** within the DSP loop | float frame update or fixed-point resonators? | the question float→integer conversion would answer — currently deferred with no data |
+| **Per-phone cost** | where inside the DSP loop the spikes are | vowels vs fricatives, and whether `load()` is expensive |
+| **Sentence-length scaling** | is per-sample cost flat in sentence length? | decides whether `MAX_WORDS_PER_SENTENCE` is a free parameter or a constraint |
+
+The last one is directly actionable and has never been measured: the 60-word cap was tuned against memory
+pressure with **no measurement of its cost side**. If per-sample cost falls as sentences lengthen, there is
+fixed per-sentence overhead worth amortizing; if it rises, long sentences are pathological; if flat, the
+cap can be raised for prosody at no compute cost.
+
+---
+
+## What glottis already gives us, unpatched
+
+Two affordances identified in research and never used:
+
+**`Speaker::sentence(tokens, texts, out)`** takes pre-tokenized phone tokens and skips lex + front end
+entirely. Timing `speak()` against `sentence()` over the same text isolates stages 1–2 from 3–5 **with no
+vendored patches**. This is the highest information-per-unit-effort step available.
+
+**`Speaker.trace` + `SpeechSink::trace`** emits a `TRACE <phone> <stress> seg=N dur=M rules=...` line per
+segment — the full plan, phone by phone. Setting `trace = true` gives us the segment structure to attribute
+cost against, again without patching.
+
+**And one thing we are currently throwing away**: `SpeechSink::sample(x, seg)` receives the segment index
+per sample, but our sink implements `WriteSample` (i16 only), so glottis's internal `Pcm` wrapper drops the
+`seg` argument (`lib.rs:144`). Implementing `SpeechSink` directly would give per-sample segment attribution
+for free — cost per phone, without instrumenting the engine at all.
+
+---
+
+## The ladder
+
+| Step | Title | Shape | Needs vendored patches? | Gate |
+|------|-------|-------|------------------------|------|
+| 1 | ~~Verify the cycle counter~~ | **done** | no | counter reads CPU cycles ✅ |
+| 2 | Harness honesty: phase report + synthesis-count invariant | Implementation | no | a per-sample figure cannot be printed without stating how many syntheses produced it |
+| 3 | Switch the sink to `SpeechSink` | Implementation | no | per-sample `seg` attribution works on host; output hash unchanged |
+| 4 | Bisect: `speak()` vs `sentence()` | Measurement | no | front-end cost and downstream cost reported separately for the same text |
+| 5 | Sentence-length sweep | Measurement | no | cycles/sample reported at 1, 5, 20 and 60-word sentences; the cap question answered with data |
+| 6 | DSP-loop instrumentation: per-sample vs per-frame, per-phone | Implementation | **yes** — decide then | float frame cost and fixed-point resonator cost reported separately |
+
+Steps 2–5 need **no vendored changes**. Step 6 does, and whether it is needed at all depends on what steps
+4–5 show: if the front end dominates, we never instrument the DSP loop.
+
+### Sequencing rule
+
+**Do not run step 6 before knowing which side of the front-end/DSP fork we are on.** Instrumenting the
+resonator loop to discover the cost was in dictionary lookup would be a week of vendored patches for
+nothing. Steps 4–5 answer the fork cheaply; step 6 is only worth its cost after that.
+
+---
+
+## The invariant that would have caught the last error
+
+Every per-sample figure must carry the count that produced it. One line — `syntheses: 1, samples
+synthesized: 47868` — makes "32 pulls but only one did work" impossible to miss.
+
+The log already printed `glottis produced 47868 samples` exactly once. It was read past because nothing
+*required* the count to sit next to the rate. Making them adjacent is the fix, and it is step 2's whole job.
+
+Two rules that follow:
+
+- **Denominator of samples synthesized, not pushed.** The current RTF line flags this caveat in prose; it
+  should become the rule. A figure whose denominator does not match what was measured is not a rate.
+- **A measurement must say what operation it measured.** If a window can cover two different code paths,
+  either split the windows or report which path was taken. The last error was not a bad counter — it was a
+  good number attached to an unknown operation.
+
+---
+
+## Reproducing the current state
+
+```sh
+make tts-bench-rom TTS_BACKEND=glottis
+timeout -k 5 300 ~/.local/bin/mgba-test-runner tts-bench.gba | tee tts-bench.log
+grep -E "CALIBRATION|PHASES|PULL SPREAD|RTF|glottis produced" tts-bench.log
 ```
 
-**Gate**: The calibration witness prints a ratio within ±5% of 1.0. If it's outside that range, the counter is wrong and must be fixed before any other measurement is trusted.
-
-**Commit message**: `tts_bench: verify the cycle counter with a known-cost loop`
-
----
-
-## Step 2: Phase Breakdown — Front-End vs Synthesis vs Ring Push
-
-**Goal**: Measure the cost of each phase separately, rather than one big "synthesis" number.
-
-**Why second**: The current measurement wraps the entire drain loop (feed → synthesize → push to ring). If the front-end work (text normalization, dictionary lookup, letter-to-sound) is expensive, or if the ring push has unexpected overhead, we wouldn't see it in the aggregate figure.
-
-**Files touched**:
-- `examples/tts_bench/src/main.rs` — add cycle counters around each phase
-- `examples/tts_bench/src/backend_glottis.rs` — optionally expose phase boundaries (if the bridge needs to report them)
-
-**Changes**:
-1. Measure the cost of `source.feed(SMOKE_TEXT)` separately.
-2. Measure the cost of the synthesis loop (`pull_frame` calls) separately.
-3. Measure the cost of the ring push (`convert_frame` + `push_bytes`) separately.
-4. Print each phase's cost and the total, and verify the sum matches.
-
-**Example witness**:
-```rust
-// Phase 1: feed
-let feed_start = synth_counter.read();
-source.feed(SMOKE_TEXT)?;
-let feed_end = synth_counter.read();
-let feed_cycles = feed_end.wrapping_sub(feed_start);
-
-// Phase 2: synthesis (the drain loop)
-let synth_start = synth_counter.read();
-loop {
-    // ... pull_frame, convert_frame, push_bytes ...
-}
-let synth_end = synth_counter.read();
-let synth_cycles = synth_end.wrapping_sub(synth_start);
-
-// Phase 3: ring push (already inside the synthesis loop, but measure it separately)
-// This requires instrumenting the loop body to time each operation.
-
-agb::println!(
-    "[tts-bench] phase breakdown: feed={} cycles, synthesis={} cycles, total={} cycles",
-    feed_cycles,
-    synth_cycles,
-    feed_cycles + synth_cycles
-);
-```
-
-**Gate**: The sum of the phases matches the total (within rounding error). Each phase's cost is reported separately. If one phase dominates (e.g. front-end is 90% of the cost), that's the bottleneck.
-
-**Commit message**: `tts_bench: break down the measurement into feed, synthesis, and ring push phases`
-
----
-
-## Step 3: Per-Frame vs Per-Sample Split
-
-**Goal**: Separate the float (per-frame) cost from the DSP (per-sample) cost.
-
-**Why third**: The arithmetic profile predicts ~2.9M cycles/s for per-frame float and ~4.4M cycles/s for per-sample DSP. If the measurement shows a different split, that tells us which part of the estimate is wrong.
-
-**Files touched**:
-- `examples/tts_bench/vendor/glottis-tts/src/_vtm.rs` — add cycle counters around `frame()` and `step()` (requires patching vendored code, but this is a measurement-only patch)
-- `examples/tts_bench/PATCHES.md` — document the patch
-
-**Changes**:
-1. Patch `_vtm.rs` to measure the cost of `frame()` (the per-frame float work) and `step()` (the per-sample DSP).
-2. Accumulate the totals across all frames/samples.
-3. Print both figures and their sum.
-
-**Example patch** (conceptual):
-```rust
-// In _vtm.rs, add a static counter:
-static mut FRAME_CYCLES: u64 = 0;
-static mut SAMPLE_CYCLES: u64 = 0;
-
-// In frame():
-let start = cycle_counter_read();
-// ... existing frame() work ...
-let end = cycle_counter_read();
-unsafe { FRAME_CYCLES += (end - start) as u64 };
-
-// In step():
-let start = cycle_counter_read();
-// ... existing step() work ...
-let end = cycle_counter_read();
-unsafe { SAMPLE_CYCLES += (end - start) as u64 };
-
-// At the end, print:
-agb::println!(
-    "[tts-bench] per-frame: {} cycles, per-sample: {} cycles",
-    unsafe { FRAME_CYCLES },
-    unsafe { SAMPLE_CYCLES }
-);
-```
-
-**Gate**: The per-frame and per-sample costs are reported separately. If the per-frame cost is much higher than predicted (~2.9M cycles/s), that's where the estimate is wrong. If the per-sample cost is much higher, the DSP loop is more expensive than expected.
-
-**Commit message**: `tts_bench: split the synthesis cost into per-frame (float) and per-sample (DSP)`
-
----
-
-## Step 4: Front-End Breakdown — Normalization, Dictionary, LTS
-
-**Goal**: Measure the cost of each front-end phase separately.
-
-**Why fourth**: If step 2 shows the front-end is expensive, this step tells us *which part* of the front-end is the bottleneck (text normalization, dictionary lookup, or letter-to-sound).
-
-**Files touched**:
-- `examples/tts_bench/vendor/glottis-tts/src/lib.rs` — add cycle counters around `read_english`, `word_tokens`, `morph_word`, `lts_tokens` (requires patching vendored code)
-- `examples/tts_bench/PATCHES.md` — document the patch
-
-**Changes**:
-1. Patch `lib.rs` to measure the cost of each front-end phase.
-2. Accumulate the totals across all words in the sentence.
-3. Print each phase's cost and the total.
-
-**Gate**: Each front-end phase's cost is reported separately. If one phase dominates (e.g. dictionary lookup is 80% of the front-end cost), that's where to optimize.
-
-**Commit message**: `tts_bench: break down the front-end cost into normalization, dictionary, and LTS`
-
----
-
-## Step 5: Synthesis Loop Instrumentation
-
-**Goal**: A cycle-accurate profile of the DSP loop (the resonators, noise generation, glottal pulse).
-
-**Why last**: This is the deepest investigation, and it may require hardware instrumentation or a cycle-accurate emulator. It's only worth doing if steps 1–4 don't explain the gap.
-
-**Files touched**:
-- `examples/tts_bench/vendor/glottis-tts/src/_vtm.rs` — add fine-grained cycle counters around each resonator, the noise generator, the glottal pulse
-- `examples/tts_bench/PATCHES.md` — document the patch
-
-**Changes**:
-1. Patch `_vtm.rs` to measure the cost of each component in the DSP loop.
-2. Print a breakdown: cascade resonators, parallel resonators, noise, glottal, mixing.
-3. Compare to the estimate (~200 cycles per sample).
-
-**Gate**: A detailed profile of the DSP loop is available. If the measured cost is much higher than ~200 cycles/sample, that tells us which component is expensive.
-
-**Commit message**: `tts_bench: instrument the synthesis loop at the component level`
-
----
-
-## Execution Order
-
-1. **Step 1** (verify the counter) — cheapest, most likely to explain the gap
-2. **Step 2** (phase breakdown) — if the counter is correct, this tells us which phase is expensive
-3. **Step 3** (per-frame vs per-sample) — refines the split within synthesis
-4. **Step 4** (front-end breakdown) — only if step 2 shows the front-end is expensive
-5. **Step 5** (synthesis loop instrumentation) — only if steps 1–4 don't explain the gap
-
-Each step builds on the previous one. If step 1 finds the counter is wrong, fix it and re-run the measurement before proceeding. If step 2 shows the front-end is 90% of the cost, skip step 3 and go straight to step 4.
-
----
-
-## What This Ladder Does NOT Do
-
-- **It does not optimize anything yet.** The goal is to *measure* where the cost is, not to fix it. Optimization comes after we know what to fix.
-- **It does not patch glottis for performance.** The patches in steps 3–5 are measurement-only (cycle counters), not algorithmic changes.
-- **It does not assume the estimate is correct.** The arithmetic profile predicts ~0.44x RTF, but the measurement says 125x. This ladder treats both as hypotheses to test, not facts.
-
----
-
-## Expected Outcomes
-
-After this ladder completes, we will know:
-1. Whether the cycle counter is reading correctly (step 1)
-2. Which phase of the pipeline is expensive (step 2)
-3. Whether the per-frame or per-sample cost is higher than predicted (step 3)
-4. Which part of the front-end is the bottleneck, if any (step 4)
-5. A detailed profile of the DSP loop, if needed (step 5)
-
-With that information, we can decide whether to:
-- Fix a measurement bug (if the counter is wrong)
-- Optimize the front-end (if it's the bottleneck)
-- Optimize the DSP loop (if it's more expensive than predicted)
-- Pivot to MBROLA (if glottis is genuinely too slow and the estimate was wrong)
+**The `glottis produced` line count is the check that matters**: one line means one synthesis, and any
+per-sample figure derived from that run describes memory movement, not DSP.
