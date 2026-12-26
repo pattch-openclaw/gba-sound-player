@@ -121,6 +121,20 @@ pub trait TtsSource {
     fn syntheses(&self) -> Option<u32> {
         None
     }
+
+    /// How many samples the engine has synthesized in total — **including those that never reached
+    /// the ring**.
+    ///
+    /// The denominator a synthesis rate must use. Dividing by samples *pushed* instead inflates the
+    /// figure by `synthesized / pushed`: for the smoke text the ring holds 16,384 of the 47,868
+    /// samples synthesized, so the wrong denominator turned a 42× RTF into a printed 123×. A rate is
+    /// only a rate if its denominator counts what was measured.
+    ///
+    /// `None` means the backend does not track it; a consumer must then avoid printing any per-sample
+    /// rate rather than substituting a pushed-sample count.
+    fn samples_synthesized(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// What one [`pull_frame`](TtsSource::pull_frame) call did — reported so a cycle figure can be read
@@ -322,6 +336,15 @@ impl TtsSource for StubSource {
             Some(1)
         } else if self.total_samples > 0 {
             Some(self.position.div_ceil(1).min(u32::MAX))
+        } else {
+            None
+        }
+    }
+
+    fn samples_synthesized(&self) -> Option<u64> {
+        // The stub generates on demand and pushes everything it generates, so synthesized == pushed.
+        if self.total_samples > 0 {
+            Some(u64::from(self.total_samples))
         } else {
             None
         }

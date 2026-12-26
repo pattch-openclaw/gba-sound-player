@@ -901,27 +901,41 @@ mod rom {
                 synth_cost.max_index,
                 synth_cost.sum
             );
-            // Per synthesized sample. The denominator is `total_samples` — what reached the ring —
-            // which UNDERSTATES the true cost when the engine synthesized more than the ring held
-            // (the smoke text's case: 47,868 synthesized, 16,384 pushed). Flagged in the line rather
-            // than silently wrong: a figure whose denominator does not match what was measured is not
-            // a rate. Threading the synthesized count through the bridge is a larger change and is
-            // not this PR's job.
-            if total_samples > 0 {
-                let period = tts_bench::rate::period_cycles_of::<tts_bench::SelectedClock>().max(1);
-                let c = (synth_cost.sum / (total_samples as u64)) as u32;
-                agb::println!(
-                    "[tts-bench] SYNTH COST: {} cycles over {} synthesizing pulls, \
-                     / {} samples that reached the ring = {} c/sample \
-                     ({}.{:01}% of one {}-cycle period). NOTE: if the engine synthesized more than \
-                     were pushed, this UNDERSTATES the per-sample cost.",
-                    synth_cost.sum,
-                    synth_pulls,
-                    total_samples,
-                    c,
-                    (c as u64 * 1000 / period as u64) / 10,
-                    (c as u64 * 1000 / period as u64) % 10,
-                    period
+            // Per synthesized sample. **The denominator is samples SYNTHESIZED, not samples pushed.**
+            // The ring holds only part of what the engine produces (smoke text: 16,384 pushed of
+            // 47,868 synthesized), so dividing by pushed inflates every figure by that ratio — it
+            // turned a 42x RTF into a printed 123x. Both counts are printed so the difference is
+            // visible rather than buried in whichever denominator was chosen.
+            let synth_denom = source.samples_synthesized();
+            if let Some(n) = synth_denom {
+                if n > 0 {
+                    let period =
+                        tts_bench::rate::period_cycles_of::<tts_bench::SelectedClock>().max(1);
+                    let c = (synth_cost.sum / n) as u32;
+                    agb::println!(
+                        "[tts-bench] SYNTH COST: {} cycles over {} synthesizing pulls, \
+                         / {} samples SYNTHESIZED = {} c/sample \
+                         ({}.{:01}% of one {}-cycle period). [{} samples reached the ring; \
+                         dividing by those instead would read {} c/sample]",
+                        synth_cost.sum,
+                        synth_pulls,
+                        n,
+                        c,
+                        (c as u64 * 1000 / period as u64) / 10,
+                        (c as u64 * 1000 / period as u64) % 10,
+                        period,
+                        total_samples,
+                        if total_samples > 0 {
+                            (synth_cost.sum / (total_samples as u64)) as u32
+                        } else {
+                            0
+                        }
+                    );
+                }
+            } else {
+                agb::eprintln!(
+                    "[tts-bench] SYNTH COST: not reported — this backend does not track samples \
+                     synthesized, and a rate over pushed samples would be wrong"
                 );
             }
             if synth_cost.has_wrap() {
@@ -946,52 +960,78 @@ mod rom {
             );
         }
 
-        // The whole-sentence RTF figure, kept for continuity with the previous measurement — but
-        // now reported twice: once over the whole window (what the old figure was), and once over
-        // `pull` alone, which is the engine's cost with this scaffold's overhead removed. The
-        // second is the number that answers "can the engine keep up"; the first is what we have
-        // always printed.
+        // --- RTF: synthesis cycles against synthesis samples ---------------------------
         //
-        // Denominator: samples that reached the ring (what played). The engine synthesized MORE
-        // than this — the engine-output witness prints the synthesized count — but threading that
-        // through the bridge is a larger change. Flagged in the line so the reader knows which.
-        let playback_cycles = (total_samples as u64) * (tts_bench::ticks_per_sample() as u64);
-        let rtf_permille = (synth_cycles * 1000) / playback_cycles.max(1);
-        agb::println!(
-            "[tts-bench] synthesis RTF (whole window, per sample PUSHED): {} cycles / {} samples ({} playback cycles) = {}.{}x real time{}",
-            synth_cycles,
-            total_samples,
-            playback_cycles,
-            rtf_permille / 1000,
-            rtf_permille % 1000,
-            if rtf_permille <= 1000 {
-                " (real time or faster)"
-            } else {
-                " (SLOWER than real time)"
+        // **The denominator is samples SYNTHESIZED.** Dividing by samples *pushed* to the ring
+        // inflates every figure by `synthesized / pushed` — for the smoke text, 47,868 synthesized
+        // against 16,384 pushed, so a 42x RTF printed as 123x. A rate is only a rate if its
+        // denominator counts what was measured, and the ring holding part of the output is exactly
+        // the kind of mismatch that makes a figure look plausible while being wrong by ~3x.
+        //
+        // Both figures are printed because they answer different questions:
+        //   whole window — everything this ROM did between opening and closing the counter, which
+        //                  includes draining and scaffold work. Kept for continuity with earlier
+        //                  runs; it says nothing about the engine.
+        //   synth phase  — only the pulls that synthesized. **This is the one that means anything.**
+        let tps = tts_bench::ticks_per_sample() as u64;
+        let synth_n = source.samples_synthesized();
+
+        match synth_n {
+            Some(n) if n > 0 => {
+                // The real-time figure: cycles to synthesize N samples, against the cycles it takes
+                // the chain to play those same N samples. <= 1.0 is real time or faster.
+                let synth_playback_cycles = n * tps;
+                let rtf_synth_permille = (cyc_synth * 1000) / synth_playback_cycles.max(1);
+                agb::println!(
+                    "[tts-bench] RTF (SYNTH phase — the figure that means anything): {} cycles to \
+                     synthesize {} samples vs {} playback cycles = {}.{}x real time{}",
+                    cyc_synth,
+                    n,
+                    synth_playback_cycles,
+                    rtf_synth_permille / 1000,
+                    rtf_synth_permille % 1000,
+                    if rtf_synth_permille <= 1000 {
+                        " (real time or faster)"
+                    } else {
+                        " (SLOWER than real time)"
+                    }
+                );
+
+                // The whole-window figure over the same denominator, so the two are comparable and
+                // the gap between them is this scaffold's overhead rather than a denominator change.
+                let rtf_all_permille = (synth_cycles * 1000) / synth_playback_cycles.max(1);
+                agb::println!(
+                    "[tts-bench] RTF (whole window, same denominator — includes draining and \
+                     scaffold overhead): {} cycles = {}.{}x real time",
+                    synth_cycles,
+                    rtf_all_permille / 1000,
+                    rtf_all_permille % 1000
+                );
+
+                // What the wrong denominator would have said, printed so the correction is visible
+                // rather than a silent change to a number that has been quoted around.
+                if total_samples > 0 && (total_samples as u64) != n {
+                    let pushed_playback = (total_samples as u64) * tps;
+                    let rtf_wrong_permille = (cyc_synth * 1000) / pushed_playback.max(1);
+                    agb::println!(
+                        "[tts-bench] RTF (WRONG denominator, for contrast — {} samples PUSHED \
+                         instead of {} SYNTHESIZED): {}.{}x. Any figure quoted from an earlier run \
+                         on this basis is inflated by {:.2}x.",
+                        total_samples,
+                        n,
+                        rtf_wrong_permille / 1000,
+                        rtf_wrong_permille % 1000,
+                        (n as f64 / total_samples as f64)
+                    );
+                }
             }
-        );
-        // The synthesis-only figure: `cyc_synth` alone, against the same denominator. This is the
-        // figure a synthesis rate may be built from — it covers exactly the pulls that synthesized,
-        // with draining and scaffold overhead excluded. The whole-window figure above is kept for
-        // continuity with earlier runs, not because it means anything about the engine.
-        let rtf_synth_permille = (cyc_synth * 1000) / playback_cycles.max(1);
-        agb::println!(
-            "[tts-bench] synthesis RTF (SYNTH phase only — draining and scaffold overhead removed): {} cycles = {}.{}x real time{}",
-            cyc_synth,
-            rtf_synth_permille / 1000,
-            rtf_synth_permille % 1000,
-            if rtf_synth_permille <= 1000 {
-                " (real time or faster)"
-            } else {
-                " (SLOWER than real time)"
+            _ => {
+                // No synthesized count: refuse to print a rate rather than substituting pushed samples.
+                agb::eprintln!(
+                    "[tts-bench] RTF: not reported — this backend does not track samples \n                     synthesized, and a rate over pushed samples would be wrong by their ratio"
+                );
             }
-        );
-        agb::println!(
-            "[tts-bench] NOTE: both figures above divide by samples PUSHED to the ring, not samples \
-             SYNTHESIZED. If the engine synthesized more than the ring held (it does — see the engine \
-             output witness), these UNDERSTATE the per-sample cost. Threading the synthesized count \
-             through the bridge is a larger change and is not this PR's job."
-        );
+        }
 
         // The signal witness, BEFORE arming: are the ring's bytes actually non-zero? A ring
         // full of zeros would play silence even with the chain armed correctly, and "is there

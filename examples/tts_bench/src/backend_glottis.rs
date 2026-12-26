@@ -124,6 +124,11 @@ pub struct GlottisSource {
     /// conclusion once already (see
     /// [`findings/FINDINGS-PROFILING-STEPS-1-2.md`](../../../findings/FINDINGS-PROFILING-STEPS-1-2.md)).
     syntheses: u32,
+    /// How many samples the engine has synthesized in total — **including those that never reached
+    /// the ring**. This is the denominator a synthesis rate must use: dividing by samples *pushed*
+    /// instead inflates the figure by `synthesized / pushed`, which for the smoke text is 2.92× and
+    /// turned a 42× RTF into a printed 123×.
+    samples_synthesized: u64,
 }
 
 #[cfg(feature = "backend-glottis")]
@@ -138,6 +143,7 @@ impl GlottisSource {
             finished: false,
             last: None,
             syntheses: 0,
+            samples_synthesized: 0,
         }
     }
 
@@ -306,11 +312,15 @@ impl GlottisSource {
             );
         }
 
-        self.filled = buffer_out.len();
+        let produced = buffer_out.len();
+        self.filled = produced;
         self.buffer = buffer_out;
         // One sentence synthesized. Counted so the harness can print it beside every per-sample
         // figure: a run that synthesizes once and drains thirty times has one synthesis, not thirty-one.
         self.syntheses += 1;
+        // ...and how many samples that synthesis produced, whether or not the ring ever took them.
+        // A rate divided by pushed samples instead of this understates the work by the ratio.
+        self.samples_synthesized += produced as u64;
         // The sentence is synthesized; clear it so the next `synthesize_next`
         // sees an empty queue and sets `finished` (the drain loop's exit).
         self.current.clear();
@@ -411,6 +421,12 @@ impl crate::probe::TtsSource for GlottisSource {
         Some(self.syntheses)
     }
 
+    /// How many samples the engine synthesized, whether or not the ring took them. The denominator a
+    /// synthesis rate must use — see [`TtsSource::samples_synthesized`](crate::probe::TtsSource::samples_synthesized).
+    fn samples_synthesized(&self) -> Option<u64> {
+        Some(self.samples_synthesized)
+    }
+
     fn reset(&mut self) {
         self.pending.clear();
         self.current.clear();
@@ -419,6 +435,7 @@ impl crate::probe::TtsSource for GlottisSource {
         self.finished = false;
         self.last = None;
         self.syntheses = 0;
+        self.samples_synthesized = 0;
         FRONT_END_POOL.reset();
     }
 }
@@ -625,6 +642,59 @@ mod bridge_tests {
             src.syntheses(),
             Some(0),
             "reset must clear the synthesis count"
+        );
+    }
+    /// **The denominator a rate must use.** Samples synthesized, not samples pushed.
+    ///
+    /// The ring holds only part of what the engine produces (smoke text: 16,384 pushed of 47,868
+    /// synthesized), so dividing by pushed inflates every figure by that ratio — it turned a 42x RTF
+    /// into a printed 123x. This pins that the count tracks what was *synthesized*, independently of
+    /// how much of it any caller went on to drain.
+    #[test]
+    fn samples_synthesized_counts_production_not_draining() {
+        use crate::probe::TtsSource;
+
+        let mut src = GlottisSource::new();
+        src.feed("Hello, world! This is a test.").unwrap();
+
+        // Drain only the first pull, then stop. Whatever was synthesized is still synthesized: the
+        // count must not shrink because the caller chose not to take the rest.
+        let mut buf = [0i16; 512];
+        let first = src.pull_frame(&mut buf).unwrap();
+        assert!(first > 0, "precondition: the first pull produced samples");
+
+        let synthesized = src
+            .samples_synthesized()
+            .expect("the glottis backend tracks samples synthesized");
+        assert!(
+            synthesized >= first as u64,
+            "synthesized ({}) must be at least what one pull drained ({})",
+            synthesized,
+            first
+        );
+
+        // And it must exceed what was pushed once more pulls have happened — that gap is exactly the
+        // ratio a wrong denominator would have inflated by.
+        let mut drained = first;
+        for _ in 0..4 {
+            if src.is_finished() {
+                break;
+            }
+            drained += src.pull_frame(&mut buf).unwrap();
+        }
+        assert!(
+            synthesized >= drained as u64,
+            "synthesized ({}) must be at least the total drained ({})",
+            synthesized,
+            drained
+        );
+
+        // reset clears it, so a re-run cannot inherit the previous run's denominator.
+        src.reset();
+        assert_eq!(
+            src.samples_synthesized(),
+            Some(0),
+            "reset must clear the count"
         );
     }
 }

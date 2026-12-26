@@ -122,9 +122,26 @@ synthesis and drain accumulators are separate, so no total can mix them again.
 The drain figure is now correctly labelled what it is: **239k–355k cycles per pull of memory movement.**
 That is the number previously read as a synthesis rate.
 
-**The honest caveat, printed in the log**: `SYNTH COST` divides by samples that *reached the ring*
-(16,384), not samples *synthesized* (47,868). It therefore **understates** the per-sample cost. Threading
-the synthesized count through the bridge is a larger change and was deliberately left out of this PR.
+**The denominator is samples SYNTHESIZED, not samples pushed.** The ring holds only part of what the engine
+produces — 16,384 pushed of 47,868 synthesized for the smoke text — so dividing by pushed inflates every
+figure by that ratio. It turned a **42× RTF into a printed 123×**. Both counts now appear in the log, and
+the wrong figure is printed alongside the right one so the correction is visible rather than a silent change
+to a number that had been quoted:
+
+```
+SYNTH COST: 1544445665 cycles over 1 synthesizing pulls, / 47868 samples SYNTHESIZED = 32264 c/sample
+            (8.2% of one 389632-cycle period). [16384 samples reached the ring; dividing by those
+            instead would read 94265 c/sample]
+RTF (SYNTH phase — the figure that means anything): 1544445665 cycles to synthesize 47868 samples
+            vs 36427548 playback cycles = 42.397x real time (SLOWER than real time)
+RTF (WRONG denominator, for contrast — 16384 samples PUSHED instead of 47868 SYNTHESIZED): 123.870x.
+            Any figure quoted from an earlier run on this basis is inflated by 2.92x.
+```
+
+**The current state of the question**: glottis synthesizes at **42× real time**, roughly 97× over the
+arithmetic budget. That is not a tuning problem — it is a different order of magnitude, and we do not yet
+know whether it is salvageable. Ladder step 4 (`speak()` vs `sentence()`) is what distinguishes a fixable
+front-end cost from genuine DSP cost on ARM7TDMI.
 
 Steps 2–5 need **no vendored changes**. Step 6 does, and whether it is needed at all depends on what steps
 4–5 show: if the front end dominates, we never instrument the DSP loop.
