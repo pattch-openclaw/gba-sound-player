@@ -45,12 +45,14 @@ mod rom {
     use agb::interrupt::{Interrupt, add_interrupt_handler};
     use core::cell::RefCell;
     use gba_audio_hw::{
-        AudioChain, arm_audio_chain, clear_timer1_if, enable_sound, rearm_dma, teardown_audio,
+        AudioChain, CycleCounter, arm_audio_chain, clear_timer1_if, enable_sound, rearm_dma,
+        teardown_audio,
     };
     use gba_playback::checksum::Fnv1a64;
     use gba_playback::playback::{Chunk, RingFeed, fifo_byte};
     use tts_bench::probe::{Backend, TtsSource};
     use tts_bench::rate;
+    use tts_bench::stats::SynthCost;
 
     // --- Backend selection (#303) ---------------------------------------------
     //
@@ -458,6 +460,20 @@ mod rom {
         // queued, rather than spinning (which burned 23.8M warning lines on the glottis
         // arm before this was fixed). The verdict is still reachable: total_samples
         // counts what was pushed, and the hash folds what was synthesized.
+        // --- Synthesis timing (the whole-sentence RTF question) -----------------
+        //
+        // The engine synthesizes the WHOLE sentence up front (measured: 47,868 samples for
+        // the smoke text), so the honest measurement is at that level: cycles to synthesize
+        // vs cycles of audio playback it represents. RTF = synthesis_cycles / (samples ×
+        // ticks_per_sample); ≤ 1.0 is real time. The counter borrows timer0/1, which
+        // arm_audio_chain reprograms later, so it is stopped and dropped before arming — the
+        // drain runs first, which is exactly the ordering this needs. This is wall time over
+        // the drain (IRQs on); the IRQ-off-window discipline is step 6's harness, and this
+        // figure is explicitly the "we already pay for the whole sentence" measurement.
+        let mut timers_for_counter = unsafe { gba.timers.all_timers() };
+        let mut synth_counter = CycleCounter::start(&mut timers_for_counter);
+        let synth_start = synth_counter.read();
+
         let mut ring_full_noted = false;
         loop {
             if source.is_finished() {
@@ -557,9 +573,45 @@ mod rom {
             }
         }
 
+        let synth_end = synth_counter.read();
+        synth_counter.stop();
+        drop(synth_counter);
+        drop(timers_for_counter);
+        let synth_cycles = synth_end.wrapping_sub(synth_start);
+
         agb::println!(
             "[tts-bench] streaming synthesis complete: {} samples",
             total_samples
+        );
+
+        // The whole-sentence RTF figure. synthesis_cycles is the drain's wall time; the audio
+        // playback cycles it represents are total_samples × ticks_per_sample (the chain plays
+        // one sample per tick). RTF ≤ 1.0 means the engine synthesized faster than real time.
+        // Printed as a permille (synth×1000/playback) to avoid a float and keep the division
+        // off any measured path — this is on the verdict path, once.
+        // Denominator: samples that reached the ring (what played). The engine synthesized MORE
+        // than this — the engine-output witness prints the synthesized count (47,868 for the
+        // smoke text) — but threading that through the bridge is a larger change, and the
+        // pushed-figure is the honest "cycles per sample of audible output" either way. Flagged
+        // in the line so the reader knows which denominator this is.
+        let playback_cycles = (total_samples as u64) * (tts_bench::ticks_per_sample() as u64);
+        let rtf_permille = (synth_cycles as u64 * 1000) / playback_cycles.max(1);
+        agb::println!(
+            "[tts-bench] synthesis RTF (per sample PUSHED to ring): {} cycles / {} samples ({} playback cycles) = {}.{}x real time{}",
+            synth_cycles,
+            total_samples,
+            playback_cycles,
+            rtf_permille / 1000,
+            rtf_permille % 1000,
+            if rtf_permille <= 1000 {
+                " (real time or faster)"
+            } else {
+                " (SLOWER than real time)"
+            }
+        );
+        agb::println!(
+            "[tts-bench] NOTE: the engine synthesized more samples than were pushed (see the \
+             engine output witness above); this RTF is per pushed sample, not per synthesized one"
         );
 
         // The signal witness, BEFORE arming: are the ring's bytes actually non-zero? A ring
