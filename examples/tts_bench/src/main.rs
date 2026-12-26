@@ -41,8 +41,12 @@ extern crate alloc;
 #[cfg(target_arch = "arm")]
 mod rom {
     use agb::display::Rgb;
+    use agb::external::critical_section::{self, Mutex};
+    use agb::interrupt::{Interrupt, add_interrupt_handler};
+    use core::cell::RefCell;
+    use gba_audio_hw::{AudioChain, arm_audio_chain, clear_timer1_if, enable_sound, rearm_dma};
     use gba_playback::checksum::Fnv1a64;
-    use gba_playback::playback::{RingFeed, fifo_byte};
+    use gba_playback::playback::{Chunk, RingFeed, fifo_byte};
     use tts_bench::probe::{Backend, TtsSource};
     use tts_bench::rate;
 
@@ -88,14 +92,50 @@ mod rom {
     /// large enough to amortize overhead. Matches the host witness's drain buffer.
     const PULL_BATCH: usize = 512;
 
-    /// The chain this image would program, built from the selected backend's
-    /// declared clock (#304) rather than hard-coded figures. `AudioChain` derives
-    /// `dma_words` itself, so it cannot disagree with the slot length.
-    #[allow(dead_code)] // wired up when a real engine drives the chain
-    const CHAIN: gba_audio_hw::AudioChain = gba_audio_hw::AudioChain::new(
+    /// The chain this image programs, built from the selected backend's declared
+    /// clock (#304) rather than hard-coded figures. `AudioChain` derives `dma_words`
+    /// itself, so it cannot disagree with the slot length.
+    const CHAIN: AudioChain = AudioChain::new(
         <tts_bench::SelectedClock as tts_bench::rate::Clock>::TICKS_PER_SAMPLE,
         <tts_bench::SelectedClock as tts_bench::rate::Clock>::CHUNK_SAMPLES as u16,
     );
+
+    /// Samples per DMA period: the chain's chunk, which is also one feeder slot.
+    const CHUNK: usize = CHAIN.chunk_samples as usize;
+
+    /// The playback ring, shared between the producer (main loop) and the feeder
+    /// (timer1 ISR). `Mutex` + `RefCell` because the ARM7TDMI target has no atomics
+    /// and every shared access happens under the critical section — the same shape
+    /// the album player's `FEED`/`BUFS` statics take.
+    static FEED: Mutex<RefCell<RingFeed<RING_SAMPLES>>> = Mutex::new(RefCell::new(RingFeed::new()));
+
+    /// The DMA ping-pong: two slots of FIFO bytes per channel, so the ISR can hand
+    /// one to the DMA while the producer fills the other. `next` is the slot the
+    /// *last* hand-off used; the ISR flips it before each re-arm.
+    struct SndBufs {
+        l0: [u8; CHUNK],
+        r0: [u8; CHUNK],
+        l1: [u8; CHUNK],
+        r1: [u8; CHUNK],
+        next: usize,
+    }
+    impl SndBufs {
+        const fn new() -> Self {
+            Self {
+                l0: [0; CHUNK],
+                r0: [0; CHUNK],
+                l1: [0; CHUNK],
+                r1: [0; CHUNK],
+                next: 0,
+            }
+        }
+    }
+    static BUFS: Mutex<RefCell<SndBufs>> = Mutex::new(RefCell::new(SndBufs::new()));
+
+    /// Whether the producer has finished feeding: the ISR zero-fills a starved chunk
+    /// and stops re-arming once this is set, so playback ends instead of looping on
+    /// silence forever.
+    static FINISHED: Mutex<RefCell<bool>> = Mutex::new(RefCell::new(false));
 
     /// The smoke-test string: enough text to prove the seam runs end to end.
     ///
@@ -142,6 +182,127 @@ mod rom {
     const COLOR_PENDING: agb::display::Rgb15 = Rgb::new(128, 0, 255).to_rgb15();
     const COLOR_PASS: agb::display::Rgb15 = Rgb::new(0, 0, 255).to_rgb15();
     const COLOR_FAIL: agb::display::Rgb15 = Rgb::new(255, 0, 0).to_rgb15();
+
+    /// Take one chunk from the ring into the next DMA slot, and re-arm.
+    ///
+    /// The album player's feeder, reduced to what this scaffold needs: no transport
+    /// gain, no audit reads, no viz — just "copy a chunk out of the ring, hand the
+    /// slot to the DMA, flip the ping-pong". A starved chunk zero-fills and counts as
+    /// an underflow only while the producer is still running; once `FINISHED` is set
+    /// the ISR stops re-arming, so playback ends instead of looping on silence.
+    fn feeder(cs: critical_section::CriticalSection<'_>) {
+        let mut bufs = BUFS.borrow_ref_mut(cs);
+        let mut feed = FEED.borrow_ref_mut(cs);
+        let finished = *FINISHED.borrow_ref_mut(cs);
+
+        // The slot the DMA is about to be given, read before the fill (the album
+        // player's take_into_slot shape: pointers first, then the mutable fill, so
+        // the borrow checker sees disjoint uses).
+        let (lp, rp) = {
+            let SndBufs {
+                l0,
+                r0,
+                l1,
+                r1,
+                next,
+            } = &*bufs;
+            if *next == 0 {
+                (l0.as_ptr(), r0.as_ptr())
+            } else {
+                (l1.as_ptr(), r1.as_ptr())
+            }
+        };
+        let taken = {
+            let SndBufs {
+                l0,
+                r0,
+                l1,
+                r1,
+                next,
+            } = &mut *bufs;
+            let (dl, dr) = if *next == 0 {
+                (&mut l0[..], &mut r0[..])
+            } else {
+                (&mut l1[..], &mut r1[..])
+            };
+            let taken = feed.take_chunk(dl, dr, CHUNK, finished);
+            *next = 1 - *next;
+            taken
+        };
+
+        // SAFETY: aligned pointers into the static ping-pong; the other slot was handed
+        // to the DMA a whole period ago, and the FIFO's 4-word pulls are long finished
+        // by the next period. Same reasoning as the album player's feeder.
+        unsafe { rearm_dma(lp, rp, &CHAIN) };
+
+        match taken {
+            Chunk::Full => {}
+            Chunk::Tail { .. } => {
+                // The last partial chunk played; stop re-arming so the chain ends.
+                *FINISHED.borrow_ref_mut(cs) = true;
+            }
+            Chunk::Starved => {
+                // Nothing ready. If the producer is done, end playback; otherwise this
+                // period plays zeros and the next one tries again.
+                if finished {
+                    *FINISHED.borrow_ref_mut(cs) = true;
+                }
+            }
+        }
+    }
+
+    /// Hand the ring's head to the DMA: the boot prime, so audio begins at arming
+    /// rather than one period late. `false` means the ring had nothing to give — at
+    /// boot that is a refusal, because arming a chain with no primed buffer would
+    /// start a starved run.
+    fn prime() -> bool {
+        critical_section::with(|cs| {
+            let mut bufs = BUFS.borrow_ref_mut(cs);
+            let mut feed = FEED.borrow_ref_mut(cs);
+            let (lp, rp) = {
+                let SndBufs {
+                    l0,
+                    r0,
+                    l1,
+                    r1,
+                    next,
+                } = &*bufs;
+                if *next == 0 {
+                    (l0.as_ptr(), r0.as_ptr())
+                } else {
+                    (l1.as_ptr(), r1.as_ptr())
+                }
+            };
+            let ok = {
+                let SndBufs {
+                    l0,
+                    r0,
+                    l1,
+                    r1,
+                    next,
+                } = &mut *bufs;
+                let (dl, dr) = if *next == 0 {
+                    (&mut l0[..], &mut r0[..])
+                } else {
+                    (&mut l1[..], &mut r1[..])
+                };
+                match feed.take_chunk(dl, dr, CHUNK, false) {
+                    Chunk::Full | Chunk::Tail { .. } => {
+                        *next = 1 - *next;
+                        true
+                    }
+                    Chunk::Starved => false,
+                }
+            };
+            if !ok {
+                return false;
+            }
+            // SAFETY: aligned pointers into the static ping-pong, filled for a whole
+            // transfer by `take_chunk` just above.
+            unsafe { rearm_dma(lp, rp, &CHAIN) };
+            true
+        })
+    }
 
     /// The ROM entry point.
     #[agb::entry]
@@ -240,8 +401,13 @@ mod rom {
 
         agb::eprintln!("[tts-bench] DEBUG: creating {} source", ActiveBackend::NAME);
         let mut source = ActiveBackend::new_source();
-        agb::eprintln!("[tts-bench] DEBUG: creating RingFeed<{}>", RING_SAMPLES);
-        let mut feed = RingFeed::<RING_SAMPLES>::new();
+        // The ring is the *static* one the feeder ISR and the prime read, not a local:
+        // the samples have to land where the audio chain can reach them. Reset first so
+        // a re-run starts clean.
+        critical_section::with(|cs| {
+            FEED.borrow_ref_mut(cs).reset();
+            *FINISHED.borrow_ref_mut(cs) = false;
+        });
         let mut hl = Fnv1a64::new();
         let mut total_samples: usize = 0;
         let mut staging = [0i16; PULL_BATCH];
@@ -266,12 +432,10 @@ mod rom {
         // is_finished() flips once everything is drained and the ring (4096 samples)
         // never fills for the ~2900-sample smoke text. A real engine (glottis, step 3)
         // produces far more samples than the ring holds, so the ring-full branch is
-        // reached for real: nothing drains the FIFO here (no audio chain is armed in
-        // the scaffold), so once the ring fills the loop must *stop* rather than spin —
-        // spinning burned 23.8M warning lines on the glottis arm before this was fixed.
-        // The verdict is still reachable: total_samples counts what was pushed, and the
-        // hash folds what was synthesized, so a full ring ends the walk with a real
-        // (if partial) measurement rather than an endless one.
+        // reached for real: the walk stops there and the armed chain plays what is
+        // queued, rather than spinning (which burned 23.8M warning lines on the glottis
+        // arm before this was fixed). The verdict is still reachable: total_samples
+        // counts what was pushed, and the hash folds what was synthesized.
         let mut ring_full_noted = false;
         loop {
             if source.is_finished() {
@@ -279,14 +443,14 @@ mod rom {
             }
 
             // Flow control: only pull if ring has room.
-            let free = feed.free_samples();
+            let free = critical_section::with(|cs| FEED.borrow_ref_mut(cs).free_samples());
             if free == 0 {
                 // Ring full and nothing drains it (the scaffold arms no audio chain):
                 // stop the walk. One line, then exit — not a spin.
                 if !ring_full_noted {
                     agb::println!(
-                        "[tts-bench] ring full ({} samples pushed); stopping the walk — \
-                         the scaffold arms no audio chain to drain it",
+                        "[tts-bench] ring full ({} samples pushed); the walk stops here and \
+                         the armed chain plays what is queued",
                         total_samples
                     );
                     ring_full_noted = true;
@@ -325,7 +489,11 @@ mod rom {
                     }
                     // For mono, right channel hash stays at offset basis (unused).
 
-                    if let Err(e) = feed.push_bytes(&bytes_l[..n], &bytes_r[..n]) {
+                    let pushed = critical_section::with(|cs| {
+                        FEED.borrow_ref_mut(cs)
+                            .push_bytes(&bytes_l[..n], &bytes_r[..n])
+                    });
+                    if let Err(e) = pushed {
                         agb::eprintln!("[tts-bench] FAIL ring push error: {:?}", e);
                         gfx.set_background_palette_colour(0, 0, COLOR_FAIL);
                         loop {
@@ -349,6 +517,44 @@ mod rom {
             "[tts-bench] streaming synthesis complete: {} samples",
             total_samples
         );
+
+        // --- Audio chain: prime, enable, arm ----------------------------------
+        //
+        // The drain above filled the ring (or stopped when it filled); now hand the
+        // chain to the hardware so the samples actually reach the speaker. The album
+        // player's order, reduced: prime (the first chunk to the DMA before the first
+        // period boundary can ask for one), enable_sound, clear a stale Timer1 IF,
+        // register the feeder, arm_audio_chain. A prime that cannot fill a whole chunk
+        // is a refusal — arming a chain with no primed buffer starts a starved run.
+        if !prime() {
+            agb::eprintln!(
+                "[tts-bench] FAIL prime — the ring could not fill a whole chunk; \
+                 nothing to play"
+            );
+            gfx.set_background_palette_colour(0, 0, COLOR_FAIL);
+            loop {
+                gfx.frame().commit();
+            }
+        }
+        enable_sound();
+        // Clear a stale Timer1 IF *before* the source is enabled: registering the handler
+        // sets the IE bit, and a pending bit left by the boot path would enter the feeder
+        // before the chain has a period to serve.
+        clear_timer1_if();
+        // SAFETY: the handler allocates nothing, logs nothing and touches only the statics
+        // above — agb's interrupt-handler contract.
+        let _handler = unsafe { add_interrupt_handler(Interrupt::Timer1, feeder) };
+        // SAFETY: no agb::sound::mixer::Mixer is instantiated in this ROM, so the timers
+        // are free to hand over (the album player's reasoning, same crate version).
+        let mut timers = unsafe { gba.timers.all_timers() };
+        arm_audio_chain(&mut timers, &CHAIN);
+        agb::println!("[tts-bench] audio chain armed — playback running");
+
+        // Mark the producer finished so the ISR ends playback once the ring drains,
+        // rather than looping on silence forever.
+        critical_section::with(|cs| {
+            *FINISHED.borrow_ref_mut(cs) = true;
+        });
 
         // Verify against host pin. The pin for "Hello, world!" was established in
         // Step 2's host witness (streaming_deterministic_hash_pin). We synthesize
