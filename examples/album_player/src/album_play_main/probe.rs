@@ -286,7 +286,9 @@ pub fn tick(
     put_str(writes, 10, 0, " P=");
     put_hex(writes, 13, 0, pushes, 8);
     put_str(writes, 21, 0, " T=");
-    put_char(writes, 23, 0, transport_char(state));
+    // x=24, not 23: the '=' belongs to the label, and writing the transport char
+    // over it left the row reading "TP".
+    put_char(writes, 24, 0, transport_char(state));
     // Row 1: SP=<min_sp> G=<guard>. OK while the band is intact, HIT+<off> once
     // the stack has touched it — a touch is logged and the run continues, so this
     // is the state at death, not a stop.
@@ -297,7 +299,9 @@ pub fn tick(
         put_str(writes, 11, 1, " G=OK");
     } else {
         put_str(writes, 11, 1, " G=HIT+");
-        put_hex(writes, 17, 1, smash_off, 4);
+        // x=18, not 17: the '+' is the last cell of the label, and the offset
+        // starting at 17 wrote over it, leaving "G=HIT0000".
+        put_hex(writes, 18, 1, smash_off, 4);
     }
     // Row 2: S=<scene> CRASHPROBE1.
     put_str(writes, 0, 2, "S=");
@@ -354,7 +358,11 @@ fn put_hex(writes: &mut surface::Writes, x: u32, line: u32, val: u32, digits: us
         } else {
             char::from(b'A' + (nib - 10) as u8)
         };
-        put_char(writes, x + i as u32, line, ch);
+        // The most significant nibble (i == digits-1) goes at the leftmost cell:
+        // x + (digits-1-i). Writing it at x+i put the least significant nibble
+        // first and showed every value digit-reversed on screen — the println
+        // mirror formats through Rust, so mGBA never exposed it.
+        put_char(writes, x + (digits - 1 - i) as u32, line, ch);
     }
 }
 
