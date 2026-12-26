@@ -19,7 +19,15 @@ crash-probe HUD and guard (PR #315) are the screen-as-log instrument this was me
 in order — start at step 1:** (1) **PV-13 / #238** — instrument the stack high-water *inside the decode
 call path*; the guard band and the boot-fill scan detect that the stack reached the floor but not how far
 below it the transient descends (§12, #238's 2026-12-26 addendum), and this is the number step 2 must buy
-back. (2) **Margin work / #321** — buy back depth so the transient never reaches the floor: shrink the
+back. **Landed 2026-12-26** (§14 "Landed"): `uli-lite-gba`'s `stack-probe` feature samples SP at the top
+every out-of-line decode body; the first measurement says the deepest sampled path is `dec_chan`, **168 B
+below the decode entry**, `guarantee=1816` B on mGBA, and `make album-stack-gate` bounds it at 1024 B.
+(1½) **Worst-case fixtures (§14)** — as soon as PV-13's per-path numbers exist, build the two
+fixtures that state the worst case instead of hoping for it: a synthetic maximum-density album and a
+hardware hog, each calibrated **once** on a cart against the *current* build (each must fail in seconds).
+Every fix iteration after that is judged by one bounded cart pass per fixture, with the Queen album as
+the representative end-to-end baseline, not the primary falsifier. (2) **Margin work / #321** — buy back
+depth so the transient never reaches the floor: shrink the
 deepest frame on the decode path, move cold state out of IWRAM (gotcha 13: measured A/B + memory-gate
 re-run); blocked on step 1. (3) **`.iwram` shock absorber** — optional mitigation only, not a fix.
 Budget against the hardware case, not mGBA: the capture's `min_sp` sits ~360 B deeper than mGBA's
@@ -310,8 +318,10 @@ feature (`make album-crash-probe-rom`).**
 Because mGBA cannot reproduce the crash, **no fix is "done" on a vibe.** Every fix ships with a named
 falsifier, observed on the machine that exhibits the bug:
 
-- **For H1:** the poison canary intact after a full repro sequence (play the crashing album to the point
-  the old build died, N consecutive times, on a cart), **plus** an mGBA host gate pinning the stack
+- **For H1:** the poison canary intact after a full repro sequence — which since 2026-12-26 is
+  **§14's calibrated fixtures** (the synthetic worst-case album and the hardware hog, each of which
+  fails the *current* build within seconds on a cart), not N hopeful playthroughs of a 49-minute album
+  with run-to-run variance, **plus** an mGBA host gate pinning the stack
   high-water mark under a bound — PV-13 (#238), which this investigation should pull forward from
   "deferred" — so a re-deepening goes red on the host even though the crash itself is cart-only.
 - **For H2:** the host-decode leg passes on the crashing album's stream *and* the cart survives.
@@ -615,4 +625,130 @@ It is one-off validation, never a product image, and no build entry point ever n
 HUD and the guard, PR #315) stays. The fix is the margin work §12 named: **PV-13 (#238)** — pin the stack
 high-water per call path, or sample inside the decode, so the peak the guard catches is measured — then buy
 back depth (shrink the deepest frame, move cold state out of IWRAM; gotcha 13, measured A/B and a memory-
-gate re-run), with a `.iwram` shock-absorber as mitigation only, not a fix.
+gate re-run), with a `.iwram` shock-absorber as mitigation only, not a fix. Every iteration of that work
+is falsified by **§14's** calibrated fixtures, not by hoping the Queen album is representative.
+
+## 14. Worst-case fixtures — a calculated failure mode, not a hoped-for one (2026-12-26)
+
+§12's capture is **one instance** of the failure at one depth. Before iterating fixes, the plan states
+what the worst case *is* and builds ROMs that exercise it, so each hardware pass is a bounded, calibrated
+test instead of "hope the Queen album is representative". The Queen capture stays valuable as the
+representative end-to-end baseline; it stops being the primary falsifier.
+
+**What density actually changes.** Stack depth is bounded by the decode **call graph**, not the content —
+there is no recursion on the decode path, so no album makes the descent arbitrarily deeper than the
+deepest code path allows. Content controls three things instead:
+
+1. **Which branch paths run** — dense, high-entropy audio drives `huff_slow`, `eg_slow` and heavy
+   `dec_chan` class walks; sparse audio may never touch the deepest descent (§13's 1416 B ride one of
+   those paths, not necessarily every frame).
+2. **How often the deepest path runs** — the worst-case fixture's job is to make *every* frame take the
+   deepest path, converting "14.26 minutes to crash, never frame-exact" into "crosses in seconds".
+3. **Time in the decode window** — dense frames lengthen the producer's decode per frame, widening the
+   window an IRQ can land in (H3's phase gate).
+
+The worst case is therefore **deepest path × maximum frequency × maximum overlap** — constructible, and
+its ceiling is *calculated* from PV-13's per-path measurement, not guessed from content.
+
+### Fixture A — content-side: a synthetic maximum-density album
+
+- **Adversarial audio, built deliberately**: full-band noise, impulses, maximal entropy — the spirit of
+  `uli-adversarial-asset` (which feeds the encoder acceptance corpus) transfers to an album bake.
+- Baked as a tracked short fixture at **product density** (~102 kbit/s; the Queen album was 88) via the
+  `album_short.toml` / `album-end.toml` derivation pattern, and run on the **meter scene with a
+  backdrop** — §12 measured the meter scene as where the stack runs deepest.
+- **Host-verified first**: decode every frame on the host, with PV-13's in-decode instrumentation on, to
+  confirm the fixture reaches the deepest path at the maximum rate. The host run does not need the crash
+  — it needs the depth *record*: fixture peak = measured ceiling.
+- **Hardware calibration**: one cart run against the *current* build — it must die fast (seconds to a
+  minute, not 14 minutes). If it does not die, either the fixture is not worst-case or the Queen album
+  was not representative — both are findings, not failed builds.
+
+### Fixture B — mechanism-side: the hardware hog fixture
+
+§13's hog is content-independent and already sized (3456 B) to breach deterministically on mGBA. Kept as
+a **feature-gated fixture** — like `crash-probe`: no product target, no Makefile entry except the
+fixture's own:
+
+- Sized so the **current** build crosses within seconds under *real* IRQ timing on *any* audio — silence
+  included.
+- It proves what Fixture A cannot: that the margin fix holds under real hardware IRQ phase regardless of
+  content stress, and that the mechanism itself is demonstrated **on the cart**, not only on mGBA.
+- **Sizing rule:** it must exceed PV-13's measured decode peak by the margin the fix is meant to buy —
+  pre-fix build fails, post-fix build's recovered budget is what makes it pass. A hog sized by guess
+  calibrates against nothing.
+
+### Calibration rule and sequencing
+
+1. **PV-13 first.** Its per-path decode peak is the ceiling the fixtures must saturate and the number
+   #321 must buy back. Fixtures built before that measurement are calibrated against a guess.
+2. **Build both fixtures; calibrate each once on hardware against the current build.** A fixture that
+   never failed on the machine that crashes is not a falsifier.
+3. **Every fix iteration is then judged by the fixtures**: one bounded cart pass per fixture, plus a
+   product-album run as the representative end-to-end sanity check.
+4. **H1's falsification (§8) is thereby upgraded**: canaries intact on calibrated fixtures, plus the
+   PV-13 host gate pinning the high-water per build — instead of N playthroughs of a 49-minute album
+   whose crash position varies run to run.
+
+### Landed (2026-12-26): the in-decode instrument — step 1
+
+The instrument behind sequencing rule 1 exists: `uli-lite-gba`'s `stack-probe` feature samples SP at
+the top of every out-of-line decode body — `decode_frame`, `dec_chan`, `eg_slow`, `huff_slow`, after
+each frame's prologue, so the reading includes it — and the app reads the per-path minima through the
+`backend` seam (§4.2 rule 2) and prints a `stack:` line after the boot prefill and at the verdict.
+`make album-stack-gate` runs the short fixture and bounds the verdict line's `guarantee=` (the deepest
+sampled margin minus the 68 B unsampled ASM-kernel band) at `ALBUM_STACK_GUARANTEE_MIN`; the
+`crash-probe` artifact carries it too, and the 1 Hz mirror names the codec minima beside the guard
+reading. The hand-written kernels' prologues are not sampled — the reported minima are the codec's
+Rust frames, and `band=68` is the documented band beside every number.
+
+**The first measurement** (short album, mGBA, 2026-12-26):
+
+```
+[album-rom] stack: when=verdict frame=0x03006E58 chan=0x03006DB0 eg_slow=0x03006E38 huff_slow=0x03006E88
+       deepest=0x03006DB0(chan) floor=0x03006654 margin=1884 band=68 guarantee=1816
+```
+
+What it says, and what it does not:
+
+- **The deepest sampled path is `dec_chan`, 168 B below the decode entry.** The decode's own descent is
+  modest on its own; the fatal event is the IRQ frame stacking on top of it — the guard's `+0` touch
+  (the vblank handler's fixed frame, §13 fact 2) is unchanged, and it is that combination the hardware
+  crosses. The instrument now names the decode half of the sum per build; the IRQ half stays the guard's.
+- **`guarantee=1816` B on mGBA** sets the gate's bound: `ALBUM_STACK_GUARANTEE_MIN = 1024` — the
+  measured figure less the ~360 B hardware budget (§12: the cart's sampled low-water sits deeper than
+  mGBA's) and run-to-run jitter. A frame deepening by several hundred bytes now goes red on the host.
+- **The floor moved**: the sampler's code sits in the `.iwram`-pinned functions, so the probe builds'
+  `__iwram_end` is 0x03006654 — 76 B above the product's 0x03006608. Diagnostic builds measure
+  themselves, not the product's exact geometry; the product build carries none of this code.
+- **`huff_slow=never` on the short fixture is the content's fact, not a failure** — the sparse short
+  tracks never take the long-code search (the test album does: its mirror printed
+  `huff_slow=0x03007240`). §14's fixtures exist to make every path true.
+
+What is **not** landed: the CI pipeline half of #238 (every-push checks, required on `main`). The
+gate target is the instrument's witness for now; the pipeline is when #238 closes.
+
+**Follow-ups planned from this PR**, in order:
+
+1. **The CI pipeline half of #238** — run `make album-stack-gate` (and the existing gate set) on
+   every push, required on `main`. Until it lands, the gate target is run by hand and #238 stays
+   open; this is the only piece of #238 this PR does not deliver.
+2. **§14 Fixture B — the hardware hog**, feature-gated, resurrected from §13's `crash-on-purpose`:
+   sized from *this* instrument's per-path peak (the `dec_chan` figure above is the ceiling), so the
+   **pre-fix** build crosses the floor within seconds on any audio — silence included — under real
+   IRQ timing. Calibrate once on hardware against the current build; a fixture that never failed on
+   the machine that crashes is not a falsifier.
+3. **§14 Fixture A — the synthetic maximum-density album**: short, tracked, at product density
+   (~102 kbit/s, `ULI2_KBPS_FLOOR`), meter scene + backdrop, adversarial audio (full-band noise,
+   impulses, maximal entropy) so every sampled path — including `huff_slow`, which the short
+   fixture never takes — runs at its maximum rate. Its ceiling is this instrument's per-path peak;
+   host-verify the deepest path at the maximum rate before it ever touches a cart, then calibrate
+   once on hardware against the current build.
+4. **#321 — the margin work**, now sized: buy back depth (shrink the deepest decode frame, move
+   cold state out of IWRAM) until the calibrated fixtures pass. Every relocation is a measured A/B
+   per gotcha 13 plus a memory-gate re-run; every iteration is judged by one bounded cart pass per
+   fixture plus a product-album run — not by playthroughs of a 49-minute album whose crash position
+   varies run to run.
+
+The Queen album is demoted by all of this: it stays the representative end-to-end sanity check, no
+longer the primary falsifier.

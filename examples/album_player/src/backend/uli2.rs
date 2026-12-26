@@ -139,6 +139,35 @@ const _: () = assert!(!codec_admits(
 /// fire on a build the guard already passed, so it never pre-empts the pairing message in [`super`].
 const _: () = assert!(M == geometry::FRAME_SAMPLES as usize);
 
+/// `stack-probe` (PV-13, #238): the decode path's stack high-water, read through the seam.
+///
+/// The codec samples SP at the top of every out-of-line decode function body
+/// (`crates/uli-lite-gba/src/stack_probe.rs`); this module is the only place above
+/// `src/backend/` that may name the codec crate (§4.2 rule 2), so the read-out is
+/// a seam of its own rather than a call from the bin. The minima are per-path SP
+/// values — `u32::MAX` means the path was never sampled (a sparse album may never
+/// take the `eg_slow`/`huff_slow` escapes; that is a fact about the content, and
+/// the §14 worst-case fixture exists to make it not true). The hand-written
+/// kernels' prologues are not sampled; [`stack_probe::ASM_BAND_B`] is the unsampled
+/// band the print line carries beside the number.
+#[cfg(all(feature = "stack-probe", target_arch = "arm"))]
+pub mod stack_probe {
+    /// The sample-point names, in id order (`frame`, `chan`, `eg_slow`, `huff_slow`).
+    pub const NAMES: [&'static str; 4] = uli_lite_gba::stack_probe::NAMES;
+
+    /// The unsampled band: the deepest prologue among the hand-written ASM kernels
+    /// the synthesis wrappers call (`asm/fft_arm_v4.s` pushes 9 registers = 36 B
+    /// and reserves 32 B; `pre`/`post`/`ola` push 36 B; `ms` pushes 28 B). The
+    /// codec's reported minima are its Rust frames; the true peak is at most this
+    /// many bytes below the deepest reported minimum.
+    pub const ASM_BAND_B: i64 = 68;
+
+    /// The per-path minima as seen so far; `u32::MAX` = path never sampled.
+    pub fn minima() -> [u32; 4] {
+        uli_lite_gba::stack_probe::minima()
+    }
+}
+
 /// The refusal for a track the app's chain cannot host: its first or last sample is not on a stream
 /// frame boundary, so whole periods would carry another track's audio (the end) or silence (the
 /// start) into this one's position. See the module header's "One track occupies a whole number of

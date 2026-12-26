@@ -56,6 +56,13 @@
 
 pub mod decoder;
 
+/// `stack-probe` (PV-13, #238): the stack high-water instrument inside the decode
+/// call path. ARM-only and feature-gated like the rest of the measurement surface:
+/// the minima are SP readings, which only mean something on the target's 32 KiB
+/// IWRAM stack.
+#[cfg(all(feature = "stack-probe", target_arch = "arm"))]
+pub mod stack_probe;
+
 pub use decoder::{ClassTables, GbaDecoder, HotState, slow_hit_count};
 
 /// `HotState` is the decoder's hot working set — the transform buffers (`x`),

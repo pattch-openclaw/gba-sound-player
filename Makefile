@@ -358,6 +358,15 @@ ALBUM_LIST_LOG := album-list-test.log
 ALBUM_SHORT := examples/album_player/album_short.toml
 ALBUM_SHORT_ROM := album-short.gba
 ALBUM_SHORT_LOG := album-short-test.log
+# PV-13's gate (#238): the decode path's stack high-water, pinned on the short fixture —
+# stack depth does not depend on album length, and the short fixture keeps the gate to a
+# minute. `ALBUM_STACK_GUARANTEE_MIN` is the floor the verdict line's `guarantee=` term
+# (deepest sampled SP above `__iwram_end`, minus the unsampled ASM kernel band) must hold;
+# it is set from the measured high-water, with the hardware budget below it (the cart's
+# sampled low-water sits ~360 B deeper than mGBA's — HARDWARE-CRASH.md §12).
+ALBUM_STACK_ROM := album-stack-gate.gba
+ALBUM_STACK_LOG := album-stack-gate.log
+ALBUM_STACK_GUARANTEE_MIN := 1024
 ALBUM_ART_LOG := album-art-test.log
 ALBUM_VIZ_LOG := album-viz-test.log
 
@@ -2737,6 +2746,42 @@ album-short-test: album-short-bake toolchain-check
 	@echo "  underflows; the bar followed the song and ended full on each of the three visits long enough"
 	@echo "  to have a displayed second, and moved at most once per second doing it (§9.3, both claims)."
 
+# **PV-13's gate (#238): the decode path's stack high-water, pinned on every change.** The crash is
+# hardware-only and the guard band proves only that the stack *reached* `__iwram_end`; this gate
+# measures how much margin the decode path actually keeps, so a change that deepens a frame goes red
+# here instead of on a cart (HARDWARE-CRASH.md §12/§13). The fixture is the short album with
+# `replay-script-a` + `product-start` (the same shape as `album-short-test`: stack depth does not
+# depend on album length, and the short fixture keeps the gate to a minute) — with `stack-probe` and
+# nothing else diagnostic: no `crash-probe`, no `deep-audit`, the lightest build that plays.
+#
+# The verdict line carries the per-path minima, the deepest sampled SP, the floor, and `guarantee=`
+# — the deepest sampled margin minus the unsampled hand-written-kernel band (`band=68`, the ASM
+# prologues the sampler cannot see). The gate bounds `guarantee` by `ALBUM_STACK_GUARANTEE_MIN`,
+# set from the measured high-water with the hardware budget below it (the cart's sampled low-water
+# sits ~360 B deeper than mGBA's — HARDWARE-CRASH.md §12). A `never` on any path is the content's
+# fact, not a failure: a sparse album may never take the escapes, and the §14 worst-case fixture is
+# what will.
+album-stack-gate: album-short-bake toolchain-check
+	cd $(ALBUM_CRATE_DIR) && $(CARGO) build --release --target $(TARGET_SPEC) --bin album-play \
+	  $(call album_uli2_features,$(ALBUM_SHORT)),replay-script-a,product-start,stack-probe
+	agb-gbafix $(ALBUM_ROM_BIN) -o $(ALBUM_STACK_ROM)
+	@status=0; \
+	  timeout -k 5 240 $(GBA_TEST_RUNNER) $(ALBUM_STACK_ROM) > $(ALBUM_STACK_LOG) 2>&1 || status=$$?; \
+	  [ $$status -eq 124 ] \
+	    && echo "album-stack-gate: the runner ended at the leash (exit 124), which is the pass path" \
+	    || echo "album-stack-gate: the runner exited $$status; the log is still the verdict"; \
+	  grep -q '^\[album-rom\] stack: when=prefill ' $(ALBUM_STACK_LOG) \
+	    || { echo "album-stack-gate: no 'stack: when=prefill' line — the instrument did not run; see $(ALBUM_STACK_LOG)"; exit 1; }; \
+	  grep -q '^\[album-rom\] stack: when=verdict ' $(ALBUM_STACK_LOG) \
+	    || { echo "album-stack-gate: no 'stack: when=verdict' line — the run did not reach its verdict; see $(ALBUM_STACK_LOG)"; exit 1; }; \
+	  gmin=$$(sed -n 's/^\[album-rom\] stack: when=verdict .* guarantee=\(-\?[0-9][0-9]*\)$$/\1/p' $(ALBUM_STACK_LOG)); \
+	  [ -n "$$gmin" ] || { echo "album-stack-gate: the verdict stack line carries no guarantee= — see $(ALBUM_STACK_LOG)"; exit 1; }; \
+	  [ "$$gmin" -ge $(ALBUM_STACK_GUARANTEE_MIN) ] \
+	    || { echo "album-stack-gate: the decode path's guaranteed margin is $$gmin B, below $(ALBUM_STACK_GUARANTEE_MIN) B — a frame deepened past the budget (PV-13, #238; HARDWARE-CRASH.md §12); see $(ALBUM_STACK_LOG)"; exit 1; }; \
+	  sed -n 's/^\[album-rom\] stack: /  stack: /p' $(ALBUM_STACK_LOG)
+	@echo "album-stack-gate passed: the decode path's stack high-water is printed after prefill and at the verdict,"
+	@echo "  and the verdict's guarantee= holds $$(sed -n 's/^\[album-rom\] stack: when=verdict .* guarantee=\(-\?[0-9][0-9]*\)$$/\1/p' $(ALBUM_STACK_LOG)) B above the budget (PV-13, #238)."
+
 # **`END`'s witness (ALBUM-UI.md §7.5, V1-U12): a listener's ROM comes back to the boot screen.** The
 # fixture is the short album with the two things a listener's album has and the test album's do not:
 # `[play] at_end = "restart"` and a backdrop to toggle. It is derived from the tracked
@@ -3174,19 +3219,22 @@ album-player-rom: album-bake
 	@echo "  this build does not verify decoded content: pcm/fifo/assets are SKIPPED, by design."
 
 # The `crash-probe` cart artifact (HARDWARE-CRASH.md §6, experiment E4): the product image plus the
-# hardware diagnostic — stack guard, stack high-water, 1 Hz state HUD. Never a product: the feature
-# is off in every shipped and gated artifact, and this is the only target that names it. Distinct
-# from `album-probe-rom` (the five-image `examples/album_probe` spike family). On a cart the screen
-# is the only log; on mGBA every reading is also mirrored to `agb::println!`, which is where the
-# instrument proves itself before it goes to hardware.
+# hardware diagnostic — stack guard, stack high-water, 1 Hz state HUD — and `stack-probe` (PV-13,
+# #238), the decode path's own high-water sampling: the four probe points land after the decode, so
+# without it the run's deepest decode moment is only witnessed as a guard touch, never measured
+# (§12/§13). Never a product: both features are off in every shipped and gated artifact, and this is
+# the only target that names them (besides `album-stack-gate`, which builds `stack-probe` alone).
+# Distinct from `album-probe-rom` (the five-image `examples/album_probe` spike family). On a cart the
+# screen is the only log; on mGBA every reading is also mirrored to `agb::println!`, which is where
+# the instrument proves itself before it goes to hardware.
 album-crash-probe-rom: album-bake
 	cd $(ALBUM_CRATE_DIR) && $(CARGO) build --release --target $(TARGET_SPEC) --bin album-play \
-	  $(ALBUM_BACKEND_FEATURES) --features product-start,crash-probe
+	  $(ALBUM_BACKEND_FEATURES) --features product-start,crash-probe,stack-probe
 	agb-gbafix $(ALBUM_ROM_BIN) -o album-crash-probe.gba
 	@ls -l album-crash-probe.gba
 	@$(call SIZE_CHECK,$(ALBUM_ROM_BIN))
-	@echo "  run: timeout -k 5 600 $(GBA_TEST_RUNNER) album-crash-probe.gba 2>&1 | grep -E '^\[album-rom\] (probe|entry)'"
-	@echo "  on a cart the screen is the only log; on mGBA the probe: lines are the channel."
+	@echo "  run: timeout -k 5 600 $(GBA_TEST_RUNNER) album-crash-probe.gba 2>&1 | grep -E '^\[album-rom\] (probe|stack|entry)'"
+	@echo "  on a cart the screen is the only log; on mGBA the probe:/stack: lines are the channel."
 
 # Which file the two album images are written to, for a caller that copies one (the album generator,
 # RB-1.4): `make -s album-print-rom [AUDITED=1] [BACKEND=…]` prints `album-rom`'s name under AUDITED=1

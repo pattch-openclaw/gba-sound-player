@@ -5434,6 +5434,61 @@ mod rom {
 
     // ------------------------------------------------------------------ main
 
+    /// `stack-probe` (PV-13, #238): print the decode path's stack high-water line.
+    ///
+    /// The codec samples SP at the top of every out-of-line decode function body
+    /// (`crates/uli-lite-gba/src/stack_probe.rs`); this line is the read-out, and
+    /// it is the number the margin work (#321) and the §14 fixtures are sized
+    /// against. `margin` is the deepest sampled SP above (`+`) or below (`-`)
+    /// `__iwram_end`; `band` is the hand-written kernels' unsampled prologue band;
+    /// `guarantee` is `margin − band` — the conservative figure a fix must keep
+    /// positive. Printed after the boot prefill (the first deep window, and the one
+    /// the guard touches on every run) and at the verdict (the whole run).
+    #[cfg(all(feature = "stack-probe", feature = "backend-uli2", target_arch = "arm"))]
+    fn stack_probe_line(when: &str) {
+        unsafe extern "C" {
+            static __iwram_end: u8;
+        }
+        let floor = unsafe { core::ptr::addr_of!(__iwram_end) } as u32;
+        let minima = backend::uli2::stack_probe::minima();
+        let names = backend::uli2::stack_probe::NAMES;
+        let mut deep: u32 = u32::MAX;
+        let mut deep_name = "";
+        for (name, sp) in names.iter().zip(minima.iter()) {
+            if *sp != u32::MAX && *sp < deep {
+                deep = *sp;
+                deep_name = *name;
+            }
+        }
+        let hex = |v: u32| {
+            if v == u32::MAX {
+                alloc::format!("never")
+            } else {
+                alloc::format!("0x{v:08X}")
+            }
+        };
+        if deep == u32::MAX {
+            agb::println!(
+                "[album-rom] stack: when={when} deepest=never floor=0x{floor:08X} margin=never guarantee=never — no decode path sampled yet"
+            );
+            return;
+        }
+        let margin = deep as i64 - floor as i64;
+        let band = backend::uli2::stack_probe::ASM_BAND_B;
+        let guarantee = margin - band;
+        agb::println!(
+            "[album-rom] stack: when={when} {}={} {}={} {}={} {}={} deepest=0x{deep:08X}({deep_name}) floor=0x{floor:08X} margin={margin} band={band} guarantee={guarantee}",
+            names[0],
+            hex(minima[0]),
+            names[1],
+            hex(minima[1]),
+            names[2],
+            hex(minima[2]),
+            names[3],
+            hex(minima[3])
+        );
+    }
+
     #[agb::entry]
     fn main(mut gba: agb::Gba) -> ! {
         agb::println!("[album-rom] entry — the album player's playback path");
@@ -5888,6 +5943,12 @@ mod rom {
                 producer.frames,
                 PREFILL_SAMPLES
             );
+            // `stack-probe`: the boot prefill is the decode path's first deep window
+            // — the one the guard touches on every run (HARDWARE-CRASH.md §11) — so
+            // the minima are printed here as well as at the verdict, and a run that
+            // dies mid-song still has the boot's depth on the mGBA log.
+            #[cfg(all(feature = "stack-probe", feature = "backend-uli2", target_arch = "arm"))]
+            stack_probe_line("prefill");
             let after_prefill = clock.read();
 
             // ---- prime: the first chunk is handed to the DMA before the first period boundary can ask
@@ -7539,6 +7600,10 @@ mod rom {
             // than painting over the three backgrounds it left enabled.
             drop(ui_bg);
             text::show(&mut gfx, &words, backdrop);
+            // `stack-probe`: the whole-run minima beside the verdict — the line
+            // `album-stack-gate` reads and bounds (PV-13, #238).
+            #[cfg(all(feature = "stack-probe", feature = "backend-uli2", target_arch = "arm"))]
+            stack_probe_line("verdict");
             // The audited image's line names what is on screen, not only a hue: "screen BLUE" alone was a
             // promise the caller could not check, since violet against blue is exactly the pair they
             // cannot separate. The unaudited one may not borrow any promise that content was checked: it

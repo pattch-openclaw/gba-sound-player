@@ -321,6 +321,20 @@ pub fn tick(
         scene as u8,
         transport_char(state)
     );
+    // `stack-probe` (PV-13, #238): the codec's own decode-path minima ride the
+    // mirror too — the four sample points above land after the decode, so they
+    // never see the descent this line names (HARDWARE-CRASH.md §12/§13).
+    #[cfg(all(feature = "stack-probe", feature = "backend-uli2", target_arch = "arm"))]
+    {
+        let minima = album_player::backend::uli2::stack_probe::minima();
+        agb::println!(
+            "[album-rom] probe: codec frame=0x{:08X} chan=0x{:08X} eg_slow=0x{:08X} huff_slow=0x{:08X}",
+            minima[0],
+            minima[1],
+            minima[2],
+            minima[3]
+        );
+    }
 }
 
 /// The transport state as one character: the HUD's row is 30 columns and a word
