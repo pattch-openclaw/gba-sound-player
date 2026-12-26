@@ -5,23 +5,21 @@
 //! measure is the code the host witness exercised.
 //!
 //! **Streaming seam (Issue #302)**: this module defines the [`TtsSource`] trait
-//! using the A1 streaming shape decided in
-//! [`DESIGN-302-STREAMING-SEAM.md`](../DESIGN-302-STREAMING-SEAM.md). Text is fed
+//! using the A1 streaming shape decided in [`DESIGNS.md`](../DESIGNS.md) §1. Text is fed
 //! incrementally via [`feed`](TtsSource::feed); samples are drained via
 //! [`pull_frame`](TtsSource::pull_frame); end-of-stream is queried via
 //! [`is_finished`](TtsSource::is_finished). This replaces the earlier batch-shaped
 //! `synthesize` + fixed-buffer drain, which could not express "keep the ring fed
 //! while the chain plays" and silently truncated long corpora.
 //!
-//! **Scaffold status**: no TTS engine is integrated yet. [`StubSource`] provides
-//! a deterministic synthetic source for scaffolding tests. Once glottis (or another
-//! engine) is integrated, a concrete implementation will live here or in a sibling
-//! module, and the ROM/host will drive it through this same seam.
+//! **Backends**: exactly one engine is linked per build (see [`DESIGNS.md`](../DESIGNS.md)
+//! §3). [`StubSource`] is a deterministic synthetic source for scaffolding tests;
+//! `backend_glottis` is the first real engine. The ROM and host both drive them
+//! through this same seam, so the code the cycle harness measures is the code the
+//! host witness exercised.
 //!
-//! See also:
-//! - [`RESEARCH-STREAMING-SHAPE.md`](../RESEARCH-STREAMING-SHAPE.md): research findings
-//!   that informed the design
-//! - [`LADDER-302-IMPLEMENTATION.md`](../LADDER-302-IMPLEMENTATION.md): implementation plan
+//! See also: [`TTS_PLAN.md`](../TTS_PLAN.md) (the plan of record) and
+//! [`DESIGNS.md`](../DESIGNS.md) (design decisions and research findings).
 
 /// The TTS synthesis seam: text in, samples out, streaming.
 ///
@@ -88,7 +86,7 @@ pub trait TtsSource {
     /// word when its position counter reaches this value.
     ///
     /// This is optional: engines that don't track word boundaries return `None`.
-    /// See DESIGN-302-STREAMING-SEAM.md §"Word Boundaries Are Optional".
+    /// See [`DESIGNS.md`](../DESIGNS.md) §1, "Word boundaries are optional".
     fn current_word_boundary(&self) -> Option<u32> {
         None
     }
@@ -339,7 +337,7 @@ compile_error!(
 /// compatibility during the #302 transition. New code should use the streaming
 /// seam directly: call [`feed`](TtsSource::feed) with text chunks, then drain via
 /// [`pull_frame`](TtsSource::pull_frame) in a loop gated by
-/// [`is_finished`](TtsSource::is_finished). See DESIGN-302-STREAMING-SEAM.md
+/// [`is_finished`](TtsSource::is_finished). See [`DESIGNS.md`](../DESIGNS.md) §1
 /// for the rationale.
 ///
 /// This function calls [`feed`](TtsSource::feed) once then drains via
@@ -347,7 +345,7 @@ compile_error!(
 /// finishes. It cannot express incremental feeding or backpressure.
 #[deprecated(
     since = "0.1.0",
-    note = "use streaming feed/pull/is_finished directly; see DESIGN-302-STREAMING-SEAM.md"
+    note = "use streaming feed/pull/is_finished directly; see DESIGNS.md §1"
 )]
 pub fn synthesize_to_buffer(
     source: &mut impl TtsSource,

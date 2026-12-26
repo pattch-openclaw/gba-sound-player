@@ -11,7 +11,7 @@ not a merge.
 | Upstream | `rommix0/glottis-tts` (MIT OR Apache-2.0) |
 | Pinned commit | `8ab2697f63a5765b41d1f212150cb6905b44602b` (`main`, 2026-12-24, "Leave the builder's folders out of the Android build") |
 | Vendored at | `vendor/glottis-tts/` — `src/`, `Cargo.toml`, `README.md`, both LICENSE files, and `tts_demo.rs` (the example target, kept for re-vendoring diffs; not built here) |
-| Step | 1 of [`LADDER-GLOTTIS-INTEGRATION.md`](LADDER-GLOTTIS-INTEGRATION.md) |
+| Step | 1 of the glottis integration ladder (see [`DESIGNS.md`](DESIGNS.md) §9) |
 
 ### Why this commit
 
@@ -46,7 +46,7 @@ things that could have needed patching did not:
   end's per-sentence allocations are step 2's subject, not a build blocker.
 - **`libm`**: the per-frame float path (`powf/sinf/cosf/expf`) compiles for
   thumbv4t unpatched. Whether its *cost* fits ARM7TDMI is step 6's measurement;
-  the research already located it (RESEARCH-STREAMING-SHAPE.md §2: per-frame,
+  the research already located it ([`DESIGNS.md`](DESIGNS.md) §6: per-frame,
   every 32 samples, not per-sample).
 
 ### Build report (the step-1 gate)

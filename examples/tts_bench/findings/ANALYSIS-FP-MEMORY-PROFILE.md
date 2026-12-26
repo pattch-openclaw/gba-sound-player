@@ -2,7 +2,7 @@
 
 **Date**: 2026-12-26  
 **Status**: Analysis, not measurement  
-**Related**: FINDINGS-ALLOCATOR-INVESTIGATION.md, LADDER-GLOTTIS-INTEGRATION.md
+**Related**: `FINDINGS-ALLOCATOR-INVESTIGATION.md`, [`DESIGNS.md`](../DESIGNS.md) §9
 
 ## The Question
 
@@ -20,7 +20,7 @@ glottis's per-sample DSP is already fixed-point integer arithmetic:
 - **Resonators**: 9 biquad cascades + ~6 parallel branches, all integer `mul`/shift operations
 - **Per-sample cost**: ~200 cycles (estimated: 15 resonators × ~15 cycles each, plus noise/glottal/mixing)
 
-This is the right shape for ARM7TDMI — the repo's research already found this (RESEARCH-STREAMING-SHAPE.md §2): *"the engine that AUDIOBOOK-PLAYER.md §0 ranked 'unknown — needs measurement' has already done the fixed-point conversion of its hot path."*
+This is the right shape for ARM7TDMI — the repo's research already found this ([`DESIGNS.md`](../DESIGNS.md) §6): *"the engine that AUDIOBOOK-PLAYER.md §0 ranked 'unknown — needs measurement' has already done the fixed-point conversion of its hot path."*
 
 ### What's Float (the per-frame path)
 
@@ -118,7 +118,7 @@ Maybe the bridge's `synthesize_next()` is doing more work than just calling glot
 
 ## Memory Profile (Unchanged)
 
-The memory profile is correct per DESIGN-304-FRONTEND-MEMORY.md §3:
+The memory profile is correct per [`DESIGNS.md`](../DESIGNS.md) §5:
 - **Pool**: 96 KiB in EWRAM (per-sentence burst, not per-sample hot path)
 - **Lookup tables**: ~3 KiB in ROM (`.rodata`, not RAM)
 - **Per-sample DSP state**: glottis's `engine`/VTM filter state (size unknown — private fields, would need measurement)

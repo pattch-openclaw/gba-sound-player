@@ -54,7 +54,7 @@ This is the **single plan of record** for TTS work. It consolidates the threads 
 
 **Goal**: Measure exactly where the compute budget is going, rather than guessing.
 
-**Tracked as**: `LADDER-PROFILING-MEASUREMENT.md` (in this directory)
+**Tracked as**: `findings/LADDER-PROFILING-MEASUREMENT.md`
 
 **Next steps** (from the profiling ladder):
 1. **Verify the cycle counter** with a known-cost loop (cheapest, most likely to explain the gap)
@@ -76,7 +76,7 @@ This is the **single plan of record** for TTS work. It consolidates the threads 
 
 **Goal**: Decide whether to proceed with glottis, pivot to MBROLA, or build a custom formant synthesizer.
 
-**Tracked as**: This section + `TTS-RESEARCH-STRATEGY.md` (at repo root, to be consolidated)
+**Tracked as**: §"Engine Selection" above + [`DESIGNS.md`](DESIGNS.md) §6 (what the candidates actually do)
 
 **Decision criteria:**
 - **RTF ≤ 1.0** (real-time or faster) with headroom for UI/rendering
@@ -99,7 +99,7 @@ These are potential optimizations, but they come **after** we know where the cos
 
 **Question**: Would it be feasible to convert glottis's floating-point arithmetic operations to integer arithmetic?
 
-**Analysis** (from `findings/ANALYSIS-FP-MEMORY-PROFILE.md`):
+**Analysis** (from [`findings/ANALYSIS-FP-MEMORY-PROFILE.md`](findings/ANALYSIS-FP-MEMORY-PROFILE.md) and [`DESIGNS.md`](DESIGNS.md) §6):
 - glottis's per-sample DSP is **already fixed-point** (Q28 coefficients, Q27 signals, integer biquads)
 - The float work is concentrated **per-frame** (every 32 samples), not per-sample
 - ~3 `libm::powf` calls per frame (the expensive ones on ARM7TDMI)
@@ -118,28 +118,27 @@ These are potential optimizations, but they come **after** we know where the cos
 **Principles:**
 1. **All TTS docs live in `examples/tts_bench/`** — no TTS planning documents at the repo root
 2. **Findings and results go in `findings/`** — investigation outcomes, analysis, measurement ladders
-3. **One plan of record**: this file (`TTS_PLAN.md`) consolidates all threads of work
-4. **README.md is a concept document** — what the scaffold is, how to use it, not a planning document
-5. **PATCHES.md stays** — documents vendored code deviations
+3. **Exactly one plan of record**: this file (`TTS_PLAN.md`) consolidates all threads of work
+4. **One design document with focused sections**: `DESIGNS.md` holds every design decision and research finding, one section per concept — not ten documents
+5. **README.md is a concept document** — what the scaffold is, how to use it, and where to find things; not a planning document
+6. **PATCHES.md stays** — vendored code deviations, re-vendoring as a diff against the recorded SHA
 
 **Current structure:**
 ```
 examples/tts_bench/
   TTS_PLAN.md              ← this file (the plan of record)
-  README.md                ← concept document (what the scaffold is)
+  DESIGNS.md               ← design decisions and research findings, §1–§9
+  README.md                ← concept document (what the scaffold is, where to look)
   PATCHES.md               ← vendored code deviations
-  LADDER-GLOTTIS-INTEGRATION.md  ← historical: steps 1–4 landed
-  DESIGN-302-STREAMING-SEAM.md   ← historical: streaming seam design
-  DESIGN-304-FRONTEND-MEMORY.md  ← historical: front-end memory design
-  RESEARCH-STREAMING-SHAPE.md    ← historical: engine research
-  LADDER-302-IMPLEMENTATION.md   ← historical: seam implementation ladder
   findings/
     FINDINGS-ALLOCATOR-INVESTIGATION.md
     ANALYSIS-FP-MEMORY-PROFILE.md
     LADDER-PROFILING-MEASUREMENT.md
 ```
 
-**To be consolidated:**
+**Deleted as obsolete**: the five per-issue design/research/ladder documents (`DESIGN-302-STREAMING-SEAM.md`, `DESIGN-304-FRONTEND-MEMORY.md`, `RESEARCH-STREAMING-SHAPE.md`, `LADDER-302-IMPLEMENTATION.md`, `LADDER-GLOTTIS-INTEGRATION.md`). Their substance is consolidated into `DESIGNS.md` §1–§6; their step-by-step commit plans described work that landed, and the code plus `PATCHES.md` is the record of it. `DESIGNS.md` §9 maps each piece of landed work to its PR and commits.
+
+**Still to consolidate:**
 - `TTS-RESEARCH-STRATEGY.md` (repo root) → merge relevant sections into this file, then delete
 - `AUDIOBOOK-PLAYER.md` §0 (repo root) → references TTS work; update to point here
 
@@ -156,10 +155,8 @@ examples/tts_bench/
 
 ## References
 
-- **Landed work**: `LADDER-GLOTTIS-INTEGRATION.md` (steps 1–4)
-- **Streaming seam design**: `DESIGN-302-STREAMING-SEAM.md`
-- **Front-end memory design**: `DESIGN-304-FRONTEND-MEMORY.md`
-- **Engine research**: `RESEARCH-STREAMING-SHAPE.md`
-- **Profiling ladder**: `findings/LADDER-PROFILING-MEASUREMENT.md`
-- **Allocator investigation**: `findings/FINDINGS-ALLOCATOR-INVESTIGATION.md`
-- **FP/memory analysis**: `findings/ANALYSIS-FP-MEMORY-PROFILE.md`
+- **Design decisions and research findings**: [`DESIGNS.md`](DESIGNS.md) — the streaming seam (§1), per-backend clocks (§2), backend selection (§3), front-end memory (§4), memory placement (§5), engine research (§6), measurement discipline (§7), the corpus (§8), what landed where (§9)
+- **Profiling ladder**: [`findings/LADDER-PROFILING-MEASUREMENT.md`](findings/LADDER-PROFILING-MEASUREMENT.md)
+- **Allocator investigation**: [`findings/FINDINGS-ALLOCATOR-INVESTIGATION.md`](findings/FINDINGS-ALLOCATOR-INVESTIGATION.md)
+- **FP/memory analysis**: [`findings/ANALYSIS-FP-MEMORY-PROFILE.md`](findings/ANALYSIS-FP-MEMORY-PROFILE.md)
+- **Vendored engine deviations**: [`PATCHES.md`](PATCHES.md)

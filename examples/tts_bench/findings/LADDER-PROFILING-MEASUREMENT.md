@@ -2,7 +2,7 @@
 
 **Status**: Proposed — ready to execute step by step  
 **Date**: 2026-12-26  
-**Companion to**: `LADDER-GLOTTIS-INTEGRATION.md` (steps 1–4 landed), `ANALYSIS-FP-MEMORY-PROFILE.md`, `FINDINGS-ALLOCATOR-INVESTIGATION.md`
+**Companion to**: [`TTS_PLAN.md`](../TTS_PLAN.md) (Track 2), `ANALYSIS-FP-MEMORY-PROFILE.md`, `FINDINGS-ALLOCATOR-INVESTIGATION.md`, [`DESIGNS.md`](../DESIGNS.md) §7 (measurement discipline)
 
 ## The Problem
 

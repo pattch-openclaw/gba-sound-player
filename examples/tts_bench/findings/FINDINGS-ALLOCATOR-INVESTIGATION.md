@@ -2,7 +2,7 @@
 
 **Date**: 2026-12-26  
 **Status**: Investigated, not implemented (blocked by Rust's one-global-allocator rule)  
-**Related**: LADDER-GLOTTIS-INTEGRATION.md "The whole-sentence RTF measurement", issue #319
+**Related**: [`TTS_PLAN.md`](../TTS_PLAN.md) Track 2, [`DESIGNS.md`](../DESIGNS.md) §4/§9, issue #319
 
 ## The Question
 
@@ -71,7 +71,7 @@ To test the hypothesis, we would need to:
 
 ## The Memory Profile (Unchanged)
 
-The pool lives in EWRAM (default placement for a 96 KiB static), which is correct per DESIGN-304-FRONTEND-MEMORY.md §3:
+The pool lives in EWRAM (default placement for a 96 KiB static), which is correct per [`DESIGNS.md`](../DESIGNS.md) §5:
 - The pool is **not hot-path per-sample** — it's touched during `Utterance::build_in` (a per-sentence burst), then released before synthesis.
 - 96 KiB is too large for IWRAM (32 KiB total, shared with the stack). Putting it in IWRAM would starve the stack.
 - EWRAM's slowness is "unambiguously worth paying" here because the access pattern is per-sentence, not per-sample.

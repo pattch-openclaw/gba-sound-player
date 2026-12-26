@@ -30,9 +30,9 @@ Once an engine is integrated, this ROM measures:
 
 ```
 examples/tts_bench/
-  Cargo.toml              # standalone workspace, inherits root config
-  TTS_PLAN.md             # the plan of record (what's landed, what's open)
-  PATCHES.md              # vendored code deviations
+  TTS_PLAN.md             # the plan of record: what's landed, what's open, the threads of work
+  DESIGNS.md              # design decisions and research findings, by concept (§1–§9)
+  PATCHES.md              # vendored code deviations (glottis-tts)
   src/
     lib.rs                # no_std library: rate derivation, seam re-export, stats
     main.rs               # ROM entry: cycle harness + verdict
@@ -50,11 +50,19 @@ examples/tts_bench/
     moby-dick-stub.txt    # THE CORPUS OF RECORD: ch.1 first two paragraphs
   vendor/
     glottis-tts/          # vendored engine (pinned commit, see PATCHES.md)
-  findings/
-    FINDINGS-ALLOCATOR-INVESTIGATION.md
-    ANALYSIS-FP-MEMORY-PROFILE.md
-    LADDER-PROFILING-MEASUREMENT.md
+  findings/               # investigation outcomes and measurement ladders
 ```
+
+## Documents
+
+| Document | What it is |
+|---|---|
+| [`TTS_PLAN.md`](TTS_PLAN.md) | **The plan of record.** Current state, the three tracks of work, decision criteria, immediate next steps. Start here. |
+| [`DESIGNS.md`](DESIGNS.md) | **Design decisions and research findings**, one section per concept: the streaming seam (§1), per-backend clocks (§2), backend selection (§3), front-end memory (§4), IWRAM/EWRAM placement (§5), engine research (§6), measurement discipline (§7), the corpus (§8), and what landed where (§9). |
+| [`PATCHES.md`](PATCHES.md) | Every deviation from vendored upstream sources, with the reason. Re-vendoring is a diff against the recorded SHA. |
+| [`findings/`](findings/) | Investigation outcomes: the allocator investigation, the FP/memory-profile analysis, and the profiling ladder. |
+
+The organizing principles: all TTS docs live in this directory; findings and results go in `findings/`; there is exactly one plan of record; this README is a concept document, not a planning one.
 
 ## Makefile targets
 
@@ -113,8 +121,7 @@ The excerpt is public-domain prose with real rhythm and word-length distribution
 ## Related documents
 
 - [`TTS_PLAN.md`](TTS_PLAN.md): the plan of record — what's landed, what's open, the threads of work
+- [`DESIGNS.md`](DESIGNS.md): design decisions and research findings, by concept
 - [`PATCHES.md`](PATCHES.md): vendored code deviations (glottis-tts)
 - [`findings/`](findings/): investigation outcomes and measurement ladders
-- `LADDER-GLOTTIS-INTEGRATION.md`: historical — steps 1–4 landed (vendoring, allocator story, bridge, corpus bake)
-- `DESIGN-302-STREAMING-SEAM.md`: historical — the streaming seam's settled shape
-- `DESIGN-304-FRONTEND-MEMORY.md`: historical — front-end memory design and measurements
+- `../../AUDIOBOOK-PLAYER.md` §0: the audiobook player's TTS engine-selection question, which this crate measures

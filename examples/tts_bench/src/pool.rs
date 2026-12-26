@@ -1,8 +1,8 @@
-//! The front-end allocation pool for the glottis arm (ladder step 2).
+//! The front-end allocation pool for the glottis arm.
 //!
-//! [`DESIGN-304-FRONTEND-MEMORY.md`](../DESIGN-304-FRONTEND-MEMORY.md) §2.2: glottis's front end
+//! [`DESIGNS.md`](../DESIGNS.md) §4: glottis's front end
 //! allocates per sentence (`Draft`'s `Vec<u8>`/`Vec<String>`, the `Utterance` plan, the `cbuf` text
-//! buffer) and releases before the next sentence (§1.3). The workload is known and bounded — ~1 KB
+//! buffer) and releases before the next sentence. The workload is known and bounded — ~1 KB
 //! per word of sentence, capped by [`crate::split::MAX_WORDS_PER_SENTENCE`] — so it does not need a
 //! general allocator; it needs a region that cannot fragment and fails **by name** on exhaustion.
 //!
