@@ -484,3 +484,121 @@ decoder was smashed and dragged the display down with it."
 - **Mitigation, not a fix**: place a benign shock-absorber (padding, or cold data) at the top of `.iwram`
   so a small overflow lands on padding rather than the `ola_` thunk. That turns the first contact from
   fatal to survivable, but the root cause — zero margin — remains.
+
+## 13. The A/B mechanism proof — the decoder, crashed on purpose (2026-12-26)
+
+§12 named the victim (the codec's own thunks and tables, immediately below the guard floor) and stated the
+mechanism (a stack transient crosses `__iwram_end` during playback). §13 validates that mechanism end to
+end: build a ROM in which the decode stack *certainly* crosses the floor, watch it die the same way, and
+set it beside a control that survives. The difference between the two ROMs is one feature-gated flag, so
+the outcome isolates the cause. This turns H1 from "the observed mechanism" into "the demonstrated cause."
+
+### The experiment
+
+Two ROMs, one Queen album (*A Night at the Opera*), one source tree, differing by exactly one flag
+(`crash-on-purpose`, which exists only for this measurement):
+
+- **ROM A — `album-ab-crash.gba`.** A deliberately deep stack frame ("the hog") held live across the ULI2
+decode in `Producer::next_frame_planar` — the single per-frame decode chokepoint that boot prefill and
+  steady playback both go through — plus a decode-entry SP diagnostic (`CRASHDIAG`).
+- **ROM B — `album-ab-control.gba`.** The same build without the flag: the product path.
+
+Both carry `crash-probe` (the HUD and the continuous stack guard). Both were built by hand
+(`cargo build --release --features backend-uli2,shape-uli2,clock-c32768,state-word,replay-script-a,crash-probe[,crash-on-purpose]`
+then `agb-gbafix`); **there is deliberately no Makefile target for `crash-on-purpose`** — it is one-off
+scaffolding, never a product image, and it is removed after this measurement (§13 disposition). Album,
+audio, layout, scene, replay script and every other feature are identical: the hog is the only variable.
+
+### The measurement: the decoder's true depth
+
+`CRASHDIAG` reads SP at the decode entry — after the hog is reserved, before `pull_planar` — which the
+probe's four sample points (vblank, feeder, producer, pass tail) never see, because all four land *after*
+the decode:
+
+| hog | decode-entry SP | margin above `__iwram_end` | deepest SP seen | guard | outcome |
+|---|---|---|---|---|---|
+| none (B) | — | — | 0x03006DF8 | `+0` | survives 25 s |
+| 1024 B | — | — | 0x03006DEC | `+0` | survives |
+| 1536 B | 0x03006DC0 | 1976 | 0x03006BEC | `+0` | survives |
+| 2560 B | 0x030069C0 | 952 | 0x030067EC | `+0` | survives |
+| **3456 B** | **0x03006640** | **56** | **0x030060B8** | **gate** | **dies at first decode** |
+
+Three facts this pins down:
+
+1. **The decode entry moves 1:1 with the hog** (1536→0x03006DC0, 2560→0x030069C0, 3456→0x03006640). The
+   frame is really reserved, not optimised away.
+2. **The guard's `+0` (the touch of `__iwram_end`) is constant across every hog size.** It is the **vblank
+   handler's own fixed frame** touching the floor, not the decode. That is why 1024/1536/2560 B all read
+   `+0` and still survive: the vblank touch is not fatal — the *decode* breach is.
+3. **The decoder's true depth is D ≈ 1416 B.** At 3456 B the decode entry is seated at 0x03006640, 56 B
+   above the floor, and the deepest SP the decode reaches is 0x030060B8 — a 1416 B descent. This is the
+   number the four sample points miss and the continuous guard only catches as a touch.
+
+### The A/B result (mGBA, 25 s each)
+
+- **ROM A (hog = 3456 B).** The decode entry is seated 56 B above `__iwram_end`; the decoder's 1416 B
+  descent runs **1360 B below `__iwram_end`** — straight through the `ola_` thunk (−12 B), the
+  `Album::stream` thunk (−24 B) and into the MDCT `POST` table region. The smash corrupts control flow; the
+  run's last two log lines are a second `entry` banner and then the gate — the ROM re-entered `main()` with
+  the stack still at the decode's depth, where the **§10.2 stack-fit gate catches it by name**:
+
+  ```
+  [album-rom] FAIL the stack does not fit above .iwram: sp=0x030060B8 iwram_end=0x03006608,
+  so this frame is 1360 B into the placed statics — see ALBUM-PLAYER.md §10.2's memory gate
+  ```
+
+  and spins. The run ends at the **first decode** — 18 lines of log, zero probe frames.
+
+- **ROM B (control).** Survives the full run — 450 lines, probe frames ticking
+  (`frame=25760 … min_sp=0x03006DF8 guard=HIT`). The decode stays 2032 B above the floor. The guard `+0`
+  is present (the vblank's fixed frame) and is not fatal.
+
+One variable, opposite outcomes. The hog is the only difference, and it is the difference between a decoder
+that breaches and one that does not.
+
+### What this establishes
+
+- **H1 is the mechanism, demonstrated end to end.** The ULI2 decoder's stack depth (D ≈ 1416 B) is the
+  victim. The product build's stack margin is thin; when the decode's transient descent crosses
+  `__iwram_end` — as it does intermittently on hardware under IRQ timing (H3) — it corrupts the codec's own
+  code and tables, and the ROM jumps to a data value. That is the "Jumped to invalid address: 1211100A"
+  signature. The hog removes the timing dependence and makes the crossing deterministic, which proves the
+  crossing is what kills.
+- **The victim is the codec, never the app.** Of the text symbols, 260 live in cart-ROM (`0x08xxxxxx`);
+  only 43 live in `.iwram` (`0x03xxxxxx`) — the hot codec (`dec_chan`, `huff_slow`, `HOT`, `CLASS`) and its
+  tables. Every `album_player` function (the producer, `next_frame_planar`, `main`) is in ROM. A floor
+  breach therefore corrupts the decoder's code and tables, not the app's — exactly the victim zone §12's
+  capture named.
+- **The §10.2 gate is the right instrument.** It caught the collision by name ("1360 B into the placed
+  statics") instead of letting the emulator report a fault. W3.4a wrote it for precisely this ("a frame
+  that overruns it lands *inside* the placed statics … this check is what says so instead of the emulator's
+  fault message"). On hardware the same collision lands as the raw fault; the mechanism is identical.
+
+### What this does not establish
+
+- **The hardware-only intermittency.** On mGBA with the hog the overflow is deterministic (first decode).
+  On hardware it is intermittent — §12's capture died **14.26 minutes** into playback. The H3 IRQ timing
+  decides *when* the transient crosses the floor; the hog proves the crossing is fatal, but it does not
+  reproduce the intermittency.
+- **The raw fault on mGBA.** Here the smash re-entered `main()` and the §10.2 gate caught it (a controlled
+  spin). Whether a smash lands as a raw "Jumped to invalid address" or as a gate catch depends on where the
+  corrupted control flow lands; both share the same root cause — the decode stack writing below
+  `__iwram_end`.
+
+### Relation to the §12 capture
+
+- The capture's low-water `min_sp = 0x03006C88` sits **~360 B deeper** than the control's mGBA low-water
+  (0x03006DF8 this run; 0x03006DE8 in §12's run — a 16 B run-to-run variance). Hardware's stack runs closer
+  to the floor (H3), consistent with the intermittent crossing.
+- The capture's `guard=HIT` at `+0` with a static `min_sp` is exactly the between-sample transient this
+  experiment reproduces deterministically: the sampler's points miss the peak, the continuous guard catches
+  the touch, and the decode's own descent (D ≈ 1416 B) is what crosses.
+
+### Disposition
+
+The `crash-on-purpose` scaffolding — the hog and the `CRASHDIAG` row — is **removed after this measurement**.
+It is one-off validation, never a product image, and no build entry point ever named it. `crash-probe` (the
+HUD and the guard, PR #315) stays. The fix is the margin work §12 named: **PV-13 (#238)** — pin the stack
+high-water per call path, or sample inside the decode, so the peak the guard catches is measured — then buy
+back depth (shrink the deepest frame, move cold state out of IWRAM; gotcha 13, measured A/B and a memory-
+gate re-run), with a `.iwram` shock-absorber as mitigation only, not a fix.
