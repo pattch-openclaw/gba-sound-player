@@ -130,6 +130,14 @@ deep-audit = []
 # track 1: track 0 is the 4.3-minute master, and a scripted traversal should not pay for it. This is
 # the one knob `album-player-rom` adds; `album-rom`, `album-test` and the scene arms do not name it.
 product-start = []
+# `crash-probe`: the hardware diagnostic for the open hardware-only crash (`HARDWARE-CRASH.md` §6).
+# Never a product image, like `no-page-fill`: `make album-crash-probe-rom` is the only build that
+# turns it on and the only target that names it. It arms a stack guard in the free stack region
+# above `__iwram_end`, samples the stack high-water at every IRQ and pass end, and repaints a 1 Hz
+# state HUD into the scene — because a cart has no `println!` and the screen is the only log. Every
+# reading is also mirrored to `agb::println!` on mGBA, the channel the instrument's own gate reads
+# before it goes to hardware.
+crash-probe = []
 # Replay a compiled-in `(frame, mask)` key script at the keys layer instead of reading the keypad
 # (`keys::Replay`). OFF by default: every shipped artifact is a HARDWARE build, and a REPLAY run is
 # never evidence that a physical press works — that is AP-7's, on a cartridge. It exists because

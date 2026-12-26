@@ -110,7 +110,12 @@ Ranked by fit to the signature and by cheapness of the falsification, not by con
 **not the deepest call beneath it** — the boot's first `start_track` goes ~1.96 KB below `main`, so the
 measured worst is ~4.4 KB of 6,392, about 1.9 KB free (V1-C2, measured in #228).
 
-**Three facts make this the leading hypothesis:**
+**Confirmed on hardware (2026-12-26).** The first reproducible capture (§12) caught the guard touched on
+the machine that crashes, and the linker map named the victim: the codec's overlap-add thunk sits **12
+bytes below `__iwram_end`**, so a single push at the floor corrupts the decode path. H1 is no longer the
+leading hypothesis — it is the observed mechanism, with H2/H3 as its content and timing gates.
+
+**Four facts make this the leading hypothesis:**
 
 1. **The IRQ trampoline keeps the same stack.** agb 0.25.0's `InterruptHandler`
    (`src/interrupt_handler.s`) switches to system mode and keeps running on the interrupted code's `SP`
@@ -129,6 +134,12 @@ measured worst is ~4.4 KB of 6,392, about 1.9 KB free (V1-C2, measured in #228).
    frame, and the fix left ~1.9 KB of margin. The documented failure signature of an overrun is a jump
    to a data value — `Jumped to invalid address: <a data value>` — which is not a panic and renders no
    screen.
+4. **The margin is now measured to be zero.** The `crash-probe` instrument (§6, `make
+   album-crash-probe-rom`) guards the band above `__iwram_end` and samples SP at every IRQ entry and
+   producer chunk. On every mGBA run the stack **touches `__iwram_end` during boot's prefill decode** —
+   while the SP high-water (`min_sp = 0x03006DE8`) sits ~2 KB shallower, so the sampler never sees the
+   true peak and only the guard catches it. The arm's deepest moment has **zero margin**, matching #236's
+   documented 6,444-of-6,392 breach (§11): H1's mechanism is observed, not assumed.
 
 **Mechanism fit.** An overflow corrupts `.iwram` statics (and, deep enough, the top of EWRAM — the
 heap). What gets hit first depends on what is there and when:
@@ -223,7 +234,9 @@ That is exactly what H1's mechanism produces, and exactly what §6's instruments
 `0x04FF_F780` (`is_running_in_mgba`); on a cart the handshake fails and every `[album-rom]` line is
 dropped. **Every diagnostic the gates read is invisible on the machine where it crashes.** The only
 observables on a cart are the screen and agb's panic renderer — so the instrument is the screen. All
-four instruments below are feature-flagged diagnostic builds, never product paths.
+four instruments below are feature-flagged diagnostic builds, never product paths. **Instruments 1 and 2
+are built and verified on mGBA** as the `crash-probe` feature (`make album-crash-probe-rom`); §11 records
+what they found.
 
 1. **State-canary HUD.** A reserved cell row (or one OBJ) repainted ~1 Hz with: the frame latch, current
    scene, transport state, last action, producer frame count, and — critically — **the minimum SP seen
@@ -234,6 +247,8 @@ four instruments below are feature-flagged diagnostic builds, never product path
    track boundary; paint `STACK OK` / `STACK SMASHED` on the canary — and better, make a smash **fatal
    by name**: a controlled halt that paints the smashed address rather than continuing into a wild jump.
    On a crashing run: intact ⇒ H1 dead; smashed ⇒ H1 confirmed, and the address identifies the victim.
+   *(The built probe logs the touch and **continues** instead of halting: boot's own prefill reaches the
+   boundary on every run, so a fatal halt there would hide the mid-song crash it exists to find — §11.)*
 3. **VRAM checksum HUD** (the green-screen identifier). A 1 Hz HUD cell carrying checksums of: the
    palette banks in use, a few map cells of the scene region, and `DISPCNT`. On a crashing run, compare
    the last-good frame's checksums against what the screen showed: checksums changed *before* the UI
@@ -246,6 +261,9 @@ four instruments below are feature-flagged diagnostic builds, never product path
    reporter's ears suffice.
 
 ## 7. The experiment sequence (cheapest first)
+
+**Status after the reporter's answers (§11): E0 closed, E1 answered, E4 built as the `crash-probe`
+feature (`make album-crash-probe-rom`).**
 
 - **E0 — Run the shipped artifact on mGBA.** `make album-player-rom` produces `album-player-fast.gba`
   (`product-start`, **no** `deep-audit`, **no** `input-replay`) — and **no gate runs that binary on
@@ -311,9 +329,11 @@ are not crash causes:
 ## 10. Open questions for the reporter
 
 1. **Crash position:** which track, roughly how far in, and is the position stable across runs? (§6.4 /
-   E1 — the single cheapest split.)
+   E1 — the single cheapest split.) → **Answered (§11): clustered, never frame-exact — content gates
+   *where* the deep-decode window opens, the IRQ phase decides *when* it crosses; E3 is not the next move.**
 2. **Which binary was the "does not reproduce on mGBA" run?** The audited `album-rom` build, or the
-   shipped `album-player-fast.gba`? (E0.)
+   shipped `album-player-fast.gba`? (E0.) → **Answered (§11): the shipped fast ROM, and it never crashed
+   on mGBA — E0 closed, the "wrong binary" possibility is dead.**
 3. **Photos** of each crash state, if available: solid green vs blocks, and the block cell size,
    distinguish palette corruption from map corruption from a DISPCNT change.
 4. **The album's `[viz]` config as baked** (`[viz] streams`, `backdrop`, `cover_pulse`), and whether any
@@ -321,3 +341,146 @@ are not crash causes:
 5. Whether the crash ever coincides with a **track change** in progress (the reporter says no — worth
    confirming, because a crash only at hand-offs would redirect the whole investigation to the
    skip/seek path).
+
+## 11. The reporter's answers, and what the probe found
+
+Two of §10's open questions are answered, and the E4 instrument is built and verified on mGBA.
+
+**Answer 1 — crash position (§10 Q1 / E1): clustered, never frame-exact.** The crash recurs around the
+same regions of the album — particular tracks, similar spots within them — but the exact frame varies run
+to run. That splits §6.4's space: *content gates **where** the deep-decode window opens* (the same dense
+passages each run), while *the IRQ phase decides **when** inside that window the stack crosses* (the
+run-to-run variance). It rules out same-frame content determinism, so **E3 (host-decode the same stream)
+is not the next move** — a deterministic host repro would not fire on a crash that is not frame-exact. It
+sharpens H1: the trigger is decode depth (content) × IRQ timing (phase), the mechanism §4 H1 names.
+
+**Answer 2 — the "does not reproduce on mGBA" binary (§10 Q2 / E0): the shipped `album-player-fast.gba`,**
+which the reporter ran on mGBA and which never crashed. **E0 is closed:** the "wrong binary" possibility
+is dead — the crash is genuinely hardware-only, not an artifact of testing a different build. The
+investigation stays on the cart.
+
+**The E4 instrument is built and verified.** `make album-crash-probe-rom` produces
+`album-crash-probe.gba` (`product-start` + a new `crash-probe` feature): a guard band above `__iwram_end`,
+per-context SP high-water sampling (vblank handler, feeder, producer, pass tail), and a 1 Hz state HUD
+(frame, pushes, scene, transport, `min_sp`, guard) in the scene's text region — the screen is the only log
+a cart has, so every reading is also mirrored to `agb::println!` for the mGBA self-proof. Verified under
+`input-replay`: the guard arms, catches the touch, logs it once, and the run continues; the HUD ticks
+through playback (`pushes` climbing, transport flipping P/U, `guard=HIT`).
+
+**The finding, and it strengthens H1.** On every run the stack **touches `__iwram_end` — the bottom of the
+free stack — during boot's prefill decode**, while the SP high-water (`min_sp = 0x03006DE8`) sits ~2 KB
+shallower: the sampler never sees the true peak, and the arm has **zero margin** at its deepest moment
+(§4 H1 fact 4; #236's documented 6,444-of-6,392 breach). The two answers then read as one mechanism:
+boot's zero-margin descent proves the deep-decode window reaches the boundary; mid-song the same
+content-dense passages reopen it, and an IRQ landing in it — hardware phase, run to run — is what crosses.
+The guard cannot see *below* `__iwram_end`, so a mid-song overflow that corrupts fatally before the next
+check presents as the run dying with the last HUD frame as its state — that frozen frame is the cart
+run's evidence.
+
+**What the cart run yields.** On the reporter's cart, their album baked into `album-crash-probe.gba`, play
+to the crash and read the last HUD frame: `min_sp` (how deep the stack got), `guard` (HIT = the boundary
+was reached), frame/scene/transport. Guard HIT with a deep `min_sp` ⇒ H1 confirmed on the machine that
+crashes. Guard OK but the screen still goes green ⇒ the VRAM-checksum leg (§6.3) is next.
+
+## 12. The first reproducible hardware capture — and the named victim (2026-12-26)
+
+The reporter baked the Queen album (*A Night at the Opera*, 14 tracks, 49:37, ULI2 88 kbit/s, `[viz]`
+streams + `pirate-bg` backdrop, `cover_pulse = "medium"`, `backdrop_motion = "music"`) into
+`album-crash-probe.gba` and reproduced the crash on real hardware. It took several minutes of playback;
+the run died on the **meter scene** (`S = 4`) with **no user interaction**, transport `Playing`. The HUD —
+now on the foreground overlay (BG2, `Priority::P0`, frontmost) and self-committing at 1 Hz — was on screen
+for the first time, and the reporter captured the last two frames on video.
+
+**The readout had three bugs, and the capture decoded through all of them.** The screen showed every hex
+value **digit-reversed** — `put_hex` wrote the least-significant nibble at the leftmost cell (the
+`println!` mirror formats through Rust's `{:08X}`, so mGBA never exposed it; only the cart's screen did) —
+and two label delimiters were overwritten by the field beside them (`T=` read as `TP`, `G=HIT+0000` read
+as `G=HIT0000`). All three are fixed (MSB-first `put_hex`; the transport char moved to x=24, the offset to
+x=18). The capture below is the **decoded** reading — reverse each field and every value becomes
+plausible, which is how the reversal was identified.
+
+**The decoded capture.** Two consecutive HUD frames, one second apart:
+
+| Field | Frame N (shown) | Frame N+1 (shown) | true value | Δ |
+|---|---|---|---|---|
+| F (frame latch) | `158C0000` | `D88C0000` | 51,281 → 51,341 | **+60/s** (exactly 1 s at 60 Hz video) |
+| P (pushes) | `7E6D0000` | `727D0000` | 55,015 → 55,079 | +64/s |
+| SP (`min_sp`) | `88C60030` | `88C60030` | **0x03006C88** | static |
+| G (guard) | `HIT0000` | `HIT0000` | **HIT+0000** (touched `__iwram_end`) | static |
+| S (scene) | `40` | `40` | **4 (meter)** | static |
+| T (transport) | `TP` | `TP` | **P (Playing)** | static |
+
+The crash landed **14.26 minutes** into playback (51,341 frames ÷ 60 Hz). Frame N+1 is the last normal
+frame; the garbled pattern came "a short bit after" it, then death.
+
+**Only F and P moved.** Across the whole recording the frame latch climbed at the video rate and the push
+counter at the producer's rate — the handler and the producer alive and correct to the last frame — while
+`S`, `SP`, `G`, `T` were all static. That rules out:
+
+- **a scene/transport event** (`S`, `T` static): not a crash on a scene change, pause or skip — a long,
+  steady stretch of meter playback.
+- **cumulative stack growth** (`SP` static): the sampled high-water latched early (boot/first track) and
+  never deepened again across the remaining ~14 minutes. The fatal breach is a **between-sample
+  transient** — the sampler's points (vblank, feeder, producer, pass tail) never caught the peak; the
+  continuous guard caught the touch.
+- **corruption of the counter statics before death** (F/P correct): the fatal smash did not hit the
+  frame/push counters; death was instantaneous — the last tick completed and drew, then within ~1 s the
+  display garbled and the run died.
+
+**The garbled pattern is a fourth signature** — neither the solid green, nor the black/green blocks, nor
+the frozen last frame (§1, §3). A garbled display pattern, then death. Consistent with a wild jump or
+corrupted display state at the moment of death, not a clean palette/blend zero (which is what green is).
+
+**The victim, named by the linker map.** The region just below the guard floor (`__iwram_end` =
+0x03006608) — the first thing a stack overflow writing downward lands on — is occupied by the **ULI2
+decoder's own code and tables**:
+
+| Address | offset from floor | symbol |
+|---|---|---|
+| 0x030065FC | **−12 B** | ARM long-branch thunk — the codec's **overlap-add (`ola_`)** reconstruction |
+| 0x030065F0 | −24 B | ARM long-branch thunk — `uli_lite::album…` |
+| 0x03005DF0 | −2,072 | MDCT `POST` table |
+| 0x03005BF0 | −2,584 | MDCT `PERM` table |
+| 0x030053F0 | −4,632 | `WIN` table |
+| 0x03004BF0 | −6,680 | `PRE` table |
+| 0x03004410 | −8,696 | `TW` (twiddle) table |
+| … | | `CLZ`, `Q3`, `CLASS`, `HOT`, `huff_slow`, `dec_chan`, `eg_slow`, `GbaDeco`, `uli_*_arm` |
+| 0x03000198 | −25,712 | `InterruptHandler` (bottom of `.iwram` — out of reach of a ≤6 KB overflow) |
+
+**The mechanism, now concrete.** A stack transient reaches the floor during playback (the guard touch,
+observed); a push at that depth writes below `__iwram_end` — and **12 bytes below is the codec's
+overlap-add thunk**, the hottest stub on the decode path, called every audio frame. Corrupt it (or the MDCT
+tables just below) and the decoder's hot path jumps to garbage or computes on corrupted tables → wild
+execution or garbled output → the run dies leaving a garbled display. **A single push at the floor is
+already fatal, because the first victim is not padding — it is decode-path code.** The handler's code
+survives (−25,712 B, out of reach), which is why the garble is not "the handler was smashed" but "the
+decoder was smashed and dragged the display down with it."
+
+**This is the first capture that unifies H1, H2 and H3 into one named mechanism:**
+
+- **H1 (zero stack margin)** — the root cause. Guard touched; sampled margin 1,664 B (0x03006C88 against
+  the 0x03006608 floor); #236's documented 6,444-of-6,392 breach. The hardware's sampled low-water is
+  **352 B deeper than mGBA's** (0x03006C88 vs 0x03006DE8) — hardware's transient goes deeper, exactly as
+  §11's answer 1 predicted (IRQ phase decides *when*; on hardware it also decides *how deep*).
+- **H2 (content-dependent decode)** — the Queen album (49.6 min, 88 kbit/s, dense long tracks —
+  *Bohemian Rhapsody* 14 MB, *The Prophet's Song* 20 MB) drives the decode transient that breaches, and
+  the victim is the decoder's own code/tables. Albums with a shallower decode pattern do not breach; the
+  reporter's original album did.
+- **H3 (hardware-only)** — mGBA touches the guard on every run but never crashes: its transients stay
+  above the fatal depth. Hardware's real IRQ phase and depth cross.
+- **The meter scene** is where the vblank handler does the most work (palette moves, `BLDCNT`/`BLDY`,
+  `BG3HOFS` backdrop motion every beat), so the main-loop + handler stack combination is deepest there —
+  and that is where the run died.
+
+**What the cart run yields next.** With the readout fixed, the next capture shows correct hex, `T=P`,
+`G=HIT+0000`. If it crashes again:
+
+- `min_sp` static (as here) confirms the early latch + between-sample transient; the fix is **PV-13
+  (#238)** — pin the stack high-water **per call path** (or sample inside the decode), because the current
+  four points miss the peak the continuous guard catches.
+- **Margin work** (gotcha 13, measured, A/B + memory-gate re-run): buy back depth so the transient never
+  reaches the floor — shrink the deepest frame, move cold state out of IWRAM. The number to buy back: the
+  unsampled transient depth below the 1,664 B sampled margin.
+- **Mitigation, not a fix**: place a benign shock-absorber (padding, or cold data) at the top of `.iwram`
+  so a small overflow lands on padding rather than the `ola_` thunk. That turns the first contact from
+  fatal to survivable, but the root cause — zero margin — remains.

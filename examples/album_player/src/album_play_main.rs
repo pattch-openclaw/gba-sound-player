@@ -166,6 +166,19 @@
 #[cfg(target_arch = "arm")]
 extern crate alloc;
 
+// `crash-probe`: the hardware diagnostic (HARDWARE-CRASH.md §6). A module of the
+// bin, not of the lib: it is the app's own instrument, feature-gated like
+// `deep-audit`, and re-implemented in app source per the §2.2/D4 rule that keeps
+// `examples/album_probe` out of the app.
+//
+// The `#[path]` is explicit because this bin's root is a custom-named file
+// (`album_play_main.rs`, not `main.rs`): rustc resolves the root's submodules
+// relative to `src/`, so a bare `mod probe;` would look for `src/probe.rs`. It
+// lives in the bin's own support directory instead.
+#[cfg(all(feature = "crash-probe", target_arch = "arm"))]
+#[path = "album_play_main/probe.rs"]
+mod probe;
+
 #[cfg(target_arch = "arm")]
 mod rom {
     use agb::display::{Graphics, Rgb, Rgb15};
@@ -802,6 +815,10 @@ mod rom {
         // The audio clock, read *first*: the measurement's whole point is how long the interrupt
         // sat, and any work before it would be outside the answer.
         let entry = audio_clock();
+        // `crash-probe`: sample the stack at the handler's shallowest point — the
+        // IRQ depth the main loop's own sampling cannot see (HARDWARE-CRASH.md §6.2).
+        #[cfg(feature = "crash-probe")]
+        crate::probe::sample_sp_irq();
         // SAFETY: one writer (this handler) and one aligned 32-bit read-modify-write, which is
         // atomic on ARM7TDMI. The readers' loads are the same-aligned read on the other side.
         let latch = unsafe {
@@ -3078,6 +3095,10 @@ mod rom {
     /// read `coalesced=0 late=0 late_max=0`, including the fade chunks the REPLAY run served, so the
     /// addition did not move the deadline.
     fn feeder(cs: critical_section::CriticalSection<'_>) {
+        // `crash-probe`: sample the stack at the timer handler's shallowest point
+        // (HARDWARE-CRASH.md §6.2). Probe-only: the product build has no such code.
+        #[cfg(feature = "crash-probe")]
+        crate::probe::sample_sp_irq();
         // The audit reads stay first, exactly as the harness orders them: their whole point is how
         // long the interrupt sat, and any work before them would be inside the answer
         // (`product_play_main.rs:746-760`). Two reads are ~10² cycles, far under the 16-sample grace
@@ -5449,6 +5470,12 @@ mod rom {
             }
         }
 
+        // `crash-probe`: arm the stack guard before any deep work runs — the guard
+        // lives in the free stack region above `__iwram_end` and must be written
+        // before the first frame can descend into it (HARDWARE-CRASH.md §6.2).
+        #[cfg(feature = "crash-probe")]
+        crate::probe::arm();
+
         // The screen first, before any work that can be slow: the surface's own bands say "booting",
         // and a cart left showing them is a boot that never reached a verdict. `gfx` and `timers` are
         // disjoint fields of `gba`, so both handles live for the whole run.
@@ -6133,6 +6160,14 @@ mod rom {
                             Ok(_) => {
                                 pushed = true;
                                 pushes = pushes.saturating_add(1);
+                                // `crash-probe`: sample the stack after the deepest work of
+                                // the pass and check the guard at once — a touch here is the
+                                // decode that reached it (HARDWARE-CRASH.md §6.2).
+                                #[cfg(feature = "crash-probe")]
+                                {
+                                    crate::probe::sample_sp_main();
+                                    crate::probe::check_guard();
+                                }
                             }
                             Err(Halt::Ended) => {
                                 agb::println!(
@@ -6741,6 +6776,27 @@ mod rom {
                 }
                 #[cfg(feature = "input-replay")]
                 note_pass(frame_latch().wrapping_sub(pass_start));
+                // `crash-probe`: sample the stack at the pass end, check the guard
+                // (this also covers idle passes that pushed nothing), and tick the
+                // 1 Hz state HUD (HARDWARE-CRASH.md §6.2).
+                #[cfg(feature = "crash-probe")]
+                {
+                    crate::probe::sample_sp_main();
+                    crate::probe::check_guard();
+                    let probe_frame = frame_latch();
+                    if crate::probe::hud_due(probe_frame) {
+                        crate::probe::tick(
+                            scene,
+                            transport_state(),
+                            pushes,
+                            probe_frame,
+                            &mut ui_bg,
+                            &tilesets,
+                            &mut gfx,
+                            panes.focus_item(),
+                        );
+                    }
+                }
                 passes = passes.saturating_add(1);
                 last_pass_frames = frame_latch().wrapping_sub(pass_top);
                 if let Some(entry) = pass_clock

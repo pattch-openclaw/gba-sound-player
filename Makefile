@@ -3173,6 +3173,21 @@ album-player-rom: album-bake
 	@echo "  run: timeout -k 5 600 $(GBA_TEST_RUNNER) $(ALBUM_FAST_ROM) 2>&1 | grep '^\[album-rom\]'"
 	@echo "  this build does not verify decoded content: pcm/fifo/assets are SKIPPED, by design."
 
+# The `crash-probe` cart artifact (HARDWARE-CRASH.md §6, experiment E4): the product image plus the
+# hardware diagnostic — stack guard, stack high-water, 1 Hz state HUD. Never a product: the feature
+# is off in every shipped and gated artifact, and this is the only target that names it. Distinct
+# from `album-probe-rom` (the five-image `examples/album_probe` spike family). On a cart the screen
+# is the only log; on mGBA every reading is also mirrored to `agb::println!`, which is where the
+# instrument proves itself before it goes to hardware.
+album-crash-probe-rom: album-bake
+	cd $(ALBUM_CRATE_DIR) && $(CARGO) build --release --target $(TARGET_SPEC) --bin album-play \
+	  $(ALBUM_BACKEND_FEATURES) --features product-start,crash-probe
+	agb-gbafix $(ALBUM_ROM_BIN) -o album-crash-probe.gba
+	@ls -l album-crash-probe.gba
+	@$(call SIZE_CHECK,$(ALBUM_ROM_BIN))
+	@echo "  run: timeout -k 5 600 $(GBA_TEST_RUNNER) album-crash-probe.gba 2>&1 | grep -E '^\[album-rom\] (probe|entry)'"
+	@echo "  on a cart the screen is the only log; on mGBA the probe: lines are the channel."
+
 # Which file the two album images are written to, for a caller that copies one (the album generator,
 # RB-1.4): `make -s album-print-rom [AUDITED=1] [BACKEND=…]` prints `album-rom`'s name under AUDITED=1
 # and `album-player-rom`'s otherwise. It builds nothing; it exists so the names live only here.
