@@ -11,6 +11,20 @@ Companion defects found during the audit this document grew out of — real, fil
 causes: #310 (visit-log row corruption past 24 visits), #311 (`reset_session` and the per-session viz
 statics), #312 (the chrome OBJ republish guard gap).
 
+**Where this stands (2026-12-26), and how to proceed.** The mechanism is **proven**: §13's A/B
+demonstrates H1, a stack overflow that crosses `__iwram_end` *during decode*. The ULI2 decoder's true
+depth is **D ≈ 1416 B** below the decode entry, and the victim is the `.iwram` codec (`dec_chan`,
+`huff_slow`, `HOT`, `CLASS`, the tables, and the `ola_`/`Album::stream` thunks), never the app. The
+crash-probe HUD and guard (PR #315) are the screen-as-log instrument this was measured with. **The plan,
+in order — start at step 1:** (1) **PV-13 / #238** — instrument the stack high-water *inside the decode
+call path*; the guard band and the boot-fill scan detect that the stack reached the floor but not how far
+below it the transient descends (§12, #238's 2026-12-26 addendum), and this is the number step 2 must buy
+back. (2) **Margin work / #321** — buy back depth so the transient never reaches the floor: shrink the
+deepest frame on the decode path, move cold state out of IWRAM (gotcha 13: measured A/B + memory-gate
+re-run); blocked on step 1. (3) **`.iwram` shock absorber** — optional mitigation only, not a fix.
+Budget against the hardware case, not mGBA: the capture's `min_sp` sits ~360 B deeper than mGBA's
+control.
+
 ## 1. The observations (as reported)
 
 The album: a full-length commercial album baked by the reporter (Queen — *A Night at the Opera*), at the
@@ -478,9 +492,9 @@ decoder was smashed and dragged the display down with it."
 - `min_sp` static (as here) confirms the early latch + between-sample transient; the fix is **PV-13
   (#238)** — pin the stack high-water **per call path** (or sample inside the decode), because the current
   four points miss the peak the continuous guard catches.
-- **Margin work** (gotcha 13, measured, A/B + memory-gate re-run): buy back depth so the transient never
-  reaches the floor — shrink the deepest frame, move cold state out of IWRAM. The number to buy back: the
-  unsampled transient depth below the 1,664 B sampled margin.
+- **Margin work** (**#321**; gotcha 13, measured, A/B + memory-gate re-run): buy back depth so the
+  transient never reaches the floor — shrink the deepest frame, move cold state out of IWRAM. The number
+  to buy back: the unsampled transient depth below the 1,664 B sampled margin.
 - **Mitigation, not a fix**: place a benign shock-absorber (padding, or cold data) at the top of `.iwram`
   so a small overflow lands on padding rather than the `ola_` thunk. That turns the first contact from
   fatal to survivable, but the root cause — zero margin — remains.
