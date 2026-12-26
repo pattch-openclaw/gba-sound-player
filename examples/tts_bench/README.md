@@ -238,6 +238,15 @@ flow control, and the host witness validates output against an FNV-1a pin. See:
 | ~~[#303](https://github.com/pattch-openclaw/gba-sound-player/issues/303)~~ | ~~`main.rs` instantiates `StubSource` unconditionally; the backend feature system is a comment. A `TTS_BACKEND=<engine>` build would link the engine, run the stub, and print `PASS`.~~ | ✅ **Landed** — exactly one `backend-*` feature must be selected (none = `compile_error!`, two engines = `compile_error!`), and every log's first line and verdict name the active backend (`backend: stub` / `backend=stub`). The `CORPUS` loose end is deferred to the baking step below. |
 | ~~[#304](https://github.com/pattch-openclaw/gba-sound-player/issues/304)~~ | ~~The `rate` module derives rate→tps and pins to power-of-two divisors of 2²⁴, so a per-engine rate is a build failure — and there is no per-backend clock selection.~~ | ✅ **Landed** — `rate` is tps-first (each backend declares `ticks_per_sample` via the `Clock` trait; rate/period/DMA figures derive from it), the clock is a per-feature selection re-exported at crate level, and glottis's worked example (`tps = 761` → 22,046.275 Hz, −181 ppm) is now a compiling declaration with its figures pinned by `const` asserts. |
 
+**The whole-sentence RTF measurement (PR #318, commit `cd65404`) — reported, not trusted**: a
+`CycleCounter` around the drain prints `1561261485 cycles / 16384 samples = 125.219x real time`. That
+is ≈93 s for one sentence against the host's ~3 ms — a 30,000x gap too large to be a DSP figure, and
+pointing instead at allocation pressure on target (the bridge's output `Vec` grows to ~96 KB through
+agb's block allocator; the step-2 pool is not the global allocator). **The recommended next step is an
+allocation/counter investigation before #319's flowing path and before step 6's harness** — see
+[`LADDER-GLOTTIS-INTEGRATION.md`](LADDER-GLOTTIS-INTEGRATION.md) → "The whole-sentence RTF
+measurement". Do not treat "glottis is too slow for GBA" as a verdict until it is settled.
+
 **Audible milestone and the flowing-path finding (2026-12-26, PR #318 / issue #319)**: the first
 on-hardware run of the glottis arm produced **recognizable synthesized speech** — "Hello" comes
 through clearly on mGBA. Three bugs surfaced by that run were fixed in #318 (chain never torn down →

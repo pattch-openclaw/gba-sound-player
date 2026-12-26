@@ -68,6 +68,50 @@ measures the one-word and multi-word RTF figures on that path. The measurable ar
 either way; what changes is that the flowing path makes the multi-word figure *audible*, not just
 logged.
 
+### The whole-sentence RTF measurement, and the number that needs explaining (PR #318, commit `cd65404`)
+
+We already pay for the whole sentence up front, so the first RTF figure was taken at that level: a
+`CycleCounter` around the drain. On target it prints
+
+```
+[tts-bench] synthesis RTF (per sample PUSHED to ring): 1561261485 cycles / 16384 samples
+            (12468224 playback cycles) = 125.219x real time (SLOWER than real time)
+```
+
+**This number is reported, not trusted.** 1.56 billion cycles ≈ 93 s at 16.78 MHz for one sentence;
+the host synthesizes comparable work in ~3 ms (50 words in 24.6 ms; the smoke text is smaller). A
+**30,000x** host-vs-GBA gap is not "the GBA is slower" — compute-bound DSP would be 50–100x. It
+points at something pathological on target, most likely **allocation pressure**: the bridge's sink
+never waits, so its output `Vec` grows to hold the whole sentence (~96 KB for 47,868 i16), and on
+target that goes through agb's `BlockAllocator` over EWRAM (the step-2 front-end pool is *not*
+installed as the global allocator — agb already declares one, and Rust allows one per program; see
+PR #318's allocator note). A ~96 KB `Vec` growth through a block allocator on a tight EWRAM budget
+could cost this much. It could also be a counter read issue. **Both are flagged, not silently
+fixed.**
+
+Denominator caveat (printed in the log): the figure is per sample *pushed to the ring* (16,384), not
+per sample *synthesized* (47,868 — the engine-output witness prints that). The engine synthesized
+ahead of the ring; threading the synthesized count through the bridge is a larger change.
+
+**What this means for the three questions the measurement was asked to answer:**
+
+1. *Cycles vs playback cycles, ≤ 1 is real time* — measured 125x, **but not trustworthy as a DSP
+   figure** until the allocation/counter question is resolved. Step 6's harness (IRQ-off windows,
+   empty-window calibration) is where it gets settled.
+2. *How to get the rest of the audio to stream* — #319's flowing producer/consumer; unchanged by this
+   measurement.
+3. *Can we compute in the background while audio streams* — yes structurally (that is what flowing
+   enables), but if synthesis genuinely costs 93 s for one sentence, backgrounding it would not make
+   it real time. **The fix, if the number is real, is making synthesis fast on target first.**
+
+**So the recommended next step, narrowly**: resolve whether 1.56B cycles is real — an allocation /
+counter investigation *before* #319's flowing path and before step 6's harness. If it is allocation,
+the fix may be small (bound the `Vec` growth, or give the bridge a fixed output buffer sized to the
+sentence cap); if it is real DSP cost, that is a much bigger finding and changes the engine-selection
+calculus (RESEARCH §4's MBROLA fallback becomes live again). Do **not** treat "glottis is too slow for
+GBA" as a verdict until this is settled — the host-vs-GBA gap is too large to be a DSP figure as it
+stands.
+
 ---
 
 ## Step 1: Vendor glottis-tts; thumbv4t build assessment
