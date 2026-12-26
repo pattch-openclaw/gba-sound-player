@@ -727,3 +727,28 @@ What it says, and what it does not:
 
 What is **not** landed: the CI pipeline half of #238 (every-push checks, required on `main`). The
 gate target is the instrument's witness for now; the pipeline is when #238 closes.
+
+**Follow-ups planned from this PR**, in order:
+
+1. **The CI pipeline half of #238** — run `make album-stack-gate` (and the existing gate set) on
+   every push, required on `main`. Until it lands, the gate target is run by hand and #238 stays
+   open; this is the only piece of #238 this PR does not deliver.
+2. **§14 Fixture B — the hardware hog**, feature-gated, resurrected from §13's `crash-on-purpose`:
+   sized from *this* instrument's per-path peak (the `dec_chan` figure above is the ceiling), so the
+   **pre-fix** build crosses the floor within seconds on any audio — silence included — under real
+   IRQ timing. Calibrate once on hardware against the current build; a fixture that never failed on
+   the machine that crashes is not a falsifier.
+3. **§14 Fixture A — the synthetic maximum-density album**: short, tracked, at product density
+   (~102 kbit/s, `ULI2_KBPS_FLOOR`), meter scene + backdrop, adversarial audio (full-band noise,
+   impulses, maximal entropy) so every sampled path — including `huff_slow`, which the short
+   fixture never takes — runs at its maximum rate. Its ceiling is this instrument's per-path peak;
+   host-verify the deepest path at the maximum rate before it ever touches a cart, then calibrate
+   once on hardware against the current build.
+4. **#321 — the margin work**, now sized: buy back depth (shrink the deepest decode frame, move
+   cold state out of IWRAM) until the calibrated fixtures pass. Every relocation is a measured A/B
+   per gotcha 13 plus a memory-gate re-run; every iteration is judged by one bounded cart pass per
+   fixture plus a product-album run — not by playthroughs of a 49-minute album whose crash position
+   varies run to run.
+
+The Queen album is demoted by all of this: it stays the representative end-to-end sanity check, no
+longer the primary falsifier.
