@@ -179,6 +179,20 @@ extern crate alloc;
 #[path = "album_play_main/probe.rs"]
 mod probe;
 
+// `stack-hog`: §14 Fixture B, the hardware hog (HARDWARE-CRASH.md §13/§14; #238, #321). The same
+// shape as `probe` above — a module of the bin, feature-gated like every other diagnostic — plus
+// one more term: the fixture's claim is the *ULI2* decode path's depth, so it exists only on the
+// ULI2 arm, and a `stack-hog` build that selects no ULI2 codec is refused below rather than
+// linking a fixture that can never fire.
+#[cfg(all(feature = "stack-hog", feature = "backend-uli2", target_arch = "arm"))]
+#[path = "album_play_main/stack_hog.rs"]
+mod stack_hog;
+
+#[cfg(all(feature = "stack-hog", not(feature = "backend-uli2")))]
+compile_error!(
+    "stack-hog is the ULI2 decode-path fixture (HARDWARE-CRASH.md §14 Fixture B): the FLAC arm has no ULI2 decode stack to hog — build the ULI2 triple (make album-stack-hog-rom)"
+);
+
 #[cfg(target_arch = "arm")]
 mod rom {
     use agb::display::{Graphics, Rgb, Rgb15};
@@ -4940,10 +4954,21 @@ mod rom {
         /// per frame. `left`/`right`/`interleaved` are not written here; [`Producer::proof`] takes
         /// [`Producer::next_frame_i16`] explicitly.
         fn next_frame_planar(&mut self) -> Result<usize, Halt> {
-            match self
+            // `stack-hog` (§14 Fixture B): the decode runs inside the hog's frame — this is the
+            // single per-frame decode chokepoint the boot prefill and steady playback both go
+            // through, which is why §13's A/B seated it here. `seated_entry` prints the seat once
+            // (the mGBA read-out; on a cart the screen is the log and the HUD tells the story).
+            #[cfg(feature = "stack-hog")]
+            let pulled = crate::stack_hog::across_decode(|| {
+                crate::stack_hog::seated_entry();
+                self.source
+                    .pull_planar(&mut self.bytes_l, &mut self.bytes_r)
+            });
+            #[cfg(not(feature = "stack-hog"))]
+            let pulled = self
                 .source
-                .pull_planar(&mut self.bytes_l, &mut self.bytes_r)
-            {
+                .pull_planar(&mut self.bytes_l, &mut self.bytes_r);
+            match pulled {
                 Ok(n) => Ok(n),
                 Err(error) => {
                     agb::println!(

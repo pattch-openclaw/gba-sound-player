@@ -148,6 +148,15 @@ crash-probe = []
 # high-water on every change. ULI2 arm only — the FLAC codec has no decode stack
 # to measure.
 stack-probe = ["dep:uli-lite-gba", "uli-lite-gba/stack-probe"]
+# `stack-hog`: §14 Fixture B — the hardware hog (HARDWARE-CRASH.md §13/§14; #238, #321). The
+# deliberately deep frame held live across the ULI2 decode in `Producer::next_frame_planar`: the
+# fixture that states the worst case instead of hoping for it, so every #321 margin-work iteration
+# is one bounded cart pass, not a playthrough of a 49-minute album whose crash position varies run
+# to run. Never a product image, like `crash-probe` and `stack-probe`:
+# `make album-stack-hog-rom` / `album-stack-hog-test` are the only builds that turn it on, and the
+# fixture exists only on the ULI2 arm — a `stack-hog` build without `backend-uli2` is a compile
+# error (`album_play_main.rs` names the rule).
+stack-hog = []
 # Replay a compiled-in `(frame, mask)` key script at the keys layer instead of reading the keypad
 # (`keys::Replay`). OFF by default: every shipped artifact is a HARDWARE build, and a REPLAY run is
 # never evidence that a physical press works — that is AP-7's, on a cartridge. It exists because
