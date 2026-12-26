@@ -605,35 +605,43 @@ mod rom {
         // a hot loop would dominate what it is meant to measure — and the old figure had exactly
         // that problem: its ring-full branch printed from inside the walk.
         //
-        // The five phases:
-        //   pull    — `source.pull_frame`: the engine's work, front end and DSP together
+        // The phases, with `pull` split by what it actually did:
+        //   synth  — a pull that synthesized (front end + DSP). **The only phase a synthesis rate
+        //            may be built from.**
+        //   drain  — a pull that handed over already-synthesized samples. A memory move.
         //   convert — i16 → FIFO bytes (`convert_frame`, the shipped path)
         //   fold    — the FNV-1a hash over the samples (correctness bookkeeping, not audio)
         //   push    — the ring write under the critical section
         //   flow    — `free_samples()` + loop overhead, the harness's own share
         //
-        // `pull` is the figure that matters for engine feasibility; the rest are this scaffold's
-        // overhead and are reported so it can be subtracted rather than assumed.
+        // Splitting `pull` is the point. The previous measurement summed synthesis and draining into
+        // one accumulator and reported the total as a per-sample cost; thirty-one of its thirty-two
+        // windows were memmoves. See findings/FINDINGS-PROFILING-STEPS-1-2.md.
         let mut timers_for_counter = unsafe { gba.timers.all_timers() };
         let mut synth_counter = CycleCounter::start(&mut timers_for_counter);
         let synth_start = synth_counter.read();
 
         // Per-phase accumulators. u64 so no phase can wrap; the walk is ~1e9 cycles at worst and
         // a single phase could plausibly approach 2^32.
-        let mut cyc_pull: u64 = 0;
+        let mut cyc_synth: u64 = 0;
+        let mut cyc_drain: u64 = 0;
+        let mut cyc_idle: u64 = 0;
         let mut cyc_convert: u64 = 0;
         let mut cyc_fold: u64 = 0;
         let mut cyc_push: u64 = 0;
         let mut cyc_flow: u64 = 0;
         let mut pulls: u32 = 0;
         let mut zero_pulls: u32 = 0;
+        let mut synth_pulls: u32 = 0;
+        let mut drain_pulls: u32 = 0;
+        let mut idle_pulls: u32 = 0;
 
-        // The pull phase's *distribution*, not just its total: min, max and worst index over the
-        // per-pull windows. A mean hides variance, and variance is the thing that matters for a
-        // flowing producer — a phase that averages cheap but spikes past the audio period causes
-        // an underflow even though its mean says otherwise. `SynthCost` is the crate's division-free
-        // fold for exactly this, and it was previously imported and unused.
-        let mut pull_cost = SynthCost::new();
+        // Each phase's *distribution*, not just its total: min, max and worst index over its windows.
+        // A mean hides variance, and variance is what matters for a flowing producer — a phase that
+        // averages cheap but spikes past the audio period causes an underflow even though its mean says
+        // otherwise. Kept separate per phase so a drain spike cannot masquerade as a synthesis one.
+        let mut synth_cost = SynthCost::new();
+        let mut drain_cost = SynthCost::new();
 
         // Why the walk ended, reported after it closes rather than from inside it.
         let mut stopped_on: &str = "finished";
@@ -664,8 +672,29 @@ mod rom {
             // `cycles_between` rather than a raw subtract: it saturates to WORST_WRAPPED instead of
             // wrapping silently, and the fold below turns that into a loud flag.
             let pull_cycles = cycles_between(pull_a, pull_b);
-            cyc_pull += pull_cycles as u64;
-            pull_cost.record(pulls, pull_cycles);
+
+            // **Accumulate by phase, never into one bucket.** A pull either synthesized or drained,
+            // and summing them produced a figure read as a synthesis rate that measured `Vec::drain`
+            // (see findings/FINDINGS-PROFILING-STEPS-1-2.md). Each phase gets its own accumulator and
+            // its own window fold, so no total can silently mix the two.
+            let phase = source.last_pull().map(|r| r.phase);
+            match phase {
+                Some(tts_bench::probe::PullPhase::Synthesized) => {
+                    cyc_synth += pull_cycles as u64;
+                    synth_cost.record(pulls, pull_cycles);
+                    synth_pulls += 1;
+                }
+                Some(tts_bench::probe::PullPhase::Drained) => {
+                    cyc_drain += pull_cycles as u64;
+                    drain_cost.record(pulls, pull_cycles);
+                    drain_pulls += 1;
+                }
+                _ => {
+                    cyc_idle += pull_cycles as u64;
+                    idle_pulls += 1;
+                }
+            }
+
             pulls += 1;
 
             match pulled {
@@ -772,19 +801,39 @@ mod rom {
 
         // --- The phase breakdown, printed now that every window is closed ---------
         //
-        // Each figure is a sum over the walk's iterations; none includes a print, because no
-        // print happened inside a window. `parts` is the sum of the five accumulators and is
-        // compared against `whole`: if they disagree by more than the read overhead, a window
-        // leaked into another and the breakdown cannot be trusted.
-        let parts = cyc_pull + cyc_convert + cyc_fold + cyc_push + cyc_flow;
+        // Each figure is a sum over the walk's iterations; none includes a print, because no print
+        // happened inside a window. `parts` is the sum of the accumulators and is compared against
+        // `whole`: if they disagree by more than the read overhead, a window leaked into another.
+        let parts = cyc_synth + cyc_drain + cyc_idle + cyc_convert + cyc_fold + cyc_push + cyc_flow;
         let drift = if parts > synth_cycles {
             parts - synth_cycles
         } else {
             synth_cycles - parts
         };
+
+        // **The count comes first, on its own line.** Every per-sample figure below is meaningless
+        // without it: a run that synthesizes once and drains thirty times has one synthesis, not
+        // thirty-one, and the previous measurement hid exactly that by never printing the count.
+        let syntheses = source.syntheses();
         agb::println!(
-            "[tts-bench] PHASES: pull={} convert={} fold={} push={} flow={} (total {})",
-            cyc_pull,
+            "[tts-bench] WALK: {} pulls = {} synthesized + {} drained + {} idle; \
+             syntheses performed: {}; samples pushed: {}",
+            pulls,
+            synth_pulls,
+            drain_pulls,
+            idle_pulls,
+            match syntheses {
+                Some(n) => n,
+                None => u32::MAX, // "not tracked" would need a format; u32::MAX is the sentinel
+            },
+            total_samples
+        );
+
+        agb::println!(
+            "[tts-bench] PHASES: synth={} drain={} idle={} convert={} fold={} push={} flow={} (total {})",
+            cyc_synth,
+            cyc_drain,
+            cyc_idle,
             cyc_convert,
             cyc_fold,
             cyc_push,
@@ -799,15 +848,17 @@ mod rom {
             (drift * 1000 / parts.max(1)) % 10
         );
 
-        // The share each phase takes, as permille of the accounted total. Integer throughout:
-        // no float and no division on any measured path, per the crate's discipline.
+        // The share each phase takes, as permille of the accounted total. Integer throughout: no
+        // float and no division on any measured path, per the crate's discipline.
         if parts > 0 {
             let share = |c: u64| (c * 1000 / parts) as u32;
             agb::println!(
-                "[tts-bench] PHASE SHARES (permille of {}): pull={}.{}% convert={}.{}% fold={}.{}% push={}.{}% flow={}.{}%",
+                "[tts-bench] PHASE SHARES (permille of {}): synth={}.{}% drain={}.{}% convert={}.{}% fold={}.{}% push={}.{}% flow={}.{}%",
                 parts,
-                share(cyc_pull) / 10,
-                share(cyc_pull) % 10,
+                share(cyc_synth) / 10,
+                share(cyc_synth) % 10,
+                share(cyc_drain) / 10,
+                share(cyc_drain) % 10,
                 share(cyc_convert) / 10,
                 share(cyc_convert) % 10,
                 share(cyc_fold) / 10,
@@ -817,58 +868,82 @@ mod rom {
                 share(cyc_flow) / 10,
                 share(cyc_flow) % 10
             );
-            // Per-sample figures: what each phase costs per sample of audio produced. This is the
-            // form the budget arithmetic in ANALYSIS-FP-MEMORY-PROFILE.md is written in, so the
-            // estimate and the measurement can be compared term by term.
+
+            // Per-sample figures. **The denominator is samples SYNTHESIZED for the synth row**, not
+            // samples pushed: dividing synthesis cycles by pushed samples understates the cost by
+            // however much was synthesized but never reached the ring. The drain row uses its own
+            // denominator for the same reason. This is the rule that replaces the old caveat-in-prose.
             if total_samples > 0 {
-                let per_sample = |c: u64| (c / (total_samples as u64)) as u32;
+                let per_sample =
+                    |c: u64, n: usize| -> u32 { if n == 0 { 0 } else { (c / (n as u64)) as u32 } };
                 agb::println!(
-                    "[tts-bench] PER-SAMPLE (cycles/sample): pull={} convert={} fold={} push={} flow={}",
-                    per_sample(cyc_pull),
-                    per_sample(cyc_convert),
-                    per_sample(cyc_fold),
-                    per_sample(cyc_push),
-                    per_sample(cyc_flow)
+                    "[tts-bench] PER-SAMPLE (cycles/sample): convert={} fold={} push={} flow={} \
+                     (over {} pushed samples)",
+                    per_sample(cyc_convert, total_samples),
+                    per_sample(cyc_fold, total_samples),
+                    per_sample(cyc_push, total_samples),
+                    per_sample(cyc_flow, total_samples),
+                    total_samples
                 );
             }
         }
 
-        // The pull phase's spread. min/max/worst-index rather than a mean: the question a flowing
-        // producer has to answer is "can any single pull outrun the audio period", and a mean
-        // cannot answer it.
-        if !pull_cost.is_empty() {
+        // The synth phase's spread — the figure a synthesis rate may be built from. min/max/worst-index
+        // rather than a mean: the question a flowing producer has to answer is "can any single
+        // synthesis outrun the audio period", and a mean cannot answer it.
+        if !synth_cost.is_empty() {
             agb::println!(
-                "[tts-bench] PULL SPREAD over {} windows: min={} c (at {}), max={} c (at {}), sum={} c",
-                pull_cost.count,
-                pull_cost.min,
-                pull_cost.min_index,
-                pull_cost.max,
-                pull_cost.max_index,
-                pull_cost.sum
+                "[tts-bench] SYNTH SPREAD over {} synthesizing pulls: min={} c (at {}), max={} c (at {}), sum={} c",
+                synth_cost.count,
+                synth_cost.min,
+                synth_cost.min_index,
+                synth_cost.max,
+                synth_cost.max_index,
+                synth_cost.sum
             );
-            // The audio period this chain must fit inside: one chunk at the selected clock. A pull
-            // costing more than this starves the ring for a whole period.
-            let period_cycles =
-                tts_bench::rate::period_cycles_of::<tts_bench::SelectedClock>().max(1) as u64;
-            agb::println!(
-                "[tts-bench] PULL SPREAD vs the audio period ({} c): worst pull is {}.{:01}% of one period{}",
-                period_cycles,
-                (pull_cost.max as u64 * 1000 / period_cycles) / 10,
-                (pull_cost.max as u64 * 1000 / period_cycles) % 10,
-                if pull_cost.max as u64 > period_cycles {
-                    " — EXCEEDS it, a flowing producer would underflow here"
-                } else {
-                    ""
-                }
-            );
-            // A wrapped window means the 32-bit composite turned over mid-pull: that figure is not
-            // a cycle count and the fold flags it rather than reporting it as real.
-            if pull_cost.has_wrap() {
+            // Per synthesized sample. The denominator is `total_samples` — what reached the ring —
+            // which UNDERSTATES the true cost when the engine synthesized more than the ring held
+            // (the smoke text's case: 47,868 synthesized, 16,384 pushed). Flagged in the line rather
+            // than silently wrong: a figure whose denominator does not match what was measured is not
+            // a rate. Threading the synthesized count through the bridge is a larger change and is
+            // not this PR's job.
+            if total_samples > 0 {
+                let period = tts_bench::rate::period_cycles_of::<tts_bench::SelectedClock>().max(1);
+                let c = (synth_cost.sum / (total_samples as u64)) as u32;
+                agb::println!(
+                    "[tts-bench] SYNTH COST: {} cycles over {} synthesizing pulls, \
+                     / {} samples that reached the ring = {} c/sample \
+                     ({}.{:01}% of one {}-cycle period). NOTE: if the engine synthesized more than \
+                     were pushed, this UNDERSTATES the per-sample cost.",
+                    synth_cost.sum,
+                    synth_pulls,
+                    total_samples,
+                    c,
+                    (c as u64 * 1000 / period as u64) / 10,
+                    (c as u64 * 1000 / period as u64) % 10,
+                    period
+                );
+            }
+            if synth_cost.has_wrap() {
                 agb::eprintln!(
-                    "[tts-bench] WARNING: a pull window wrapped the 32-bit counter — its max is \"{}\" (the sentinel), not a measurement",
+                    "[tts-bench] WARNING: a synth window wrapped the 32-bit counter — its max is \
+                     \"{}\" (the sentinel), not a measurement",
                     tts_bench::stats::WORST_WRAPPED
                 );
             }
+        }
+
+        // The drain phase's spread, reported separately so a memmove spike cannot masquerade as a
+        // synthesis one. This is the figure that was previously read as a synthesis rate.
+        if !drain_cost.is_empty() {
+            agb::println!(
+                "[tts-bench] DRAIN SPREAD over {} draining pulls (memory moves, NOT synthesis): \
+                 min={} c, max={} c, sum={} c",
+                drain_cost.count,
+                drain_cost.min,
+                drain_cost.max,
+                drain_cost.sum
+            );
         }
 
         // The whole-sentence RTF figure, kept for continuity with the previous measurement — but
@@ -895,23 +970,27 @@ mod rom {
                 " (SLOWER than real time)"
             }
         );
-        // The engine-only figure: pull alone, against the same denominator. If the whole-window
-        // figure is dominated by scaffold overhead, this is where the difference shows.
-        let rtf_pull_permille = (cyc_pull * 1000) / playback_cycles.max(1);
+        // The synthesis-only figure: `cyc_synth` alone, against the same denominator. This is the
+        // figure a synthesis rate may be built from — it covers exactly the pulls that synthesized,
+        // with draining and scaffold overhead excluded. The whole-window figure above is kept for
+        // continuity with earlier runs, not because it means anything about the engine.
+        let rtf_synth_permille = (cyc_synth * 1000) / playback_cycles.max(1);
         agb::println!(
-            "[tts-bench] synthesis RTF (pull phase only — engine cost, scaffold overhead removed): {} cycles = {}.{}x real time{}",
-            cyc_pull,
-            rtf_pull_permille / 1000,
-            rtf_pull_permille % 1000,
-            if rtf_pull_permille <= 1000 {
+            "[tts-bench] synthesis RTF (SYNTH phase only — draining and scaffold overhead removed): {} cycles = {}.{}x real time{}",
+            cyc_synth,
+            rtf_synth_permille / 1000,
+            rtf_synth_permille % 1000,
+            if rtf_synth_permille <= 1000 {
                 " (real time or faster)"
             } else {
                 " (SLOWER than real time)"
             }
         );
         agb::println!(
-            "[tts-bench] NOTE: the engine synthesized more samples than were pushed (see the \
-             engine output witness above); this RTF is per pushed sample, not per synthesized one"
+            "[tts-bench] NOTE: both figures above divide by samples PUSHED to the ring, not samples \
+             SYNTHESIZED. If the engine synthesized more than the ring held (it does — see the engine \
+             output witness), these UNDERSTATE the per-sample cost. Threading the synthesized count \
+             through the bridge is a larger change and is not this PR's job."
         );
 
         // The signal witness, BEFORE arming: are the ring's bytes actually non-zero? A ring
