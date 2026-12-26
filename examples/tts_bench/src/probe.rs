@@ -90,6 +90,62 @@ pub trait TtsSource {
     fn current_word_boundary(&self) -> Option<u32> {
         None
     }
+
+    /// What the last [`pull_frame`](Self::pull_frame) actually did.
+    ///
+    /// **Why this exists.** A pull can mean two structurally different things depending on the
+    /// implementation's internal state: "synthesize more audio" or "hand over what is already
+    /// buffered." The first is the engine's cost; the second is a memory move. Timing `pull_frame`
+    /// without knowing which path was taken produced exactly that error once already — a figure read
+    /// as a synthesis rate that measured `Vec::drain` instead (see
+    /// [`findings/FINDINGS-PROFILING-STEPS-1-2.md`](../../../findings/FINDINGS-PROFILING-STEPS-1-2.md)).
+    ///
+    /// So the harness must be able to ask *what a window measured*, not just how long it was. This is
+    /// the same shape as [`current_word_boundary`](Self::current_word_boundary): an optional report an
+    /// implementation supplies and a consumer reads, with a default that says nothing rather than
+    /// lying.
+    fn last_pull(&self) -> Option<PullReport> {
+        None
+    }
+
+    /// How many syntheses this source has performed in total.
+    ///
+    /// The companion to [`last_pull`](Self::last_pull), and for the same reason: a per-sample figure
+    /// is meaningless without saying how much synthesis produced it. A run that synthesizes once and
+    /// drains thirty times has **one** synthesis, not thirty-one — and printing a rate beside that
+    /// fact, rather than on a separate line where it can be read past, is what makes the mistake
+    /// hard to repeat.
+    ///
+    /// `None` means the backend does not track it; a consumer must then avoid printing any
+    /// per-synthesis figure rather than assuming one.
+    fn syntheses(&self) -> Option<u32> {
+        None
+    }
+}
+
+/// What one [`pull_frame`](TtsSource::pull_frame) call did — reported so a cycle figure can be read
+/// as the cost of the operation it actually measured.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PullReport {
+    /// Which path the call took.
+    pub phase: PullPhase,
+    /// Samples handed to the caller by this call.
+    pub samples: usize,
+}
+
+/// The two paths a [`pull_frame`](TtsSource::pull_frame) can take, and why they must not be summed
+/// into one figure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PullPhase {
+    /// Synthesized new audio (front end + DSP), then handed some of it over. **This is the engine's
+    /// cost** and the only phase a synthesis-rate figure may be built from.
+    Synthesized,
+    /// Handed over samples that were already synthesized by an earlier call. A memory move, not
+    /// synthesis: summing this into a "cycles per sample" denominator is what produced the withdrawn
+    /// 0.76× RTF claim.
+    Drained,
+    /// Nothing available and nothing more to make — end of stream.
+    Idle,
 }
 
 /// Errors from TTS synthesis.
@@ -132,6 +188,8 @@ pub struct StubSource {
     seed: u32,
     /// Whether we've hit end of stream.
     eos: bool,
+    /// What the last [`pull_frame`](TtsSource::pull_frame) did, for the harness to read.
+    last: Option<PullReport>,
 }
 
 impl StubSource {
@@ -143,6 +201,7 @@ impl StubSource {
             total_samples: 0,
             seed: 0,
             eos: true,
+            last: None,
         }
     }
 
@@ -218,11 +277,16 @@ impl TtsSource for StubSource {
         self.total_samples = Self::samples_for_text(text);
         self.position = 0;
         self.eos = false;
+        self.last = None;
         Ok(())
     }
 
     fn pull_frame(&mut self, out: &mut [i16]) -> Result<usize, TtsError> {
         if self.eos || self.position >= self.total_samples {
+            self.last = Some(PullReport {
+                phase: PullPhase::Idle,
+                samples: 0,
+            });
             return Ok(0);
         }
 
@@ -238,7 +302,29 @@ impl TtsSource for StubSource {
             self.eos = true;
         }
 
+        // The stub generates samples on demand rather than synthesizing a sentence into a buffer,
+        // so every non-empty pull is a "synthesized" one — there is no drained path to confuse.
+        self.last = Some(PullReport {
+            phase: PullPhase::Synthesized,
+            samples: n,
+        });
+
         Ok(n)
+    }
+
+    fn last_pull(&self) -> Option<PullReport> {
+        self.last
+    }
+
+    fn syntheses(&self) -> Option<u32> {
+        // The stub synthesizes on demand: every non-idle pull is one synthesis.
+        if self.eos && self.total_samples > 0 {
+            Some(1)
+        } else if self.total_samples > 0 {
+            Some(self.position.div_ceil(1).min(u32::MAX))
+        } else {
+            None
+        }
     }
 
     fn is_finished(&self) -> bool {
@@ -254,6 +340,7 @@ impl TtsSource for StubSource {
         self.position = 0;
         self.total_samples = 0;
         self.eos = true;
+        self.last = None;
     }
 }
 

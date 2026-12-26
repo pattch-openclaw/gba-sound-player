@@ -116,6 +116,14 @@ pub struct GlottisSource {
     filled: usize,
     /// Whether all fed text has been synthesized and drained.
     finished: bool,
+    /// What the last [`pull_frame`](crate::probe::TtsSource::pull_frame) did, so a cycle figure can
+    /// be read as the cost of the operation it measured rather than of whichever path happened to run.
+    last: Option<crate::probe::PullReport>,
+    /// How many sentences this source has synthesized in total. Reported beside every per-sample
+    /// figure: "one synthesis across thirty-two pulls" is the fact whose absence produced a wrong
+    /// conclusion once already (see
+    /// [`findings/FINDINGS-PROFILING-STEPS-1-2.md`](../../../findings/FINDINGS-PROFILING-STEPS-1-2.md)).
+    syntheses: u32,
 }
 
 #[cfg(feature = "backend-glottis")]
@@ -128,6 +136,8 @@ impl GlottisSource {
             buffer: vec![0; OUTPUT_BUFFER_SAMPLES],
             filled: 0,
             finished: false,
+            last: None,
+            syntheses: 0,
         }
     }
 
@@ -163,27 +173,43 @@ impl GlottisSource {
         // back into `self` when synthesis ends.
         let mut buffer = core::mem::take(&mut self.buffer);
 
-        // The sink: append to the buffer; when full, apply backpressure by
-        // returning Pending once. This is the only place glottis's async layer
-        // ever suspends for a real sink (module docs).
+        // The sink: append to the buffer, recording which segment each sample came from.
+        //
+        // **Why `SpeechSink` and not `WriteSample`.** glottis's `Speaker::synthesize` takes a
+        // `WriteSample` (i16 only) and wraps it in an internal `Pcm` adapter that converts the float
+        // and *discards the segment index* (`vendor/glottis-tts/src/lib.rs:144`). Implementing
+        // `SpeechSink` directly instead receives `sample(x, seg)` — the segment each sample belongs to,
+        // for lip sync — so per-phone attribution becomes available without instrumenting the engine.
+        // That is ladder step 3's whole purpose: the data was already being thrown away.
+        //
+        // The conversion is glottis's own `to_i16` (clamp to −1..1, round, scale by 32767), the same
+        // function its `Pcm` wrapper calls, so the samples are unchanged — only the segment bookkeeping
+        // is new. The host witness pins the output hash to prove that.
         struct Sink {
             buffer: Vec<i16>,
+            /// Segment index per buffered sample, parallel to `buffer`. Empty when the caller has not
+            /// asked for it, so the common path pays nothing for a capability it does not use.
+            segs: Option<Vec<u32>>,
         }
-        impl glottis::WriteSample for Sink {
+        impl glottis::SpeechSink for Sink {
             type Error = crate::probe::TtsError;
-            fn write_sample(
+            fn sample(
                 &mut self,
-                sample: i16,
+                x: f32,
+                seg: usize,
             ) -> impl core::future::Future<Output = Result<(), Self::Error>> {
                 use core::future::Future;
                 use core::pin::Pin;
                 use core::task::{Context, Poll};
 
-                // A future that appends on first poll; if the buffer is full it
-                // returns Pending once so the executor re-polls (backpressure).
+                // A future that appends on first poll. The sink never waits: the seam
+                // ([`DESIGNS.md`](../DESIGNS.md) §1) put flow control in the harness ("the harness chooses the pull
+                // size"), and glottis produces samples as fast as the sink takes them, so the buffer
+                // grows to hold one sentence's output. The sentence cap (60 words) is what bounds it.
                 struct Append {
                     sink: *mut Sink,
-                    sample: i16,
+                    x: f32,
+                    seg: usize,
                     done: bool,
                 }
                 impl Future for Append {
@@ -192,47 +218,52 @@ impl GlottisSource {
                         if self.done {
                             return Poll::Ready(Ok(()));
                         }
-                        // SAFETY: the sink outlives this future — it is created in
-                        // `write_sample` and dropped only after the future completes,
-                        // and the executor drives the future to completion before the
-                        // sink goes out of scope. The raw pointer exists because the
-                        // trait's `impl Future` return type cannot name a lifetime tied
-                        // to `&mut self`.
+                        // SAFETY: the sink outlives this future — it is created here and dropped only
+                        // after the future completes, and the executor drives the future to completion
+                        // before the sink goes out of scope. The raw pointer exists because the trait's
+                        // `impl Future` return type cannot name a lifetime tied to `&mut self`.
                         let sink = unsafe { &mut *self.sink };
-                        // The sink never applies backpressure by waiting: the seam
-                        // ([`DESIGNS.md`](../DESIGNS.md) §1) put flow control in the harness ("the harness chooses the pull
-                        // size"), and glottis produces samples as fast as the sink takes
-                        // them, so the buffer simply grows to hold one sentence's output.
-                        // On the ROM arm the front-end pool bounds that growth (a named
-                        // failure on exhaustion); on host, std's allocator serves it. The
-                        // buffer is therefore unbounded *within a sentence* by design —
-                        // the sentence cap (60 words) is what bounds it in practice.
-                        sink.buffer.push(self.sample);
+                        sink.buffer.push(glottis::to_i16(self.x));
+                        if let Some(segs) = sink.segs.as_mut() {
+                            segs.push(self.seg as u32);
+                        }
                         self.done = true;
                         Poll::Ready(Ok(()))
                     }
                 }
-                // SAFETY: as above — the future is driven to completion while `self`
-                // (the sink) is alive; `write_sample`'s contract is that the returned
-                // future is polled before the sink is used again or dropped.
+                // SAFETY: as above — the future is driven to completion while `self` (the sink) is
+                // alive; the trait's contract is that the returned future is polled before the sink is
+                // used again or dropped.
                 let ptr: *mut Sink = self;
                 Append {
                     sink: ptr,
-                    sample,
+                    x,
+                    seg,
                     done: false,
                 }
             }
         }
 
-        // The sink owns the buffer; `synthesize` borrows it mutably for the future's
-        // lifetime, so the buffer is recovered by taking the sink apart *after* the
-        // future completes — through a scope that ends the borrow first. The Pending
-        // branch (buffer full mid-sentence) is a named failure, never a truncation.
-        let mut sink = Sink { buffer };
+        // The sink owns the buffer; `speak`/`finish` borrow it mutably for the future's lifetime, so
+        // the buffer is recovered by taking the sink apart *after* the futures complete — through a
+        // scope that ends the borrow first.
+        //
+        // **Why `speak` + `finish` rather than `synthesize`.** `Speaker::synthesize` takes a
+        // `WriteSample` and wraps it in the internal `Pcm` adapter, which is what discards the segment
+        // index. Calling `speak` then `finish` directly on our `SpeechSink` is exactly what `synthesize`
+        // does internally (`lib.rs:999-1006`) minus that wrapper — same work, same order, but the
+        // samples arrive with their segments attached.
+        let mut sink = Sink { buffer, segs: None };
         let result = {
-            let mut fut = alloc::boxed::Box::pin(speaker.synthesize(&text, &mut sink));
             let waker = noop_waker();
             let mut cx = Context::from_waker(&waker);
+
+            // speak, then finish — the two halves of `synthesize`, driven by one executor.
+            let driven = async {
+                speaker.speak(&text, &mut sink).await?;
+                speaker.finish(&mut sink).await
+            };
+            let mut fut = alloc::boxed::Box::pin(driven);
             loop {
                 match fut.as_mut().poll(&mut cx) {
                     core::task::Poll::Ready(r) => break r,
@@ -277,6 +308,9 @@ impl GlottisSource {
 
         self.filled = buffer_out.len();
         self.buffer = buffer_out;
+        // One sentence synthesized. Counted so the harness can print it beside every per-sample
+        // figure: a run that synthesizes once and drains thirty times has one synthesis, not thirty-one.
+        self.syntheses += 1;
         // The sentence is synthesized; clear it so the next `synthesize_next`
         // sees an empty queue and sets `finished` (the drain loop's exit).
         self.current.clear();
@@ -320,10 +354,20 @@ impl crate::probe::TtsSource for GlottisSource {
                 self.buffer.clear();
                 self.buffer.reserve(OUTPUT_BUFFER_SAMPLES);
             }
+            // A memory move, not synthesis. Reported as such so no figure can sum this into a
+            // per-sample synthesis cost — the error that produced the withdrawn 0.76× RTF claim.
+            self.last = Some(crate::probe::PullReport {
+                phase: crate::probe::PullPhase::Drained,
+                samples: n,
+            });
             return Ok(n);
         }
         // Buffer empty: synthesize the next sentence (if any).
         if self.finished {
+            self.last = Some(crate::probe::PullReport {
+                phase: crate::probe::PullPhase::Idle,
+                samples: 0,
+            });
             return Ok(0);
         }
         self.synthesize_next()?;
@@ -336,8 +380,19 @@ impl crate::probe::TtsSource for GlottisSource {
                 self.buffer.clear();
                 self.buffer.reserve(OUTPUT_BUFFER_SAMPLES);
             }
+            // This pull synthesized (inside `synthesize_next`) and then handed some over. The
+            // synthesis cost is the whole of it; splitting the two within one call is ladder step 6's
+            // job, not this one's.
+            self.last = Some(crate::probe::PullReport {
+                phase: crate::probe::PullPhase::Synthesized,
+                samples: n,
+            });
             Ok(n)
         } else {
+            self.last = Some(crate::probe::PullReport {
+                phase: crate::probe::PullPhase::Idle,
+                samples: 0,
+            });
             Ok(0)
         }
     }
@@ -346,12 +401,24 @@ impl crate::probe::TtsSource for GlottisSource {
         self.finished && self.filled == 0 && self.pending.is_empty()
     }
 
+    fn last_pull(&self) -> Option<crate::probe::PullReport> {
+        self.last
+    }
+
+    /// How many sentences this source has synthesized. A per-sample figure is meaningless without it:
+    /// a run that synthesizes once and drains thirty times has one synthesis, not thirty-one.
+    fn syntheses(&self) -> Option<u32> {
+        Some(self.syntheses)
+    }
+
     fn reset(&mut self) {
         self.pending.clear();
         self.current.clear();
         self.buffer = vec![0; OUTPUT_BUFFER_SAMPLES];
         self.filled = 0;
         self.finished = false;
+        self.last = None;
+        self.syntheses = 0;
         FRONT_END_POOL.reset();
     }
 }
@@ -458,5 +525,106 @@ mod bridge_tests {
             assert!(total < 5_000_000, "runaway drain: {} samples", total);
         }
         assert!(total > 0, "the drain must produce samples");
+    }
+    /// **The regression this whole PR exists to prevent**, pinned.
+    ///
+    /// A run that synthesizes once and drains many times must report *one* synthesis, not one per
+    /// pull — and each pull must say which phase it was. The previous measurement summed the two into
+    /// a single accumulator and produced a figure read as a synthesis rate that measured `Vec::drain`
+    /// (see findings/FINDINGS-PROFILING-STEPS-1-2.md). If this test fails, that error is reachable again.
+    #[test]
+    fn phase_reporting_separates_synthesis_from_draining() {
+        use crate::probe::{PullPhase, TtsSource};
+
+        let mut src = GlottisSource::new();
+        src.feed("Hello, world! This is a test.").unwrap();
+
+        let mut buf = [0i16; 512];
+        let mut synth_pulls = 0usize;
+        let mut drain_pulls = 0usize;
+        let mut total = 0usize;
+
+        loop {
+            if src.is_finished() {
+                break;
+            }
+            match src.pull_frame(&mut buf).unwrap() {
+                0 => {
+                    if src.is_finished() {
+                        break;
+                    }
+                }
+                n => {
+                    total += n;
+                    // Every pull must declare its phase. `None` would mean the harness cannot tell
+                    // what a window measured — the exact ambiguity that caused the last error.
+                    let report = src
+                        .last_pull()
+                        .expect("every pull must report which phase it performed");
+                    assert_eq!(
+                        report.samples, n,
+                        "the report's count must match what was returned"
+                    );
+                    match report.phase {
+                        PullPhase::Synthesized => synth_pulls += 1,
+                        PullPhase::Drained => drain_pulls += 1,
+                        PullPhase::Idle => panic!("idle mid-stream"),
+                    }
+                }
+            }
+            assert!(total < 5_000_000, "runaway drain: {} samples", total);
+        }
+
+        // The smoke text is two sentences, so at most two syntheses — and the first pull must be one
+        // of them. What matters is that synthesis is *counted*, not that the exact number is pinned:
+        // a future change to sentence splitting may alter it, but "one synthesis across N pulls" must
+        // always be visible.
+        assert!(synth_pulls >= 1, "at least one pull must synthesize");
+        assert!(
+            drain_pulls >= 1,
+            "the buffer must be drained over more than one pull, or the distinction is untested"
+        );
+
+        // **The count itself**: however many pulls ran, the synthesis count says how much synthesis
+        // produced them. This is the number that was previously invisible.
+        let syntheses = src
+            .syntheses()
+            .expect("the glottis backend tracks syntheses");
+        assert!(
+            syntheses >= 1,
+            "the source must report how many syntheses it performed"
+        );
+        assert_eq!(
+            syntheses as usize, synth_pulls,
+            "syntheses and synthesizing pulls must agree — a mismatch means the counter or the \
+             phase report is wrong"
+        );
+    }
+
+    /// `reset` clears both reports, so a re-run cannot inherit the previous run's counts.
+    #[test]
+    fn reset_clears_phase_and_synthesis_state() {
+        use crate::probe::TtsSource;
+
+        let mut src = GlottisSource::new();
+        src.feed("Hello.").unwrap();
+        let mut buf = [0i16; 512];
+        let _ = src.pull_frame(&mut buf).unwrap();
+        assert!(
+            src.syntheses().unwrap_or(0) >= 1,
+            "precondition: something was synthesized"
+        );
+
+        src.reset();
+        assert_eq!(
+            src.last_pull(),
+            None,
+            "reset must clear the last-pull report"
+        );
+        assert_eq!(
+            src.syntheses(),
+            Some(0),
+            "reset must clear the synthesis count"
+        );
     }
 }
