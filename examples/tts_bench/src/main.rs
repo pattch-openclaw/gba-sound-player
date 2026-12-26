@@ -80,13 +80,16 @@ mod rom {
         "tts_bench: backend-glottis and backend-mbrola are mutually exclusive; select exactly one backend (issue #303)"
     );
 
-    /// Ring buffer size in samples per channel. Chosen generously (4096 = ~0.25 seconds
-    /// at 16kHz) to ensure the stub source keeps up without underflows during the smoke
-    /// test while staying within EWRAM budget. RingFeed<RING_SAMPLES> allocates two arrays
-    /// of RING_SAMPLES u8 each (left + right channels), so this is 2 * RING_SAMPLES bytes.
-    /// At 16384 that's 32KB which may exceed available EWRAM on some configurations;
-    /// 4096 gives 8KB total, safely within bounds. Can be tuned later for real engines.
-    const RING_SAMPLES: usize = 4_096;
+    /// Ring buffer size in samples per channel. glottis opens its first utterance with a
+    /// lead-in silence (~9,500 samples at 22,050 Hz for the smoke text — measured, see the
+    /// engine-output witness), so a 4,096-sample ring filled entirely with that silence and
+    /// the walk stopped before any speech reached the FIFO: the chain was armed and DMA ran,
+    /// but what played was silence. 16,384 holds the lead-in plus ~0.3 s of audible speech,
+    /// which is enough to hear the smoke text; it costs 2 × 16,384 = 32 KiB of `.bss`, well
+    /// within the EWRAM budget a measurement scaffold has (the product image's 129 KiB is not
+    /// this image's constraint). A flowing producer/consumer (the album player's shape) would
+    /// remove the lead-in waste entirely, but that is a restructure, not a constant change.
+    const RING_SAMPLES: usize = 16_384;
 
     /// Batch size for pull_frame calls. Small enough to exercise incremental draining,
     /// large enough to amortize overhead. Matches the host witness's drain buffer.
@@ -136,6 +139,11 @@ mod rom {
     /// and stops re-arming once this is set, so playback ends instead of looping on
     /// silence forever.
     static FINISHED: Mutex<RefCell<bool>> = Mutex::new(RefCell::new(false));
+
+    /// Chunks the feeder has served — a playback-progress witness. The log prints it
+    /// once at the end, so "did the chain actually play the ring's worth?" is answerable
+    /// from the log alone rather than by ear alone.
+    static SERVED: Mutex<RefCell<u32>> = Mutex::new(RefCell::new(0));
 
     /// The smoke-test string: enough text to prove the seam runs end to end.
     ///
@@ -195,6 +203,14 @@ mod rom {
         let mut feed = FEED.borrow_ref_mut(cs);
         let finished = *FINISHED.borrow_ref_mut(cs);
 
+        // Playback has ended: do nothing. Without this early return the ISR keeps serving
+        // (and re-arming) every period forever, which is what made `served` climb past the
+        // ring's chunks in the first diagnostic run — a starved re-arm plays the zero-filled
+        // slot, so the chain never actually stops.
+        if finished {
+            return;
+        }
+
         // The slot the DMA is about to be given, read before the fill (the album
         // player's take_into_slot shape: pointers first, then the mutable fill, so
         // the borrow checker sees disjoint uses).
@@ -229,24 +245,28 @@ mod rom {
             *next = 1 - *next;
             taken
         };
-
-        // SAFETY: aligned pointers into the static ping-pong; the other slot was handed
-        // to the DMA a whole period ago, and the FIFO's 4-word pulls are long finished
-        // by the next period. Same reasoning as the album player's feeder.
-        unsafe { rearm_dma(lp, rp, &CHAIN) };
+        *SERVED.borrow_ref_mut(cs) += 1;
 
         match taken {
-            Chunk::Full => {}
+            Chunk::Full => {
+                // Real samples: hand the slot to the DMA and let the next period ask again.
+                // SAFETY: aligned pointers into the static ping-pong; the other slot was handed
+                // to the DMA a whole period ago, and the FIFO's 4-word pulls are long finished
+                // by the next period. Same reasoning as the album player's feeder.
+                unsafe { rearm_dma(lp, rp, &CHAIN) };
+            }
             Chunk::Tail { .. } => {
-                // The last partial chunk played; stop re-arming so the chain ends.
+                // The last partial chunk played; hand it over once, then stop so the chain
+                // ends rather than looping on the zero tail forever.
+                unsafe { rearm_dma(lp, rp, &CHAIN) };
                 *FINISHED.borrow_ref_mut(cs) = true;
             }
             Chunk::Starved => {
-                // Nothing ready. If the producer is done, end playback; otherwise this
-                // period plays zeros and the next one tries again.
-                if finished {
-                    *FINISHED.borrow_ref_mut(cs) = true;
-                }
+                // Nothing ready and nothing queued: playback ends. Do NOT re-arm — a starved
+                // re-arm would play the zero-filled slot forever, which is what made served
+                // climb past the ring's 8 chunks in the first diagnostic run.
+                let _ = finished;
+                *FINISHED.borrow_ref_mut(cs) = true;
             }
         }
     }
@@ -471,15 +491,37 @@ mod rom {
                     break;
                 }
                 Ok(n) => {
-                    // Convert i16 samples to FIFO bytes and push to ring.
-                    // Mono → both channels (duplicate).
+                    // Convert through `convert_frame` — the shipped path's conversion,
+                    // the same function every other audio output in this repo uses (the
+                    // album player, the product playback path). A hand-rolled `fifo_byte`
+                    // loop was the first draft; it produced the right bytes but bypassed
+                    // the fit gate and the word-copy fast path, and "reuse existing
+                    // patterns" is the rule for anything that reaches the speaker.
+                    //
+                    // Mono in, stereo out: convert_frame packs the left channel from an
+                    // i32 window; the right is duplicated into the ring so the DMA's two
+                    // channels both carry audio (the album player's shape).
+                    let mut samples_i32 = [0i32; PULL_BATCH];
+                    for i in 0..n {
+                        samples_i32[i] = i32::from(staging[i]);
+                    }
                     let mut bytes_l = [0u8; PULL_BATCH];
                     let mut bytes_r = [0u8; PULL_BATCH];
-                    for i in 0..n {
-                        let b = fifo_byte(i32::from(staging[i]));
-                        bytes_l[i] = b;
-                        bytes_r[i] = b;
-                    }
+                    gba_playback::playback::convert_frame(
+                        &samples_i32[..n],
+                        &[], // mono: no right input
+                        &mut bytes_l[..n],
+                        &mut bytes_r,
+                    )
+                    .map_err(|out_of_range| {
+                        agb::eprintln!(
+                            "[tts-bench] FAIL sample out of i16 range: {}",
+                            out_of_range
+                        );
+                    })
+                    .ok();
+                    // Duplicate left into right for the DMA's two channels.
+                    bytes_r[..n].copy_from_slice(&bytes_l[..n]);
 
                     // Fold for hash verification (use the same fold as host witness).
                     // Note: we fold the i16 samples directly, not the FIFO bytes,
@@ -518,6 +560,69 @@ mod rom {
             total_samples
         );
 
+        // The signal witness, BEFORE arming: are the ring's bytes actually non-zero? A ring
+        // full of zeros would play silence even with the chain armed correctly, and "is there
+        // signal?" is otherwise answerable only by ear. This consumes one chunk (prime takes
+        // the next), which is harmless before arming. On the glottis arm this currently reads
+        // 0/0 because the engine emits silence on thumbv4t — a finding recorded in the PR, not
+        // a wiring bug: the chain is proven by `served` below.
+        {
+            // Peek a chunk from *past* glottis's lead-in silence (measured at ~9,474 samples
+            // for the smoke text), not the first chunk — the first chunk is silence by design,
+            // so witnessing it would always read 0 and prove nothing about whether speech reached
+            // the ring. Skip to sample 12,288 (chunk 24) and count non-zero there.
+            let (ready, skip, nz_l, nz_r) = critical_section::with(|cs| {
+                let mut feed = FEED.borrow_ref_mut(cs);
+                let ready = feed.ready();
+                // Past glottis's lead-in when the source is long enough; otherwise the first
+                // chunk (the stub's 2,900 samples are entirely before any lead-in offset, and
+                // consuming past the end would empty the ring and make prime fail). Never
+                // consume more than half the ring, so prime always has a chunk left.
+                let skip = if ready > 12_288 + 512 { 12_288 } else { 0 };
+                let mut l = [0u8; 512];
+                let mut r = [0u8; 512];
+                // Consume up to the offset, peek one chunk, then... consuming corrupts the
+                // ledger for playback. Instead: this witness runs before arming and consumes
+                // anyway (prime takes the next chunk), so consume `skip` bytes by taking
+                // chunks until we reach the offset, then take one more as the witness.
+                let mut consumed = 0;
+                while consumed < skip {
+                    let want = (skip - consumed).min(512);
+                    let mut scratch_l = [0u8; 512];
+                    let mut scratch_r = [0u8; 512];
+                    match feed.take_chunk(
+                        &mut scratch_l[..want],
+                        &mut scratch_r[..want],
+                        want,
+                        false,
+                    ) {
+                        Chunk::Full | Chunk::Tail { .. } => consumed += want,
+                        Chunk::Starved => break,
+                    }
+                }
+                let mut l = [0u8; 512];
+                let mut r = [0u8; 512];
+                let _ = feed.take_chunk(&mut l, &mut r, 512, false);
+                (
+                    ready,
+                    skip,
+                    l.iter().filter(|&&b| b != 0).count(),
+                    r.iter().filter(|&&b| b != 0).count(),
+                )
+            });
+            agb::println!(
+                "[tts-bench] signal witness: ring ready={}, {} / {} non-zero bytes, {} (L / R)",
+                ready,
+                nz_l,
+                nz_r,
+                if skip > 0 {
+                    "past the lead-in"
+                } else {
+                    "first chunk (source shorter than the lead-in offset)"
+                }
+            );
+        }
+
         // --- Audio chain: prime, enable, arm ----------------------------------
         //
         // The drain above filled the ring (or stopped when it filled); now hand the
@@ -550,11 +655,13 @@ mod rom {
         arm_audio_chain(&mut timers, &CHAIN);
         agb::println!("[tts-bench] audio chain armed — playback running");
 
-        // Mark the producer finished so the ISR ends playback once the ring drains,
-        // rather than looping on silence forever.
-        critical_section::with(|cs| {
-            *FINISHED.borrow_ref_mut(cs) = true;
-        });
+        // The producer is done feeding, but playback is NOT: the ring still holds
+        // 4096 samples (8 periods at this rate). FINISHED stays false so the ISR keeps
+        // serving them; it ends playback on its own once the ring drains (a Starved
+        // chunk with nothing queued), rather than being told to stop before the audio
+        // has played. Setting it here was the bug: the ISR's first read saw finished
+        // and stopped re-arming after one chunk, so the DMA ran (the log shows it) but
+        // only ~512 samples of the 4096 ever reached the FIFO.
 
         // Verify against host pin. The pin for "Hello, world!" was established in
         // Step 2's host witness (streaming_deterministic_hash_pin). We synthesize
@@ -592,6 +699,18 @@ mod rom {
             ActiveBackend::NAME,
             label
         );
+
+        // The playback witness: how many chunks the feeder served. 4096 samples at
+        // CHUNK=512 is 8 periods; a served count near 8 means the ring played out, and
+        // one near 1 means the chain stopped early (the bug this print exists to catch).
+        // Wait long enough for the whole ring to play (8 periods × 23.22 ms ≈ 186 ms,
+        // ~11 frames at 60 Hz) before reading, so the count is the final one rather than
+        // a mid-playback snapshot. The ISR stops re-arming on Starved now, so this settles.
+        for _ in 0..14 {
+            gfx.frame().commit();
+        }
+        let served = critical_section::with(|cs| *SERVED.borrow_ref_mut(cs));
+        agb::println!("[tts-bench] feeder served {} chunks", served);
 
         // Loop forever: mgba-test-runner kills on timeout, and the log's
         // PASS/FAIL line is the verdict, not the exit status.

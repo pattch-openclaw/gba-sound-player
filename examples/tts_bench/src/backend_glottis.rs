@@ -251,6 +251,30 @@ impl GlottisSource {
         result.map_err(|e| e)?;
         let buffer_out = sink.buffer;
 
+        // The engine-output witness: how many samples glottis produced for this sentence,
+        // and whether they carry signal. On thumbv4t the engine currently produces the right
+        // *number* of samples but they are all zero — silence where the host produces
+        // min=-22098/max=15289 for the same text. That is an engine-level target divergence
+        // (recorded in the PR that landed this witness), not a wiring bug: the chain is proven
+        // by the ROM's `served` count and DMA activity. This print is what makes the silence
+        // visible in the log rather than inferred from an output hash that happens to equal
+        // the FNV of zeros.
+        #[cfg(target_arch = "arm")]
+        {
+            let n = buffer_out.len();
+            let nz = buffer_out.iter().filter(|&&s| s != 0).count();
+            let first_nz = buffer_out
+                .iter()
+                .position(|&s| s != 0)
+                .unwrap_or(usize::MAX);
+            agb::println!(
+                "[tts-bench] glottis produced {} samples, {} non-zero, first non-zero at {} (engine output witness)",
+                n,
+                nz,
+                first_nz
+            );
+        }
+
         self.filled = buffer_out.len();
         self.buffer = buffer_out;
         // The sentence is synthesized; clear it so the next `synthesize_next`
