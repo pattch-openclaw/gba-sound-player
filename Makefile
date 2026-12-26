@@ -3236,6 +3236,58 @@ album-crash-probe-rom: album-bake
 	@echo "  run: timeout -k 5 600 $(GBA_TEST_RUNNER) album-crash-probe.gba 2>&1 | grep -E '^\[album-rom\] (probe|stack|entry)'"
 	@echo "  on a cart the screen is the only log; on mGBA the probe:/stack: lines are the channel."
 
+# **§14 Fixture B — the hardware hog** (HARDWARE-CRASH.md §13/§14; #238, #321): the fixture that
+# states the crash's worst case instead of hoping for it, so every #321 margin-work iteration is one
+# bounded pass, not a playthrough of a 49-minute album. The hog (§13's measured breach, 3,456 B,
+# `src/album_play_main/stack_hog.rs::BYTES`) is held live across the ULI2 decode in
+# `Producer::next_frame_planar` — the one per-frame decode chokepoint — seating the decode entry at
+# or below `__iwram_end` so every decode path breaches on the first frame, whatever the content:
+# the pre-fix build must die within seconds on any audio, silence included, and the post-fix
+# build's recovered budget is what makes it pass. The fixture is the short album with
+# `replay-script-a` + `product-start` (the `album-stack-gate` shape: the breach is hog-driven and
+# content-independent, and the short fixture keeps the loop to a minute) plus both diagnostics —
+# `crash-probe` for the cart's screen-as-log, `stack-probe` for the per-path minima beside it.
+# Never a product: both fixture features are off in every shipped and gated artifact.
+ALBUM_STACK_HOG_ROM := album-stack-hog.gba
+ALBUM_STACK_HOG_LOG := album-stack-hog.log
+
+album-stack-hog-rom: album-short-bake
+	cd $(ALBUM_CRATE_DIR) && $(CARGO) build --release --target $(TARGET_SPEC) --bin album-play \
+	  $(call album_uli2_features,$(ALBUM_SHORT)),replay-script-a,product-start,crash-probe,stack-probe,stack-hog
+	agb-gbafix $(ALBUM_ROM_BIN) -o $(ALBUM_STACK_HOG_ROM)
+	@ls -l $(ALBUM_STACK_HOG_ROM)
+	@echo "  the mGBA witness is 'make album-stack-hog-test'; on a cart the screen is the log."
+	@echo "  calibrate once (§14): the current build must die within seconds — the 'hog:' line seats it;"
+	@echo "  after #321's margin work the same fixture must survive: the recovered budget is the pass."
+
+# The fixture's mGBA leg — the seat and the death, proved here before either goes to a cart. It
+# asserts the fixture's two claims: (1) the `hog:` line seats the decode entry **at or below**
+# `__iwram_end` (`margin <= 0`), so the breach is seated before any decode path runs and no
+# content can save the build; (2) the run **never reaches its verdict** — it dies in the first
+# decode window, the §13 shape. A pass is a dead run: the runner ends at the leash (exit 124) or
+# on whatever fault the smashed codec produces, and the log's last lines are the record. If the
+# seat goes red, the fixture no longer breaches deterministically — re-size `BYTES` with a
+# measurement (§13's table, or the cart calibration run), never to make a number look better.
+album-stack-hog-test: album-stack-hog-rom toolchain-check
+	@status=0; \
+	  timeout -k 5 120 $(GBA_TEST_RUNNER) $(ALBUM_STACK_HOG_ROM) > $(ALBUM_STACK_HOG_LOG) 2>&1 || status=$$?; \
+	  echo "album-stack-hog-test: the runner exited $$status (124 = the leash; a dead run is the pass)"; \
+	  grep -q '^\[album-rom\] hog: seat=' $(ALBUM_STACK_HOG_LOG) \
+	    || { echo "album-stack-hog-test: no 'hog:' line — the fixture did not run; see $(ALBUM_STACK_HOG_LOG)"; exit 1; }; \
+	  marg=$$(sed -n 's/^\[album-rom\] hog: .* margin=\(-\?[0-9][0-9]*\) .*/\1/p' $(ALBUM_STACK_HOG_LOG) | head -1); \
+	  [ -n "$$marg" ] \
+	    || { echo "album-stack-hog-test: the 'hog:' line carries no margin= — see $(ALBUM_STACK_HOG_LOG)"; exit 1; }; \
+	  [ "$$marg" -le 0 ] \
+	    || { echo "album-stack-hog-test: the decode entry is seated $$marg B above __iwram_end — the hog did not seat the breach (margin must be <= 0 so every decode path crosses on the first frame); re-size BYTES in src/album_play_main/stack_hog.rs with a measurement; see $(ALBUM_STACK_HOG_LOG)"; exit 1; }; \
+	  if grep -q 'verdict PASSED' $(ALBUM_STACK_HOG_LOG); then \
+	    echo "album-stack-hog-test: the run reached its verdict — the fixture did not breach; the seat or the hog is wrong, and a fixture that never failed is not a falsifier"; exit 1; \
+	  fi; \
+	  grep '^\[album-rom\] FAIL' $(ALBUM_STACK_HOG_LOG) | head -3 || true; \
+	  sed -n 's/^\[album-rom\] hog: /  hog: /p' $(ALBUM_STACK_HOG_LOG)
+	@echo "album-stack-hog-test passed: the fixture seated the decode entry at or below __iwram_end and the"
+	@echo "  run died in the first decode window — §13's mechanism, witnessed on the mGBA leg; the cart"
+	@echo "  calibration (once, against the current build) is the remaining half (§14)."
+
 # Which file the two album images are written to, for a caller that copies one (the album generator,
 # RB-1.4): `make -s album-print-rom [AUDITED=1] [BACKEND=…]` prints `album-rom`'s name under AUDITED=1
 # and `album-player-rom`'s otherwise. It builds nothing; it exists so the names live only here.

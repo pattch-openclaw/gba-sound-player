@@ -305,6 +305,9 @@ __pycache__/
 # decode path's stack high-water, read back by the target that wrote it for its `guarantee=`
 # bound — the same per-run rule.
 /album-stack-gate.log
+# `make album-stack-hog-test`'s headless run log (§14 Fixture B, the hardware hog): the fixture's
+# dead run — the seat line and the last lines before the breach.
+/album-stack-hog.log
 /album-end-test.log
 /album-seek-test.log
 # 2b PR-(4)'s art gate log: the tool self-test, two runs, and the ART1 host legs.

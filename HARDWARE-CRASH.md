@@ -737,7 +737,8 @@ gate target is the instrument's witness for now; the pipeline is when #238 close
    sized from *this* instrument's per-path peak (the `dec_chan` figure above is the ceiling), so the
    **pre-fix** build crosses the floor within seconds on any audio — silence included — under real
    IRQ timing. Calibrate once on hardware against the current build; a fixture that never failed on
-   the machine that crashes is not a falsifier.
+   the machine that crashes is not a falsifier. **Landed 2026-12-26** — the note at the end of this
+   file; the cart calibration is the remaining half, and it is the reporter's step.
 3. **§14 Fixture A — the synthetic maximum-density album**: short, tracked, at product density
    (~102 kbit/s, `ULI2_KBPS_FLOOR`), meter scene + backdrop, adversarial audio (full-band noise,
    impulses, maximal entropy) so every sampled path — including `huff_slow`, which the short
@@ -752,3 +753,44 @@ gate target is the instrument's witness for now; the pipeline is when #238 close
 
 The Queen album is demoted by all of this: it stays the representative end-to-end sanity check, no
 longer the primary falsifier.
+
+### Landed (2026-12-26): Fixture B — the hardware hog
+
+Follow-up 2 exists as a permanent, feature-gated fixture: `stack-hog`
+(`examples/album_player/src/album_play_main/stack_hog.rs`), §13's hog promoted from one-off
+scaffolding into the artifact §14's sequencing rules require before #321 starts. The hog — 3,456 B,
+§13's measured breach value, `BYTES` — is held live across the ULI2 decode in
+`Producer::next_frame_planar`, the one per-frame decode chokepoint the boot prefill and steady
+playback both go through. The fixture is the short album with `replay-script-a` + `product-start`
+(the `album-stack-gate` shape: the breach is hog-driven and content-independent, and the short
+fixture keeps the loop to a minute) plus both diagnostics — `crash-probe` for the cart's
+screen-as-log, `stack-probe` for the per-path minima beside it. Never a product: `make
+album-stack-hog-rom` / `album-stack-hog-test` are the only builds that turn it on, and a
+`stack-hog` build without `backend-uli2` is a compile error that names the rule.
+
+The mGBA leg witnesses both halves of the fixture's claim, in the first decode window:
+
+```
+[album-rom] hog: seat=3456 entry=0x03006620 floor=0x03006654 margin=-52 — the fixture's decode entry vs __iwram_end (first frame only)
+Error: Failed with fatal message: Jumped to invalid address: 480D480C
+```
+
+- **The seat.** §13's 3,456 B seated the entry 56 B *above* the product's floor (0x03006608); this
+  build carries `stack-probe`, whose sampler code sits in the `.iwram`-pinned decode bodies and
+  lifts the floor to 0x03006654 (+76 B, §14's first measurement), so the same hog seats the entry
+  **52 B below the floor** — the breach is seated before any decode path runs, whatever the content.
+  `album-stack-hog-test` asserts exactly that (`margin <= 0`) and that the run never reaches its
+  verdict; a pass is a dead run.
+- **The death.** The raw `Jumped to invalid address: <a data value>` of §1/§13 — `480D480C` is table
+  bytes, not code: the smashed codec's control flow left for a data value. 17 lines of log, zero
+  probe frames — §13's shape, deterministic on mGBA. (§13's run re-entered `main()` and the §10.2
+  gate caught it by name; where a smash lands depends on what the corrupted control flow hits first,
+  and both shapes share the root cause.)
+
+**What is not landed**: the **cart calibration** — once, against the current build, the fixture must
+die within seconds on the reporter's cart (§14: "a fixture that never failed on the machine that
+crashes is not a falsifier"); the ROM is `album-stack-hog.gba`, and the `hog:` line on mGBA is the
+seat to expect. And the **post-fix pass** is #321's: the margin work buys the ~1.4 KB of mGBA depth
+the hog sits past (plus the ~360 B hardware budget, §12), and the recovered budget is what makes the
+same fixture survive. Until then this fixture is a red gate on the current build — by design: that
+redness is the bar #321 is measured against.
