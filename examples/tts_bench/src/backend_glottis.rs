@@ -18,7 +18,7 @@
 //! the first real test of that contract: the stub never exercised genuine
 //! mid-stream `Ok(0)` returns or backpressure.
 //!
-//! **The shape problem** (RESEARCH-STREAMING-SHAPE.md §2): glottis's public
+//! **The shape problem** ([`DESIGNS.md`](../DESIGNS.md) §6): glottis's public
 //! surface is *async, sample-at-a-time* — `WriteSample::write_sample` "may wait,
 //! to keep pace with an audio device" — while the seam is pull-based
 //! (`pull_frame(&mut [i16]) -> Result<usize>`). The bridge turns "the engine
@@ -152,7 +152,7 @@ impl GlottisSource {
         // empty queue and finishes — see the end of this function.)
 
         // Reset the pool for this sentence: the front end's allocations all die
-        // with the sentence (DESIGN-304-FRONTEND-MEMORY.md §1.3 — measured: 100
+        // with the sentence ([`DESIGNS.md`](../DESIGNS.md) §4 — measured: 100
         // sentences through one Speaker, peak 38 KB, end live 9 KB, no growth).
         FRONT_END_POOL.reset();
 
@@ -199,8 +199,8 @@ impl GlottisSource {
                         // trait's `impl Future` return type cannot name a lifetime tied
                         // to `&mut self`.
                         let sink = unsafe { &mut *self.sink };
-                        // The sink never applies backpressure by waiting: DESIGN-302
-                        // put flow control in the harness ("the harness chooses the pull
+                        // The sink never applies backpressure by waiting: the seam
+                        // ([`DESIGNS.md`](../DESIGNS.md) §1) put flow control in the harness ("the harness chooses the pull
                         // size"), and glottis produces samples as fast as the sink takes
                         // them, so the buffer simply grows to hold one sentence's output.
                         // On the ROM arm the front-end pool bounds that growth (a named

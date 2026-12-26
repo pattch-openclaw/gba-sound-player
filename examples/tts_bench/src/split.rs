@@ -1,10 +1,10 @@
-//! Sentence splitting for the glottis arm (ladder step 2).
+//! Sentence splitting for the glottis arm.
 //!
-//! [`DESIGN-304-FRONTEND-MEMORY.md`](../DESIGN-304-FRONTEND-MEMORY.md) §2.1: the harness owns
+//! [`DESIGNS.md`](../DESIGNS.md) §4: the harness owns
 //! sentence segmentation, because glottis's front end materializes a whole sentence's plan before
 //! emitting a single sample — peak live heap is ~1 KB per *word of sentence*, unbounded in the
-//! engine itself (§1.1). Splitting bounds that cost: the same 400 words cost 410 KB as one sentence,
-//! 79 KB as 8×50-word sentences (§1.2).
+//! engine itself. Splitting bounds that cost: the same 400 words cost 410 KB as one sentence,
+//! 79 KB as 8×50-word sentences.
 //!
 //! The splitter breaks on **sentence-final punctuation** (`.`, `?`, `!`) *and* on a **hard
 //! word-count cap**. Punctuation alone is not enough: real ebooks contain run-on sentences,

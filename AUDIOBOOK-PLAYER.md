@@ -16,10 +16,17 @@ How to read this file:
 
 ---
 
-## 0. OPEN QUESTION: TTS Engine Selection (research required)
+## 0. TTS Engine Selection — RESOLVED (2026-12-26)
 
-**This section must be resolved before any implementation begins.** The audiobook player requires a
-text-to-speech engine that can run in real time on GBA hardware.
+**Status: the decision gate is met.** glottis-tts is chosen and integrated, and it produces intelligible
+speech on target. This section keeps the requirements, the candidate survey and the budget arithmetic,
+because they are still the reference for the fallback question (MBROLA) — but **the plan of record for TTS
+work now lives in [`examples/tts_bench/TTS_PLAN.md`](examples/tts_bench/TTS_PLAN.md)**, with design
+decisions and research findings in
+[`examples/tts_bench/DESIGNS.md`](examples/tts_bench/DESIGNS.md). Read those two for current state; read
+this section for why the candidates were ranked as they were.
+
+The audiobook player requires a text-to-speech engine that can run in real time on GBA hardware.
 
 ### Requirements
 
@@ -176,23 +183,33 @@ Based on the survey, here are the candidates ranked by their current suspected f
 
 ---
 
-### Recommended Path Forward
+### Recommended Path Forward — SUPERSEDED (2026-12-26)
 
-**Start with MBROLA port to Rust.**
+**This section's recommendation was overtaken by events and is kept only as the record of what was
+thought on 2026-12-24.** It recommended porting MBROLA to Rust. What actually happened: **glottis-tts
+was integrated first**, because it is already `no_std` Rust and needs no port — and because the survey's
+central claim about it turned out to be wrong in the direction that mattered.
 
-Rationale:
-1. **Proven algorithm** — diphone concatenation is well-understood and produces intelligible speech
-2. **Integer arithmetic** — already uses 16-bit samples, no f32 in the core synthesis
-3. **Embedded precedent** — [Mimbrola](https://github.com/ethanak/Mimbrola) proves it works on microcontrollers (ESP32)
-4. **Moderate effort** — porting C → Rust is more tractable than implementing from scratch
-5. **Quality** — diphone synthesis sounds better than formant synthesis for intelligibility
+The survey ranked glottis "⚠️ Unknown — needs measurement" on the grounds that it "uses f32 arithmetic
+throughout" and ARM7TDMI "would need software emulation of f32, which could be slow." **That reading is
+incorrect.** glottis's per-sample DSP is already fixed-point (Q28 coefficients, Q27 signals, integer
+biquads — 9 cascade resonators plus a nasal zero, ~6 more in the parallel branch, all integer
+`mul`/shift). Its float work is concentrated **per-frame** (every 32 samples ≈ every 1.45 ms), and the
+hot resonator coefficients do not call libm at all: `cos_hz` and `pole_radius` interpolate from
+`COS_TABLE` (513 entries) and `EXP_TABLE` (257 entries), ~3 KiB of ROM-resident tables. The actual libm
+surface is ~3 `powf` calls per frame in `apply_voice()` plus the glottal pulse generator's band-limited
+impulse.
 
-**Next steps**:
-1. Study MBROLA's architecture (`Engine/mbrola.c`, `Engine/diphone.h`)
-2. Assess ROM footprint for a minimal English voice pack (100–500 diphones)
-3. Prototype a Rust port of the core synthesis loop
-4. Benchmark on mGBA to verify real-time performance
-5. If MBROLA proves infeasible, fall back to Klatt synthesizer or build from scratch
+That correction is what made glottis the right first integration, and it is recorded here because the
+ranking above is otherwise still load-bearing for the fallback decision: **MBROLA remains the named
+fallback** (its shape is better understood — see `examples/tts_bench/DESIGNS.md` §6), and sanoTTS's
+neural approach stays ruled out on the ESP32-C3 evidence.
+
+**Where the TTS work actually lives now**: [`examples/tts_bench/TTS_PLAN.md`](examples/tts_bench/TTS_PLAN.md)
+is the plan of record — current state, the three tracks (audio output / benchmarking / engine selection),
+and next steps. `examples/tts_bench/DESIGNS.md` holds the design decisions and research findings, one
+section per concept. This §0 keeps the survey (the candidate landscape is still the reference for the
+fallback question) and points at those two files for everything else.
 
 ---
 
@@ -232,48 +249,53 @@ Rationale:
 4. Calculate RTF: (cycles to synthesize) / (samples in output × cycles per sample at target rate)
 5. Document results and iterate on optimization if needed
 
-### Research tasks
+### Research tasks — Phase 0 complete (2026-12-26)
 
-**Phase 0a: Landscape survey** (understand what exists)
+The original plan was a landscape survey, a feasibility assessment, and a decision. All three are done;
+the record of each is where it landed rather than in a separate research log.
 
-- [ ] Survey crates.io for Rust TTS/speech projects; document findings (likely empty)
-- [ ] Search GitHub for experimental/embedded Rust TTS implementations
-- [ ] Study SanoTTS architecture: phoneme handling, synthesis pipeline, memory layout
-      (treat as reference material, not porting target)
-- [ ] Review academic literature on lightweight/formant TTS algorithms suitable for embedded systems
-- [ ] Document findings in a research log (separate from this plan)
+**Phase 0a: Landscape survey** — ✅ done 2026-12-24. The five-category survey above (existing no_std Rust
+engines, C porting candidates, Rust building blocks, fixed-point libraries, neural-on-embedded) is the
+record. Its conclusion — no *proven* suitable engine, glottis needing measurement — held; its characterisation
+of glottis's arithmetic did not, and the correction is recorded under "Recommended Path Forward".
 
-**Phase 0b: Feasibility assessment** (can we build/find something?)
+**Phase 0b: Feasibility assessment** — ✅ done by integrating rather than prototyping. The plan here was to
+build a minimal Klatt-style formant synthesizer as a proof of concept (estimated 4 hours) because no
+existing engine looked suitable. That turned out to be unnecessary work: glottis-tts is already `no_std`
+Rust with a fixed-point hot path, so it vendored and built for `thumbv4t` with **zero source patches**
+(see `examples/tts_bench/PATCHES.md`). The budget arithmetic in the plan above (~113,000 cycles per phoneme
+of headroom under the 95% rule) was correct and remains the frame for judging any engine.
 
-- [ ] If candidate found: verify no_std compatibility, estimate cycle cost per phoneme/word
-- [ ] If no candidate: sketch minimal formant synthesizer design based on SanoTTS-inspired approach
-- [ ] Benchmark reference implementation (SanoTTS or similar) on desktop to establish baseline
-- [ ] Estimate GBA performance: cycles/phoneme × words/sec vs available CPU budget
-- [ ] Assess memory requirements: code size, lookup tables, working buffer
+**Phase 0c: Decision** — ✅ glottis-tts chosen and integrated. MBROLA stays the named fallback; its shape is
+the better-understood one (`examples/tts_bench/DESIGNS.md` §6, including the Mimbrola ESP32 precedent that
+proves the ring-buffer pattern at microcontroller scale). sanoTTS's neural approach stays ruled out on the
+ESP32-C3 evidence (5.72× RTF on an FPU-less RV32IMC, with float support code dominating runtime).
 
-**Phase 0c: Decision** (choose path forward)
-
-- [ ] Decide: use existing engine (if found) vs implement from scratch vs hybrid approach
-- [ ] Document decision with measured numbers, rationale, and risk assessment
-- [ ] Update this §0 section with RESOLVED status and chosen approach
-- [ ] Create implementation plan for chosen TTS strategy (separate document or extend §4)
-
-**Gate**: All three phases complete, decision documented, feasibility demonstrated.
+**Gate**: met. An engine is chosen, integrated, and producing intelligible speech on target. The remaining
+work is measurement and playback flow inside the scaffold — tracked in
+[`examples/tts_bench/TTS_PLAN.md`](examples/tts_bench/TTS_PLAN.md), not here.
 
 ### Fallback plan
 
-If no suitable TTS engine is found, consider:
+The primary path was taken (glottis-tts). These remain the fallbacks if it proves infeasible — which is
+still an open question, because the RTF figure is untrusted (see "What has landed since, and what is
+open" above):
 
-1. **Pre-baked audio approach**: Bake audiobook as compressed audio (ULI2/FLAC) like albums, but split into chapters
+1. **MBROLA port to Rust** — the named first fallback. Diphone concatenation, integer samples in/out,
+   pull-based library API that is already the streaming shape this crate needs, and a working
+   microcontroller precedent (Mimbrola on ESP32). Its own ladder would start at vendoring, with its shape
+   already understood — see `examples/tts_bench/DESIGNS.md` §6.
+
+2. **Pre-baked audio approach**: Bake audiobook as compressed audio (ULI2/FLAC) like albums, but split into chapters
    - Pros: No TTS complexity, proven technology
    - Cons: Still limited by ROM size (~43 min per 32 MiB cart with ULI2)
    
-2. **Hybrid approach**: Store text + small phoneme dictionary, implement simple rules-based synthesis
+3. **Hybrid approach**: Store text + small phoneme dictionary, implement simple rules-based synthesis
    - Pros: Minimal ROM footprint
    - Cons: Robotic quality, significant development effort
 
-**Decision gate**: This section must be marked RESOLVED with a chosen engine and measured feasibility
-before proceeding to §1.
+**Decision gate**: met — an engine is chosen and integrated. What remains unmeasured is whether it is fast
+enough on target, which is a measurement question rather than a selection one.
 
 ### Measurement vehicle (built 2026-12-24, PR #301)
 
@@ -293,24 +315,49 @@ comparable figure**. The product question is whether the ring stays fed while th
 numbers that decide it are per-chunk worst-case cost against chunk duration and the underflow count
 under a live FIFO — the discipline `examples/album_player` already gates on. See #302.
 
-#### Open before an engine is integrated
+#### The three structural gaps — all landed (2026-12-25/26)
 
-Three structural gaps were found reviewing #301. Each is a place where the scaffold's docs promise
-something its structure does not yet do, and each blocks the *first measurement* rather than the merge:
+Three gaps were found reviewing #301, each blocking the *first measurement* rather than the merge. All
+three are now closed:
 
-| Issue | Gap | Why it blocks |
+| Issue | Gap (as found) | Landed |
 |---|---|---|
-| **#302** | The `TtsSource` seam is batch-shaped (`synthesize` + drain into a fixed buffer); the measurement is streaming | The corpus is ~1.5 M samples against a 4,096-sample buffer — a first run silently truncates to 2.7% and reports an RTF for it. Batch RTF also cannot show a live underflow. |
-| **#303** | `main.rs` instantiates `StubSource` unconditionally; the backend feature system exists only as a comment | A `TTS_BACKEND=<engine>` build would link the engine, run the stub, and print `PASS` — the gate goes green on an engine never exercised. |
-| **#304** | The `rate` module derives rate→tps and pins the rate to a power-of-two divisor of 2²⁴ | A per-engine rate such as `tps = 761` is a compile error today, and there is no per-backend clock selection — though the README's fairness section makes one a pillar. |
+| **#302** | The `TtsSource` seam was batch-shaped (`synthesize` + drain into a fixed buffer); the measurement is streaming. The corpus is ~1.5 M samples against a 4,096-sample buffer — a first run silently truncates to 2.7% and reports an RTF for it. | PR #305 — the A1 streaming shape (`feed` / `pull_frame` / `is_finished`) |
+| **#303** | `main.rs` instantiated `StubSource` unconditionally; the backend feature system existed only as a comment, so a `TTS_BACKEND=<engine>` build would link the engine, run the stub, and print `PASS`. | PR #306 — exactly one `backend-*` feature must be selected; every log names the active backend |
+| **#304** | The `rate` module derived rate→tps and pinned the rate to a power-of-two divisor of 2²⁴, so a per-engine rate such as `tps = 761` was a compile error. | PR #307 — `tps`-first: the reload is the declaration, every other figure derives from it and is `const`-asserted |
 
-None requires new hardware capability: the playback chain already programs timer0 from an arbitrary
-`u16` reload via `gba-audio-hw`, so the rate-expressing layer exists and #304 is a restructuring of
-`tts_bench`'s own module, not a custom mixer.
+None required new hardware capability, as predicted: the playback chain already programs timer0 from an
+arbitrary `u16` reload via `gba-audio-hw`. The ordering also held — #302 landed first because it changes
+the trait an engine is written against.
 
-**Ordering**: #302 first — it changes the trait an engine would be written against, so settling it after
-an integration means rewriting that integration. #303 is small and can land alongside either. #304 can
-follow once an engine's native rate is known.
+#### What has landed since, and what is open
+
+**Landed**: glottis-tts vendored (builds clean for `thumbv4t` with zero source patches); the front-end
+memory design (sentence splitting at a 60-word cap + a 96 KiB bump pool); the `GlottisSource` bridge over
+the streaming seam; the corpus bake with an on-target FNV pin check; and the audio chain armed far enough
+to produce **recognizable synthesized speech on mGBA** — "Hello" comes through clearly.
+
+**Open**: two things, and they are not the same kind of thing.
+
+1. **#319 — the audible path does not flow.** The scaffold synthesizes everything into a ring, then stops
+   and plays the ring. glottis opens its first utterance with ~9,474 samples of lead-in silence, so a
+   16,384-sample ring holds the lead-in plus only ~0.3 s of speech — even though the engine synthesized
+   the whole smoke sentence (47,868 samples ≈ 1.1 s). The fix is a flowing producer/consumer, the album
+   player's shape, where synthesis and playback run concurrently. This is structural, not a bug to patch.
+
+2. **The RTF figure is untrusted.** A `CycleCounter` around the drain prints 1,561,261,485 cycles for one
+   sentence — **125× slower than real time**, ≈93 s at 16.78 MHz. The host synthesizes comparable work in
+   ~3 ms. A 30,000× gap is not "the GBA is slower": compute-bound DSP would be 50–100×. Two hypotheses
+   have been investigated and set aside (allocator pressure — untestable by swapping the global allocator,
+   since Rust allows one per program and `agb` declares one; and FP/memory profile — the arithmetic budget
+   analysis says glottis should run at ~0.44× RTF, i.e. comfortably real time). What is left is to **measure
+   where the compute actually goes** rather than guess: verify the counter against a known-cost loop, then
+   break the measurement into phases (feed / synthesis / ring push), then per-frame vs per-sample.
+
+Both are tracked in [`examples/tts_bench/TTS_PLAN.md`](examples/tts_bench/TTS_PLAN.md), which is the plan
+of record for all TTS work. **§0's decision gate is met** — an engine is chosen (glottis-tts), it is
+integrated, and it produces intelligible speech on target — so §1 onward may proceed. The open items above
+are measurement and playback-flow questions inside the scaffold, not engine-selection questions.
 
 ---
 

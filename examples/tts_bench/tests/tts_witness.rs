@@ -6,7 +6,7 @@
 //! image whose decode is not proven on its own embedded bytes.
 //!
 //! **Streaming seam (#302)**: these tests exercise the A1 streaming contract
-//! (feed + pull_frame + is_finished) defined in DESIGN-302-STREAMING-SEAM.md.
+//! (feed + pull_frame + is_finished) defined in [`DESIGNS.md`](../DESIGNS.md) §1.
 //! Text is fed incrementally; samples are drained via pull_frame in small buffers;
 //! output is validated against an FNV-1a pin. This proves the streaming path works
 //! before any ROM code touches it.

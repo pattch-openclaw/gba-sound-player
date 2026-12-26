@@ -418,7 +418,7 @@ mod rom {
         // a RingFeed, fold the output through FNV-1a, and compare against the host pin.
         // This proves the streaming path produces byte-identical output on target.
         //
-        // Per DESIGN-302-STREAMING-SEAM.md §"Smoke Test Verdict": correctness before
+        // Per [`DESIGNS.md`](../DESIGNS.md) §7: correctness before
         // speed. We do NOT gate on RTF or underflow counts yet — only on hash match.
 
         agb::eprintln!("[tts-bench] DEBUG: entering streaming section");
