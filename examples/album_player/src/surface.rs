@@ -2131,6 +2131,23 @@ mod arm {
             apply_range(&mut self.scene, writes, from, count, tiles);
         }
 
+        /// Apply a batch of writes to the **foreground** overlay layer — the `crash-probe`
+        /// instrument's HUD.
+        ///
+        /// BG2 is the layer C22 reserves for scene-region overlays (the field comment above
+        /// names it), `Priority::P0` — frontmost of every background — and nothing repaints
+        /// it during a run: the construction page-fill is the only other writer, and on a
+        /// product build the OBJ path's fallback that reaches this map is empty. So overlay
+        /// cells persist until another cell replaces them, and every [`commit`](Self::commit)
+        /// shows the layer (`foreground.show` is on the commit path). The scene map cannot
+        /// serve a HUD: every scene entry repaints it, and a cell written there is
+        /// overwritten between ticks — and since `CHROME-OBJ` a steady pass commits nothing,
+        /// so even a surviving cell would never reach VRAM on its own.
+        #[cfg(feature = "crash-probe")]
+        pub fn apply_overlay(&mut self, writes: &Writes, tiles: &Tilesets) {
+            apply_to(&mut self.foreground, writes, tiles);
+        }
+
         /// Show the three backgrounds into one frame and commit it.
         ///
         /// The show order fixes the BG numbers: background BG0, scene BG1, foreground BG2 — the

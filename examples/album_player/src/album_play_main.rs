@@ -6792,6 +6792,8 @@ mod rom {
                             probe_frame,
                             &mut ui_bg,
                             &tilesets,
+                            &mut gfx,
+                            panes.focus_item(),
                         );
                     }
                 }

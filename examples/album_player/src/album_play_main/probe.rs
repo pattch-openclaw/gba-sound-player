@@ -21,21 +21,32 @@
 //!    timer1 feeder, after every producer frame, and at every pass end. These are
 //!    the sampled points, not the true peak — the guard is the exhaustive
 //!    instrument; this one names the depth the run actually reached.
-//! 3. **The state HUD.** Three text rows in the scene region (BG1, map rows 0–5),
-//!    rebuilt at 1 Hz on the video clock: frame latch, push count, transport
-//!    state, scene, `min_sp`, guard status. When the ROM dies, the last frame on
-//!    screen is the state at death (within the tick cadence).
+//! 3. **The state HUD.** Three text rows on the **foreground overlay layer** (BG2,
+//!    map rows 0–2), rebuilt at 1 Hz on the video clock: frame latch, push count,
+//!    transport state, scene, `min_sp`, guard status. When the ROM dies, the last
+//!    frame on screen is the state at death (within the tick cadence). BG2 is the
+//!    layer C22 reserves for scene-region overlays: `Priority::P0`, frontmost of
+//!    every background, page-filled once at construction and repainted by nothing
+//!    during the run — so a cell written there persists. The scene map (BG1) cannot
+//!    serve: every scene entry repaints it, and a HUD written there is overwritten
+//!    between ticks.
 //!
 //! Every reading is also mirrored to `agb::println!`, which works on mGBA — that
 //! is the channel the instrument's own gate reads (`HARDWARE-CRASH.md` §7 E4): a
 //! diagnostic that cannot prove it draws is worse than none.
 //!
-//! The HUD tick is a pure scene-map-buffer writer: no commit, no OAM, no gfx
-//! handle. The run's own 1 Hz clock commit flushes the cells to screen, so the
-//! on-screen HUD lags the tick by at most one clock update — bounded by the tick
-//! cadence anyway, and the values that matter (`min_sp`, guard, scene,
-//! transport) change far slower than 1 Hz. Only the fatal smash path commits,
-//! because after it the run stops and no later commit will come.
+//! **The tick commits, because the run will not.** Since `CHROME-OBJ`, a pass that
+//! served nothing to the foreground map and moved no focus takes no `commit()`:
+//! the chrome is presented by the vblank handler's range shadow, and a map's cells
+//! reach VRAM only through a commit. So during steady playback — the exact window
+//! this instrument exists to watch — nothing else flushes, and HUD cells written
+//! into any map would sit in RAM forever, unseen. The tick therefore applies its
+//! rows to the overlay and commits in the same call, once a second: seconds apart,
+//! so `VBlankIntrWait` takes its fast path and halts for nothing. The one cost it
+//! pays that a product path would not: a tick coinciding with a navigation pass
+//! makes that pass's second commit stall for up to one video period — rare, eaten
+//! by the ring's prefill, and the instrument's own to pay. §5.7's one-commit
+//! discipline binds the product path; this feature is off it.
 //!
 //! **What v1 does not catch** (the documented follow-up, §6.3): a wild write that
 //! skips the guard band — a corrupted DMA destination, a jump landing below
@@ -263,6 +274,8 @@ pub fn tick(
     frame: u32,
     ui_bg: &mut surface::Painted,
     tilesets: &surface::Tilesets,
+    gfx: &mut agb::display::Graphics<'_>,
+    focus: Option<usize>,
 ) {
     let writes = unsafe { &mut *core::ptr::addr_of_mut!(PROBE_WRITES) };
     writes.clear();
@@ -290,7 +303,12 @@ pub fn tick(
     put_str(writes, 0, 2, "S=");
     put_hex(writes, 2, 2, scene as u32, 2);
     put_str(writes, 4, 2, " CRASHPROBE1");
-    ui_bg.apply_scene(writes, tilesets);
+    // Overlay (BG2, frontmost) and the flush in one call: the run commits nothing on a
+    // steady pass, so the instrument carries its own commit — see the module header.
+    // `focus` keeps the ring right: every commit rebuilds the OAM frame, and a sprite
+    // not shown into this one disappears from it.
+    ui_bg.apply_overlay(writes, tilesets);
+    ui_bg.commit(gfx, focus);
     // The println mirror is the mGBA channel: the instrument proves itself there
     // before it goes to a cart, where the screen is the only readout.
     let guard = if smash_off == u32::MAX { "OK" } else { "HIT" };
