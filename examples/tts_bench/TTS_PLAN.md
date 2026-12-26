@@ -19,21 +19,27 @@ This is the **single plan of record** for TTS work. It consolidates the threads 
 - ✅ First audible milestone: "Hello" comes through clearly on mGBA
 
 **What's open:**
+- ❌ **Is glottis fast enough? Unknown.** The only synthesis measurement we have says ~42× real time.
 - ❌ Audio output does not flow — synthesizes into a ring, then plays the ring (issue #319)
-- ❌ **The first pull costs 92 seconds of CPU** (1.545B cycles) — a latency problem, not a
-  throughput one, and now the single biggest obstacle to usable speech
+- ❌ The harness cannot yet tell synthesis apart from buffer draining — fix before measuring again
 
-**Resolved 2026-12-26** (profiling steps 1–2, see [`findings/FINDINGS-PROFILING-STEPS-1-2.md`](findings/FINDINGS-PROFILING-STEPS-1-2.md)):
-the "125× slower than real time" figure was an aggregation artefact. It averaged one
-1.545-billion-cycle first pull with 31 pulls of ~297k cycles each and reported the mean as a rate.
-The steady state is **580 cycles/sample ≈ 0.76× RTF — faster than real time**, within 1.75× of the
-budget estimate. The cycle counter is sound (calibration lands at 3.5× prediction, not a power of
-two), and the scaffold's own overhead is **0.5%** of the total — conversion, hashing, ring push and
-flow control together cost 6.8M cycles out of 1.56B.
+> **Correction, 2026-12-26.** An earlier revision of this plan concluded that glottis runs at ~0.76× RTF
+> and is therefore fast enough, and closed the engine-selection track on that basis. **That was wrong**
+> and has been withdrawn. The figure rested on measuring `Vec::drain` moving memory rather than synthesis:
+> of the 32 pulls in the run, exactly one synthesized anything and the other thirty-one memmoved.
+> Details and the corrected arithmetic are in
+> [`findings/FINDINGS-PROFILING-STEPS-1-2.md`](findings/FINDINGS-PROFILING-STEPS-1-2.md).
 
-**The feasibility question is answered: glottis is fast enough.** Sustained synthesis runs at 0.76×
-real time with 23.7% of each audio period to spare. What remains is not "can it keep up" but "why
-does the first sample take 92 seconds to arrive" — a different problem, and a tractable one.
+**What survives from profiling steps 1–2:**
+- ✅ **The cycle counter is sound.** A known-cost loop measures 3.5× its prediction — not a power of two,
+  so no prescaler and no wrong quantity. Empty-window overhead is 35 cycles.
+- ✅ **The scaffold's own overhead is small** — conversion, hashing, ring push and flow control together
+  cost 6.8M cycles against a 1.56B total, and drift between the phase parts and the whole window is 0.0%.
+- ❌ ~~Sustained synthesis runs at 0.76× RTF~~ — that was buffer draining. **Withdrawn.**
+
+**The one real synthesis measurement**: pull 0, minus its own drain, is 1,544,989,202 cycles for 47,868
+samples — **32,276 cycles per sample, ~42× real time, 97× over the budget estimate.** The original 125×
+figure was roughly right.
 
 ---
 
@@ -45,140 +51,129 @@ does the first sample take 92 seconds to arrive" — a different problem, and a 
 
 **Goal**: Land a flowing producer/consumer path (the album player's shape) where synthesis and playback run concurrently, and the ring is a buffer rather than a one-shot container.
 
-**The budget it has to fit** (measured, not estimated):
+**⚠️ The budget figure this track was going to design against was wrong.** An earlier revision tabulated
+a "steady-state pull" at 297,147 cycles = 76.3% of one audio period and concluded flow was arithmetically
+viable. **That figure measured `Vec::drain`, not synthesis.** There is currently *no* measurement showing
+that synthesis fits an audio period — the only real one (pull 0) implies ~42× real time, which does not.
 
-| | cycles | share of one 389,632-cycle period |
-|---|---|---|
-| steady-state pull (512 samples = one chunk) | ~297,147 | **76.3%** |
-| headroom for the ISR, UI and everything else | 92,485 | 23.7% |
-| first pull | 1,545,286,349 | **3,966×** |
+**So Track 1 is blocked on Track 2.** Building a flowing producer against a rate we have not measured
+would be designing against a guess, which is the thing this whole effort exists to stop doing. The flow
+work (#319) is still needed and its shape is unchanged — but it cannot be validated until synthesis has
+a trustworthy cost.
 
-The steady state fits — comfortably under the repo's 95%-of-period rule, with 73,003 cycles to spare.
-A flowing producer is therefore *arithmetically* viable: one pull per period, each inside the period.
-
-**But the first pull breaks it outright.** At 3,966× the period it would starve the ring for ~92
-seconds before a single sample reached the speaker. Concurrency does not help — the producer has to
-catch up *before* the consumer can start. So Track 1 now has two sub-problems, and only the first is
-about flow:
-
-1. **Flow** (the original #319): synthesis and playback run concurrently so more than a ring's worth plays.
-2. **First-sample latency**: the 92-second stall has to go away, or no amount of flow fixes what the
-   listener hears first.
-
-**Tracked as**: Issue #319 (flow); the latency question is new and belongs with Track 2's attribution work.
+**Tracked as**: Issue #319 (flow), gated on Track 2 producing a real synthesis rate.
 
 **Next steps**:
-1. Study the album player's producer/consumer shape (`examples/album_player/src/album_play_main.rs`)
-2. Adapt it for TTS: synthesis runs while the ring has room, playback drains the ring concurrently
-3. Remove the lead-in waste (the silence plays while later speech is synthesized)
-4. **Decide how to pay the first pull's cost** — see Track 2. Options in rough order of preference:
-   - Attribute it first (Track 2), because the fix depends on what it is
-   - If front-end: pre-tokenize at bake time and feed `Speaker::sentence()` directly
-   - If DSP warm-up: a pre-roll that synthesizes into a discarded buffer before the chain arms,
-     so the stall happens while the boot screen is up rather than mid-sentence
+1. **Wait for Track 2.** A flowing path needs a measured synthesis rate to design against.
+2. Then study the album player's producer/consumer shape (`examples/album_player/src/album_play_main.rs`)
+   and adapt it: synthesis runs while the ring has room, playback drains concurrently.
 
 ---
 
 ### Track 2: Benchmarking (Trustworthy RTF Measurement)
 
-**Status**: steps 1–2 done. The question they were asking has been answered, and it changed shape.
+**Status**: open, and this is the critical path. Steps 1–2 produced a sound counter and a clean phase
+split, then a wrong conclusion — corrected in place rather than quietly edited.
 
-**What steps 1–2 found** ([`findings/FINDINGS-PROFILING-STEPS-1-2.md`](findings/FINDINGS-PROFILING-STEPS-1-2.md)):
+**What survives** ([`findings/FINDINGS-PROFILING-STEPS-1-2.md`](findings/FINDINGS-PROFILING-STEPS-1-2.md)):
 
-1. **The counter is sound.** A known-cost loop measures 3.5× its predicted cost — not a power of two,
-   so no prescaler and no wrong quantity; my per-iteration estimate was simply low. Empty-window
-   overhead is 35 cycles.
-2. **The scaffold's overhead is 0.5%.** `pull` is 99.5% of the walk; convert 62 c/sample, fold 344,
-   push 5, flow ~0. Nothing in the harness was inflating the figure.
-3. **The 125× figure was an aggregation artefact.** The first pull cost 1,545,286,349 cycles; the
-   other 31 averaged ~297,147 each — **the first is 5,200× the rest**. Dividing the sum by the samples
-   and calling it a rate turned a one-off cost into a number that looks like a sustained one.
-4. **The steady state is 580 cycles/sample ≈ 0.76× RTF** — faster than real time, within 1.75× of the
-   budget estimate's 0.44×. The estimate was directionally right; the aggregation was wrong.
+1. **The counter is sound.** A known-cost loop measures 3.5× its predicted cost — not a power of two, so
+   no prescaler and no wrong quantity. Empty-window overhead is 35 cycles. Pull 0's window (1.545B) is
+   below the 2³² wrap threshold, so it is a valid single reading.
+2. **The scaffold's overhead is small.** Conversion, hashing, ring push and flow control together cost
+   6.8M cycles against 1.56B; drift between phase parts and the whole window is 0.0%.
 
-**Hypotheses ruled out before this** (both recorded, both dead ends):
+**What was withdrawn**: the claim that synthesis runs at 0.76× RTF. The window wrapped
+`source.pull_frame()` — the *bridge's* method — and the bridge either synthesizes a whole sentence or
+drains 512 samples from an already-built buffer, depending on internal state. Of the run's 32 pulls,
+**exactly one synthesized anything**; the other thirty-one memmoved. The "steady state" of 580
+cycles/sample was `Vec::drain`.
+
+**The only real synthesis measurement**: pull 0 minus its own drain = 1,544,989,202 cycles for 47,868
+samples → **32,276 cycles/sample, ~42× real time, 97× over the budget estimate.**
+
+**Hypotheses ruled out earlier** (both recorded, both dead ends):
 - **Allocator pressure**: untestable by swapping the global allocator — Rust allows one per program and
   agb declares one. See [`findings/FINDINGS-ALLOCATOR-INVESTIGATION.md`](findings/FINDINGS-ALLOCATOR-INVESTIGATION.md).
-- **FP support / memory profile**: the budget says glottis should be comfortably real time, and the
-  steady-state measurement now agrees. See [`findings/ANALYSIS-FP-MEMORY-PROFILE.md`](findings/ANALYSIS-FP-MEMORY-PROFILE.md).
+- **Vec growth in the sink**: from an 8 KiB start, reaching 47,868 samples takes 3 reallocs copying
+  ~229 KB — microseconds, not seconds.
 
-**The question that remains** — narrower and better posed than the one this started from:
+**The question, as it now stands:**
 
-> What is the first pull's 1.545B cycles made of, and why does it cost 56× a steady-state sample?
+> Why does synthesizing one sentence cost 97× the arithmetic budget?
 
-**Why this matters more than it first appeared.** Reframed as latency rather than throughput, the
-first pull is **92 seconds of CPU before the first sample reaches the speaker** — and 168× the entire
-rest of the run (the other 31 pulls together cost 0.55 s). No flowing producer fixes that; the
-producer has to catch up before the consumer can start. It is now the biggest obstacle between this
-scaffold and usable speech, ahead of #319's flow problem.
+Not "why is the first pull slow" — that framing was itself an artefact of misreading which operation
+each window measured. The honest question is about a single measured synthesis: 47,868 samples in 92
+seconds of CPU.
 
-**What we have ruled out as the explanation:**
+**Four candidate explanations**, in the order they should be tested:
 
-- **Counter artefact.** The window is 1.545B cycles, below the 2³² wrap threshold (4.295B), so it is a
-  valid single reading and not an alias. The counter calibrated at 3.5× on a known loop.
-- **Vec growth in the sink.** The sink pushes one sample at a time into a `Vec`, but from an 8 KiB
-  initial capacity that reaches 47,868 samples in **3 reallocs** copying ~229 KB total — microseconds,
-  not seconds.
-- **The scaffold's overhead.** Measured at 0.5% of the walk (Track 2, finding 2).
+1. **The budget estimate is wrong about where the work is.** `_vtm.rs` has 42 libm call sites; only the
+   obvious path was traced. Cheap to check from the bridge side.
+2. **It is the front end.** glottis offers a structural split: `Speaker::sentence()` takes pre-tokenized
+   phone tokens and skips normalization, dictionary lookup and LTS entirely. Time both paths over the
+   same text — no vendored patching needed.
+3. **mGBA scales this workload differently than the calibration loop.** The 3.5× calibration was a pure
+   integer loop with no MMIO, no trait-object calls and no cache misses. Compare *relative* phase costs
+   against a host `perf` run rather than absolute ones.
+4. **The async bridge is pathological per sample.** Every sample goes through `write_sample` → a boxed
+   future → a poll: 47,868 futures for one sentence. The module docs claim glottis never suspends for a
+   real sink, but the *per-sample* cost of constructing and polling was never measured. This is the one
+   most likely to be embarrassing, and it is fixable without touching glottis — drive its inner loop
+   directly instead.
 
-**What that leaves**, and why it is a real question rather than a shrug: the first pull produces 47,868
-samples for **32,282 cycles each**, against a steady state of 580. Something happens once, at the
-start, that does not happen again — and it is not allocation.
+**Blocked on a harness fix first.** Nothing in the current harness distinguishes synthesis from draining,
+which is how the wrong conclusion got written down. Before measuring again:
+- Time synthesis separately from draining — expose which phase a pull performed, or call
+  `synthesize_next` directly under its own window.
+- Report *how many* syntheses a run performed alongside any per-sample figure.
+- Prefer a denominator of samples *synthesized*, not samples *pushed*.
 
-glottis offers a structural split to find out: `Speaker::sentence()` takes pre-tokenized phone tokens
-and skips the front end entirely, so front-end cost (dictionary lookup, letter-to-sound,
-`Utterance::build_in`) and DSP warm-up can be timed separately **without patching the engine** — which
-matters, because steps 3+ of the old ladder would have meant instrumenting vendored code.
-
-**Tracked as**: [`findings/LADDER-PROFILING-MEASUREMENT.md`](findings/LADDER-PROFILING-MEASUREMENT.md)
-(steps 1–2 done; step 3 re-scoped as above) and
+**Tracked as**: [`findings/LADDER-PROFILING-MEASUREMENT.md`](findings/LADDER-PROFILING-MEASUREMENT.md),
 [`findings/FINDINGS-PROFILING-STEPS-1-2.md`](findings/FINDINGS-PROFILING-STEPS-1-2.md).
 
 ---
 
-### Track 3: Engine Selection — CLOSED for v1 (glottis chosen)
+### Track 3: Engine Selection — REOPENED
 
-**Status: decided.** glottis-tts is the engine. It sustains **0.76× RTF** with 23.7% of each audio
-period spare, which clears the decision criterion (RTF ≤ 1.0 with headroom) on measured numbers rather
-than estimates.
+> **Reopened 2026-12-26.** This track was closed on the claim that glottis sustains 0.76× RTF. That claim
+> was wrong — it measured buffer draining, not synthesis — so the closure is withdrawn. glottis's
+> feasibility is **unknown again**, and MBROLA's fallback value is live rather than dormant.
 
-This track existed because the RTF figure was untrusted and glottis might have been too slow. That
-question is answered, so the track is closed rather than merely paused: **no further engine evaluation
-is planned.** MBROLA's shape stays documented in [`DESIGNS.md`](DESIGNS.md) §6 — including the Mimbrola
-ESP32 precedent that proves the ring-buffer pattern at microcontroller scale — as the record of what a
-fallback would look like, not as scheduled work.
+**Candidates:**
+1. **glottis-tts** (current): formant synthesizer, 22,050 Hz native, fixed-point DSP hot path, float per-frame work
+2. **MBROLA**: diphone engine, pull-based API, bounded internal buffer, int16 in/out but float prosody matching
+3. **Formant synthesis (custom)**: minimal Klatt-style synthesizer, no dictionary, fixed phoneme rules
 
-**What would reopen it**: a measurement showing sustained synthesis cannot fit the audio period even
-after the first-pull cost is addressed. Nothing currently suggests that; the steady state has 23.7%
-to spare.
+**Where each stands:**
 
-**The criteria it was judged against**, and how it did:
-
-| criterion | target | measured |
+| criterion | target | glottis |
 |---|---|---|
-| RTF | ≤ 1.0 with headroom | **0.76×** — 23.7% of each period spare ✅ |
-| Memory (EWRAM) | ≤ ~130 KB | not yet measured on target — `size -A` is owed |
+| RTF | ≤ 1.0 with headroom | **unknown** — one measurement says ~42× over budget |
+| Memory (EWRAM) | ≤ ~130 KB | not measured on target; `size -A` is owed |
 | ROM footprint | a few MB | glottis's tables are ~807 KB (`dictdat` 495 KB + `KNOWN` 327 KB + formant table 3.6 KB) ✅ |
 | Audio quality | intelligible | "Hello" clear on mGBA; full-utterance playback blocked by Track 1 ⚠️ |
 
-**One criterion is still owed**: the EWRAM figure. The design says ~130 KB of headroom and the pool is
-96 KiB, but nobody has run `size -A` on a glottis-linked image and recorded it. That is a small piece
-of work (ladder step 5's memory check) and it belongs here rather than being assumed.
+**Decision is gated on Track 2.** If the four candidate explanations above resolve into something
+fixable — a pathological bridge, front-end cost that pre-tokenization removes — glottis stays and this
+closes again. If synthesis genuinely costs ~42× real time after those are ruled out, MBROLA becomes the
+primary path rather than the fallback.
+
+MBROLA's shape stays documented in [`DESIGNS.md`](DESIGNS.md) §6 — including the Mimbrola ESP32 precedent
+that proves the ring-buffer pattern at microcontroller scale.
 
 **Tracked as**: this section + [`DESIGNS.md`](DESIGNS.md) §6 (what the candidates actually do). The full candidate survey — five categories, ranked by feasibility, with sanoTTS ruled out on the ESP32-C3 evidence — is in `../../AUDIOBOOK-PLAYER.md` §0.
+
+**One criterion was never measured at all**: the EWRAM figure. The design says ~130 KB of headroom and the
+pool is 96 KiB, but nobody has run `size -A` on a glottis-linked image and recorded it. That is a small
+piece of work (ladder step 5's memory check) and it belongs here rather than being assumed.
 
 ---
 
 ## Optimization Opportunities (Deferred)
 
-These come **after** we know where the cost is. The first-pull attribution (Track 2) is what tells us
-whether any of them is worth doing.
-
-### First-Pull Cost — the one that matters now
-
-Not an optimization in the usual sense: 92 seconds of startup latency makes the product unusable
-regardless of how good the steady state is. Attributing it comes first; the fix follows from what it
-turned out to be. See Track 1's step 4 and Track 2's remaining question.
+These come **after** we know where the cost is. Track 2's attribution work is what tells us whether any
+of them is worth doing — and right now we do not have a trustworthy cost to attribute.
 
 ### Float → Integer Conversion
 
@@ -194,10 +189,10 @@ turned out to be. See Track 1's step 4 and Track 2's remaining question.
 - Replacing `libm::powf` with fixed-point approximations (possible, but requires care)
 - Accepting some quality loss (the float work shapes prosody and formant transitions)
 
-**When to pursue**: Only if a measurement shows per-frame float is the bottleneck. **Current evidence
-says it is not**: at 0.76× RTF with 23.7% of the period spare, there is no budget problem for this to
-solve. It would be optimization in search of a problem — the kind this repo's discipline exists to
-prevent (AGENTS.md gotcha 13: placement and cost are measured facts, not tidiness).
+**When to pursue**: Only if a measurement shows per-frame float is the bottleneck. There is currently no
+trustworthy measurement either way — the withdrawn 0.76× figure was draining, not DSP — so this stays
+deferred until Track 2 produces a real synthesis cost. Do not optimize against a number that has not
+survived scrutiny (AGENTS.md gotcha 13: placement and cost are measured facts, not tidiness).
 
 ---
 
@@ -232,18 +227,19 @@ examples/tts_bench/
 
 ## Immediate Next Steps
 
-The order matters: **attribute the first pull before building the flowing path**, because what it turns
-out to be decides whether flow alone is enough.
+The order is forced, not preferred: **fix the harness, then measure, then decide.**
 
-1. **Attribute the first pull** (Track 2). Front-end vs DSP warm-up, via `Speaker::sentence()`'s
-   pre-tokenized path — no vendored patches needed. Three explanations are already ruled out (counter
-   artefact, Vec growth, scaffold overhead), so this is a real question with a bounded answer.
-2. **Fix the first-sample latency** (Track 1 step 4). The fix follows from step 1: pre-tokenize at bake
-   time if it is front-end; a pre-roll before arming if it is DSP warm-up.
-3. **Land the flowing producer/consumer path** (Track 1, #319). Arithmetically viable now — a steady pull
-   is 76.3% of one period — but it only becomes audible once step 2 removes the stall in front of it.
-
-Steps 2 and 3 are independent enough to land in either order if step 1 shows they do not interact.
+1. **Fix the harness so synthesis cannot be confused with draining.** Expose which phase a pull performed
+   (or call `synthesize_next` under its own window), report how many syntheses a run performed alongside
+   any per-sample figure, and prefer a denominator of samples *synthesized* over samples *pushed*. Without
+   this, the next measurement can produce the same class of error.
+2. **Measure synthesis cost properly** (Track 2). Four candidate explanations to test in order: budget
+   estimate wrong about where the work is; front-end cost (via `Speaker::sentence()`'s pre-tokenized path);
+   mGBA scaling this workload differently than the calibration loop; a pathological per-sample async bridge.
+3. **Decide the engine** (Track 3) on that measurement. If it resolves into something fixable, glottis
+   stays; if synthesis genuinely costs ~42× real time, MBROLA becomes primary.
+4. **Then land the flowing producer/consumer path** (Track 1, #319) — gated on step 2, because designing a
+   flow against an unmeasured rate is guessing.
 
 ---
 
