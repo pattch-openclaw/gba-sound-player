@@ -44,7 +44,9 @@ mod rom {
     use agb::external::critical_section::{self, Mutex};
     use agb::interrupt::{Interrupt, add_interrupt_handler};
     use core::cell::RefCell;
-    use gba_audio_hw::{AudioChain, arm_audio_chain, clear_timer1_if, enable_sound, rearm_dma};
+    use gba_audio_hw::{
+        AudioChain, arm_audio_chain, clear_timer1_if, enable_sound, rearm_dma, teardown_audio,
+    };
     use gba_playback::checksum::Fnv1a64;
     use gba_playback::playback::{Chunk, RingFeed, fifo_byte};
     use tts_bench::probe::{Backend, TtsSource};
@@ -571,55 +573,34 @@ mod rom {
             // for the smoke text), not the first chunk — the first chunk is silence by design,
             // so witnessing it would always read 0 and prove nothing about whether speech reached
             // the ring. Skip to sample 12,288 (chunk 24) and count non-zero there.
-            let (ready, skip, nz_l, nz_r) = critical_section::with(|cs| {
+            let (ready, nz_l, nz_r) = critical_section::with(|cs| {
                 let mut feed = FEED.borrow_ref_mut(cs);
                 let ready = feed.ready();
-                // Past glottis's lead-in when the source is long enough; otherwise the first
-                // chunk (the stub's 2,900 samples are entirely before any lead-in offset, and
-                // consuming past the end would empty the ring and make prime fail). Never
-                // consume more than half the ring, so prime always has a chunk left.
-                let skip = if ready > 12_288 + 512 { 12_288 } else { 0 };
                 let mut l = [0u8; 512];
                 let mut r = [0u8; 512];
                 // Consume up to the offset, peek one chunk, then... consuming corrupts the
                 // ledger for playback. Instead: this witness runs before arming and consumes
                 // anyway (prime takes the next chunk), so consume `skip` bytes by taking
                 // chunks until we reach the offset, then take one more as the witness.
-                let mut consumed = 0;
-                while consumed < skip {
-                    let want = (skip - consumed).min(512);
-                    let mut scratch_l = [0u8; 512];
-                    let mut scratch_r = [0u8; 512];
-                    match feed.take_chunk(
-                        &mut scratch_l[..want],
-                        &mut scratch_r[..want],
-                        want,
-                        false,
-                    ) {
-                        Chunk::Full | Chunk::Tail { .. } => consumed += want,
-                        Chunk::Starved => break,
-                    }
-                }
+                // Witness the FIRST chunk without skipping: skipping consumed ~12 KiB of the
+                // ring before arming and left only ~6 chunks to play, which is why the first
+                // audible run was so short. The "is there speech past the lead-in?" question is
+                // answered by the engine-output witness's first-non-zero offset plus `served`;
+                // this witness just confirms the ring holds bytes at all.
                 let mut l = [0u8; 512];
                 let mut r = [0u8; 512];
                 let _ = feed.take_chunk(&mut l, &mut r, 512, false);
                 (
                     ready,
-                    skip,
                     l.iter().filter(|&&b| b != 0).count(),
                     r.iter().filter(|&&b| b != 0).count(),
                 )
             });
             agb::println!(
-                "[tts-bench] signal witness: ring ready={}, {} / {} non-zero bytes, {} (L / R)",
+                "[tts-bench] signal witness: ring ready={}, {} / {} non-zero bytes in the first chunk (L / R)",
                 ready,
                 nz_l,
-                nz_r,
-                if skip > 0 {
-                    "past the lead-in"
-                } else {
-                    "first chunk (source shorter than the lead-in offset)"
-                }
+                nz_r
             );
         }
 
@@ -713,8 +694,21 @@ mod rom {
         agb::println!("[tts-bench] feeder served {} chunks", served);
 
         // Loop forever: mgba-test-runner kills on timeout, and the log's
-        // PASS/FAIL line is the verdict, not the exit status.
+        // PASS/FAIL line is the verdict, not the exit status. While looping, watch for playback
+        // ending and tear the chain down once it does — a one-shot check after the served print
+        // misses the case where playback is still running at that point (the ring holds more than
+        // the wait window covers), and without the teardown the sound DMA keeps re-reading its
+        // last slot forever: the looping garbled noise the first hardware run heard.
+        let mut torn_down = false;
         loop {
+            if !torn_down {
+                let finished = critical_section::with(|cs| *FINISHED.borrow_ref_mut(cs));
+                if finished {
+                    teardown_audio();
+                    agb::println!("[tts-bench] audio chain torn down (playback ended)");
+                    torn_down = true;
+                }
+            }
             let frame = gfx.frame();
             frame.commit();
         }
