@@ -472,7 +472,7 @@ ALBUM_PROBE_ART_TOOL := scripts/album_probe_art.py
 WORKSPACES := . crates/flac-lite crates/flac-lite-gba crates/gba-playback crates/gba-scene crates/gba-art crates/gba-viz \
               crates/gba-audio-hw \
               examples/flac_spike \
-              examples/overlay-kernel-check examples/opus_spike examples/tts_bench \
+              examples/overlay-kernel-check examples/opus_spike \
               crates/uli-lite crates/uli-lite-gba examples/uli_bench \
               crates/uli-playback examples/uli_player \
               examples/album_probe
@@ -878,7 +878,17 @@ TTS_FEATURES := $(if $(filter stub,$(TTS_BACKEND)),,--features backend-$(TTS_BAC
 # guard refuses none and main.rs refuses two engines together).
 TTS_TEST_FEATURES := $(if $(filter stub,$(TTS_BACKEND)),,--no-default-features --features backend-$(TTS_BACKEND))
 
-tts-bench-rom: format
+TTS_CORPUS_RS := $(TTS_BENCH_DIR)/src/corpus.rs
+
+# The corpus module is generated (ladder step 4): scripts/tts_corpus_bake.py writes
+# src/corpus.rs from the tracked assets/moby-dick-stub.txt, and both TTS targets bake
+# it first so a stale or missing module is never compiled. `--check` is the tripwire:
+# it re-bakes in memory and refuses if the tracked text and the generated module
+# disagree, which is what makes "the ROM verified the pin" mean something.
+tts-corpus:
+	@python3 scripts/tts_corpus_bake.py --check 2>/dev/null || python3 scripts/tts_corpus_bake.py
+
+tts-bench-rom: format tts-corpus
 	cd $(TTS_BENCH_DIR) && $(CARGO) build --release --target $(TARGET_SPEC) $(TTS_FEATURES)
 	agb-gbafix $(TTS_BENCH_BIN) -o $(TTS_BENCH_ROM)
 	@echo "TTS bench ROM built: $(TTS_BENCH_ROM) (backend: $(TTS_BACKEND))"
@@ -896,7 +906,7 @@ tts-bench: tts-bench-rom
 # inside the repo, the root config's build-std leaks to the host target and a
 # source-built core collides with std's prebuilt one (E0152) — the same hazard
 # flac-test's comment names, and the reason every host gate here takes this shape.
-tts-test: toolchain-check
+tts-test: toolchain-check tts-corpus
 	@mkdir -p $(GATE_NEUTRAL_CWD)
 	cd $(GATE_NEUTRAL_CWD) && \
 	  $(CARGO) test --manifest-path $(TTS_BENCH_MANIFEST) --target $(HOST_TRIPLE) $(TTS_TEST_FEATURES)
@@ -3629,6 +3639,7 @@ check:
 	@for d in $(WORKSPACES); do (cd $$d && $(CARGO) fmt --check) || exit 1; done
 	CARGO='$(CARGO)' sh scripts/fmt_with_generated_stub.sh $(FLAC_CRATE_DIR) --check
 	CARGO='$(CARGO)' GENERATED='$(abspath $(ALBUM_ASSETS_RS)):$(abspath $(ALBUM_LAYOUT_RS)):$(abspath $(ALBUM_GLYPHS_RS))' sh scripts/fmt_with_generated_stub.sh $(ALBUM_CRATE_DIR) --check
+	CARGO='$(CARGO)' GENERATED='$(abspath $(TTS_CORPUS_RS))' sh scripts/fmt_with_generated_stub.sh $(TTS_BENCH_DIR) --check
 	@echo "check: all workspaces rustfmt-clean"
 
 # The target spec is an *instrument*, so it gets a witness like the toolchain pin

@@ -105,7 +105,7 @@ mod rom {
     /// says nothing about whether an engine keeps up.
     const SMOKE_TEXT: &str = "Hello, world! This is a test.";
 
-    /// The benchmark corpus, once baking exists.
+    /// The benchmark corpus, baked and pinned (ladder step 4).
     ///
     /// **The canonical text is `assets/moby-dick-stub.txt`** — the first two
     /// paragraphs of chapter 1 of Moby Dick (266 words, ~90–105 s of speech at a
@@ -120,35 +120,23 @@ mod rom {
     /// loop. An ASCII-only front-end that transliterates or rejects those is a real
     /// result, and a corpus without them would hide it.
     ///
-    /// ## How the text gets into the ROM
+    /// ## How the text gets into the ROM (landed)
     ///
-    /// Today this is a `const &str` compiled into the image. That is fine for the
-    /// smoke test and wrong for measurement: the corpus has to be *the same bytes on
-    /// host and target*, or the host witness proves nothing about what ran on hardware.
+    /// `scripts/tts_corpus_bake.py` reads the source of record, normalizes it to
+    /// UTF-8, and emits the generated `src/corpus.rs` (gitignored — a function of a
+    /// tracked input) holding `TEXT`, its `LEN`, and its FNV-1a 64 `FNV_TEXT` pin.
+    /// The ROM links that module and verifies the pin *before* synthesizing, so "host
+    /// and ROM synthesized the same bytes" is a checked fact rather than a hope: a
+    /// mismatch means the image and the host witness measured different bytes, and it
+    /// fails by name rather than silently falling back to a shorter string.
     ///
-    /// The pipeline this crate will grow, following the pattern `examples/album_player`
-    /// already uses for its album blob:
-    ///
-    /// 1. **Bake** — a host-side step (a `scripts/` tool, like `album_bake.py`) reads
-    ///    `assets/moby-dick-stub.txt`, normalizes it to the one encoding the engine
-    ///    accepts, and emits a generated `src/corpus.rs` holding the text plus its
-    ///    FNV-1a 64 pin. Generated output is gitignored; the `.txt` beside it is the
-    ///    source of record.
-    /// 2. **Embed** — the ROM links that generated module (`include_str!`/`include_bytes!`
-    ///    over the blob), so a missing or stale corpus is a compile error rather than a
-    ///    silent fallback to a shorter string.
-    /// 3. **Verify on target** — the ROM folds the text it was given through the same
-    ///    checksum and compares against the pin the bake emitted, *before* synthesizing.
-    ///    A mismatch means the image and the host witness measured different bytes.
-    /// 4. **Synthesize** — the verified text goes through [`TtsSource`] unchanged, so
-    ///    the measurement path sees exactly what the host proved.
-    ///
-    /// Step 3 is the one that matters: without it, "the host and ROM agree" can be
-    /// true of two different corpora. The checksum module this crate already reuses
-    /// from `gba-playback` supplies the fold; what is missing is the bake step and the
-    /// generated module.
-    #[allow(dead_code)] // wired up when baking lands; the smoke test uses SMOKE_TEXT
-    const CORPUS: &str = include_str!("../assets/moby-dick-stub.txt");
+    /// The smoke test below still synthesizes `SMOKE_TEXT` — a short fixed string that
+    /// proves the seam runs end to end and says nothing about whether an engine keeps
+    /// up. Whether the *measurement* runs on the full corpus or a fixed excerpt is
+    /// step 6's decision; this step pins the corpus path so that switch needs no new
+    /// infrastructure.
+    #[allow(dead_code)] // the smoke test synthesizes SMOKE_TEXT; the corpus is verified below
+    const CORPUS: &str = tts_bench::corpus::TEXT;
 
     /// Screen colors for verdict indication.
     const COLOR_PENDING: agb::display::Rgb15 = Rgb::new(128, 0, 255).to_rgb15();
@@ -208,6 +196,36 @@ mod rom {
             "[tts-bench] baked corpus linked: {} bytes (not yet measured)",
             CORPUS.len()
         );
+
+        // --- Corpus pin verification (ladder step 4) ---------------------------
+        //
+        // Fold the corpus text through FNV-1a 64 and compare against the pin the
+        // bake emitted, *before* synthesizing. A mismatch means the image and the
+        // host witness measured different bytes — a named failure, never a silent
+        // fallback to a shorter string. This is the check that makes every number
+        // after it trustworthy: without it, "the host and ROM agree" can be true of
+        // two different corpora.
+        {
+            let mut h = Fnv1a64::new();
+            h.update(CORPUS.as_bytes());
+            let pin = h.finish();
+            agb::println!(
+                "[tts-bench] corpus pin: computed 0x{:016x}, baked 0x{:016x}",
+                pin,
+                tts_bench::corpus::FNV_TEXT
+            );
+            if pin != tts_bench::corpus::FNV_TEXT {
+                agb::eprintln!(
+                    "[tts-bench] FAIL corpus pin — the image and the bake disagree; \
+                     re-bake (scripts/tts_corpus_bake.py) or the text changed under a \
+                     stale module"
+                );
+                gfx.set_background_palette_colour(0, 0, COLOR_FAIL);
+                loop {
+                    gfx.frame().commit();
+                }
+            }
+        }
 
         // --- Streaming seam verification (#302) -------------------------------
         //

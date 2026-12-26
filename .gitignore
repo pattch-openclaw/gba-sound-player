@@ -186,6 +186,15 @@ __pycache__/
 # is the class §2.3 keeps out of the tree, and the master it is derived from is
 # already tracked as the instrument it is (the `master.gfp` rule above).
 /examples/album_player/assets/
+# The TTS bench's generated corpus module (ladder step 4): written by
+# scripts/tts_corpus_bake.py from the tracked assets/moby-dick-stub.txt, with the
+# FNV-1a 64 pin the ROM verifies before synthesizing. Never tracked — it is a
+# function of a tracked input, and tracking it would put a second copy of the
+# corpus (and its pin) in the tree for a reviewer to diff against the source of
+# record instead of reading the source of record. `make tts-test`/`tts-bench-rom`
+# bake it first; a fresh clone has none, and `scripts/fmt_with_generated_stub.sh`'s
+# GENERATED override covers `make check` the same way it covers the album player's.
+/examples/tts_bench/src/corpus.rs
 # The generated `assets` pin module, `mod`-declared by `src/lib.rs`. A fresh clone
 # has none; `make check` formats the crate through
 # scripts/fmt_with_generated_stub.sh's GENERATED override, exactly as
