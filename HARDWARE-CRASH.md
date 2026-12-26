@@ -110,6 +110,11 @@ Ranked by fit to the signature and by cheapness of the falsification, not by con
 **not the deepest call beneath it** — the boot's first `start_track` goes ~1.96 KB below `main`, so the
 measured worst is ~4.4 KB of 6,392, about 1.9 KB free (V1-C2, measured in #228).
 
+**Confirmed on hardware (2026-12-26).** The first reproducible capture (§12) caught the guard touched on
+the machine that crashes, and the linker map named the victim: the codec's overlap-add thunk sits **12
+bytes below `__iwram_end`**, so a single push at the floor corrupts the decode path. H1 is no longer the
+leading hypothesis — it is the observed mechanism, with H2/H3 as its content and timing gates.
+
 **Four facts make this the leading hypothesis:**
 
 1. **The IRQ trampoline keeps the same stack.** agb 0.25.0's `InterruptHandler`
@@ -376,3 +381,106 @@ run's evidence.
 to the crash and read the last HUD frame: `min_sp` (how deep the stack got), `guard` (HIT = the boundary
 was reached), frame/scene/transport. Guard HIT with a deep `min_sp` ⇒ H1 confirmed on the machine that
 crashes. Guard OK but the screen still goes green ⇒ the VRAM-checksum leg (§6.3) is next.
+
+## 12. The first reproducible hardware capture — and the named victim (2026-12-26)
+
+The reporter baked the Queen album (*A Night at the Opera*, 14 tracks, 49:37, ULI2 88 kbit/s, `[viz]`
+streams + `pirate-bg` backdrop, `cover_pulse = "medium"`, `backdrop_motion = "music"`) into
+`album-crash-probe.gba` and reproduced the crash on real hardware. It took several minutes of playback;
+the run died on the **meter scene** (`S = 4`) with **no user interaction**, transport `Playing`. The HUD —
+now on the foreground overlay (BG2, `Priority::P0`, frontmost) and self-committing at 1 Hz — was on screen
+for the first time, and the reporter captured the last two frames on video.
+
+**The readout had three bugs, and the capture decoded through all of them.** The screen showed every hex
+value **digit-reversed** — `put_hex` wrote the least-significant nibble at the leftmost cell (the
+`println!` mirror formats through Rust's `{:08X}`, so mGBA never exposed it; only the cart's screen did) —
+and two label delimiters were overwritten by the field beside them (`T=` read as `TP`, `G=HIT+0000` read
+as `G=HIT0000`). All three are fixed (MSB-first `put_hex`; the transport char moved to x=24, the offset to
+x=18). The capture below is the **decoded** reading — reverse each field and every value becomes
+plausible, which is how the reversal was identified.
+
+**The decoded capture.** Two consecutive HUD frames, one second apart:
+
+| Field | Frame N (shown) | Frame N+1 (shown) | true value | Δ |
+|---|---|---|---|---|
+| F (frame latch) | `158C0000` | `D88C0000` | 51,281 → 51,341 | **+60/s** (exactly 1 s at 60 Hz video) |
+| P (pushes) | `7E6D0000` | `727D0000` | 55,015 → 55,079 | +64/s |
+| SP (`min_sp`) | `88C60030` | `88C60030` | **0x03006C88** | static |
+| G (guard) | `HIT0000` | `HIT0000` | **HIT+0000** (touched `__iwram_end`) | static |
+| S (scene) | `40` | `40` | **4 (meter)** | static |
+| T (transport) | `TP` | `TP` | **P (Playing)** | static |
+
+The crash landed **14.26 minutes** into playback (51,341 frames ÷ 60 Hz). Frame N+1 is the last normal
+frame; the garbled pattern came "a short bit after" it, then death.
+
+**Only F and P moved.** Across the whole recording the frame latch climbed at the video rate and the push
+counter at the producer's rate — the handler and the producer alive and correct to the last frame — while
+`S`, `SP`, `G`, `T` were all static. That rules out:
+
+- **a scene/transport event** (`S`, `T` static): not a crash on a scene change, pause or skip — a long,
+  steady stretch of meter playback.
+- **cumulative stack growth** (`SP` static): the sampled high-water latched early (boot/first track) and
+  never deepened again across the remaining ~14 minutes. The fatal breach is a **between-sample
+  transient** — the sampler's points (vblank, feeder, producer, pass tail) never caught the peak; the
+  continuous guard caught the touch.
+- **corruption of the counter statics before death** (F/P correct): the fatal smash did not hit the
+  frame/push counters; death was instantaneous — the last tick completed and drew, then within ~1 s the
+  display garbled and the run died.
+
+**The garbled pattern is a fourth signature** — neither the solid green, nor the black/green blocks, nor
+the frozen last frame (§1, §3). A garbled display pattern, then death. Consistent with a wild jump or
+corrupted display state at the moment of death, not a clean palette/blend zero (which is what green is).
+
+**The victim, named by the linker map.** The region just below the guard floor (`__iwram_end` =
+0x03006608) — the first thing a stack overflow writing downward lands on — is occupied by the **ULI2
+decoder's own code and tables**:
+
+| Address | offset from floor | symbol |
+|---|---|---|
+| 0x030065FC | **−12 B** | ARM long-branch thunk — the codec's **overlap-add (`ola_`)** reconstruction |
+| 0x030065F0 | −24 B | ARM long-branch thunk — `uli_lite::album…` |
+| 0x03005DF0 | −2,072 | MDCT `POST` table |
+| 0x03005BF0 | −2,584 | MDCT `PERM` table |
+| 0x030053F0 | −4,632 | `WIN` table |
+| 0x03004BF0 | −6,680 | `PRE` table |
+| 0x03004410 | −8,696 | `TW` (twiddle) table |
+| … | | `CLZ`, `Q3`, `CLASS`, `HOT`, `huff_slow`, `dec_chan`, `eg_slow`, `GbaDeco`, `uli_*_arm` |
+| 0x03000198 | −25,712 | `InterruptHandler` (bottom of `.iwram` — out of reach of a ≤6 KB overflow) |
+
+**The mechanism, now concrete.** A stack transient reaches the floor during playback (the guard touch,
+observed); a push at that depth writes below `__iwram_end` — and **12 bytes below is the codec's
+overlap-add thunk**, the hottest stub on the decode path, called every audio frame. Corrupt it (or the MDCT
+tables just below) and the decoder's hot path jumps to garbage or computes on corrupted tables → wild
+execution or garbled output → the run dies leaving a garbled display. **A single push at the floor is
+already fatal, because the first victim is not padding — it is decode-path code.** The handler's code
+survives (−25,712 B, out of reach), which is why the garble is not "the handler was smashed" but "the
+decoder was smashed and dragged the display down with it."
+
+**This is the first capture that unifies H1, H2 and H3 into one named mechanism:**
+
+- **H1 (zero stack margin)** — the root cause. Guard touched; sampled margin 1,664 B (0x03006C88 against
+  the 0x03006608 floor); #236's documented 6,444-of-6,392 breach. The hardware's sampled low-water is
+  **352 B deeper than mGBA's** (0x03006C88 vs 0x03006DE8) — hardware's transient goes deeper, exactly as
+  §11's answer 1 predicted (IRQ phase decides *when*; on hardware it also decides *how deep*).
+- **H2 (content-dependent decode)** — the Queen album (49.6 min, 88 kbit/s, dense long tracks —
+  *Bohemian Rhapsody* 14 MB, *The Prophet's Song* 20 MB) drives the decode transient that breaches, and
+  the victim is the decoder's own code/tables. Albums with a shallower decode pattern do not breach; the
+  reporter's original album did.
+- **H3 (hardware-only)** — mGBA touches the guard on every run but never crashes: its transients stay
+  above the fatal depth. Hardware's real IRQ phase and depth cross.
+- **The meter scene** is where the vblank handler does the most work (palette moves, `BLDCNT`/`BLDY`,
+  `BG3HOFS` backdrop motion every beat), so the main-loop + handler stack combination is deepest there —
+  and that is where the run died.
+
+**What the cart run yields next.** With the readout fixed, the next capture shows correct hex, `T=P`,
+`G=HIT+0000`. If it crashes again:
+
+- `min_sp` static (as here) confirms the early latch + between-sample transient; the fix is **PV-13
+  (#238)** — pin the stack high-water **per call path** (or sample inside the decode), because the current
+  four points miss the peak the continuous guard catches.
+- **Margin work** (gotcha 13, measured, A/B + memory-gate re-run): buy back depth so the transient never
+  reaches the floor — shrink the deepest frame, move cold state out of IWRAM. The number to buy back: the
+  unsampled transient depth below the 1,664 B sampled margin.
+- **Mitigation, not a fix**: place a benign shock-absorber (padding, or cold data) at the top of `.iwram`
+  so a small overflow lands on padding rather than the `ola_` thunk. That turns the first contact from
+  fatal to survivable, but the root cause — zero margin — remains.
