@@ -737,8 +737,8 @@ gate target is the instrument's witness for now; the pipeline is when #238 close
    sized from *this* instrument's per-path peak (the `dec_chan` figure above is the ceiling), so the
    **pre-fix** build crosses the floor within seconds on any audio — silence included — under real
    IRQ timing. Calibrate once on hardware against the current build; a fixture that never failed on
-   the machine that crashes is not a falsifier. **Landed 2026-12-26** — the note at the end of this
-   file; the cart calibration is the remaining half, and it is the reporter's step.
+   the machine that crashes is not a falsifier. **Landed 2026-12-26, and the cart calibration was
+   confirmed the same day** — the note at the end of this file.
 3. **§14 Fixture A — the synthetic maximum-density album**: short, tracked, at product density
    (~102 kbit/s, `ULI2_KBPS_FLOOR`), meter scene + backdrop, adversarial audio (full-band noise,
    impulses, maximal entropy) so every sampled path — including `huff_slow`, which the short
@@ -787,10 +787,15 @@ Error: Failed with fatal message: Jumped to invalid address: 480D480C
   gate caught it by name; where a smash lands depends on what the corrupted control flow hits first,
   and both shapes share the root cause.)
 
-**What is not landed**: the **cart calibration** — once, against the current build, the fixture must
-die within seconds on the reporter's cart (§14: "a fixture that never failed on the machine that
-crashes is not a falsifier"); the ROM is `album-stack-hog.gba`, and the `hog:` line on mGBA is the
-seat to expect. And the **post-fix pass** is #321's: the margin work buys the ~1.4 KB of mGBA depth
+**The cart calibration is landed (2026-12-26, the reporter's cart).** `album-stack-hog.gba` crashes
+**basically instantaneously**: the UI renders, but interaction is never possible, and no audio
+plays. That is the fixture doing exactly what §14 asked of it — the breach seats in the first decode
+window (the boot prefill), ahead of the audio chain arming and of any input the main loop would
+sample, so the current build fails on the machine that crashes within seconds, and the observation
+matches the mGBA seat line exactly. §14's calibration rule is met: *a fixture that never failed on
+the machine that crashes is not a falsifier* — this one has now failed on both machines.
+
+**What is not landed**: the **post-fix pass** — #321's margin work buys the ~1.4 KB of mGBA depth
 the hog sits past (plus the ~360 B hardware budget, §12), and the recovered budget is what makes the
 same fixture survive. Until then this fixture is a red gate on the current build — by design: that
-redness is the bar #321 is measured against.
+redness is the bar #321 is measured against, now witnessed on a cart as well as on mGBA.
