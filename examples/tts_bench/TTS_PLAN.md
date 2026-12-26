@@ -100,36 +100,50 @@ samples → **32,276 cycles/sample, ~42× real time, 97× over the budget estima
 
 **The question, as it now stands:**
 
-> Why does synthesizing one sentence cost 97× the arithmetic budget?
+> Which stage of synthesis costs what — and does cost track words, phones, or samples?
 
-Not "why is the first pull slow" — that framing was itself an artefact of misreading which operation
-each window measured. The honest question is about a single measured synthesis: 47,868 samples in 92
-seconds of CPU.
+Not "why is synthesis slow": that is a diagnosis, not a direction. It does not say whether to optimize
+text processing, phone setup, or the resonator loop — three different codebases with three different fixes.
+The ladder below is built around getting that distinction instead of another total.
 
-**Four candidate explanations**, in the order they should be tested:
+**The synthesis path has five distinguishable stages** (from `speak()` → `read_english()` →
+`marked_sentence()`):
 
-1. **The budget estimate is wrong about where the work is.** `_vtm.rs` has 42 libm call sites; only the
-   obvious path was traced. Cheap to check from the bridge side.
-2. **It is the front end.** glottis offers a structural split: `Speaker::sentence()` takes pre-tokenized
-   phone tokens and skips normalization, dictionary lookup and LTS entirely. Time both paths over the
-   same text — no vendored patching needed.
-3. **mGBA scales this workload differently than the calibration loop.** The 3.5× calibration was a pure
-   integer loop with no MMIO, no trait-object calls and no cache misses. Compare *relative* phase costs
-   against a host `perf` run rather than absolute ones.
-4. **The async bridge is pathological per sample.** Every sample goes through `write_sample` → a boxed
-   future → a poll: 47,868 futures for one sentence. The module docs claim glottis never suspends for a
-   real sink, but the *per-sample* cost of constructing and polling was never measured. This is the one
-   most likely to be embarrassing, and it is fixable without touching glottis — drive its inner loop
-   directly instead.
+| # | stage | cost driver |
+|---|---|---|
+| 1 | **Lex** — `_text::engine::lex` over a `cbuf`, char by char | text length |
+| 2 | **Front end** — dictionary lookup, LTS, morphological analysis; builds `Draft{tokens, texts}` | words × vocabulary hits |
+| 3 | **Plan** — `Utterance::build_in`, `apply_rates`, `_dur::assign`, `give_phones`, `split_trills` | segments (phones) |
+| 4 | **Per-phone setup** — `engine::load`: formant targets, duration markers, exit markers | phones × markers |
+| 5 | **DSP loop** — per sample `synth.sample(f0)` + one sink call; per 32 samples a float frame update | samples, frames |
+
+Only stages 4–5 are "the DSP." Stages 1–3 scale with *words*, stage 4 with *phones*, stage 5 with
+*samples* — and that distinction is the whole optimization question.
+
+**Three affordances glottis already gives us, unpatched:**
+- **`Speaker::sentence(tokens, texts, out)`** takes pre-tokenized phone tokens and skips lex + front end
+  entirely. Timing `speak()` against it over the same text isolates stages 1–2 from 3–5 with no vendored
+  patches — the highest information-per-unit-effort step available.
+- **`Speaker.trace` + `SpeechSink::trace`** emits a per-segment plan line (`TRACE <phone> seg=N dur=M`),
+  giving the segment structure to attribute cost against.
+- **`SpeechSink::sample(x, seg)` already receives the segment index per sample** — but our sink implements
+  `WriteSample` (i16 only), so glottis's internal `Pcm` wrapper **drops `seg`** (`lib.rs:144`). Implementing
+  `SpeechSink` directly gives per-phone attribution for free, without instrumenting the engine.
+
+**One metric has never been measured and is directly actionable**: sentence-length scaling. The 60-word cap
+was tuned against memory pressure with no measurement of its cost side. If cycles/sample falls as sentences
+lengthen there is fixed per-sentence overhead worth amortizing; if it rises, long sentences are pathological;
+if flat, the cap can be raised for prosody at no compute cost.
 
 **Blocked on a harness fix first.** Nothing in the current harness distinguishes synthesis from draining,
-which is how the wrong conclusion got written down. Before measuring again:
-- Time synthesis separately from draining — expose which phase a pull performed, or call
-  `synthesize_next` directly under its own window.
-- Report *how many* syntheses a run performed alongside any per-sample figure.
-- Prefer a denominator of samples *synthesized*, not samples *pushed*.
+which is how the wrong conclusion got written down. Two rules follow, and they are step 2's whole job:
+- **Every per-sample figure carries the count that produced it** — `syntheses: 1, samples synthesized: 47868`.
+  The log already printed that line once; it was read past because nothing required it next to the rate.
+- **Denominator of samples synthesized, not pushed.** A figure whose denominator does not match what was
+  measured is not a rate.
 
-**Tracked as**: [`findings/LADDER-PROFILING-MEASUREMENT.md`](findings/LADDER-PROFILING-MEASUREMENT.md),
+**Tracked as**: [`findings/LADDER-PROFILING-MEASUREMENT.md`](findings/LADDER-PROFILING-MEASUREMENT.md)
+(the six-step ladder, with the sequencing rule) and
 [`findings/FINDINGS-PROFILING-STEPS-1-2.md`](findings/FINDINGS-PROFILING-STEPS-1-2.md).
 
 ---
@@ -227,19 +241,23 @@ examples/tts_bench/
 
 ## Immediate Next Steps
 
-The order is forced, not preferred: **fix the harness, then measure, then decide.**
+The order is forced, not preferred: **fix the harness, get the map, bisect the pipeline, then scale-test.**
 
-1. **Fix the harness so synthesis cannot be confused with draining.** Expose which phase a pull performed
-   (or call `synthesize_next` under its own window), report how many syntheses a run performed alongside
-   any per-sample figure, and prefer a denominator of samples *synthesized* over samples *pushed*. Without
-   this, the next measurement can produce the same class of error.
-2. **Measure synthesis cost properly** (Track 2). Four candidate explanations to test in order: budget
-   estimate wrong about where the work is; front-end cost (via `Speaker::sentence()`'s pre-tokenized path);
-   mGBA scaling this workload differently than the calibration loop; a pathological per-sample async bridge.
-3. **Decide the engine** (Track 3) on that measurement. If it resolves into something fixable, glottis
-   stays; if synthesis genuinely costs ~42× real time, MBROLA becomes primary.
-4. **Then land the flowing producer/consumer path** (Track 1, #319) — gated on step 2, because designing a
-   flow against an unmeasured rate is guessing.
+1. **Harness honesty** (ladder step 2). A phase report so a window cannot cover two different code paths,
+   plus the synthesis-count invariant so no per-sample figure can be printed without stating what produced it.
+2. **Switch the sink to `SpeechSink`** (step 3). Stops discarding the per-sample `seg`, which unlocks
+   per-phone attribution for every later measurement — and enables reading `trace` for free.
+3. **Bisect: `speak()` vs `sentence()`** (step 4). One experiment, no patches, splits front-end from
+   everything downstream. This is the fork that decides what comes after it.
+4. **Sentence-length sweep** (step 5). Same text at varying sentence lengths, cycles/sample for each —
+   answers the cap question with data instead of inference.
+5. **Decide the engine** (Track 3) on that evidence. If it resolves into something fixable, glottis stays;
+   if synthesis genuinely costs ~42× real time after the fork is settled, MBROLA becomes primary.
+6. **Then land the flowing producer/consumer path** (Track 1, #319) — gated on a real synthesis rate.
+
+**Sequencing rule**: do not instrument the DSP loop (step 6 of the ladder) before knowing which side of the
+front-end/DSP fork we are on. Discovering after a week of vendored patches that the cost was in dictionary
+lookup would be worse than not looking.
 
 ---
 
