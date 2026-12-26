@@ -238,6 +238,18 @@ flow control, and the host witness validates output against an FNV-1a pin. See:
 | ~~[#303](https://github.com/pattch-openclaw/gba-sound-player/issues/303)~~ | ~~`main.rs` instantiates `StubSource` unconditionally; the backend feature system is a comment. A `TTS_BACKEND=<engine>` build would link the engine, run the stub, and print `PASS`.~~ | ✅ **Landed** — exactly one `backend-*` feature must be selected (none = `compile_error!`, two engines = `compile_error!`), and every log's first line and verdict name the active backend (`backend: stub` / `backend=stub`). The `CORPUS` loose end is deferred to the baking step below. |
 | ~~[#304](https://github.com/pattch-openclaw/gba-sound-player/issues/304)~~ | ~~The `rate` module derives rate→tps and pins to power-of-two divisors of 2²⁴, so a per-engine rate is a build failure — and there is no per-backend clock selection.~~ | ✅ **Landed** — `rate` is tps-first (each backend declares `ticks_per_sample` via the `Clock` trait; rate/period/DMA figures derive from it), the clock is a per-feature selection re-exported at crate level, and glottis's worked example (`tps = 761` → 22,046.275 Hz, −181 ppm) is now a compiling declaration with its figures pinned by `const` asserts. |
 
+**Audible milestone and the flowing-path finding (2026-12-26, PR #318 / issue #319)**: the first
+on-hardware run of the glottis arm produced **recognizable synthesized speech** — "Hello" comes
+through clearly on mGBA. Three bugs surfaced by that run were fixed in #318 (chain never torn down →
+looping garbled noise; signal witness ate the ring → truncated output; hand-rolled conversion → now
+`convert_frame`). What remains is structural: the scaffold *synthesizes into a ring, then plays the
+ring* rather than flowing, and glottis's ~9,474-sample lead-in fills most of a 16 KiB ring, so only
+~0.3 s of speech reaches the speaker even though the engine synthesized the whole sentence (47,868
+samples, ~1.1 s). The compute is **not** all spent on one word — playing more of it needs a flowing
+producer/consumer (issue #319), which step 5's decode proof and step 6's cycle harness both want
+anyway. See [`LADDER-GLOTTIS-INTEGRATION.md`](LADDER-GLOTTIS-INTEGRATION.md) → "Audible findings from
+hardware" for how this reshapes steps 5–6.
+
 **Ladder step 4 (corpus bake + on-target pin check) landed**: `scripts/tts_corpus_bake.py` bakes the tracked `assets/moby-dick-stub.txt` into a generated, gitignored `src/corpus.rs` carrying the text, its byte length, and its FNV-1a 64 pin (`FNV_TEXT`); both TTS targets bake it first (`make tts-corpus`, with `--check` as the tripwire), the ROM links the module, and it verifies the pin *before* synthesizing — a mismatch fails by name (`FAIL corpus pin`) rather than silently falling back. The smoke test still synthesizes `SMOKE_TEXT`; whether the *measurement* runs on the full corpus or a fixed excerpt is step 6's decision.
 
 **Ladder step 2 (front-end memory) landed**: `src/split.rs` splits text into sentences at punctuation *and* a hard **60-word cap** (`MAX_WORDS_PER_SENTENCE`, the declared tuning constant — ~65 KB of front-end peak at the measured ~1 KB/word slope, per [`DESIGN-304-FRONTEND-MEMORY.md`](DESIGN-304-FRONTEND-MEMORY.md) §1.1/§4), and `src/pool.rs` is a fixed 96 KiB bump pool over a static EWRAM region sized to the cap with ~50% margin, exhaustion returning null (the bridge turns it into a named `TtsError`, never a panic). Both are host-tested (splitter boundaries incl. run-on sentences and mid-word safety; pool contiguity, reset, realloc, and a 60-word workload fitting); the ROM builds on both arms unchanged. The pool is not yet *wired* to glottis — that is step 3's bridge, which supplies the `GlobalAlloc` and resets the pool between sentences.

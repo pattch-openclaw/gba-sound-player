@@ -31,6 +31,45 @@ Steps 1–2 are go/no-go shaped: if step 1 finds the dependency tree cannot be m
 
 ---
 
+## Audible findings from hardware (2026-12-26, PR #318 / issue #319)
+
+The first on-hardware run of the glottis arm produced **recognizable synthesized speech** — the
+word "Hello" comes through clearly on mGBA. That is a real milestone: the engine, seam, ring, DMA
+and speaker path all work end to end at the level of "audio reaches the ear." Three bugs surfaced
+by that run were fixed in #318 (the chain was never torn down → looping garbled noise; the signal
+witness consumed the ring → truncated output; hand-rolled conversion → now `convert_frame`).
+
+**What remains, and how it reshapes the ladder's middle**: the scaffold *synthesizes everything
+into a ring, then stops and plays the ring* — it does not flow. glottis opens its first utterance
+with ~9,474 samples of lead-in silence (measured), so a 16,384-sample ring holds the lead-in plus
+only ~6,900 samples (~0.3 s) of speech. The engine synthesized the **whole** smoke sentence (47,868
+samples, 24,880 non-zero ≈ 1.1 s of speech) — the compute is *not* all spent on one word; only the
+ring's worth reaches the speaker. Playing the whole utterance needs a **flowing producer/consumer**
+(the album player's shape), tracked as issue #319.
+
+This does not change steps 1–4 (landed) or step 7 (mGBA timing fidelity). It sharpens steps 5 and
+6:
+
+- **Step 5 (decode proof)** gains a concrete obligation beyond the hash pin: the proof should run on
+  the *flowing* path, because a one-shot ring cannot witness sustained synthesis. The flowing shape
+  is also what makes "the host and ROM agree" meaningful for a full utterance rather than a ring's
+  worth.
+- **Step 6 (cycle harness)** is now explicitly asked to answer the question with numbers: measure
+  cycles-to-synthesize vs cycles-to-output for **one word**, then for **multiple words**, and report
+  whether cost grows sublinearly (the lead-in is a fixed per-utterance cost; per-word DSP is the
+  marginal cost). That measurement is what tells us whether growing from one word to two sentences
+  is a compute problem or purely a playback-flow problem — and the hardware run already suggests the
+  latter (the engine synthesized ~1.1 s of speech in the time the scaffold took to fill a ring and
+  stop).
+
+The iteration path — benchmark one word, grow to two sentences, profile and optimize along the way —
+is therefore: land #319's flowing path (so more than a ring's worth plays), then step 6's harness
+measures the one-word and multi-word RTF figures on that path. The measurable artifact is the same
+either way; what changes is that the flowing path makes the multi-word figure *audible*, not just
+logged.
+
+---
+
 ## Step 1: Vendor glottis-tts; thumbv4t build assessment
 
 **Goal**: get `rommix0/glottis-tts` into the repo (vendored source, not a git dependency — the ROM build must be reproducible without network) and answer the question RESEARCH §4 leaves open: *does it build for `thumbv4t-none-eabi`, and what does it cost?*
