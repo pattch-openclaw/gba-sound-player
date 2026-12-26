@@ -20,8 +20,15 @@ This is the **single plan of record** for TTS work. It consolidates the threads 
 
 **What's open:**
 - ❌ Audio output does not flow — synthesizes into a ring, then plays the ring (issue #319)
-- ❌ RTF measurement is 125x slower than real time (1.56B cycles for one sentence) — untrusted, needs investigation
-- ❌ No trustworthy benchmark yet — correctness proven, but timing not measured with IRQ-off windows
+- ❌ The first pull costs 1.545B cycles (3,966× the audio period) — what is it made of?
+
+**Resolved 2026-12-26** (profiling steps 1–2, see [`findings/FINDINGS-PROFILING-STEPS-1-2.md`](findings/FINDINGS-PROFILING-STEPS-1-2.md)):
+the "125× slower than real time" figure was an aggregation artefact. It averaged one
+1.545-billion-cycle first pull with 31 pulls of ~297k cycles each and reported the mean as a rate.
+The steady state is **580 cycles/sample ≈ 0.76× RTF — faster than real time**, within 1.75× of the
+budget estimate. The cycle counter is sound (calibration lands at 3.5× prediction, not a power of
+two), and the scaffold's own overhead is **0.5%** of the total — conversion, hashing, ring push and
+flow control together cost 6.8M cycles out of 1.56B.
 
 ---
 
@@ -46,22 +53,39 @@ This is the **single plan of record** for TTS work. It consolidates the threads 
 
 ### Track 2: Benchmarking (Trustworthy RTF Measurement)
 
-**Problem**: The measured RTF is 125x slower than real time (1.56B cycles for one sentence ≈ 93 seconds). The arithmetic profile predicts ~0.44x RTF (faster than real time) — a ~98x gap between estimate and measurement.
+**Status**: steps 1–2 done. The question they were asking has been answered, and it changed shape.
 
-**Hypotheses investigated and ruled out:**
-1. **Allocator pressure**: Untestable by swapping the global allocator (Rust allows only one per program; agb already declares one). See `findings/FINDINGS-ALLOCATOR-INVESTIGATION.md`.
-2. **FP support + memory profile**: The arithmetic profile says glottis should be comfortably real-time. See `findings/ANALYSIS-FP-MEMORY-PROFILE.md`.
+**What steps 1–2 found** ([`findings/FINDINGS-PROFILING-STEPS-1-2.md`](findings/FINDINGS-PROFILING-STEPS-1-2.md)):
 
-**Goal**: Measure exactly where the compute budget is going, rather than guessing.
+1. **The counter is sound.** A known-cost loop measures 3.5× its predicted cost — not a power of two,
+   so no prescaler and no wrong quantity; my per-iteration estimate was simply low. Empty-window
+   overhead is 35 cycles.
+2. **The scaffold's overhead is 0.5%.** `pull` is 99.5% of the walk; convert 62 c/sample, fold 344,
+   push 5, flow ~0. Nothing in the harness was inflating the figure.
+3. **The 125× figure was an aggregation artefact.** The first pull cost 1,545,286,349 cycles; the
+   other 31 averaged ~297,147 each — **the first is 5,200× the rest**. Dividing the sum by the samples
+   and calling it a rate turned a one-off cost into a number that looks like a sustained one.
+4. **The steady state is 580 cycles/sample ≈ 0.76× RTF** — faster than real time, within 1.75× of the
+   budget estimate's 0.44×. The estimate was directionally right; the aggregation was wrong.
 
-**Tracked as**: `findings/LADDER-PROFILING-MEASUREMENT.md`
+**Hypotheses ruled out before this** (both recorded, both dead ends):
+- **Allocator pressure**: untestable by swapping the global allocator — Rust allows one per program and
+  agb declares one. See [`findings/FINDINGS-ALLOCATOR-INVESTIGATION.md`](findings/FINDINGS-ALLOCATOR-INVESTIGATION.md).
+- **FP support / memory profile**: the budget says glottis should be comfortably real time, and the
+  steady-state measurement now agrees. See [`findings/ANALYSIS-FP-MEMORY-PROFILE.md`](findings/ANALYSIS-FP-MEMORY-PROFILE.md).
 
-**Next steps** (from the profiling ladder):
-1. **Verify the cycle counter** with a known-cost loop (cheapest, most likely to explain the gap)
-2. **Phase breakdown**: feed vs synthesis vs ring push
-3. **Per-frame vs per-sample split**: separate float (per-frame) from DSP (per-sample)
-4. **Front-end breakdown**: normalization, dictionary, LTS
-5. **Synthesis loop instrumentation**: component-level profile (only if steps 1–4 don't explain the gap)
+**The question that remains** — narrower and better posed than the one this started from:
+
+> What is the first pull's 1.545B cycles made of?
+
+Not "why is synthesis too slow" (it isn't). glottis offers a structural split for this: `Speaker::sentence()`
+takes pre-tokenized phone tokens and skips the front end entirely, so front-end cost (dictionary lookup,
+letter-to-sound, `Utterance::build_in`) and DSP warm-up can be timed separately **without patching the
+engine** — which matters, because steps 3+ of the old ladder would have meant instrumenting vendored code.
+
+**Tracked as**: [`findings/LADDER-PROFILING-MEASUREMENT.md`](findings/LADDER-PROFILING-MEASUREMENT.md)
+(steps 1–2 done; step 3 re-scoped as above) and
+[`findings/FINDINGS-PROFILING-STEPS-1-2.md`](findings/FINDINGS-PROFILING-STEPS-1-2.md).
 
 ---
 
@@ -75,6 +99,9 @@ This is the **single plan of record** for TTS work. It consolidates the threads 
 3. **Formant synthesis (custom)**: minimal Klatt-style synthesizer, no dictionary, fixed phoneme rules
 
 **Goal**: Decide whether to proceed with glottis, pivot to MBROLA, or build a custom formant synthesizer.
+
+**Status after steps 1–2**: glottis stays. At ~0.76× RTF it is not the problem this track assumed it
+was; MBROLA's fallback value is unchanged but no longer urgent.
 
 **Tracked as**: this section + [`DESIGNS.md`](DESIGNS.md) §6 (what the candidates actually do). The full candidate survey — five categories, ranked by feasibility, with sanoTTS ruled out on the ESP32-C3 evidence — is in `../../AUDIOBOOK-PLAYER.md` §0, which stays as the reference for the fallback question.
 
@@ -144,9 +171,12 @@ examples/tts_bench/
 
 ## Immediate Next Steps
 
-1. **Fix the audio output** (Track 1): land the flowing producer/consumer path so the full utterance plays
-2. **Verify the cycle counter** (Track 2, step 1): confirm the counter reads CPU cycles correctly
-3. **Phase breakdown** (Track 2, step 2): measure feed vs synthesis vs ring push separately
+1. **Fix the audio output** (Track 1): land the flowing producer/consumer path. It now has two numbers
+   to design against — a steady-state pull at **76% of one audio period** (fits, not comfortably) and a
+   first pull at **3,966× the period** (would underflow instantly). Concurrency handles the first; the
+   second needs a pre-roll before the chain arms, or a split first sentence.
+2. **Attribute the first pull** (Track 2): front-end vs DSP warm-up, via `Speaker::sentence()`'s
+   pre-tokenized path — no vendored patches needed.
 
 ---
 
