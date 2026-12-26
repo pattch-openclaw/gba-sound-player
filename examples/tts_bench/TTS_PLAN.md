@@ -76,7 +76,7 @@ This is the **single plan of record** for TTS work. It consolidates the threads 
 
 **Goal**: Decide whether to proceed with glottis, pivot to MBROLA, or build a custom formant synthesizer.
 
-**Tracked as**: §"Engine Selection" above + [`DESIGNS.md`](DESIGNS.md) §6 (what the candidates actually do)
+**Tracked as**: this section + [`DESIGNS.md`](DESIGNS.md) §6 (what the candidates actually do). The full candidate survey — five categories, ranked by feasibility, with sanoTTS ruled out on the ESP32-C3 evidence — is in `../../AUDIOBOOK-PLAYER.md` §0, which stays as the reference for the fallback question.
 
 **Decision criteria:**
 - **RTF ≤ 1.0** (real-time or faster) with headroom for UI/rendering
@@ -138,9 +138,7 @@ examples/tts_bench/
 
 **Deleted as obsolete**: the five per-issue design/research/ladder documents (`DESIGN-302-STREAMING-SEAM.md`, `DESIGN-304-FRONTEND-MEMORY.md`, `RESEARCH-STREAMING-SHAPE.md`, `LADDER-302-IMPLEMENTATION.md`, `LADDER-GLOTTIS-INTEGRATION.md`). Their substance is consolidated into `DESIGNS.md` §1–§6; their step-by-step commit plans described work that landed, and the code plus `PATCHES.md` is the record of it. `DESIGNS.md` §9 maps each piece of landed work to its PR and commits.
 
-**Still to consolidate:**
-- `TTS-RESEARCH-STRATEGY.md` (repo root) → merge relevant sections into this file, then delete
-- `AUDIOBOOK-PLAYER.md` §0 (repo root) → references TTS work; update to point here
+**Also deleted**: `TTS-RESEARCH-STRATEGY.md` (repo root). Its budget arithmetic (~113,000 cycles per phoneme under the 95% rule) and its framing correction ("TTS cannot be more expensive than a full codec") are recorded in `AUDIOBOOK-PLAYER.md` §0; its phase plan is complete and its outcome is recorded there too. No TTS planning document lives at the repo root.
 
 ---
 
@@ -149,7 +147,6 @@ examples/tts_bench/
 1. **Fix the audio output** (Track 1): land the flowing producer/consumer path so the full utterance plays
 2. **Verify the cycle counter** (Track 2, step 1): confirm the counter reads CPU cycles correctly
 3. **Phase breakdown** (Track 2, step 2): measure feed vs synthesis vs ring push separately
-4. **Consolidate docs**: merge `TTS-RESEARCH-STRATEGY.md` into this file, update `AUDIOBOOK-PLAYER.md` §0
 
 ---
 
