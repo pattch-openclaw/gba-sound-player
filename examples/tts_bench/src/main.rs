@@ -49,10 +49,10 @@ mod rom {
         teardown_audio,
     };
     use gba_playback::checksum::Fnv1a64;
-    use gba_playback::playback::{Chunk, RingFeed, fifo_byte};
+    use gba_playback::playback::{Chunk, RingFeed};
     use tts_bench::probe::{Backend, TtsSource};
     use tts_bench::rate;
-    use tts_bench::stats::SynthCost;
+    use tts_bench::stats::{SynthCost, cycles_between};
 
     // --- Backend selection (#303) ---------------------------------------------
     //
@@ -98,6 +98,46 @@ mod rom {
     /// Batch size for pull_frame calls. Small enough to exercise incremental draining,
     /// large enough to amortize overhead. Matches the host witness's drain buffer.
     const PULL_BATCH: usize = 512;
+
+    // --- Profiling constants (steps 1-2 of findings/LADDER-PROFILING-MEASUREMENT.md) -----
+    //
+    // Every figure below exists to answer one question the previous measurement could not:
+    // is the 1.56-billion-cycle RTF figure real, and if so which phase costs it? Two things
+    // make that hard, and both are handled here rather than assumed away.
+    //
+    // **Printing costs cycles, and this ROM prints a lot.** `agb::println!` is not free:
+    // every call runs `Mgba::new()`, which does an mGBA handshake — two MMIO writes to
+    // 0x04FFF780 and a read back (`mgba.rs:23-27`) — *before* it formats anything, and then
+    // writes the formatted bytes one MMIO store per byte to 0x04FFF600. agb's own docs call
+    // it "reasonably slow". A 90-character line is therefore ~90 stores plus the handshake,
+    // on top of `format_args!`'s work. That is why nothing in a measured window prints, and
+    // why the witnesses below accumulate into registers and print *after* the window closes.
+    //
+    // **The counter borrows the audio chain's timers.** `CycleCounter` runs on timer0/timer1,
+    // which `arm_audio_chain` reprograms. The borrow checker enforces "stop before arming",
+    // but it cannot tell us whether the composite reads correctly — which is step 1's job.
+
+    /// Iterations of the calibration loop (step 1).
+    ///
+    /// Chosen so the loop is long enough to dominate its own measurement overhead: at a few
+    /// cycles an iteration this is ~100k+ cycles, well clear of the counter's read cost and
+    /// far below anything that could wrap the 32-bit composite.
+    const CALIBRATION_ITERS: u32 = 20_000;
+
+    /// The calibration loop's expected cost per iteration, in CPU cycles.
+    ///
+    /// **This is an estimate, and the whole point of step 1 is to find out whether it is a
+    /// good one.** The loop body is `acc = acc.wrapping_mul(3).wrapping_add(i)`: two
+    /// 32-bit multiplies (ARM7TDMI `MUL`/`MLA`, 1 cycle each plus pipeline), an add, and the
+    /// loop's own compare-and-branch. Six cycles is a fair guess for optimised ARM code with
+    /// the accumulator in a register.
+    ///
+    /// What matters is not that 6 is exact but that the measured figure lands within a small
+    /// multiple of it. A counter reading CPU cycles should land near 1x; one mis-scaled by a
+    /// timer prescaler, or counting something else entirely, lands at 8x, 64x, 256x — powers of
+    /// two, because that is what a divider does. The verdict therefore reports the ratio and
+    /// lets the *shape* of the discrepancy speak, rather than gating on a guessed constant.
+    const CALIBRATION_CYCLES_PER_ITER: u32 = 6;
 
     /// The chain this image programs, built from the selected backend's declared
     /// clock (#304) rather than hard-coded figures. `AudioChain` derives `dma_words`
@@ -412,6 +452,80 @@ mod rom {
             }
         }
 
+        // --- Step 1: is the cycle counter telling the truth? -----------------------
+        //
+        // Everything below trusts `CycleCounter`. Before trusting it, time a loop whose cost we
+        // can predict and compare. The point is not to confirm a guessed constant but to see the
+        // *shape* of any discrepancy: a counter reading CPU cycles lands near 1x its predicted
+        // cost, while one mis-scaled by a timer prescaler or counting something else lands at a
+        // power-of-two multiple — 8x, 64x, 256x — because that is what a divider does.
+        //
+        // The loop is deliberately free of anything the compiler could elide: `acc` feeds both
+        // operations and is printed afterwards, so it cannot be optimised away. No printing
+        // happens inside the window (see the profiling constants' note on what `println!`
+        // costs); the two readings bracket the loop and nothing else.
+        let mut timers_for_cal = unsafe { gba.timers.all_timers() };
+        let mut cal_counter = CycleCounter::start(&mut timers_for_cal);
+
+        // Empty-window calibration first: what does read() + the surrounding code cost with no
+        // work between the readings? Subtracted from the loop figure below, so the reported cost
+        // is the loop's and not the harness's. This is the discipline uli_bench/opus_spike
+        // established and the previous RTF figure skipped.
+        let empty_a = cal_counter.read();
+        let empty_b = cal_counter.read();
+        let empty_window = cycles_between(empty_a, empty_b);
+
+        let cal_start = cal_counter.read();
+        let mut acc: u32 = 1;
+        for i in 0..CALIBRATION_ITERS {
+            acc = acc.wrapping_mul(3).wrapping_add(i);
+        }
+        let cal_end = cal_counter.read();
+
+        cal_counter.stop();
+        drop(cal_counter);
+        drop(timers_for_cal);
+
+        // Printed after the window closes: the loop's own cost is now settled, so printing here
+        // cannot inflate the figure it reports.
+        let cal_raw = cycles_between(cal_start, cal_end);
+        let cal_net = cal_raw.saturating_sub(empty_window);
+        let expected_cal = CALIBRATION_ITERS * CALIBRATION_CYCLES_PER_ITER;
+        // Integer permille rather than a float: no division on the measured path, and the ratio
+        // is what we actually want to read.
+        let cal_ratio_pm = ((cal_net as u64) * 1000 / (expected_cal as u64).max(1)) as u32;
+        agb::println!(
+            "[tts-bench] CALIBRATION: {} iters x {} c predicted = {} c; measured {} c raw, {} c net of a {} c empty window",
+            CALIBRATION_ITERS,
+            CALIBRATION_CYCLES_PER_ITER,
+            expected_cal,
+            cal_raw,
+            cal_net,
+            empty_window
+        );
+        agb::println!(
+            "[tts-bench] CALIBRATION: measured/predicted = {}.{}x — a counter reading CPU cycles lands near 1.0x; \
+             a power-of-two multiple (8/64/256x) means a prescaler or the wrong quantity",
+            cal_ratio_pm / 1000,
+            cal_ratio_pm % 1000
+        );
+        // The accumulator is printed so the loop cannot be dismissed as elided.
+        agb::println!(
+            "[tts-bench] CALIBRATION: loop accumulator = {} (proves the work ran)",
+            acc
+        );
+
+        if cal_ratio_pm == 0 || cal_ratio_pm > 4000 {
+            // Outside 0.0x–4.0x of prediction, the counter is not measuring what we think and no
+            // figure below means anything. Say so loudly rather than reporting a number.
+            agb::eprintln!(
+                "[tts-bench] WARNING: calibration ratio {}.{:03}x is outside 0.0-4.0x — the counter is \
+                 suspect and every cycle figure in this log should be read as unvalidated",
+                cal_ratio_pm / 1000,
+                cal_ratio_pm % 1000
+            );
+        }
+
         // --- Streaming seam verification (#302) -------------------------------
         //
         // Synthesize SMOKE_TEXT through the streaming TtsSource interface, drain into
@@ -420,10 +534,12 @@ mod rom {
         //
         // Per [`DESIGNS.md`](../DESIGNS.md) §7: correctness before
         // speed. We do NOT gate on RTF or underflow counts yet — only on hash match.
+        //
+        // The three `DEBUG:` lines this section used to carry are gone: each one costs an mGBA
+        // handshake plus a per-byte MMIO write, and they sat immediately before the measured
+        // region. They were diagnostics for a bug that is fixed; the phase breakdown below
+        // reports what they were guessing at.
 
-        agb::eprintln!("[tts-bench] DEBUG: entering streaming section");
-
-        agb::eprintln!("[tts-bench] DEBUG: creating {} source", ActiveBackend::NAME);
         let mut source = ActiveBackend::new_source();
         // The ring is the *static* one the feeder ISR and the prime read, not a local:
         // the samples have to land where the audio chain can reach them. Reset first so
@@ -436,17 +552,33 @@ mod rom {
         let mut total_samples: usize = 0;
         let mut staging = [0i16; PULL_BATCH];
 
-        // Feed the smoke text.
-        agb::eprintln!("[tts-bench] DEBUG: about to call feed()");
-        if let Err(e) = source.feed(SMOKE_TEXT) {
-            agb::eprintln!("[tts-bench] FAIL feed error: {:?}", e);
-            gfx.set_background_palette_colour(0, 0, COLOR_FAIL);
-            loop {
-                gfx.frame().commit();
+        // Feed the smoke text. `feed` queues rather than synthesizes, so on every backend it is
+        // cheap — but "cheap" is a guess, and guessing is what this PR exists to stop doing. It
+        // gets its own counter pair: the walk's counter cannot time it, because the walk's window
+        // opens after the feed. Both counters borrow the same timer pair, so they are taken and
+        // dropped in sequence rather than held at once.
+        let cyc_feed = {
+            let mut t = unsafe { gba.timers.all_timers() };
+            let mut c = CycleCounter::start(&mut t);
+            let a = c.read();
+            let r = source.feed(SMOKE_TEXT);
+            let b = c.read();
+            c.stop();
+            drop(c);
+            drop(t);
+            if let Err(e) = r {
+                agb::eprintln!("[tts-bench] FAIL feed error: {:?}", e);
+                gfx.set_background_palette_colour(0, 0, COLOR_FAIL);
+                loop {
+                    gfx.frame().commit();
+                }
             }
-        }
+            (b - a) as u64
+        };
         agb::println!(
-            "[tts-bench] feed complete, is_finished={}",
+            "[tts-bench] feed: {} cycles for {} bytes of text, is_finished={} after",
+            cyc_feed,
+            SMOKE_TEXT.len(),
             source.is_finished()
         );
 
@@ -460,52 +592,93 @@ mod rom {
         // queued, rather than spinning (which burned 23.8M warning lines on the glottis
         // arm before this was fixed). The verdict is still reachable: total_samples
         // counts what was pushed, and the hash folds what was synthesized.
-        // --- Synthesis timing (the whole-sentence RTF question) -----------------
+        // --- Step 2: phase breakdown (feed / pull / convert / fold / push) ---------
         //
-        // The engine synthesizes the WHOLE sentence up front (measured: 47,868 samples for
-        // the smoke text), so the honest measurement is at that level: cycles to synthesize
-        // vs cycles of audio playback it represents. RTF = synthesis_cycles / (samples ×
-        // ticks_per_sample); ≤ 1.0 is real time. The counter borrows timer0/1, which
-        // arm_audio_chain reprograms later, so it is stopped and dropped before arming — the
-        // drain runs first, which is exactly the ordering this needs. This is wall time over
-        // the drain (IRQs on); the IRQ-off-window discipline is step 6's harness, and this
-        // figure is explicitly the "we already pay for the whole sentence" measurement.
+        // The previous figure wrapped the entire drain in one window, so it could not say
+        // *which* part costs what. This splits the same walk into five accumulators and reports
+        // each separately, then checks the parts sum to the whole — a breakdown whose parts do
+        // not add up means a window leaked into another.
+        //
+        // **Nothing prints inside any window.** Every accumulator is a register; the witnesses
+        // print after the walk closes. `agb::println!` costs an mGBA handshake (two MMIO writes
+        // and a read at 0x04FFF780) plus one MMIO store per formatted byte, so a single line in
+        // a hot loop would dominate what it is meant to measure — and the old figure had exactly
+        // that problem: its ring-full branch printed from inside the walk.
+        //
+        // The five phases:
+        //   pull    — `source.pull_frame`: the engine's work, front end and DSP together
+        //   convert — i16 → FIFO bytes (`convert_frame`, the shipped path)
+        //   fold    — the FNV-1a hash over the samples (correctness bookkeeping, not audio)
+        //   push    — the ring write under the critical section
+        //   flow    — `free_samples()` + loop overhead, the harness's own share
+        //
+        // `pull` is the figure that matters for engine feasibility; the rest are this scaffold's
+        // overhead and are reported so it can be subtracted rather than assumed.
         let mut timers_for_counter = unsafe { gba.timers.all_timers() };
         let mut synth_counter = CycleCounter::start(&mut timers_for_counter);
         let synth_start = synth_counter.read();
 
-        let mut ring_full_noted = false;
+        // Per-phase accumulators. u64 so no phase can wrap; the walk is ~1e9 cycles at worst and
+        // a single phase could plausibly approach 2^32.
+        let mut cyc_pull: u64 = 0;
+        let mut cyc_convert: u64 = 0;
+        let mut cyc_fold: u64 = 0;
+        let mut cyc_push: u64 = 0;
+        let mut cyc_flow: u64 = 0;
+        let mut pulls: u32 = 0;
+        let mut zero_pulls: u32 = 0;
+
+        // The pull phase's *distribution*, not just its total: min, max and worst index over the
+        // per-pull windows. A mean hides variance, and variance is the thing that matters for a
+        // flowing producer — a phase that averages cheap but spikes past the audio period causes
+        // an underflow even though its mean says otherwise. `SynthCost` is the crate's division-free
+        // fold for exactly this, and it was previously imported and unused.
+        let mut pull_cost = SynthCost::new();
+
+        // Why the walk ended, reported after it closes rather than from inside it.
+        let mut stopped_on: &str = "finished";
         loop {
             if source.is_finished() {
+                stopped_on = "finished";
                 break;
             }
 
             // Flow control: only pull if ring has room.
+            let flow_a = synth_counter.read();
             let free = critical_section::with(|cs| FEED.borrow_ref_mut(cs).free_samples());
+            let flow_b = synth_counter.read();
+            cyc_flow += (flow_b - flow_a) as u64;
+
             if free == 0 {
                 // Ring full and nothing drains it (the scaffold arms no audio chain):
-                // stop the walk. One line, then exit — not a spin.
-                if !ring_full_noted {
-                    agb::println!(
-                        "[tts-bench] ring full ({} samples pushed); the walk stops here and \
-                         the armed chain plays what is queued",
-                        total_samples
-                    );
-                    ring_full_noted = true;
-                }
+                // stop the walk. The old draft printed here, from inside the measured walk —
+                // that is exactly what this rewrite removes. Note it and break; print later.
+                stopped_on = "ring full";
                 break;
             }
 
             let batch = staging.len().min(free);
-            match source.pull_frame(&mut staging[..batch]) {
+            let pull_a = synth_counter.read();
+            let pulled = source.pull_frame(&mut staging[..batch]);
+            let pull_b = synth_counter.read();
+            // `cycles_between` rather than a raw subtract: it saturates to WORST_WRAPPED instead of
+            // wrapping silently, and the fold below turns that into a loud flag.
+            let pull_cycles = cycles_between(pull_a, pull_b);
+            cyc_pull += pull_cycles as u64;
+            pull_cost.record(pulls, pull_cycles);
+            pulls += 1;
+
+            match pulled {
                 Ok(0) => {
-                    // Nothing ready right now; check if done.
+                    // Nothing ready right now; check if done. Counted rather than printed inside
+                    // the window — the warning used to fire from here, and a print in a measured
+                    // path is the confound this rewrite exists to remove.
+                    zero_pulls += 1;
                     if source.is_finished() {
                         break;
                     }
-                    // Stub should never return 0 before finished; if it does,
-                    // we'd spin forever. Add a safety counter.
-                    agb::println!("[tts-bench] WARNING: pull_frame returned 0 but not finished");
+                    // A zero that is not the end would spin forever; stop rather than risk it, and
+                    // report after the window closes via the pulls/zero-pulls line above.
                     break;
                 }
                 Ok(n) => {
@@ -519,6 +692,7 @@ mod rom {
                     // Mono in, stereo out: convert_frame packs the left channel from an
                     // i32 window; the right is duplicated into the ring so the DMA's two
                     // channels both carry audio (the album player's shape).
+                    let conv_a = synth_counter.read();
                     let mut samples_i32 = [0i32; PULL_BATCH];
                     for i in 0..n {
                         samples_i32[i] = i32::from(staging[i]);
@@ -540,19 +714,28 @@ mod rom {
                     .ok();
                     // Duplicate left into right for the DMA's two channels.
                     bytes_r[..n].copy_from_slice(&bytes_l[..n]);
+                    let conv_b = synth_counter.read();
+                    cyc_convert += (conv_b - conv_a) as u64;
 
                     // Fold for hash verification (use the same fold as host witness).
                     // Note: we fold the i16 samples directly, not the FIFO bytes,
                     // to match the host witness's fold_mono_i16le.
+                    let fold_a = synth_counter.read();
                     for &s in &staging[..n] {
                         hl.update_i16le(i32::from(s));
                     }
+                    let fold_b = synth_counter.read();
+                    cyc_fold += (fold_b - fold_a) as u64;
                     // For mono, right channel hash stays at offset basis (unused).
 
+                    let push_a = synth_counter.read();
                     let pushed = critical_section::with(|cs| {
                         FEED.borrow_ref_mut(cs)
                             .push_bytes(&bytes_l[..n], &bytes_r[..n])
                     });
+                    let push_b = synth_counter.read();
+                    cyc_push += (push_b - push_a) as u64;
+
                     if let Err(e) = pushed {
                         agb::eprintln!("[tts-bench] FAIL ring push error: {:?}", e);
                         gfx.set_background_palette_colour(0, 0, COLOR_FAIL);
@@ -577,33 +760,150 @@ mod rom {
         synth_counter.stop();
         drop(synth_counter);
         drop(timers_for_counter);
-        let synth_cycles = synth_end.wrapping_sub(synth_start);
+        let synth_cycles = (synth_end - synth_start) as u64;
 
         agb::println!(
-            "[tts-bench] streaming synthesis complete: {} samples",
-            total_samples
+            "[tts-bench] streaming synthesis complete: {} samples in {} pulls ({} zero), stopped on: {}",
+            total_samples,
+            pulls,
+            zero_pulls,
+            stopped_on
         );
 
-        // The whole-sentence RTF figure. synthesis_cycles is the drain's wall time; the audio
-        // playback cycles it represents are total_samples × ticks_per_sample (the chain plays
-        // one sample per tick). RTF ≤ 1.0 means the engine synthesized faster than real time.
-        // Printed as a permille (synth×1000/playback) to avoid a float and keep the division
-        // off any measured path — this is on the verdict path, once.
-        // Denominator: samples that reached the ring (what played). The engine synthesized MORE
-        // than this — the engine-output witness prints the synthesized count (47,868 for the
-        // smoke text) — but threading that through the bridge is a larger change, and the
-        // pushed-figure is the honest "cycles per sample of audible output" either way. Flagged
-        // in the line so the reader knows which denominator this is.
-        let playback_cycles = (total_samples as u64) * (tts_bench::ticks_per_sample() as u64);
-        let rtf_permille = (synth_cycles as u64 * 1000) / playback_cycles.max(1);
+        // --- The phase breakdown, printed now that every window is closed ---------
+        //
+        // Each figure is a sum over the walk's iterations; none includes a print, because no
+        // print happened inside a window. `parts` is the sum of the five accumulators and is
+        // compared against `whole`: if they disagree by more than the read overhead, a window
+        // leaked into another and the breakdown cannot be trusted.
+        let parts = cyc_pull + cyc_convert + cyc_fold + cyc_push + cyc_flow;
+        let drift = if parts > synth_cycles {
+            parts - synth_cycles
+        } else {
+            synth_cycles - parts
+        };
         agb::println!(
-            "[tts-bench] synthesis RTF (per sample PUSHED to ring): {} cycles / {} samples ({} playback cycles) = {}.{}x real time{}",
+            "[tts-bench] PHASES: pull={} convert={} fold={} push={} flow={} (total {})",
+            cyc_pull,
+            cyc_convert,
+            cyc_fold,
+            cyc_push,
+            cyc_flow,
+            parts
+        );
+        agb::println!(
+            "[tts-bench] PHASES: whole-window={} drift={} ({}.{:01}% of the parts) — a large drift means a window leaked",
+            synth_cycles,
+            drift,
+            (drift * 1000 / parts.max(1)) / 10,
+            (drift * 1000 / parts.max(1)) % 10
+        );
+
+        // The share each phase takes, as permille of the accounted total. Integer throughout:
+        // no float and no division on any measured path, per the crate's discipline.
+        if parts > 0 {
+            let share = |c: u64| (c * 1000 / parts) as u32;
+            agb::println!(
+                "[tts-bench] PHASE SHARES (permille of {}): pull={}.{}% convert={}.{}% fold={}.{}% push={}.{}% flow={}.{}%",
+                parts,
+                share(cyc_pull) / 10,
+                share(cyc_pull) % 10,
+                share(cyc_convert) / 10,
+                share(cyc_convert) % 10,
+                share(cyc_fold) / 10,
+                share(cyc_fold) % 10,
+                share(cyc_push) / 10,
+                share(cyc_push) % 10,
+                share(cyc_flow) / 10,
+                share(cyc_flow) % 10
+            );
+            // Per-sample figures: what each phase costs per sample of audio produced. This is the
+            // form the budget arithmetic in ANALYSIS-FP-MEMORY-PROFILE.md is written in, so the
+            // estimate and the measurement can be compared term by term.
+            if total_samples > 0 {
+                let per_sample = |c: u64| (c / (total_samples as u64)) as u32;
+                agb::println!(
+                    "[tts-bench] PER-SAMPLE (cycles/sample): pull={} convert={} fold={} push={} flow={}",
+                    per_sample(cyc_pull),
+                    per_sample(cyc_convert),
+                    per_sample(cyc_fold),
+                    per_sample(cyc_push),
+                    per_sample(cyc_flow)
+                );
+            }
+        }
+
+        // The pull phase's spread. min/max/worst-index rather than a mean: the question a flowing
+        // producer has to answer is "can any single pull outrun the audio period", and a mean
+        // cannot answer it.
+        if !pull_cost.is_empty() {
+            agb::println!(
+                "[tts-bench] PULL SPREAD over {} windows: min={} c (at {}), max={} c (at {}), sum={} c",
+                pull_cost.count,
+                pull_cost.min,
+                pull_cost.min_index,
+                pull_cost.max,
+                pull_cost.max_index,
+                pull_cost.sum
+            );
+            // The audio period this chain must fit inside: one chunk at the selected clock. A pull
+            // costing more than this starves the ring for a whole period.
+            let period_cycles =
+                tts_bench::rate::period_cycles_of::<tts_bench::SelectedClock>().max(1) as u64;
+            agb::println!(
+                "[tts-bench] PULL SPREAD vs the audio period ({} c): worst pull is {}.{:01}% of one period{}",
+                period_cycles,
+                (pull_cost.max as u64 * 1000 / period_cycles) / 10,
+                (pull_cost.max as u64 * 1000 / period_cycles) % 10,
+                if pull_cost.max as u64 > period_cycles {
+                    " — EXCEEDS it, a flowing producer would underflow here"
+                } else {
+                    ""
+                }
+            );
+            // A wrapped window means the 32-bit composite turned over mid-pull: that figure is not
+            // a cycle count and the fold flags it rather than reporting it as real.
+            if pull_cost.has_wrap() {
+                agb::eprintln!(
+                    "[tts-bench] WARNING: a pull window wrapped the 32-bit counter — its max is \"{}\" (the sentinel), not a measurement",
+                    tts_bench::stats::WORST_WRAPPED
+                );
+            }
+        }
+
+        // The whole-sentence RTF figure, kept for continuity with the previous measurement — but
+        // now reported twice: once over the whole window (what the old figure was), and once over
+        // `pull` alone, which is the engine's cost with this scaffold's overhead removed. The
+        // second is the number that answers "can the engine keep up"; the first is what we have
+        // always printed.
+        //
+        // Denominator: samples that reached the ring (what played). The engine synthesized MORE
+        // than this — the engine-output witness prints the synthesized count — but threading that
+        // through the bridge is a larger change. Flagged in the line so the reader knows which.
+        let playback_cycles = (total_samples as u64) * (tts_bench::ticks_per_sample() as u64);
+        let rtf_permille = (synth_cycles * 1000) / playback_cycles.max(1);
+        agb::println!(
+            "[tts-bench] synthesis RTF (whole window, per sample PUSHED): {} cycles / {} samples ({} playback cycles) = {}.{}x real time{}",
             synth_cycles,
             total_samples,
             playback_cycles,
             rtf_permille / 1000,
             rtf_permille % 1000,
             if rtf_permille <= 1000 {
+                " (real time or faster)"
+            } else {
+                " (SLOWER than real time)"
+            }
+        );
+        // The engine-only figure: pull alone, against the same denominator. If the whole-window
+        // figure is dominated by scaffold overhead, this is where the difference shows.
+        let rtf_pull_permille = (cyc_pull * 1000) / playback_cycles.max(1);
+        agb::println!(
+            "[tts-bench] synthesis RTF (pull phase only — engine cost, scaffold overhead removed): {} cycles = {}.{}x real time{}",
+            cyc_pull,
+            rtf_pull_permille / 1000,
+            rtf_pull_permille % 1000,
+            if rtf_pull_permille <= 1000 {
                 " (real time or faster)"
             } else {
                 " (SLOWER than real time)"
