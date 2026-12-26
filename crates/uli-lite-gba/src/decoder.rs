@@ -562,6 +562,10 @@ fn esc(br: &mut BitReader, k: u32) -> u32 {
 #[cfg_attr(target_arch = "arm", instruction_set(arm::a32))]
 #[cfg_attr(target_arch = "arm", unsafe(link_section = ".iwram"))]
 fn eg_slow(mut br: BitReader, k: u32) -> (BitReader, u32) {
+    // `stack-probe` (PV-13, #238): the decode path's own high-water sample, at
+    // the top of the body — after this frame's prologue, before anything deeper.
+    #[cfg(all(feature = "stack-probe", target_arch = "arm"))]
+    crate::stack_probe::sample(crate::stack_probe::EG_SLOW);
     // One bit, refilling first. `bad` (a truncated stream) stops the walk; the
     // caller rejects the frame anyway.
     macro_rules! bit {
@@ -669,6 +673,9 @@ fn coef_huff_at(hw: u32, lut: *const u16, cls: &Huffman, ops: &mut Ops) -> (u16,
 #[cfg_attr(target_arch = "arm", instruction_set(arm::a32))]
 #[cfg_attr(target_arch = "arm", unsafe(link_section = ".iwram"))]
 fn huff_slow(hw: u32, p: &Huffman) -> u16 {
+    // `stack-probe` (PV-13, #238): see `eg_slow` — same instrument, this path.
+    #[cfg(all(feature = "stack-probe", target_arch = "arm"))]
+    crate::stack_probe::sample(crate::stack_probe::HUFF_SLOW);
     // The five slice views are built here, off the hot path: this function is
     // the only consumer, and keeping them live across the band loop was the
     // register pressure that spilled the window (see `lut_ptr` in `uli-lite`).
@@ -765,6 +772,10 @@ unsafe fn dec_chan(
     ops: &mut Ops,
     diag: &mut Diag,
 ) -> (usize, BitReader) {
+    // `stack-probe` (PV-13, #238): the deepest Rust frame on the decode path —
+    // the sample that names the peak when the guard band only proves a touch.
+    #[cfg(all(feature = "stack-probe", target_arch = "arm"))]
+    crate::stack_probe::sample(crate::stack_probe::CHAN);
     // The window, in scalars. `base` is only touched by the cold escape path.
     let BitReader {
         mut base,
@@ -1356,6 +1367,11 @@ impl<'a, 's> GbaDecoder<'a, 's> {
         out16l: Option<&mut [i16]>,
         out16r: Option<&mut [i16]>,
     ) -> Result<FrameInfo, Error> {
+        // `stack-probe` (PV-13, #238): the codec's decode entry — the baseline
+        // the per-path minima are read against (HARDWARE-CRASH.md §13's D ≈ 1416 B
+        // descent was measured from exactly this point).
+        #[cfg(all(feature = "stack-probe", target_arch = "arm"))]
+        crate::stack_probe::sample(crate::stack_probe::FRAME);
         if out8l.len() < M || out8r.len() < M {
             return Err(Error::OutputTooSmall);
         }

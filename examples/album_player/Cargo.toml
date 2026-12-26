@@ -138,6 +138,16 @@ product-start = []
 # reading is also mirrored to `agb::println!` on mGBA, the channel the instrument's own gate reads
 # before it goes to hardware.
 crash-probe = []
+# `stack-probe`: the decode path's stack high-water read-out (PV-13, #238;
+# `HARDWARE-CRASH.md` §12/§13). Enables `uli-lite-gba/stack-probe`, which samples
+# SP at the top of every out-of-line decode function body; this crate reads the
+# per-path minima through the `backend` seam (`src/backend/uli2.rs` — the only
+# place a codec crate may be named) and prints them after the boot prefill and at
+# the verdict. Never a product image, like `crash-probe`: the two ride together on
+# `album-crash-probe-rom`, and `album-stack-gate` builds it alone to pin the
+# high-water on every change. ULI2 arm only — the FLAC codec has no decode stack
+# to measure.
+stack-probe = ["dep:uli-lite-gba", "uli-lite-gba/stack-probe"]
 # Replay a compiled-in `(frame, mask)` key script at the keys layer instead of reading the keypad
 # (`keys::Replay`). OFF by default: every shipped artifact is a HARDWARE build, and a REPLAY run is
 # never evidence that a physical press works — that is AP-7's, on a cartridge. It exists because

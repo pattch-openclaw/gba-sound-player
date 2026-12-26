@@ -203,6 +203,18 @@ attrib-entropy-reader = ["attrib-timing"]
 # this exists because the target `verify` image fails the `ovl` pin at HEAD.
 attrib-count = []
 
+# **Measurement-only: the stack high-water inside the decode call path** (PV-13,
+# #238; `HARDWARE-CRASH.md` §12/§13). Samples SP at the top of every out-of-line
+# decode function body — after that frame's prologue — and keeps the per-path
+# minima. The album app's four sample points all land *after* the decode, and the
+# crash-probe's guard band proves only that the stack *reached* `__iwram_end`, not
+# how far below it the transient descends; this measures the descent itself. Off
+# by default: the sampling is a few instructions at four function entries, and it
+# does not exist in a build without the feature. The hand-written kernels'
+# prologues (`asm/*.s`, ≤ 68 B) are not sampled — the reported minima are the
+# codec's Rust frames, and the app prints the unsampled band beside them.
+stack-probe = []
+
 [lib]
 name = "uli_lite_gba"
 path = "src/lib.rs"
