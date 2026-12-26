@@ -1,6 +1,17 @@
 # Profiling and Measurement Ladder
 
-**Status**: Proposed — ready to execute step by step  
+**Status**: steps 1–2 executed; step 3 onward blocked on a harness fix  
+**Correction, 2026-12-26**: step 2 produced a *wrong conclusion* that was later withdrawn. The window
+wrapped the bridge's `pull_frame`, which either synthesizes a whole sentence or drains 512 samples from an
+already-built buffer depending on internal state — and of the run's 32 pulls, exactly one synthesized
+anything. The "steady-state" figure measured `Vec::drain`, not DSP. See
+[`FINDINGS-PROFILING-STEPS-1-2.md`](FINDINGS-PROFILING-STEPS-1-2.md) for the corrected reading.
+
+**What this means for the ladder below**: step 1 (verify the counter) is done and its result stands — the
+counter reads CPU cycles. Step 2 (phase breakdown) ran cleanly but answered the wrong question, because
+nothing in the harness distinguished synthesis from draining. **Before steps 3+ run, the harness must be
+fixed** to time synthesis separately from draining and to report how many syntheses a run performed;
+otherwise step 3 can reproduce the same class of error against a different denominator.
 **Date**: 2026-12-26  
 **Companion to**: [`TTS_PLAN.md`](../TTS_PLAN.md) (Track 2), `ANALYSIS-FP-MEMORY-PROFILE.md`, `FINDINGS-ALLOCATOR-INVESTIGATION.md`, [`DESIGNS.md`](../DESIGNS.md) §7 (measurement discipline)
 
