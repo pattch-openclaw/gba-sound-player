@@ -20,8 +20,11 @@ This is the **single plan of record** for TTS work. It consolidates the threads 
 
 **What's open:**
 - ❌ **Is glottis fast enough? Unknown.** The only synthesis measurement we have says ~42× real time.
+  Step 6 eliminated the float update (<1%); IWRAM placement is the leading candidate but untested.
 - ❌ Audio output does not flow — synthesizes into a ring, then plays the ring (issue #319)
-- ❌ The harness cannot yet tell synthesis apart from buffer draining — fix before measuring again
+- ❌ **The synthesis sink buffers a whole sentence before draining** — caps usable sentence length at
+  ~8–9 words on this image (heap panic at 10 words). Blocks both the sweep and Track 1.
+  See `findings/FINDINGS-OUTPUT-BUFFER-BOUND.md`.
 
 > **Correction, 2026-12-26.** An earlier revision of this plan concluded that glottis runs at ~0.76× RTF
 > and is therefore fast enough, and closed the engine-selection track on that basis. **That was wrong**
@@ -56,15 +59,16 @@ a "steady-state pull" at 297,147 cycles = 76.3% of one audio period and conclude
 viable. **That figure measured `Vec::drain`, not synthesis.** There is currently *no* measurement showing
 that synthesis fits an audio period — the only real one (pull 0) implies ~42× real time, which does not.
 
-**So Track 1 is blocked on Track 2.** Building a flowing producer against a rate we have not measured
-would be designing against a guess, which is the thing this whole effort exists to stop doing. The flow
-work (#319) is still needed and its shape is unchanged — but it cannot be validated until synthesis has
-a trustworthy cost.
+**Track 1 is blocked on two things, not one.** The original blocker was Track 2 producing a real synthesis
+rate — that now exists (~42× real time, step 4's measurement). The second blocker is the **incremental drain
+fix** (Immediate Next Steps, step 4): `GlottisSource::synthesize_next` buffers a whole sentence before
+draining, so even with a flowing producer downstream, the source cannot produce in chunks. A flowing
+producer/consumer needs a chunked source; without the drain fix, Track 1 cannot be built or tested.
 
-**Tracked as**: Issue #319 (flow), gated on Track 2 producing a real synthesis rate.
+**Tracked as**: Issue #319 (flow), gated on the incremental drain fix and a trustworthy synthesis rate.
 
 **Next steps**:
-1. **Wait for Track 2.** A flowing path needs a measured synthesis rate to design against.
+1. **Land the incremental drain fix** (Immediate Next Steps, step 4). This unblocks both the sweep and Track 1.
 2. Then study the album player's producer/consumer shape (`examples/album_player/src/album_play_main.rs`)
    and adapt it: synthesis runs while the ring has room, playback drains concurrently.
 
@@ -223,10 +227,25 @@ at [`findings/FINDINGS-OUTPUT-BUFFER-BOUND.md`](findings/FINDINGS-OUTPUT-BUFFER-
 to `DESIGNS.md` §4 — the section that sized memory for this crate bounded one of the two allocations that
 grow with sentence length, and never mentioned the other.
 
-Fixing that is **Track 1's subject** (the flowing producer/consumer), which was blocked on Track 2 producing
-a real synthesis rate — and Track 2 now has one, so the block may be lifted.
+**The fix is not Track 1, and conflating the two hides the blocker.** Track 1 (#319) is about the
+*playback* side — synthesis and DMA running concurrently so the ring stays fed. The sweep's heap failure
+is on the *synthesis* side: `GlottisSource::synthesize_next` buffers an entire sentence into one `Vec<i16>`
+before handing anything back, so peak memory scales with synthesized audio length regardless of whether
+playback flows downstream. Even with a perfect flowing producer/consumer, if the source still accumulates
+a whole sentence internally, the panic remains. Isolation test confirmed 2026-12-27: a single 10-word
+sentence panics with `memory allocation of 65536 bytes failed` in a fresh process with no prior synthesis
+state — the failure is entirely within one `synthesize_next` call.
 
-The leading candidate is now **IWRAM placement**: it is the only option that explains both findings.
+**The fix is incremental draining in the sink**: hand samples to the caller as they are produced rather
+than buffering a whole sentence. This is already half-built — the bench's drain loop pulls in 512-sample
+frames, and the streaming seam (#302) exists for exactly this — but the `Append` sink never releases them
+until synthesis completes. Fixing it makes sentence length irrelevant to peak memory, lets the sweep run
+at any count, and is a prerequisite for Track 1 (a flowing producer needs a source that produces in chunks).
+Tracked as a discrete step below.
+
+The leading performance candidate remains **IWRAM placement**: it is the only option that explains both
+step 4's silence-costs-as-much-as-speech and step 5's +14% rise with length. But it cannot be tested
+until the sweep completes, and the sweep cannot complete until the drain fix lands.
 
 ### What step 6 must answer before any of these is chosen
 
@@ -283,23 +302,32 @@ examples/tts_bench/
 
 ## Immediate Next Steps
 
-The order is forced, not preferred: **fix the harness, get the map, bisect the pipeline, then scale-test.**
+The order is forced, not preferred: **fix the memory blocker, complete the sweep, then optimize.**
 
-1. **Harness honesty** (ladder step 2). A phase report so a window cannot cover two different code paths,
-   plus the synthesis-count invariant so no per-sample figure can be printed without stating what produced it.
-2. **Switch the sink to `SpeechSink`** (step 3). Stops discarding the per-sample `seg`, which unlocks
-   per-phone attribution for every later measurement — and enables reading `trace` for free.
-3. **Bisect: `speak()` vs `sentence()`** (step 4). One experiment, no patches, splits front-end from
-   everything downstream. This is the fork that decides what comes after it.
-4. **Sentence-length sweep** (step 5). Same text at varying sentence lengths, cycles/sample for each —
-   answers the cap question with data instead of inference.
-5. **Decide the engine** (Track 3) on that evidence. If it resolves into something fixable, glottis stays;
-   if synthesis genuinely costs ~42× real time after the fork is settled, MBROLA becomes primary.
-6. **Then land the flowing producer/consumer path** (Track 1, #319) — gated on a real synthesis rate.
+1. ~~**Harness honesty** (ladder step 2).~~ ✅ Done.
+2. ~~**Switch the sink to `SpeechSink`** (step 3).~~ ✅ Done.
+3. ~~**Bisect: `speak()` vs `sentence()`** (step 4).~~ ✅ Done — cost is per-sample DSP, not front end.
+4. **Incremental drain in the synthesis sink.** The sweep's heap failure and the product's ~9-word ceiling
+   are both caused by `GlottisSource::synthesize_next` buffering a whole sentence before draining. Fix:
+   hand samples to the caller as they are produced (the `Append` sink releases them mid-synthesis rather
+   than accumulating). This is a prerequisite for step 5 below and for Track 1 — a flowing producer needs
+   a source that produces in chunks. See `findings/FINDINGS-OUTPUT-BUFFER-BOUND.md` for the mechanism and
+   the two options considered; option 1 (drain incrementally) is the right fix.
+5. **Complete the sentence-length sweep** (step 5, re-run). With the drain fix, run `[1, 5, 10, 20]` × 3
+   trials to completion. The first attempt stopped at 5 words; the +14% rise is real but two points are not
+   a trend. This answers whether `MAX_WORDS_PER_SENTENCE = 60` is a constraint or a free parameter.
+6. **Test IWRAM placement.** The leading performance candidate: it explains both step 4 (silence costs the
+   same as speech) and step 5 (cost rises with length). Cheap to test against the existing memory gate.
+   Gated on step 5 completing so there is a full dataset to measure against.
+7. **Decide the engine** (Track 3) on that evidence. If IWRAM placement or another fix resolves the cost,
+   glottis stays; if synthesis genuinely costs ~42× real time after all options are exhausted, MBROLA
+   becomes primary.
+8. **Then land the flowing producer/consumer path** (Track 1, #319) — gated on a real synthesis rate and
+   on step 4's drain fix (a flowing producer needs a chunked source).
 
-**Sequencing rule**: do not instrument the DSP loop (step 6 of the ladder) before knowing which side of the
-front-end/DSP fork we are on. Discovering after a week of vendored patches that the cost was in dictionary
-lookup would be worse than not looking.
+**Sequencing rule**: do not instrument the DSP loop further or attempt placement changes before the sweep
+completes. Two data points established direction but not magnitude; the full dataset decides whether
+IWRAM placement is worth the A/B or whether the rise is too small to matter against other costs.
 
 ---
 
