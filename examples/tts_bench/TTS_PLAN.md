@@ -206,7 +206,7 @@ That single fact reorders everything below.
 | option | standing after step 4 | why |
 |---|---|---|
 | **Reduce sample rate** | **Effective, crudest lever** | Cost is linear in samples, so halving the rate halves total cost directly. Changes pitch/tempo unless the engine's internal rate changes too — a quality decision, not a free win. |
-| **IWRAM placement** | **Leading candidate after steps 5–6** | The only option that explains *both* findings: step 4's silence-costs-as-much-as-speech, and step 5's cost rising ~20% with sentence length (a longer utterance has a larger working set). Cheap to test against the existing memory gate, and the repo has measured both directions before (the OBJ-shadow A/B: 973/1,030 c in EWRAM vs 434/535 c in IWRAM). |
+| ~~**IWRAM placement**~~ | **Eliminated by measurement (2026-12-27).** Placing the hot DSP functions in IWRAM produces byte-for-byte identical c/sample figures. The cost is arithmetic-bound, not memory-bound — confirmed by step 4's finding that silence costs *more* than speech. See [`findings/FINDINGS-IWRAM-PLACEMENT.md`](findings/FINDINGS-IWRAM-PLACEMENT.md). |
 | **Smaller bit depth / simpler calculations** | Plausible | Fewer resonators or narrower Q would cut the per-sample loop directly. Needs step 6 to know *which* resonator costs what — cutting the wrong one buys nothing. |
 | **Hand-written ASM in IWRAM** | Strongest lever, most expensive | Worth it only if step 6 shows the loop is arithmetic-bound rather than memory-bound. Do it last; everything above is cheaper. |
 | ~~**Float → integer conversion**~~ | **Eliminated by step 6** | The hot path is already fixed-point (Q28 coefficients, Q27 signals, integer biquads), and step 6 measured the frame period at **31 samples**: even at an extreme 3,000 cycles per `powf` and three calls, the float update is ~290 c/sample — **under 1%** of the ~34,585 measured. It cannot explain the cost. See [`findings/FINDINGS-STEP6-DSP-SPLIT.md`](findings/FINDINGS-STEP6-DSP-SPLIT.md). |
@@ -243,9 +243,18 @@ until synthesis completes. Fixing it makes sentence length irrelevant to peak me
 at any count, and is a prerequisite for Track 1 (a flowing producer needs a source that produces in chunks).
 Tracked as a discrete step below.
 
-The leading performance candidate remains **IWRAM placement**: it is the only option that explains both
-step 4's silence-costs-as-much-as-speech and step 5's +14% rise with length. But it cannot be tested
-until the sweep completes, and the sweep cannot complete until the drain fix lands.
+**IWRAM placement has been tested and eliminated** (2026-12-27, PR #334 follow-up): placing the hot DSP
+functions in IWRAM produces byte-for-byte identical c/sample figures. The cost is arithmetic-bound, not
+memory-bound. See [`findings/FINDINGS-IWRAM-PLACEMENT.md`](findings/FINDINGS-IWRAM-PLACEMENT.md).
+
+The complete sweep (all 12 rows) confirms that single-word DSP cost is ~30,000 c/sample, consistent with
+step 4. Multi-chunk rows (5/10/20 words) are not comparable due to sub-splitting overhead. The +14% rise
+from PR #332's pre-sub-split data was real but small; the question of whether cost rises with sentence
+length is unanswerable until Track 1's flowing producer allows whole-sentence synthesis with bounded memory.
+
+The remaining levers are: **reduce sample rate** (effective, crude), **smaller bit depth / simpler
+calculations** (needs per-resonator attribution), or accepting that glottis's algorithm does more work
+per sample than the original budget estimated and deciding whether that's acceptable for the product.
 
 ### What step 6 must answer before any of these is chosen
 

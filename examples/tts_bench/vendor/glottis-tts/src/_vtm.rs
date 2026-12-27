@@ -1260,6 +1260,7 @@ impl fx_res {
         self.c.to(to_q(c, COEF_BITS));
         self.bf = bf;
     }
+    #[cfg_attr(feature = "iwram-hot", unsafe(link_section = ".text_iwram"))]
     fn step(&mut self, x: i32) -> i32 {
         if self.shrink != ONE {
             self.y1 = mul(self.shrink, self.y1);
@@ -2330,6 +2331,7 @@ impl vtm {
     }
 
     // SAMPLE: the fixed-point DSP
+    #[cfg_attr(feature = "iwram-hot", unsafe(link_section = ".text_iwram"))]
     fn parallel(&mut self, x: i32) -> i32 {
         // with no input for PARR_REST samples its rings are inaudible: clear them and rest until input comes
         if x != 0 {
@@ -2377,6 +2379,7 @@ impl vtm {
             r.clear();
         }
     }
+    #[cfg_attr(feature = "iwram-hot", unsafe(link_section = ".text_iwram"))]
     fn cascade(&mut self, x: i32) -> i32 {
         let mut yy = self.NASAL.step(x); // NASAL TRACT
         yy = self.VR1.step(yy);
@@ -2399,6 +2402,7 @@ impl vtm {
         let y = CLIP_Q + (one - CLIP_Q) * excess / (excess + one);
         if x < 0 { -y as i32 } else { y as i32 }
     }
+    #[cfg_attr(feature = "iwram-hot", unsafe(link_section = ".text_iwram"))]
     fn radiate(&mut self, x: i32) -> i32 {
         // lip radiation, coefficient pulled toward the tuned rate's response, same low-frequency gain
         let d = self.lip_d;
@@ -2414,6 +2418,7 @@ impl vtm {
         self.frame_left == 0
     }
     // the next sample, with sound from outside in place of the pulse or the noise
+    #[cfg_attr(feature = "iwram-hot", unsafe(link_section = ".text_iwram"))]
     pub fn step(&mut self, outside: Outside) -> f32 {
         if self.frame_left == 0 {
             self.frame();

@@ -32,6 +32,11 @@ rate-44100 = []
 # there answers "is it arithmetic or is it the float update" without guessing.
 dsp-counters = []
 
+# Place the hot DSP functions (resonator step, cascade, VTM step) in IWRAM for
+# zero-wait-state execution on the GBA. Measurement-only: changes no audio, only
+# where the code lives. Enabled by the tts_bench Makefile when TTS_IWRAM=1.
+iwram-hot = []
+
 # --- vendoring notes (gba-sound-player, step 1 of LADDER-GLOTTIS-INTEGRATION.md) ---
 #
 # Vendored verbatim from rommix0/glottis-tts @ 8ab2697f63a5765b41d1f212150cb6905b44602b
