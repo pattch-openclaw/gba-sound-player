@@ -95,11 +95,22 @@ const _: () = assert!(!rate::rate_is_pow2::<GlottisClock>());
 // --- The bridge (step 3) ----------------------------------------------------
 
 /// The output buffer's *initial* capacity: 8 Ki samples ≈ 0.36 s of speech at
-/// 22,050 Hz, enough that a short sentence needs no reallocation. The buffer
-/// grows within a sentence (the sink never waits — see `Append`), so this is a
-/// starting point, not a bound: the sentence cap (60 words) and, on the ROM arm,
-/// the front-end pool are what bound it. Re-measured against step 6's RTF figures
-/// if the growth pattern matters.
+/// 22,050 Hz, enough that a short sentence needs no reallocation.
+///
+/// **Nothing bounds where this stops growing, and an earlier version of this comment claimed two
+/// things did.** It said the 60-word sentence cap and the front-end pool bound it. Neither does: the cap
+/// bounds *word count*, and the pool bounds the front end's allocations, which scale with words. This
+/// buffer scales with **synthesized samples** — a different axis entirely — and grows on the general heap
+/// until the allocator returns null.
+///
+/// Measured consequence (findings/FINDINGS-OUTPUT-BUFFER-BOUND.md): a 10-word sentence needs ~220 KiB
+/// against 256 KiB of EWRAM shared with everything else, and panics with
+/// `memory allocation of 65536 bytes failed`. The sweep that found it stopped at row 7 of 12. So the
+/// binding constraint on sentence length is this buffer at roughly 8–9 words, not the declared cap of 60.
+///
+/// The fix is to drain incrementally rather than buffer a whole sentence — Track 1's subject — and until
+/// then this constant is a starting point with no bound behind it. Do not read the comment above as a
+/// safety argument; it was one, and it was wrong.
 #[cfg(feature = "backend-glottis")]
 const OUTPUT_BUFFER_SAMPLES: usize = 8 * 1024;
 
@@ -286,6 +297,21 @@ impl GlottisSource {
             }
         }; // `fut` dropped here; the borrow of `sink` ends
         result.map_err(|e| e)?;
+
+        // Ladder step 6: where this sentence's cycles went, split at the frame gate.
+        //
+        // The counters are *counts*, not timings — the vendored crate is `no_std` and has no access
+        // to the GBA's timers, so it cannot read a cycle counter itself. What it can say is how many
+        // samples and frames a sentence produced, which is what lets a caller divide an externally
+        // measured total into per-sample and per-frame shares. Measurement-only: absent unless
+        // `dsp-counters` is on, and the audio is byte-identical either way (the pinned hash in
+        // tests/tts_witness.rs is checked under both).
+        #[cfg(feature = "dsp-counters")]
+        {
+            let c = speaker.counters;
+            crate::probe::record_dsp_counters(c.samples, c.frames, c.observed_frame_period());
+        }
+
         let buffer_out = sink.buffer;
 
         // The engine-output witness: how many samples glottis produced for this sentence,

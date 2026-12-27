@@ -95,6 +95,16 @@ The binding constraint follows directly: a single sentence whose front-end worki
 
 **Lifetime model**: front-end allocations live for one sentence and are released before synthesis of the next. glottis's `Speaker` retains nothing across calls, which is what makes the reset-between-sentences pattern correct rather than a leak.
 
+> **Correction (2026-12-27): this section bounded one of two allocations that grow with sentence length.**
+> The pool above bounds the *front end's* working set, which scales with word count. It does not bound the
+> **output buffer**, which accumulates a whole sentence's samples before draining and scales with
+> *synthesized audio* — a different axis entirely. Measured: a 10-word sentence needs ~220 KiB against
+> 256 KiB of EWRAM shared with this pool, the engine and the stack, and panics on allocation failure. The
+> binding constraint on sentence length is that buffer at roughly **8–9 words**, not the declared cap of 60.
+> See [`findings/FINDINGS-OUTPUT-BUFFER-BOUND.md`](findings/FINDINGS-OUTPUT-BUFFER-BOUND.md). The fix is
+> incremental draining — Track 1's subject — and until it lands, `MAX_WORDS_PER_SENTENCE = 60` describes a
+> sentence length this image cannot synthesize.
+
 ---
 
 ## 5. Memory Placement: IWRAM vs EWRAM

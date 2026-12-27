@@ -1374,6 +1374,9 @@ pub struct Singer {
     /// Which take: the same seed always drifts the same way.
     pub seed: u32,
     synth: _synth::engine,
+    /// Where the synthesis loop spent its cycles. Measurement-only; absent unless `dsp-counters`.
+    #[cfg(feature = "dsp-counters")]
+    pub counters: crate::_counters::DspCounters,
     melody: Melody,
     contour: _f0::Contour, // the pitch when rapped
     pub(crate) reader: Reader,
@@ -1406,6 +1409,8 @@ impl Singer {
     pub fn new() -> Singer {
         Singer {
             synth: singing_engine(),
+            #[cfg(feature = "dsp-counters")]
+            counters: crate::_counters::DspCounters::default(),
             trace: false,
             style: Style::Sing,
             humanize: 1.0,
@@ -1509,15 +1514,25 @@ impl Singer {
             match self.style {
                 Style::Sing => {
                     let x = self.expression;
-                    run_synth(&mut self.synth, out, &mut self.f0, |s, f| {
-                        melody.sound_at(s, f, &v, x)
-                    })
+                    run_synth(
+                        &mut self.synth,
+                        out,
+                        &mut self.f0,
+                        |s, f| melody.sound_at(s, f, &v, x),
+                        #[cfg(feature = "dsp-counters")]
+                        &mut self.counters,
+                    )
                     .await?
                 }
                 Style::Rap => {
-                    run_synth(&mut self.synth, out, &mut self.f0, |s, f| {
-                        (contour.hz_at(s, f), 0.0)
-                    })
+                    run_synth(
+                        &mut self.synth,
+                        out,
+                        &mut self.f0,
+                        |s, f| (contour.hz_at(s, f), 0.0),
+                        #[cfg(feature = "dsp-counters")]
+                        &mut self.counters,
+                    )
                     .await?
                 }
             }

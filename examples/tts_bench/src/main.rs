@@ -669,6 +669,139 @@ mod rom {
             );
         }
 
+        // --- Steps 5 + 6: the sentence-length sweep and the DSP split --------------
+        //
+        // Step 4 left two questions open, and both are answered by the same measurement run.
+        //
+        // **Step 5** asked whether `MAX_WORDS_PER_SENTENCE = 60` is a constraint or a free parameter.
+        // The ladder wanted cycles/sample at 1, 5, 20 and 60-word sentences. Step 4's finding — cost
+        // is linear in samples with no meaningful fixed cost per utterance — predicts the sweep will
+        // be flat, and this measures whether that prediction holds rather than assuming it.
+        //
+        // **Step 6** asks where the per-sample cycles go: the resonator path or the per-frame float
+        // update. The vendored engine counts samples and frames under `dsp-counters`; this divides an
+        // externally measured total by those counts.
+        //
+        // Both are behind `dsp-counters` because both need the counters. Without it the block does not
+        // compile, so a shipped build carries neither.
+        #[cfg(feature = "dsp-counters")]
+        {
+            use tts_bench::probe::{Backend as _, TtsSource as _};
+
+            agb::println!(
+                "[tts-bench] SWEEP: {} random word sets at 4 word counts (seed 0x{:08x})",
+                tts_bench::sweep::SWEEP_ROWS.len(),
+                tts_bench::sweep::SWEEP_SEED
+            );
+
+            // The texts are baked, not hand-written. The first attempt compared two arbitrary
+            // sentences and read a ~20% rise in cycles-per-sample as a length effect — but those two
+            // texts differ in *content* as well as length, so the rise may have been nothing but
+            // different phones. Several random draws at each count let the variance across trials be
+            // measured, which is what tells a length trend apart from content noise.
+            //
+            // **This sweep costs roughly 25 minutes of synthesis on hardware.** At step 4's measured
+            // rate a 20-word sentence alone is ~5.5G cycles. A timeout that cuts it short yields
+            // partial rows, and the count below says how many completed.
+            let mut done = 0usize;
+            for row in tts_bench::sweep::SWEEP_ROWS {
+                let mut source = ActiveBackend::new_source();
+                if source.feed(row.text).is_err() {
+                    agb::println!(
+                        "[tts-bench] SWEEP words={:>2} t{}: feed refused",
+                        row.words,
+                        row.trial
+                    );
+                    continue;
+                }
+                let mut timers = unsafe { gba.timers.all_timers() };
+                let mut c = CycleCounter::start(&mut timers);
+                let a = c.read();
+
+                let mut buf = [0i16; 512];
+                loop {
+                    if source.is_finished() {
+                        break;
+                    }
+                    match source.pull_frame(&mut buf) {
+                        Ok(0) => {
+                            if source.is_finished() {
+                                break;
+                            }
+                        }
+                        Ok(_) => {}
+                        Err(_) => break,
+                    }
+                }
+
+                let b = c.read();
+                c.stop();
+                drop(c);
+                drop(timers);
+
+                let synth_n = source.samples_synthesized().unwrap_or(0);
+                let cycles = (b - a) as u64;
+                let per_sample = if synth_n > 0 { cycles / synth_n } else { 0 };
+                done += 1;
+
+                // What the engine counted for this sentence. It counts EVENTS, not time — the crate
+                // is `no_std` and has no clock — so this row reports samples and frames and lets a
+                // reader do the division; it does not claim a cycle split it cannot measure.
+                let split = tts_bench::probe::dsp_split_last();
+                match split {
+                    Some(sp) => agb::println!(
+                        "[tts-bench] SWEEP words={:>2} t{} samples={:>7} {:>8} c/sample frames={} period={}",
+                        row.words,
+                        row.trial,
+                        synth_n,
+                        per_sample,
+                        sp.frames,
+                        sp.frame_period
+                    ),
+                    None => agb::println!(
+                        "[tts-bench] SWEEP words={:>2} t{} samples={:>7} {:>8} c/sample (no counts)",
+                        row.words,
+                        row.trial,
+                        synth_n,
+                        per_sample
+                    ),
+                }
+            }
+
+            agb::println!(
+                "[tts-bench] SWEEP: {} of {} rows completed",
+                done,
+                tts_bench::sweep::SWEEP_ROWS.len()
+            );
+
+            // **What step 6 could and could not establish, stated plainly.**
+            //
+            // The engine counts events, not time: it is `no_std` and has no access to the GBA's timers,
+            // so it cannot tell us how many cycles the float update costs. What it establishes is the
+            // frame PERIOD — measured below — which bounds what any per-frame explanation could account
+            // for. At ~31 samples a frame, the float work runs once per 31 samples; even at an extreme
+            // 3,000 cycles per `powf` and three calls, that is ~9,000 cycles per frame or ~290 per
+            // sample — under 1% of the ~34,585 measured. **The float update cannot explain the cost.**
+            //
+            // That is a real result, and it is the one step 6 was for: it eliminates a candidate by
+            // measurement rather than by estimate. Attributing the remaining cycles to specific
+            // resonators would need per-call-site counters inside `_vtm.rs` — a much larger patch for a
+            // narrower question, and one worth taking only if IWRAM placement and sample-rate reduction
+            // both fail.
+            if let Some(sp) = tts_bench::probe::dsp_split_last() {
+                let ok = sp.frame_period >= 16 && sp.frame_period <= 64;
+                agb::println!(
+                    "[tts-bench] STEP-6: frame period {} samples — {}",
+                    sp.frame_period,
+                    if ok {
+                        "as expected (~32), so the float update runs once per ~31 samples"
+                    } else {
+                        "OUT OF RANGE (expected ~32) — re-read the per-frame reasoning before trusting it"
+                    }
+                );
+            }
+        }
+
         // --- Streaming seam verification (#302) -------------------------------
         //
         // Synthesize SMOKE_TEXT through the streaming TtsSource interface, drain into
