@@ -60,6 +60,18 @@ jobs:
       - name: python deps for album_bake / uli_prep
         run: pip install numpy scipy soundfile fonttools pillow
 
+      # The bake shells out to ffmpeg twice: album_art.py decodes the cover
+      # art, uli_prep.py decodes/resamples the source audio on an encode-cache
+      # miss. The hosted runner's image does not carry ffmpeg on PATH (the
+      # 2026-12-27 first run died on FileNotFoundError in album_art.py), and
+      # the art leg runs even on a cache hit. The pinned 7.0.2 static build
+      # this host uses is not needed here: the geometry leg asserts geometry,
+      # not stream bytes, so the distro ffmpeg is sufficient.
+      - name: ffmpeg for the album bake (cover decode + prep)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+
       - name: ci-fast (fmt + uli-lite / uli-enc / flac-lite host suites)
         run: make ci-fast
 
