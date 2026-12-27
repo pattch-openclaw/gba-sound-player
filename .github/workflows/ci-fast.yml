@@ -10,7 +10,10 @@ name: ci-fast
 #               compile alone measured 86 s, 102 s and ~135 s across three
 #               cold runs, so with it in the job the job busts the bar by
 #               itself (2 min 28 s on 2026-12-27) no matter how the rest is
-#               arranged. The suite runs in the nightly leg.
+#               arranged. It is not in CI at all: per the 2026-12-27 ruling
+#               (#238) there is no nightly leg — PRs carry their long runs
+#               manually, as they always have, and `make ci-fast` with no
+#               CI_FAST_SKIP is that manual pass.
 #   geometry  — `make album-geometry-test`: the #224 class (bin breakage,
 #               geometry pins, codec separation), behind the ULI2 encode
 #               cache. 49 s on a cache hit (bake hit + two ROM-triple
@@ -21,14 +24,14 @@ name: ci-fast
 # Wall clock ≈ the slower job ≈ 2 min, inside the bar. The geometry job is
 # the one near its edge (116 s of 120): if a run busts it, the levers in
 # order are trimming its setup (the apt ffmpeg step is 18 s of it) or moving
-# geometry to the nightly leg too.
+# geometry out of per-push entirely (local/manual).
 #
 # What is NOT per-push, with the measurement day's numbers behind each:
 #
 #   - album-stack-gate (~4 min measured twice): cannot fit the bar in any
-#     configuration. Nightly / on-label per #238's 2026-12-27 reframe — it
-#     guards the hardware-crash fix's margin, so it runs automatically
-#     somewhere — or local-only if nightly is also ruled out.
+#     configuration, and per the 2026-12-27 ruling (#238) there is no
+#     nightly leg to give it — it stays a local/manual gate, which is how
+#     every long run in this repo has always been verified.
 #   - The album emulator gates and the hog fixture: local gates, minutes to
 #     tens of minutes. Their value is a maintainer's calibration (the hog's
 #     seat, the cart margin), not a runner's.
@@ -55,8 +58,9 @@ jobs:
         run: rustup show
 
       # uli-enc omitted per-push: its compile alone busts the 1–2 min bar
-      # (measured 86–135 s across three cold runs); the suite runs nightly.
-      - name: ci-fast (fmt + uli-lite / flac-lite host suites; uli-enc nightly)
+      # (measured 86–135 s across three cold runs). Not in CI at all — the
+      # manual long-run verification carries it (#238 ruling, 2026-12-27).
+      - name: ci-fast (fmt + uli-lite / flac-lite host suites; uli-enc manual)
         run: CI_FAST_SKIP=uli-enc make ci-fast
 
   geometry:
