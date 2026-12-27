@@ -1,16 +1,25 @@
 name: ci-fast
 
-# The fast per-push gate: `make ci-fast` — the format gate plus the portable
-# cores' host tests (uli-lite, uli-enc, flac-lite), and nothing else.
+# The fast per-push gate: `make ci-fast` + `make album-geometry-test`, and
+# nothing slower.
 #
-# Deliberately NOT the album/ROM gates: those bake (minutes, uncached), link
-# for thumbv4t via -Zbuild-std, or run mGBA — and not every change in this
-# repo touches the album project. What runs on push is the set that finishes
-# in minutes on a cold runner (measured 2026-12-27: ~2 min warm locally,
-# dominated by uli-enc's compile; the cold toolchain install is the other
-# fixed cost). The slow gates stay local; if they ever earn CI, they want a
-# separate workflow with cache keys, not a fatter job here — see the
-# Makefile's ci-fast block for the full reasoning.
+# Per-push set (measured 2026-12-27):
+#   - ci-fast: the format gate + the host suites of uli-lite, uli-enc and
+#     flac-lite (~2 min; the encode/ROM world never enters this step).
+#   - album-geometry-test: the #224 class — bin breakage, geometry pins,
+#     codec separation — compiles the album bin for BOTH ROM triples and
+#     runs the pairing legs. 18 s warm on a host; on CI it is bake + 18 s,
+#     because the generated assets.rs/layout.rs/glyphs.rs are gitignored and
+#     the bake is the target's prerequisite. The bake's ULI2 encode is the
+#     only slow part (6–9 min) and is cached below, keyed on the sources,
+#     the prep scripts and the encoder src: steady-state per-push is ~5–6
+#     min; an audio-changing run pays the encode once, then caches.
+#
+# Deliberately NOT here: album-stack-gate (~4 min measured; nightly or
+# on-label per #238's 2026-12-27 reframe), the album emulator gates and the
+# hog fixture (minutes to tens of minutes — local gates; their value is a
+# maintainer's calibration, not a runner's), and clippy (the album bin
+# carries warnings today; that is a cleanup project, not a gate).
 #
 # The pinned toolchain comes from rust-toolchain.toml (nightly-2026-09-04 +
 # rust-src/rustfmt); `rustup show` in the checkout installs it before make
@@ -27,7 +36,32 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
       - name: install the pinned toolchain (rust-toolchain.toml)
         run: rustup show
+
+      # The ULI2 encode cache the bake itself maintains (keyed inside by
+      # sha256 over the padded sources, the prep scripts, the encoder binary
+      # and the knobs). actions/cache keeps it warm across runs so the
+      # geometry leg's bake is a cache hit on every run that does not touch
+      # audio or the encoder; a miss re-encodes once and repopulates.
+      - name: cache the ULI2 encode cache
+        uses: actions/cache@v4
+        with:
+          path: examples/album_player/target/uli2-encode-cache
+          key: uli2-encode-${{ hashFiles('examples/album_player/assets/sound/**', 'examples/album_player/album*.toml', 'examples/album_player/layout_spec.toml', 'scripts/album_bake.py', 'scripts/uli_prep.py', 'crates/uli-enc/src/**', 'crates/uli-lite/src/**', 'crates/uli-lite/examples/**') }}
+          restore-keys: uli2-encode-
+
+      - name: python for the album bake (plain python3 is what album_bake.py runs)
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: python deps for album_bake / uli_prep
+        run: pip install numpy scipy soundfile fonttools pillow
+
       - name: ci-fast (fmt + uli-lite / uli-enc / flac-lite host suites)
         run: make ci-fast
+
+      - name: album-geometry-test (both ROM triples; bake behind the encode cache)
+        run: make album-geometry-test
