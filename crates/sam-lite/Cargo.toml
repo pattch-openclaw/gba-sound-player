@@ -1,0 +1,15 @@
+[package]
+name = "sam-lite"
+version = "0.1.0"
+edition = "2024"
+description = "Minimal no_std SAM-style speech synthesizer for embedded targets — text to phonemes to i16 samples"
+publish = false
+keywords = ["tts", "speech", "synthesis", "no_std", "gba"]
+categories = ["multimedia::audio", "no-std"]
+
+[dependencies]
+# Intentionally EMPTY. Zero dependencies: the GBA target is core+alloc only.
+
+[dependencies.libm]
+version = "0.2"
+default-features = false
