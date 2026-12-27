@@ -439,3 +439,80 @@ mod glottis {
         );
     }
 }
+
+// --- Step 4: the front-end bisect --------------------------------------------
+//
+// `[[ph ...]]` is glottis's inline command for injecting phone tokens directly,
+// skipping the text front end (normalization, dictionary lookup, letter-to-sound).
+// Timing a `[[ph]]` utterance against its plain-text equivalent therefore isolates
+// the front-end cost from everything downstream — plan build, per-phone setup and
+// the DSP loop — with no vendored patches.
+//
+// These legs prove the mechanism works before the ROM measures with it: if `[[ph]]`
+// were silently falling back to the dictionary, the bisect would measure nothing and
+// report a plausible-looking number.
+
+#[cfg(feature = "backend-glottis")]
+mod bisect {
+    use super::*;
+    use tts_bench::probe::{Backend, GlottisBackend};
+
+    /// Synthesize `text` through the seam and return (hash, samples).
+    fn fold(text: &str) -> (u64, usize) {
+        let mut source = GlottisBackend::new_source();
+        source.feed(text).unwrap();
+        let samples = drain_streaming(&mut source);
+        let mut hash = Fnv1a64::new();
+        fold_mono_i16le(&mut hash, &samples);
+        (hash.finish(), samples.len())
+    }
+
+    /// `[[ph]]` is accepted and produces audio — the mechanism works at all.
+    #[test]
+    fn ph_command_synthesizes() {
+        let (h, n) = fold("[[ph ax0 k1 t0]]");
+        assert!(n > 0, "[[ph]] must produce samples, got {}", n);
+        // Deterministic like everything else.
+        let (h2, n2) = fold("[[ph ax0 k1 t0]]");
+        assert_eq!(h, h2, "[[ph]] output must be deterministic");
+        assert_eq!(n, n2);
+    }
+
+    /// **The bisect's premise**: `[[ph]]` produces *different* audio from the plain text
+    /// that would reach the same phones through the dictionary. If they matched, the
+    /// command were being ignored and every figure derived from it would be fiction.
+    #[test]
+    fn ph_command_differs_from_plain_text() {
+        // "act" through the front end vs the phones we'd expect it to map to.
+        let (plain_h, plain_n) = fold("act");
+        let (ph_h, ph_n) = fold("[[ph ae1 k2 t0]]");
+
+        assert!(plain_n > 0 && ph_n > 0, "both must produce samples");
+        assert_ne!(
+            plain_h, ph_h,
+            "[[ph]] must not be silently equivalent to plain text — if these match, \
+             the command is being ignored and the bisect measures nothing"
+        );
+    }
+
+    /// A `[[ph]]` utterance and a plain-text one are both finite: the bisect compares
+    /// *rates*, so neither may run away.
+    #[test]
+    fn both_paths_terminate() {
+        for text in [
+            "act",
+            "[[ph ae1 k2 t0]]",
+            "the cat sat",
+            "[[ph dh ax0 k1 ae1 t0]]",
+        ] {
+            let (_, n) = fold(text);
+            assert!(n > 0, "{} must produce samples", text);
+            assert!(
+                n < 5_000_000,
+                "{} produced {} samples — runaway synthesis",
+                text,
+                n
+            );
+        }
+    }
+}

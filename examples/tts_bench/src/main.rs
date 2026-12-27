@@ -526,6 +526,149 @@ mod rom {
             );
         }
 
+        // --- Step 4: the front-end bisect -----------------------------------------
+        //
+        // The question this answers is not "is synthesis slow" (we know it is, ~42x real time) but
+        // *which stage* is slow. glottis's `[[ph ...]]` inline command injects phone tokens directly,
+        // skipping the text front end — normalization, dictionary lookup and letter-to-sound. Timing
+        // a `[[ph]]` utterance against its plain-text equivalent therefore isolates front-end cost
+        // from everything downstream (plan build, per-phone setup, the DSP loop) with **no vendored
+        // patches**.
+        //
+        // Three texts, chosen so the comparison is about the front end and not about the words:
+        //   plain  — ordinary text, full front end
+        //   phones — the same sound as `[[ph]]`, no front end
+        //   pause  — `[[pause]]` only: plan build and DSP over silence, no phones at all
+        //
+        // The third is the control. If pause costs nearly as much as phones, the cost is per-sample
+        // DSP or fixed overhead rather than anything phone-specific; if it costs almost nothing, the
+        // cost scales with phones and the front end is a candidate.
+        //
+        // **Nothing here prints inside a window** — same discipline as the walk below. Each utterance
+        // gets its own counter pair, taken and dropped in sequence, because `CycleCounter` borrows the
+        // timer pair the walk will need later.
+        {
+            use tts_bench::probe::{Backend as _, TtsSource as _};
+
+            const PLAIN: &str = "act";
+            const PHONES: &str = "[[ph ae1 k2 t0]]";
+            const PAUSE_ONLY: &str = "[[pause 50]]";
+
+            /// Synthesize one utterance through the seam and report its cost. Returns
+            /// (cycles, samples synthesized). The counter is started and stopped inside, so the
+            /// caller cannot accidentally leave it borrowed across the walk below.
+            ///
+            /// Takes the timer pair rather than the whole `Gba`: `gfx` already holds a mutable borrow
+            /// of it for the run's lifetime, so asking for `&mut Gba` here would not compile. The
+            /// caller takes the pair once and hands it over per utterance.
+            fn time_utterance(text: &str, timers: &mut agb::timer::AllTimers<'_>) -> (u64, u64) {
+                let mut source = ActiveBackend::new_source();
+                if source.feed(text).is_err() {
+                    return (0, 0);
+                }
+                let mut c = CycleCounter::start(timers);
+                let a = c.read();
+
+                // Drain everything: synthesized samples are the denominator, not pushed ones.
+                let mut buf = [0i16; 512];
+                let mut drained = 0u64;
+                loop {
+                    if source.is_finished() {
+                        break;
+                    }
+                    match source.pull_frame(&mut buf) {
+                        Ok(0) => {
+                            if source.is_finished() {
+                                break;
+                            }
+                        }
+                        Ok(n) => drained += n as u64,
+                        Err(_) => break,
+                    }
+                }
+
+                let b = c.read();
+                c.stop();
+                drop(c);
+                // The synthesized count is the honest denominator: what the engine produced, whether
+                // or not anything was consumed.
+                let synth_n = source.samples_synthesized().unwrap_or(drained);
+                ((b - a) as u64, synth_n)
+            }
+
+            // SAFETY: no agb::sound::mixer::Mixer is instantiated in this ROM, so the timers are
+            // free to hand over — the same reasoning the walk's own counter uses.
+            let mut bisect_timers = unsafe { gba.timers.all_timers() };
+            let (plain_c, plain_n) = time_utterance(PLAIN, &mut bisect_timers);
+            let (phones_c, phones_n) = time_utterance(PHONES, &mut bisect_timers);
+            let (pause_c, pause_n) = time_utterance(PAUSE_ONLY, &mut bisect_timers);
+            drop(bisect_timers);
+
+            agb::println!(
+                "[tts-bench] BISECT plain  {:>12?}: {} c, {} samples synthesized",
+                PLAIN,
+                plain_c,
+                plain_n
+            );
+            agb::println!(
+                "[tts-bench] BISECT phones {:>12?}: {} c, {} samples synthesized",
+                PHONES,
+                phones_c,
+                phones_n
+            );
+            agb::println!(
+                "[tts-bench] BISECT pause  {:>12?}: {} c, {} samples synthesized",
+                PAUSE_ONLY,
+                pause_c,
+                pause_n
+            );
+
+            // **The split cannot be read off a cycle difference, and the first draft of this block
+            // got that wrong.** `plain` synthesizes more SAMPLES than `phones` (different words,
+            // different lengths), so subtracting their cycles attributes the extra audio to the front
+            // end. It printed "front end ~7.9%", which was arithmetically true and completely
+            // misleading: at ~34k c/sample the extra samples account for essentially the whole gap.
+            //
+            // What can be compared is the RATE — cycles per sample synthesized — because that divides
+            // out how much audio each utterance happened to produce. If the front end were expensive,
+            // `plain`'s rate would exceed `phones`'s by its cost; if it is not, the rates converge and
+            // whatever remains is per-sample DSP.
+            let rate_plain = if plain_n > 0 { plain_c / plain_n } else { 0 };
+            let rate_phones = if phones_n > 0 { phones_c / phones_n } else { 0 };
+            let rate_pause = if pause_n > 0 { pause_c / pause_n } else { 0 };
+
+            if rate_plain > rate_phones && rate_phones > 0 {
+                // The excess of plain's rate over phones', as a permille of plain's. This is the only
+                // figure in this block that means anything about the front end.
+                let excess = ((rate_plain - rate_phones) * 1000 / rate_plain) as u32;
+                agb::println!(
+                    "[tts-bench] BISECT: plain runs {}.{}% above phones per sample — that excess is \
+                     the front end's share; the rest is plan build, per-phone setup and DSP",
+                    excess / 10,
+                    excess % 10
+                );
+            } else {
+                agb::eprintln!(
+                    "[tts-bench] BISECT: plain ({}) does not exceed phones ({}) per sample — the \
+                     front end is not measurably expensive, and any cycle difference between them is \
+                     the extra audio plain produced rather than front-end work",
+                    rate_plain,
+                    rate_phones
+                );
+            }
+
+            // Per-sample rates, each over its own denominator. Comparing these answers whether cost
+            // scales with phones or is fixed per utterance — the question that decides whether
+            // synthesizing one word at a time (or one phone at a time) would help.
+            let rate = |c: u64, n: u64| -> u32 { if n == 0 { 0 } else { (c / n) as u32 } };
+            agb::println!(
+                "[tts-bench] BISECT per-sample: plain={} c/sample, phones={} c/sample, pause={} c/sample",
+                rate(plain_c, plain_n),
+                rate(phones_c, phones_n),
+                rate(pause_c, pause_n)
+            );
+        }
+
         // --- Streaming seam verification (#302) -------------------------------
         //
         // Synthesize SMOKE_TEXT through the streaming TtsSource interface, drain into
