@@ -964,4 +964,76 @@ that every cart is now safe: it buys back 2,048 B against a ~852 B cart-calibrat
 for #328. If a cart still crashes, the measured follow-up is **PRE+POST** (4,096 B, +10,240 c, product
 93.8% — still under the cap, 1.2 points of margin); PRE+POST+WIN busts it (95.7%). The optional
 `.iwram` shock absorber remains deferred — mitigation, not a fix. §14's sequencing holds: the fixtures
-are the bar, and this cut clears the one calibrated to die.
+are the bar, and this cut clears the one calibrated to die. **The full per-instance triage of the
+placed image — every `.iwram` instance, its footprint, its measured placement sensitivity, and the
+fallback order (PERM → POST → stop) if a cart still crashes — is recorded in the next subsection,
+"Triage: every `.iwram` instance".**
+
+### Triage: every `.iwram` instance, and the fallback order if a cart still crashes (2026-12-27)
+
+The first cut moved PRE because it was the only instance where the stack bar demanded a move and
+the cycle budget could absorb it. That was not a guess about the rest of the image — a full
+inventory of every `.iwram` placement in the product build was triaged against the measurements of
+record, and the result is the reason no further move is proposed. Placed footprint at this cut:
+**24,072 B** of the 32,768 B region (`nm` on `album-player.gba`, sizes summing exactly), leaving
+**8,440 B** of stack (`__iwram_end` 0x03005E08 → the BIOS SP 0x03007F00; the last 256 B of the
+region are BIOS-reserved and never allocated).
+
+**Tier 1 — synthesis tables (the only movable class, each priced by the same-image A/B):**
+
+| instance | B | cost to move to EWRAM | ruling |
+|---|---|---|---|
+| PRE | 2,048 | +5,120 c (2.5 c/B) | **moved** — this cut |
+| PERM | 512 | +1,024 c (2.0 c/B) | keep; cheapest c/B of the five, but 512 B is a sliver of stack — first fallback only |
+| POST | 2,048 | +5,120 c (2.5 c/B) | keep; **the documented fallback** (PRE+POST → 93.8%, 1.2 points under the cap) |
+| WIN | 2,048 | +5,120 c (2.5 c/B) | keep; PRE+POST+WIN busts the cap (95.7%) — past the fallback |
+| TW | 2,016 | ~6.2 c per twiddle load (cd2a771); FFT is 36.3% of the frame | **never move** — the most cycle-sensitive item in the image |
+
+**Tier 2 — hot decoder data (large footprints, worst sensitivity; never move):**
+
+- `HOT` (`HotState`, **8,192 B** — a third of placed IWRAM): C-3 — in EWRAM *every coefficient
+  write and the M/S pass* pay 16-bit wait states. Its size is `const`-asserted in
+  `uli-lite-gba/src/lib.rs` precisely so this budget is not re-litigated silently. The nearest
+  measured relocation analog (gotcha 13, `Producer`/`Source` to EWRAM) cost **+21,504 c on the
+  worst producer frame, +8.2 points of the ULI2 period** — that alone would eat the entire headroom
+  to the 95% cap. Footprint is not the argument here; this is the trap the inventory exists to
+  name.
+- `CLASS` (`ClassTables`, 560 B): moving it EWRAM→IWRAM measured −897 c mean / −2,498 c at the
+  densest frame (P2); `rq` is read per nonzero coefficient. 560 B is not worth ~1–2.5k c/frame.
+- `Q3` + `CLZ6` (145 B combined): decoder lookup tables, part of the hot 148 B (U6). 145 B buys
+  ~nothing of stack; even a costless move would be pointless.
+- `COMMITTED` (`position.rs`, **4 B**): written by the audio IRQ; in IWRAM deliberately, because
+  an EWRAM read-modify-write carries wait states *inside an interrupt handler*. 4 B is noise.
+
+**Tier 3 — code in `.iwram` (8,132 B; never move, as a class):** cartridge fetch at WAITCNT 4/2
+measured **2.5× the same code in IWRAM** (the project's first root-cause finding — price placement
+before asm), and EWRAM fetch is wait-state-charged too. This class is the decode chokepoints the
+crash lives in: `dec_chan` 3,820 B, `decode_frame` 1,508 B, `eg_slow` 788 B, `uli_fft_arm_v5` 780 B,
+`ola` 312 B, `huff_slow` 208 B, `uli_ola_s8/s16` 160 B each, `uli_post_arm` 84 B, `uli_pre_arm` 76 B,
+`uli_ms_arm` 68 B, two long-branch thunks 12 B each — plus the agb runtime (~412 B:
+`InterruptHandler` 144 B, the memcpy/memset family ~264 B, `program_counter` 4 B), which runs on
+every IRQ frame and is upstream code regardless. Every asm kernel in this class *is* a measured win
+(v5 −9,516, ola −3,836, post −3,061, pre −2,569, ms −2,289 mean); moving code out of IWRAM has no
+measured upside anywhere in this project's history.
+
+**Tier 4 — not in the product image (no action):** the FLAC path's `iwram-pin` tables
+(`LEADING_ONES`/`CTZ8`/`REV8` 256 B each, `BRUIJN_INDEX` 32 B — a different ROM's budget, gated off
+by default), the `flac_spike`/`uli_bench`/`uli_player` instrument copies, and `obj-shadow-iwram`'s
+`SHADOW` (measurement arm, never product).
+
+**The frontier, stated once.** The stack bar needed ~852 B bought back; PRE alone delivered 2,048 B
+(2.4×) at 92.0% of the period, 3.0 points under the cap. Every remaining instance is measured-hot
+data, code, or too small to matter — there is no instance left where removal is both
+footprint-significant *and* cycle-cheap. If a cart still crashes, the fallback order, cheapest stack
+per cycle first, is:
+
+1. **+ PERM** — +512 B for +1,024 c → ~92.4% (cheapest c/B; tiny yield, so it is a stop-gap, not a plan)
+2. **+ POST** — +2,048 B for +5,120 c → **93.8%** (the documented next step; 1.2 points of margin remain)
+3. **Stop.** PRE+POST+WIN (95.7%) trades playback for stack. Past that the remaining lever is the
+   deferred `.iwram` shock absorber — mitigation, not a fix — or the honest conclusion that the
+   hardware case is out of budget.
+
+Each fallback iteration is one bounded pass, not a cart bisect: the arm is the same `tables`-module
+feature pattern in `uli-lite-gba` (PRE+POST needs one more `link_section` flip), and
+`album-stack-hog-test` + `album-stack-gate` (`guarantee=` ≥ 1,024 B) re-price it on mGBA before it
+goes to a cart.
