@@ -63,6 +63,7 @@ Run with `. .agents/env.sh`:
 | `make toolchain-check` | pass |
 | `make test-rom` | build + link + boot in mGBA, 0 tests collected (expected) |
 | `make check` | all workspaces rustfmt-clean |
+| `make ci-fast` — **added 2026-12-27, `.github/workflows/ci-fast.yml`** | The fast per-push gate: `make check` plus the portable cores' host suites (uli-lite 4, uli-enc 18, flac-lite 9 — floors pinned in the recipe; a binary that collects nothing must not read as green). No bake, no ROM link, no mGBA — the album/ROM gates stay out by design because not every change touches the album project and they cost minutes-to-tens-of-minutes. ~2 min warm locally (uli-enc's compile dominates); the workflow installs the pinned toolchain via `rustup show` so CI never builds on an unpinned compiler. Falsified 2026-12-27: a panicking `#[test]` in uli-lite turns it red (exit 2) |
 | `make uli-check` | pass |
 | `make uli-test` | uli-lite corpus 6 tests; uli-enc **18 suites / 99 tests** |
 | `make uli-overlay-test` | pass (product + `verify` builds) |

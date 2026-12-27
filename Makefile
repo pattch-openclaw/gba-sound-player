@@ -3836,6 +3836,33 @@ clean-cache:
 	-$(CONTAINER) volume rm $(CARGO_CACHE) $(FLAC_CACHE) $(FLACROM_CACHE) $(SPIKE_CACHE) $(OPUS_CACHE) $(OVERLAY_CACHE) $(OVERLAY_ROM_CACHE) 2>/dev/null || true
 	@echo "container build-cache volumes removed."
 
+# **CI's fast set** (`.github/workflows/ci-fast.yml`): the format gate plus the portable
+# cores' host tests — uli-lite, uli-enc, flac-lite — and nothing else. Deliberately excludes
+# every album/ROM gate: those bake (minutes, uncached), link for thumbv4t (build-std), or run
+# mGBA, and not every change in this repo touches the album project. What runs on push is the
+# set that finishes in minutes on a cold runner (measured 2026-12-27: fmt 2 s; the three host
+# suites ~2 min warm here, a few minutes cold on CI — dominated by uli-enc's compile).
+# Suite counts are pinned as floors in the uli-test idiom: a test binary that fails to *build*
+# can read as green through a pipe, so "something ran" is asserted, not inferred from silence.
+# Floors measured 2026-12-27: uli-lite 4, uli-enc 18, flac-lite 9.
+ci-fast: check
+	@mkdir -p $(GATE_NEUTRAL_CWD)
+	@for spec in "uli-lite:$(ULI_CRATE_MANIFEST):4" "uli-enc:$(ULI_ENC_MANIFEST):18" "flac-lite:$(FLAC_CRATE_DIR_MANIFEST):9"; do \
+	  name=$${spec%%:*}; rest=$${spec#*:}; manifest=$${rest%:*}; floor=$${rest##*:}; \
+	  out=$$(cd $(GATE_NEUTRAL_CWD) && \
+	    $(CARGO) test --manifest-path $$manifest --target $(HOST_TRIPLE) 2>&1); \
+	  status=$$?; \
+	  printf '%s\n' "$$out" | grep -E 'test result|^error' | sed 's/^/  /' | head -6; \
+	  [ $$status -eq 0 ] || { echo "ci-fast: $$name's test run failed (exit $$status)"; exit 1; }; \
+	  suites=$$(printf '%s\n' "$$out" | grep -c 'test result: ok'); \
+	  failed=$$(printf '%s\n' "$$out" | grep -c 'test result: FAILED'); \
+	  [ "$$failed" = 0 ] || { echo "ci-fast: $$name: $$failed suite(s) FAILED"; exit 1; }; \
+	  [ "$$suites" -ge "$$floor" ] || { echo "ci-fast: $$name reported $$suites suite(s), floor $$floor — a build that collects nothing must not read as green"; exit 1; }; \
+	  echo "  $$name: $$suites suite(s) ok (floor $$floor)"; \
+	done
+	@echo "ci-fast passed: all workspaces rustfmt-clean; uli-lite, uli-enc and flac-lite host suites all reported."
+	@echo "  The album/ROM gates are NOT in this set by design — run them locally (or add a slow workflow) when a change touches them."
+
 check:
 	@for d in $(WORKSPACES); do (cd $$d && $(CARGO) fmt --check) || exit 1; done
 	CARGO='$(CARGO)' sh scripts/fmt_with_generated_stub.sh $(FLAC_CRATE_DIR) --check

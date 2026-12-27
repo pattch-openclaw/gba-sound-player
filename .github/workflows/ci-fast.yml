@@ -1,0 +1,33 @@
+name: ci-fast
+
+# The fast per-push gate: `make ci-fast` — the format gate plus the portable
+# cores' host tests (uli-lite, uli-enc, flac-lite), and nothing else.
+#
+# Deliberately NOT the album/ROM gates: those bake (minutes, uncached), link
+# for thumbv4t via -Zbuild-std, or run mGBA — and not every change in this
+# repo touches the album project. What runs on push is the set that finishes
+# in minutes on a cold runner (measured 2026-12-27: ~2 min warm locally,
+# dominated by uli-enc's compile; the cold toolchain install is the other
+# fixed cost). The slow gates stay local; if they ever earn CI, they want a
+# separate workflow with cache keys, not a fatter job here — see the
+# Makefile's ci-fast block for the full reasoning.
+#
+# The pinned toolchain comes from rust-toolchain.toml (nightly-2026-09-04 +
+# rust-src/rustfmt); `rustup show` in the checkout installs it before make
+# runs, so the job never builds on an unpinned compiler — the instrument the
+# whole repo's cycle records are keyed to.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  ci-fast:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: install the pinned toolchain (rust-toolchain.toml)
+        run: rustup show
+      - name: ci-fast (fmt + uli-lite / uli-enc / flac-lite host suites)
+        run: make ci-fast
