@@ -367,6 +367,24 @@ ALBUM_SHORT_LOG := album-short-test.log
 ALBUM_STACK_ROM := album-stack-gate.gba
 ALBUM_STACK_LOG := album-stack-gate.log
 ALBUM_STACK_GUARANTEE_MIN := 1024
+# The **build-time** floor for the stack budget (HARDWARE-CRASH.md §14 "The stack-budget gate"):
+# `0x03007F00 − __iwram_end` must be at least this, checked on every `album-rom` build from the
+# same `size -A` listing the memory gate reads — no emulator, no album-specific term, because the
+# stack ceiling is call-graph-bounded and album-invariant (§14: content picks branches, it never
+# deepens the descent; the bake writes no `.iwram`). The floor is the declared worst-case stack
+# composite, rounded up to a 64 B multiple:
+#   2,432  `main`'s frame (measured 2026-12-07, W3.4a)
+# + 1,416  the decode descent D below the decode entry (§13/§14, `stack-probe`)
+# +   200  IRQ amplification: agb's push + the vblank/feeder handler tails (§14 "IRQ half")
+# +    68  the unsampled ASM-kernel band (`album-stack-gate`'s own term)
+# +   360  the hardware budget + jitter (§12: the cart's sampled low-water sits ~360 B deeper)
+# = 4,476 → 4,608.
+# What this gate cannot see — and why the runtime gates stay: placed geometry, not frame sizes.
+# A frame that grows inside an already-placed function may not move a section byte; that drift is
+# `album-stack-gate`'s (`guarantee ≥ 1,024`, mGBA) and the hog fixture's (the worst composite,
+# stated). The two are complementary: this refuses geometry drift before anything runs, on every
+# album; those catch depth drift the map cannot.
+ALBUM_STACK_BUDGET_MIN := 4608
 ALBUM_ART_LOG := album-art-test.log
 ALBUM_VIZ_LOG := album-viz-test.log
 
@@ -2561,9 +2579,12 @@ album-rom-build: toolchain-check
 	@$(SIZE) -A $(ALBUM_ROM_BIN) | grep -E '^(File|\.text|\.iwram|\.ewram|\.bss)'
 	@iwram=$$($(SIZE) -A $(ALBUM_ROM_BIN) | awk '$$3 >= 50331648 && $$3 < 50364416 { n += $$2 } END { print n + 0 }'); \
 	ewram=$$($(SIZE) -A $(ALBUM_ROM_BIN) | awk '$$3 >= 33554432 && $$3 < 33816576 { n += $$2 } END { print n + 0 }'); \
-	echo "  memory gate: iwram=$$iwram / 32768 B · ewram=$$ewram / 262144 B"; \
+	iwram_end=$$($(SIZE) -A $(ALBUM_ROM_BIN) | awk '$$3 >= 50331648 && $$3 < 50364416 { e = $$3 + $$2; if (e > m) m = e } END { print (m > 0 ? m : 50331648) }'); \
+	budget=$$((50364160 - iwram_end)); \
+	echo "  memory gate: iwram=$$iwram / 32768 B · ewram=$$ewram / 262144 B · stack budget=$$budget B (floor 0x$$(printf '%08X' $$iwram_end), SP 0x03007F00)"; \
 	[ "$$iwram" -le 32768 ] || { echo "album-rom: .iwram is $$iwram B of 32,768 — the codec's hot state does not fit beside the app; this is the memory gate, not a warning"; exit 1; }; \
-	[ "$$ewram" -le 262144 ] || { echo "album-rom: EWRAM sections are $$ewram B of 262,144 — the tables and the ring do not fit; this is the memory gate, not a warning"; exit 1; }
+	[ "$$ewram" -le 262144 ] || { echo "album-rom: EWRAM sections are $$ewram B of 262,144 — the tables and the ring do not fit; this is the memory gate, not a warning"; exit 1; }; \
+	[ "$$budget" -ge $(ALBUM_STACK_BUDGET_MIN) ] || { echo "album-rom: the stack budget is $$budget B, below the declared worst-case stack of $(ALBUM_STACK_BUDGET_MIN) B (main frame + decode descent + IRQ amplification + unsampled band + hardware budget; HARDWARE-CRASH.md §14) — placed .iwram has grown into the stack's room, and the crash this gate's floor exists to prevent is the one that arrives on hardware, not here; shrink the placed region (the #321 pattern: move a table to .ewram) or re-derive the floor from a fresh stack-probe measurement — never lower the floor to fit"; exit 1; }
 	@echo "  backend: $(BACKEND)"
 	@echo "  run: timeout -k 5 600 $(GBA_TEST_RUNNER) $(ALBUM_BACKEND_ROM) > $(ALBUM_ROM_RUN_LOG) 2>&1"
 	@echo "  judge by the log, never by the exit status. A Start-gated image with no scripted key ends"

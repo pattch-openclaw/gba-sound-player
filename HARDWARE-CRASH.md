@@ -1050,3 +1050,58 @@ asserts the split in both directions on every run — the FLAC arm's `cargo tree
 `uli-lite-gba`, and the ULI2 (default) graph must contain it, so the negative leg cannot pass
 vacuously if the dependency were ever dropped from both arms. A future edit that links
 `uli-lite-gba` into a shared or FLAC-reachable feature goes red there, by name.
+
+### The stack-budget gate — a build-time refusal against geometry drift, and why it is not album-scoped (2026-12-27)
+
+A sharp review of #321 asks the right question: moving PRE buys *margin*, not a *bound* — nothing at
+runtime stops a stack from crossing `__iwram_end` again. The GBA has no MPU, no guard pages, no
+canaries, and agb runs IRQ handlers on the interrupted code's SP (no separate IRQ stack). What
+bounds the stack is a **static** fact — the call graph is a DAG of fixed-size frames, so the worst
+case is a constant of a few kilobytes, independent of album, track count or content (§14 above:
+content picks *which* branches run and *how often*; it never deepens the descent — the hog breaches
+on silence). The question this gate answers is therefore not "will *this album* overflow IWRAM" —
+no album can; the bake writes no `.iwram` (assets/layout/glyphs land in ROM, EWRAM, VRAM) — but
+"**has this build's geometry eaten the stack's room?**", which is checkable at build time, on every
+album, with no emulator.
+
+**The gate.** Every `album-rom` build (hence every album, either codec) computes, from the same
+`size -A` listing the memory gate already reads:
+
+```
+stack budget = 0x03007F00 − __iwram_end        (SP the BIOS hands over; the region's last 256 B are BIOS-reserved)
+```
+
+and refuses by name if the budget falls below `ALBUM_STACK_BUDGET_MIN` = **4,608 B** — the declared
+worst-case stack composite, rounded up to a 64 B multiple, sourced entirely from measurements of
+record:
+
+| term | B | source |
+|---|---|---|
+| `main`'s frame (product) | 2,432 | measured 2026-12-07, W3.4a |
+| decode descent D below the decode entry | 1,416 | §13/§14, `stack-probe` |
+| IRQ amplification (agb push + vblank/feeder tails) | ~200 | §14 "IRQ half" |
+| unsampled ASM-kernel band | 68 | `album-stack-gate`'s own term |
+| hardware budget + jitter | ~360 | §12 (the cart's sampled low-water sits ~360 B deeper than mGBA's) |
+| **composite** | **4,476 → 4,608** | |
+
+Current geometry: `.iwram` 24,072 B, floor `0x03005E08`, **budget 8,440 B** — 3.8 KB above the
+floor. The pre-#321 geometry (26,120 B placed) would have answered budget 6,392 — also above it,
+and correctly so: the product's measured worst case fit pre-fix on mGBA; the crash was the hardware
+IRQ-phase event the hog fixture *states*, and the hog is a fixture worse than the product, not a
+product claim. This gate's job is the drift in between: a table moved back into `.iwram`, code
+added to the hot section, a frame that grows the placed region — any of which shrinks the budget
+toward the composite and goes red **before** anything runs.
+
+**What it cannot see, and why the runtime gates stay.** The map knows placed geometry, not frame
+sizes: a frame that grows inside an already-placed function may not move a section byte. That drift
+is `album-stack-gate`'s (`guarantee ≥ 1,024`, mGBA) and the hog fixture's (the worst composite,
+stated, content-independent). The two layers are complementary, not redundant: **this** refuses
+geometry drift for free on every build; **those** catch depth drift the map cannot. The composite
+is a measurement product, so it moves only by a fresh `stack-probe` reading — the refusal text says
+so, and forbids lowering the floor to fit.
+
+**Falsification (2026-12-27, recorded):** a 4,096 B `#[used]` stub placed in `.iwram` (the
+`#[used]` is load-bearing — an unreferenced static is dropped by `--gc-sections`, and the first
+falsification attempt passed green for exactly that reason) moved the floor to `0x03006E08` and the
+budget to 4,344 B; `make album-rom` exited 2 with the rule named. The stub was removed; the clean
+tree answers budget 8,440 B, exit 0.
