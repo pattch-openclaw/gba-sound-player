@@ -1,30 +1,39 @@
 name: ci-fast
 
-# The fast per-push gate: `make ci-fast` + `make album-geometry-test`, and
-# nothing slower.
+# The per-push gate, sized to the repo's 1–2 minute CI bar (measured
+# 2026-12-27 on cold runners; two parallel jobs so the wall clock is the
+# slower job, not the sum):
 #
-# Per-push set (measured 2026-12-27):
-#   - ci-fast: the format gate + the host suites of uli-lite, uli-enc and
-#     flac-lite (~2 min; the encode/ROM world never enters this step).
-#   - album-geometry-test: the #224 class — bin breakage, geometry pins,
-#     codec separation — compiles the album bin for BOTH ROM triples and
-#     runs the pairing legs. 18 s warm on a host; on CI it is bake + 18 s,
-#     because the generated assets.rs/layout.rs/glyphs.rs are gitignored and
-#     the bake is the target's prerequisite. The bake's ULI2 encode is the
-#     only slow part (6–9 min) and is cached below, keyed on the sources,
-#     the prep scripts and the encoder src: steady-state per-push is ~5–6
-#     min; an audio-changing run pays the encode once, then caches.
+#   fast      — `make ci-fast`: the format gate plus the host suites of
+#               uli-lite, uli-enc and flac-lite. Step measured 86 s and
+#               102 s on two cold runs (the compile variance is the whole
+#               step); with checkout + toolchain the job is ~100–125 s.
+#   geometry  — `make album-geometry-test`: the #224 class (bin breakage,
+#               geometry pins, codec separation), behind the ULI2 encode
+#               cache. 49 s on a cache hit (bake hit + two ROM-triple
+#               compiles + the host legs); the 13 min 20 s cold run was
+#               encode-dominated, and the encode runs once per audio or
+#               encoder change, then caches.
 #
-# Deliberately NOT here: album-stack-gate (~4 min measured; nightly or
-# on-label per #238's 2026-12-27 reframe), the album emulator gates and the
-# hog fixture (minutes to tens of minutes — local gates; their value is a
-# maintainer's calibration, not a runner's), and clippy (the album bin
-# carries warnings today; that is a cleanup project, not a gate).
+# Wall clock ≈ the slower job ≈ 1.7–1.9 min. If a run ever exceeds the bar,
+# the first lever is splitting `fast` into a matrix (fmt+uli-enc /
+# uli-lite+flac-lite) so the uli-enc compile stops setting the wall; the
+# second is moving the uli-enc suite to the nightly leg.
+#
+# What is NOT per-push, with the measurement day's numbers behind each:
+#
+#   - album-stack-gate (~4 min measured twice): cannot fit the bar in any
+#     configuration. Nightly / on-label per #238's 2026-12-27 reframe — it
+#     guards the hardware-crash fix's margin, so it runs automatically
+#     somewhere — or local-only if nightly is also ruled out.
+#   - The album emulator gates and the hog fixture: local gates, minutes to
+#     tens of minutes. Their value is a maintainer's calibration (the hog's
+#     seat, the cart margin), not a runner's.
 #
 # The pinned toolchain comes from rust-toolchain.toml (nightly-2026-09-04 +
-# rust-src/rustfmt); `rustup show` in the checkout installs it before make
-# runs, so the job never builds on an unpinned compiler — the instrument the
-# whole repo's cycle records are keyed to.
+# rust-src/rustfmt); `rustup show` installs it in each job before make runs,
+# so neither job builds on an unpinned compiler — the instrument the whole
+# repo's cycle records are keyed to.
 
 on:
   push:
@@ -32,7 +41,20 @@ on:
   pull_request:
 
 jobs:
-  ci-fast:
+  fast:
+    runs-on: ubuntu-latest
+    steps:
+      # No `lfs: true` here: this job never bakes, so the ~149 MB LFS audio
+      # is dead weight. The geometry job carries its own LFS checkout.
+      - uses: actions/checkout@v4
+
+      - name: install the pinned toolchain (rust-toolchain.toml)
+        run: rustup show
+
+      - name: ci-fast (fmt + uli-lite / uli-enc / flac-lite host suites)
+        run: make ci-fast
+
+  geometry:
     runs-on: ubuntu-latest
     steps:
       # The source audio (assets/sound/*.wav, ~149 MB) is Git LFS; checkout
@@ -48,9 +70,9 @@ jobs:
 
       # The ULI2 encode cache the bake itself maintains (keyed inside by
       # sha256 over the padded sources, the prep scripts, the encoder binary
-      # and the knobs). actions/cache keeps it warm across runs so the
-      # geometry leg's bake is a cache hit on every run that does not touch
-      # audio or the encoder; a miss re-encodes once and repopulates.
+      # and the knobs). actions/cache keeps it warm across runs so this
+      # job's bake is a cache hit on every run that does not touch audio or
+      # the encoder; a miss re-encodes once and repopulates.
       - name: cache the ULI2 encode cache
         uses: actions/cache@v4
         with:
@@ -67,19 +89,16 @@ jobs:
         run: pip install numpy scipy soundfile fonttools pillow
 
       # The bake shells out to ffmpeg twice: album_art.py decodes the cover
-      # art, uli_prep.py decodes/resamples the source audio on an encode-cache
-      # miss. The hosted runner's image does not carry ffmpeg on PATH (the
-      # 2026-12-27 first run died on FileNotFoundError in album_art.py), and
-      # the art leg runs even on a cache hit. The pinned 7.0.2 static build
-      # this host uses is not needed here: the geometry leg asserts geometry,
-      # not stream bytes, so the distro ffmpeg is sufficient.
+      # art, uli_prep.py decodes/resamples the source audio on an
+      # encode-cache miss. The hosted image carries no ffmpeg on PATH (the
+      # first run died on FileNotFoundError in album_art.py), and the art
+      # leg runs even on a cache hit. The pinned 7.0.2 static build this
+      # host uses is not needed here: the geometry leg asserts geometry, not
+      # stream bytes, so the distro ffmpeg is sufficient.
       - name: ffmpeg for the album bake (cover decode + prep)
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg
-
-      - name: ci-fast (fmt + uli-lite / uli-enc / flac-lite host suites)
-        run: make ci-fast
 
       - name: album-geometry-test (both ROM triples; bake behind the encode cache)
         run: make album-geometry-test
