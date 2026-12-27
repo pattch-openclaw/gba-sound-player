@@ -960,8 +960,11 @@ PRE-EWRAM-rest-in-ROM arm — so a moved table belongs in EWRAM, not back in ROM
 
 **What this is not.** It is the first cut of the margin work, not the whole of it, and not a claim
 that every cart is now safe: it buys back 2,048 B against a ~852 B cart-calibrated requirement
-(2.4×), witnessed on the fixture and on mGBA — the cart pass is the reporter's to confirm, as it was
-for #328. If a cart still crashes, the measured follow-up is **PRE+POST** (4,096 B, +10,240 c, product
+(2.4×). **Cart pass confirmed 2026-12-27** — the reporter ran `album-stack-hog.gba` from this cut
+on a real cart: the instantaneous pre-fix crash is gone, audio plays through to the end, and the
+screen reaches `PASSED` — §14's post-fix bar met on the machine that calibrated the breach (#328).
+The fallback below stays recorded as a contingency, not a pending step. If a *different* cart still
+crashes, the measured follow-up is **PRE+POST** (4,096 B, +10,240 c, product
 93.8% — still under the cap, 1.2 points of margin); PRE+POST+WIN busts it (95.7%). The optional
 `.iwram` shock absorber remains deferred — mitigation, not a fix. §14's sequencing holds: the fixtures
 are the bar, and this cut clears the one calibrated to die. **The full per-instance triage of the
