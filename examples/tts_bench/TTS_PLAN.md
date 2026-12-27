@@ -222,17 +222,26 @@ uncanny-valley naturalness: it matches the platform's aesthetic and doesn't prom
 
 #### Concrete next steps for Track A (SAM)
 
-1. **Audit `rustsam` for no_std compatibility.** If it's already no_std or easily made so, vendor it as
-   an alternative backend alongside glottis. The existing `TtsSource` seam means both can coexist behind
-   feature flags (`backend-sam`, `backend-glottis`).
+1. ~~**Audit `rustsam` for no_std compatibility.**~~ ✅ Done (2026-12-27).
+   **Result: not suitable as-is.** Uses `std::collections::HashMap`, `once_cell::Lazy`, and `std::error::Error`.
+   Output is u8 (not i16). Renderer is table-driven (pre-computed waveforms, not real-time filters).
+   See [`findings/FINDINGS-RUSTSAM-AUDIT.md`](findings/FINDINGS-RUSTSAM-AUDIT.md) for the full audit.
+   **Recommendation: port from rustsam as reference**, copying its tables verbatim and rewriting the
+   reciter/parser/renderer for no_std + i16 output. Expected effort: ~2–3 days for a working prototype.
 
-2. **If rustsam isn't suitable**, port SAM directly from the C reference (vidarh/SAM or s-macke/SAM).
-   The algorithm is well-documented, the ruleset is ~30 rules, and the synthesis path is 2–3 formant
-   filters + buzz/hiss. This is a few hundred lines of Rust, not a vendored dependency.
+2. **Port SAM using rustsam as reference.** Copy the sample tables (~500 lines of hex data), port the
+   reciter (~30 rules, replace HashMap with sorted array), port the parser (~970 lines, mostly mechanical),
+   and write a minimal renderer that produces i16 samples. Wire into `TtsSource` behind `backend-sam`.
 
 3. **Measure before committing.** Build a minimal SAM-style synthesizer prototype (even just the DSP path,
    no T2P) and measure c/sample on mGBA. If it's under 1,000 c/sample at 22 kHz, the approach is validated
    and real-time is feasible with the flowing producer architecture.
+
+**Sample rate note**: rustsam's native rate is 22,050 Hz (tuned to its timetable). The user suggested
+16 kHz or 32 kHz might work. Analysis: 22 kHz is likely fine if the engine is real-time at that rate
+(the table-driven approach should be well under 1,000 c/sample). 16 kHz would reduce cost ~30% but
+requires re-deriving TIMETABLE. 32 kHz would increase quality but also cost. **Start at 22 kHz**; change
+only if measurement shows it's necessary.
 
 4. **Land Track 1 (flowing producer) against the SAM backend.** With ~500 c/sample, synthesis fits well
    within one audio period (23.2 ms × 16.78 MHz = ~390k cycles per period; 512 samples × 500 = 256k).
@@ -390,12 +399,18 @@ The profiling ladder is complete. The direction is set: **SAM first, glottis lat
 5. ~~**Complete the sentence-length sweep** (PR #336).~~ ✅ Done — all 12 rows complete; cost confirmed
    at ~30,000 c/sample for glottis.
 6. ~~**Test IWRAM placement** (PR #336).~~ ✅ Done — eliminated by measurement (zero effect).
-7. **Audit `rustsam` for no_std compatibility.** Check its dependencies, allocator usage, and whether
-   it compiles for thumbv4t-gba. If yes, vendor it behind a `backend-sam` feature flag.
-8. **If rustsam isn't suitable, port SAM from C.** Use vidarh/SAM (cleaned-up port) as the reference.
-   The algorithm is ~30 T2P rules + 2–3 formant filters + buzz/hiss source. A few hundred lines of Rust.
+7. ~~**Audit `rustsam` for no_std compatibility.**~~ ✅ Done (2026-12-27). Not suitable as-is
+   (std dependencies, u8 output, table-driven renderer). See
+   [`findings/FINDINGS-RUSTSAM-AUDIT.md`](findings/FINDINGS-RUSTSAM-AUDIT.md).
+   **Recommendation: port from rustsam as reference** — copy tables, rewrite reciter/parser/renderer
+   for no_std + i16. Expected effort: ~2–3 days.
+8. **Port SAM using rustsam as reference.** Copy sample tables (~500 lines hex), port reciter (~30 rules,
+   replace HashMap with sorted array), port parser (~970 lines, mechanical), write minimal renderer
+   producing i16 samples. Wire into `TtsSource` behind `backend-sam`.
 9. **Prototype and measure.** Build a minimal SAM DSP path (no T2P yet, just phoneme input → samples)
    and measure c/sample on mGBA. Target: < 1,000 c/sample at 22 kHz. If met, real-time is validated.
+   **Sample rate**: start at 22 kHz (rustsam's native rate); 16 kHz or 32 kHz only if measurement
+   shows it's necessary (see audit findings for the tradeoffs).
 10. **Land Track 1 (flowing producer) against the SAM backend.** With ~500 c/sample, synthesis fits within
     one audio period. The ring stays fed without pre-rendering. This is the product path.
 11. **Add T2P and features.** Voice presets, speed/pitch/throat/mouth controls, Italian support.

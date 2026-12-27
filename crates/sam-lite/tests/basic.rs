@@ -1,0 +1,30 @@
+//! Basic smoke tests for sam-lite.
+
+#[test]
+fn speaks_hello() {
+    let samples = sam_lite::speak("hello", 100, 127, 127, 80).unwrap();
+    assert!(!samples.is_empty(), "should produce samples");
+    // "hello" at 22050 Hz should be roughly 0.3-1.0 seconds = 6600-22000 samples
+    assert!(samples.len() > 1000, "too few samples: {}", samples.len());
+    assert!(samples.len() < 50000, "too many samples: {}", samples.len());
+}
+
+#[test]
+fn empty_text_produces_no_samples() {
+    let samples = sam_lite::speak("", 100, 127, 127, 80).unwrap();
+    assert!(samples.is_empty(), "empty text should produce no samples");
+}
+
+#[test]
+fn output_is_not_silent() {
+    let samples = sam_lite::speak("test", 100, 127, 127, 80).unwrap();
+    let has_nonzero = samples.iter().any(|&s| s != 0);
+    assert!(has_nonzero, "output should not be all zeros");
+}
+
+#[test]
+fn different_text_produces_different_output() {
+    let a = sam_lite::speak("hello", 100, 127, 127, 80).unwrap();
+    let b = sam_lite::speak("world", 100, 127, 127, 80).unwrap();
+    assert_ne!(a.len(), b.len(), "different text should produce different lengths");
+}
