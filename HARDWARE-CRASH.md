@@ -907,3 +907,61 @@ build-dependent while the breach is not — the gate's `margin <= 0` assertion h
 is unchanged. (The stale "cart calibration is the remaining half" echo in
 `album-stack-hog-test` is corrected in the same change; the calibration landed with #328, and the
 remaining half is #321's post-fix pass.)
+
+### Landed (2026-12-27): #321's first cut — one table to `.ewram` (the `ewram-tables` arm)
+
+The geometry survey that preceded this cut closed the two levers §14 first listed: there is no fat
+decode frame to shrink (the dense escapes take the two *thinnest* functions on the path — `huff_slow`
+16 B, `eg_slow` 32 B — against `decode_frame`'s 196 B and `dec_chan`'s ~172 B, and the composite
+static worst is ≈ 720 B against a ≈ 2.2 KB decode-entry margin), and the relocation lever is closed
+by measurement too: everything left in `.iwram` is hot (gotcha 13). What the survey did *not* price
+is the synthesis tables — ~10 KB assumed hot because the C reference keeps them in IWRAM. It is the
+one block with slack, so this cut prices it.
+
+**The arm.** A fourth placement arm in `uli-lite-gba` (`ewram-tables`, now the default): TW stays in
+`.iwram` (the measured hot table — ~6.2 cycles per twiddle load outside it, cd2a771; only 2,016 B),
+and **PRE alone** (2,048 B) moves to `.ewram`. POST/WIN/PERM stay in `.iwram`. The arm is precedence-
+ordered behind the explicit `iwram-tables` and `iwram-tw` arms, so both older A/B arms still reproduce.
+
+**The price, measured per table** (same-image A/B, `uli_bench` fixture corpus, worst `prod8` frame;
+each arm is the all-`.iwram` baseline with exactly one table moved):
+
+| table | size | EWRAM penalty (c/frame) | c per byte |
+|---|---|---|---|
+| PRE  | 2,048 B | +5,120 | 2.5 |
+| POST | 2,048 B | +5,120 | 2.5 |
+| WIN  | 2,048 B | +5,120 | 2.5 |
+| PERM |   512 B | +1,024 | 2.0 |
+| all four | 6,656 B | **+16,384** | — |
+
+The decomposition is self-consistent (3 × 5,120 + 1,024 = 16,384 = the all-four arm's measured
+delta). Against the product's 13,516 c of headroom to the 95% cap (235,520 → 249,036): all four
+would push the frame to **96.1% and bust the cap**; PRE alone costs +5,120 c and is the **smallest
+subset that clears both bars** — ≥ 2× the stack requirement and ≥ 2 points under the cycle cap.
+(EWRAM is also cheaper than cartridge for these tables — the all-four-EWRAM arm beat the
+PRE-EWRAM-rest-in-ROM arm — so a moved table belongs in EWRAM, not back in ROM.)
+
+**What it bought (all measured on the merged-tree build, 2026-12-27):**
+
+- **Memory gate** (`make album-rom`): `.iwram` 26,120 → **24,072 B** (−2,048 = PRE), of 32,768;
+  stack budget 6,392 → **8,440 B**. `ewram` 132,280 / 262,144.
+- **Producer frame** (`make album-test`, product album, ULI2 arm): 235,520 → **241,152 c (+5,632)
+  = 92.0%** of the 262,144 period — under the 249,036 (95%) cap with 3.0 points of margin.
+  `underflows=0`, `coalesced=0 late=0`, every content proof MATCH, `verdict PASSED`.
+- **The hog fixture — the post-fix pass, §14's bar.** The unchanged 3,456 B seat that breached by
+  60 B now clears the lifted floor: `hog: seat=3456 entry=0x03006618 floor=0x03005E54 margin=1988`
+  (floor rose exactly PRE's 2,048 B, 0x03006654 → 0x03005E54), and the seated decode path **reaches
+  `verdict PASSED`** where it died in the first window before. `guarantee=1528` ≥ the 1,024 bound.
+  The gate's assertions inverted with it — from *witness the breach* (`margin <= 0`, dead run) to
+  *guard the fix* (`margin > 0`, verdict reached) — so a revert of this arm re-seats the breach and
+  reddens `album-stack-hog-test`. The seat is never re-sized: `BYTES` stays at §13's measured 3,456 B.
+- **Bit-exactness**: the bench's int8/int16 pins PASS on every arm (placement cannot change decoded
+  output; the pins witness it on-target), and `album-test`'s content proofs MATCH.
+
+**What this is not.** It is the first cut of the margin work, not the whole of it, and not a claim
+that every cart is now safe: it buys back 2,048 B against a ~852 B cart-calibrated requirement
+(2.4×), witnessed on the fixture and on mGBA — the cart pass is the reporter's to confirm, as it was
+for #328. If a cart still crashes, the measured follow-up is **PRE+POST** (4,096 B, +10,240 c, product
+93.8% — still under the cap, 1.2 points of margin); PRE+POST+WIN busts it (95.7%). The optional
+`.iwram` shock absorber remains deferred — mitigation, not a fix. §14's sequencing holds: the fixtures
+are the bar, and this cut clears the one calibrated to die.

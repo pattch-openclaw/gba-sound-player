@@ -3261,37 +3261,39 @@ album-stack-hog-rom: album-short-bake
 	agb-gbafix $(ALBUM_ROM_BIN) -o $(ALBUM_STACK_HOG_ROM)
 	@ls -l $(ALBUM_STACK_HOG_ROM)
 	@echo "  the mGBA witness is 'make album-stack-hog-test'; on a cart the screen is the log."
-	@echo "  calibrate once (§14): the current build must die within seconds — the 'hog:' line seats it;"
-	@echo "  after #321's margin work the same fixture must survive: the recovered budget is the pass."
+	@echo "  calibrated once (§14): the pre-fix build died within seconds (the 'hog:' line seats it;"
+	@echo "  cart-confirmed 2026-12-26, #328); #321's first cut (PRE → .ewram) landed 2026-12-27, so the"
+	@echo "  fixture now survives — the gate guards the fix, and a revert re-seats the breach."
 
-# The fixture's mGBA leg — the seat and the death, proved here before either goes to a cart. It
-# asserts the fixture's two claims: (1) the `hog:` line seats the decode entry **at or below**
-# `__iwram_end` (`margin <= 0`), so the breach is seated before any decode path runs and no
-# content can save the build; (2) the run **never reaches its verdict** — it dies in the first
-# decode window, the §13 shape. A pass is a dead run: the runner ends at the leash (exit 124) or
-# on whatever fault the smashed codec produces, and the log's last lines are the record. If the
-# seat goes red, the fixture no longer breaches deterministically — re-size `BYTES` with a
-# measurement (§13's table, or the cart calibration run), never to make a number look better.
+# The fixture's mGBA leg — now the fix's guard, not the breach's witness. The fixture is unchanged
+# (the same 3,456 B seat, calibrated to die pre-fix on both machines, #328); what changed is the
+# floor under it: #321's first cut (PRE to `.ewram`, the `ewram-tables` arm) lifted `__iwram_end`
+# by 2,048 B, so the seat that breached by 60 B now sits clear of it and the seated decode path
+# reaches its verdict. The gate asserts the post-fix shape: (1) the `hog:` line seats the decode
+# entry **above** `__iwram_end` (`margin > 0`) — the recovered budget is real; (2) the run **reaches
+# its verdict** — the seated path survived, §14's post-fix pass. A revert of the stack-headroom arm
+# re-seats the breach (margin <= 0, dead run) and reddens this. The seat is never re-sized to suit:
+# `BYTES` stays at §13's measured 3,456 B, so a green run here is the fix's doing, not a smaller hog.
 album-stack-hog-test: album-stack-hog-rom toolchain-check
 	@status=0; \
 	  timeout -k 5 120 $(GBA_TEST_RUNNER) $(ALBUM_STACK_HOG_ROM) > $(ALBUM_STACK_HOG_LOG) 2>&1 || status=$$?; \
-	  echo "album-stack-hog-test: the runner exited $$status (124 = the leash; a dead run is the pass)"; \
+	  echo "album-stack-hog-test: the runner exited $$status (124 = the leash; a surviving run loops past it, so the log's verdict is the witness)"; \
 	  grep -q '^\[album-rom\] hog: seat=' $(ALBUM_STACK_HOG_LOG) \
 	    || { echo "album-stack-hog-test: no 'hog:' line — the fixture did not run; see $(ALBUM_STACK_HOG_LOG)"; exit 1; }; \
 	  marg=$$(sed -n 's/^\[album-rom\] hog: .* margin=\(-\?[0-9][0-9]*\) .*/\1/p' $(ALBUM_STACK_HOG_LOG) | head -1); \
 	  [ -n "$$marg" ] \
 	    || { echo "album-stack-hog-test: the 'hog:' line carries no margin= — see $(ALBUM_STACK_HOG_LOG)"; exit 1; }; \
-	  [ "$$marg" -le 0 ] \
-	    || { echo "album-stack-hog-test: the decode entry is seated $$marg B above __iwram_end — the hog did not seat the breach (margin must be <= 0 so every decode path crosses on the first frame); re-size BYTES in src/album_play_main/stack_hog.rs with a measurement; see $(ALBUM_STACK_HOG_LOG)"; exit 1; }; \
-	  if grep -q 'verdict PASSED' $(ALBUM_STACK_HOG_LOG); then \
-	    echo "album-stack-hog-test: the run reached its verdict — the fixture did not breach; the seat or the hog is wrong, and a fixture that never failed is not a falsifier"; exit 1; \
+	  [ "$$marg" -gt 0 ] \
+	    || { echo "album-stack-hog-test: the decode entry is seated $$marg B at or below __iwram_end — the stack-headroom arm (#321, PRE to .ewram) did not lift the floor above the hog's 3,456 B seat, so the fixture still breaches; the recovered budget is not real; see $(ALBUM_STACK_HOG_LOG)"; exit 1; }; \
+	  if ! grep -q 'verdict PASSED' $(ALBUM_STACK_HOG_LOG); then \
+	    echo "album-stack-hog-test: the seated hog did NOT reach its verdict — the run died in the decode window; the recovered budget is not enough for the seated decode path to survive (§14's post-fix pass is unmet); see $(ALBUM_STACK_HOG_LOG)"; exit 1; \
 	  fi; \
 	  grep '^\[album-rom\] FAIL' $(ALBUM_STACK_HOG_LOG) | head -3 || true; \
 	  sed -n 's/^\[album-rom\] hog: /  hog: /p' $(ALBUM_STACK_HOG_LOG)
-	@echo "album-stack-hog-test passed: the fixture seated the decode entry at or below __iwram_end and the"
-	@echo "  run died in the first decode window — §13's mechanism, witnessed on both machines (the cart"
-	@echo "  calibration landed 2026-12-26, #328); the remaining half is #321's post-fix pass: the same"
-	@echo "  fixture must survive once the recovered budget is real (§14)."
+	@echo "album-stack-hog-test passed: the fixture's unchanged 3,456 B seat now sits above __iwram_end and"
+	@echo "  the seated decode path reaches its verdict — §13's mechanism, fixed. #321's first cut (PRE to"
+	@echo "  .ewram) bought back 2,048 B of .iwram, lifting the floor above the seat that breached by 60 B"
+	@echo "  before the fix (#328's cart calibration). A revert of that arm re-seats the breach and reddens this."
 
 # Which file the two album images are written to, for a caller that copies one (the album generator,
 # RB-1.4): `make -s album-print-rom [AUDITED=1] [BACKEND=…]` prints `album-rom`'s name under AUDITED=1
