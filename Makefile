@@ -2754,9 +2754,13 @@ album-short-test: album-short-bake toolchain-check
 # depend on album length, and the short fixture keeps the gate to a minute) — with `stack-probe` and
 # nothing else diagnostic: no `crash-probe`, no `deep-audit`, the lightest build that plays.
 #
-# The verdict line carries the per-path minima, the deepest sampled SP, the floor, and `guarantee=`
-# — the deepest sampled margin minus the unsampled hand-written-kernel band (`band=68`, the ASM
-# prologues the sampler cannot see). The gate bounds `guarantee` by `ALBUM_STACK_GUARANTEE_MIN`,
+# The verdict line carries the per-path minima (the four decode paths plus the two IRQ handler
+# entries — `vblank=`, `feeder=`, #321's first piece), the deepest sampled SP, the floor, and
+# `guarantee=` — the deepest sampled margin minus the unsampled hand-written-kernel band (`band=68`,
+# the ASM prologues the sampler cannot see) — plus `transient=`, the sampled high-water across all six
+# slots (the conservative composite of the fatal total; the unsampled handler tails are priced in
+# HARDWARE-CRASH.md §14's geometry table, not folded in here). The gate bounds `guarantee` by
+# `ALBUM_STACK_GUARANTEE_MIN`,
 # set from the measured high-water with the hardware budget below it (the cart's sampled low-water
 # sits ~360 B deeper than mGBA's — HARDWARE-CRASH.md §12). A `never` on any path is the content's
 # fact, not a failure: a sparse album may never take the escapes, and the §14 worst-case fixture is
@@ -3285,8 +3289,9 @@ album-stack-hog-test: album-stack-hog-rom toolchain-check
 	  grep '^\[album-rom\] FAIL' $(ALBUM_STACK_HOG_LOG) | head -3 || true; \
 	  sed -n 's/^\[album-rom\] hog: /  hog: /p' $(ALBUM_STACK_HOG_LOG)
 	@echo "album-stack-hog-test passed: the fixture seated the decode entry at or below __iwram_end and the"
-	@echo "  run died in the first decode window — §13's mechanism, witnessed on the mGBA leg; the cart"
-	@echo "  calibration (once, against the current build) is the remaining half (§14)."
+	@echo "  run died in the first decode window — §13's mechanism, witnessed on both machines (the cart"
+	@echo "  calibration landed 2026-12-26, #328); the remaining half is #321's post-fix pass: the same"
+	@echo "  fixture must survive once the recovered budget is real (§14)."
 
 # Which file the two album images are written to, for a caller that copies one (the album generator,
 # RB-1.4): `make -s album-print-rom [AUDITED=1] [BACKEND=…]` prints `album-rom`'s name under AUDITED=1

@@ -25,12 +25,16 @@
 //! the true peak by at most that band; the app prints the band beside the number
 //! so the margin work (#321) can size against the conservative figure.
 //!
-//! ## Single writer
+//! ## Single writer, per slot
 //!
-//! Decode runs in the main-loop context only — the producer and the boot prefill;
-//! the IRQ handlers (vblank, feeder) never decode. So `MIN_SP` has one writer, the
-//! same argument `SLOW_HITS` in `decoder.rs` relies on. Volatile reads and writes
-//! keep the comparison from being folded away; ARMv4T has no `Processor::AtomicU32`
+//! Two writer contexts, disjoint slots: the decode ids are written in main-loop
+//! context (the producer and the boot prefill — the IRQ handlers never decode),
+//! and the handler ids are written in IRQ context (the vblank and feeder
+//! handlers' entries). Each slot has exactly one writer for the life of a run,
+//! the same argument `SLOW_HITS` in `decoder.rs` relies on, applied per slot.
+//! The reader (the print line) reads all slots from main-loop context; an aligned
+//! 32-bit volatile read is atomic on ARM7TDMI. Volatile reads and writes keep the
+//! comparison from being folded away; ARMv4T has no `Processor::AtomicU32`
 //! (no `LDREX`/`STREX` on an ARM7TDMI), so the static is accessed through
 //! `addr_of!`/`addr_of_mut!` with volatile primitives, exactly as there.
 //!
@@ -42,10 +46,19 @@
 //! | [`CHAN`] | `chan` | [`dec_chan`](crate::decoder) entry — the per-channel entropy decoder, the deepest Rust frame on the path |
 //! | [`EG_SLOW`] | `eg_slow` | the escape slow path under `dec_chan` |
 //! | [`HUFF_SLOW`] | `huff_slow` | the long-code search under `dec_chan` |
+//! | [`VBLANK`] | `vblank` | the vblank handler's entry — the IRQ half of the fatal total |
+//! | [`FEEDER`] | `feeder` | the timer1 audio feeder's entry — the other IRQ chain |
 //!
 //! The synthesis kernels (`pre`/`fft`/`ms`/`post`/`ola`) are `#[inline]` wrappers
 //! over the ASM kernels on the product path, so they have no frame of their own to
 //! sample; their descent is the ASM band above.
+//!
+//! The handler entries name the **top** of each IRQ frame; the handler's own frame
+//! and the inlined bodies below it are not separately sampled. Their static bounds
+//! are measured (HARDWARE-CRASH.md §14, the geometry table): the vblank chain is
+//! ≈ 116 B total from the interrupted SP (trampoline 20 + dispatch ≈ 16 + handler
+//! frame 56 + sampler 24), the feeder ≈ 124 B. The fatal total is the deeper of
+//! the decode half's minimum and (handler entry − the chain's tail).
 
 /// The decode entry: [`GbaDecoder::decode_frame`](crate::decoder::GbaDecoder::decode_frame).
 pub const FRAME: usize = 0;
@@ -55,15 +68,24 @@ pub const CHAN: usize = 1;
 pub const EG_SLOW: usize = 2;
 /// The long-code Huffman search (`huff_slow`), under `dec_chan`.
 pub const HUFF_SLOW: usize = 3;
+/// The vblank handler's entry (`album_player`'s vblank handler). The IRQ half of
+/// the fatal total: the handler stacks on whatever SP the interrupted code left
+/// (§13 fact 2 — it is the handler's frame, not the decode, that touched the
+/// guard band).
+pub const VBLANK: usize = 4;
+/// The timer1 audio feeder's entry — the other IRQ chain, and the one no
+/// instrument had named before this pair landed.
+pub const FEEDER: usize = 5;
 
 /// The number of sample points.
-pub const POINTS: usize = 4;
+pub const POINTS: usize = 6;
 
 /// The sample-point names, in id order — what the app's print line labels them by.
-pub const NAMES: [&str; POINTS] = ["frame", "chan", "eg_slow", "huff_slow"];
+pub const NAMES: [&str; POINTS] = ["frame", "chan", "eg_slow", "huff_slow", "vblank", "feeder"];
 
 /// The lowest SP each path has been seen at. `u32::MAX` = never sampled.
-/// One writer: the main-loop context (see the module header).
+/// One writer per slot: the decode ids in main-loop context, the handler ids in
+/// IRQ context (see the module header).
 static mut MIN_SP: [u32; POINTS] = [u32::MAX; POINTS];
 
 /// Record the current SP as a candidate for path `id`'s high-water.
@@ -79,8 +101,9 @@ pub fn sample(id: usize) {
     // SAFETY: reading the stack pointer has no side effects.
     unsafe { core::arch::asm!("mov {}, sp", out(reg) sp) };
     unsafe {
-        // SAFETY: single writer (the main-loop context; IRQ handlers never
-        // decode), and `id` is one of the constants above at every call site.
+        // SAFETY: one writer per slot (the decode ids in main-loop context, the
+        // handler ids in IRQ context), and `id` is one of the constants above at
+        // every call site.
         let base = core::ptr::addr_of_mut!(MIN_SP) as *mut u32;
         let slot = base.add(id);
         let cur = core::ptr::read_volatile(slot);
@@ -93,8 +116,9 @@ pub fn sample(id: usize) {
 /// The per-path minima as seen so far; `u32::MAX` = path never sampled.
 pub fn minima() -> [u32; POINTS] {
     unsafe {
-        // SAFETY: single writer (the main-loop context) and this is called from
-        // it too; the reads are volatile so the values are as written.
+        // SAFETY: one writer per slot, and this is called from main-loop context
+        // (the decode ids' writer); the reads are volatile and aligned, so they
+        // are atomic on ARM7TDMI and the values are as written.
         let base = core::ptr::addr_of!(MIN_SP) as *const u32;
         let mut out = [0u32; POINTS];
         let mut i = 0;

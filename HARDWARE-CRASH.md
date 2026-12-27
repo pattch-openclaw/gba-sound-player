@@ -799,3 +799,111 @@ the machine that crashes is not a falsifier* — this one has now failed on both
 the hog sits past (plus the ~360 B hardware budget, §12), and the recovered budget is what makes the
 same fixture survive. Until then this fixture is a red gate on the current build — by design: that
 redness is the bar #321 is measured against, now witnessed on a cart as well as on mGBA.
+### Landed (2026-12-26): the IRQ half of the transient — #321's first piece
+
+The margin work's first piece was to size the fatal total before cutting it, and the sizing found
+two things: a geometry that rules out the obvious lever, and an instrument gap that had to close
+first. Both are landed; the cut is picked from the attributed numbers, not before them.
+
+**The geometry (measured, product build, disassembly of `album-stack-gate`'s ELF).** Every frame
+on both halves of the fatal total, in bytes:
+
+| half | frame | frame size |
+|---|---|---|
+| decode | `GbaDecoder::decode_frame` | 196 (push 40 + `sub sp, #156`) |
+| decode | `dec_chan` | ~172 (push 40 + `sub sp, #132`) |
+| decode | `eg_slow` | 32 (push 8, no locals) |
+| decode | `huff_slow` | 16 (push 4, **no locals** — all in registers) |
+| decode | `uli_fft_arm_v5` | 68 (= `ASM_BAND_B`; push 36 + `sub sp, #32`) |
+| decode | `uli_lite_gba::ola` | 56 (push 40 + `sub sp, #16`) |
+| decode | `ola_kernel` (ROM text) | ~120 (push 20 + push 20 + `sub sp, #92`) |
+| IRQ | trampoline (`InterruptHandler`) | 20 |
+| IRQ | dispatch glue | ~16 |
+| IRQ | `vblank` handler | 56 (push 20 + `sub sp, #36`; the inlined `present` bodies live inside it) |
+| IRQ | `keys::Sampler::sample` | 24 (push 20 + `sub sp, #4`) |
+| IRQ | `feeder` handler | 88 (push 20 + `sub sp, #68`) |
+
+Two consequences, both measured rather than assumed:
+
+1. **There is no fat frame to shrink.** The deepest decode frame is 196 B; the escapes that dense
+   content takes are the two *thinnest* functions on the path (16–32 B). The composite static worst
+   — decode entry chain ≈ 196 + 172 + 16 + synthesis ≈ 600 B, IRQ chain ≈ 124 B stacked on top —
+   is ≈ 720 B against a product decode entry ≈ 2.2 KB above the floor (PV-13's `frame` sample
+   +2052 B plus the 196 B prologue). The
+   "shrink the deepest frame" lever (§14's first-listed cut for #321) has nothing fat to bite on,
+   and the relocation lever is closed by measurement too: everything in `.iwram` is hot (the
+   Huffman/MDCT tables and the codec's kernels — gotcha 13's +8.2-points disaster was per-frame
+   state moved the same direction). What is left is the term nobody could name per build until
+   now: how deep the transient actually goes when an IRQ lands on a deep decode, on the content
+   that crashes.
+2. **§13's 1,416 B does not decompose into the static frames.** 1,416 B below the decode entry is
+   ~700 B more than the static composite predicts. The excess is IRQ-phase stacking the per-path
+   minima never saw (PV-13's four points are decode-body samples; `crash-probe`'s `min_sp`
+   collapses four contexts into one number) and the diagnostic machinery of §13's one-off build.
+   The instrument below names the IRQ half per build so the excess is attributed, not argued.
+
+**The instrument: `stack-probe` gains the two IRQ handler entries.** Ids 4 (`vblank`) and 5
+(`feeder`) join the four decode ids in `crates/uli-lite-gba/src/stack_probe.rs`; the app's two
+handlers sample their entries through the seam (`backend::uli2::stack_probe::sample`, the only
+place above `src/backend/` that may name the codec crate). Two writer contexts, disjoint slots —
+the decode ids in main-loop context, the handler ids in IRQ context — so each slot keeps its
+single writer, and the reader's aligned volatile reads are atomic on ARM7TDMI. The seam exports
+the ids because a `stack-probe` build need not carry `backend-uli2`; the handler cfgs name both
+features, as the crash-probe mirror does. The print line now carries all six minima plus
+`transient=` — the sampled high-water across all six slots, the conservative composite of the
+fatal total; the unsampled handler tails (vblank ≈ 80 B below its entry: the sampler's frame;
+feeder ≈ 16 B) and the ASM band are priced here, in this table, not folded into the printed
+number. `deepest`/`margin`/`guarantee` stay decode-only (PV-13's pinned quantities, gate bound
+unchanged, `guarantee` stays end-of-line so the gate's sed is untouched); the crash-probe HUD
+mirror carries the two new minima beside the four decode ones, because a cart has no `println`
+and the screen is the log.
+
+**First numbers (short fixture, `album-stack-gate`, 2026-12-26):**
+
+```
+stack: when=prefill frame=0x03006E58 chan=0x03006DB0 eg_slow=0x03006E38 huff_slow=never vblank=0x03006ECC feeder=never ... guarantee=1816
+stack: when=verdict frame=0x03006E58 chan=0x03006DB0 eg_slow=0x03006E38 huff_slow=0x03006E88 vblank=0x03006E3C feeder=0x0300727C ... transient=1884 guarantee=1816
+```
+
+The vblank entry's floor-relative minima are +2024 B (verdict) and +2168 B (prefill); the feeder
++3112 B; `huff_slow` (verdict) +2100 B. On this sparse fixture the decode half remains the deepest of the six (`chan`, +1884 B)
+and `transient=` equals `margin=` — the IRQ side never landed deeper than the decode side in this
+run, which is the content's fact, not a bound: `transient=` is a sampled high-water, and the
+bound arithmetic (handler entry − tail) is this section's table.
+
+**Dense-content attribution (the product album — "Bioluminescent", 4 tracks, 18,915,328 samples;
+the gate build's shape plus `deep-audit`, which left the floor identical, 0x03006654; `replay-script-a`
++ `product-start`, full run to `verdict PASSED`, `underflows=0`, 2026-12-26):**
+
+```
+stack: when=verdict frame=0x03006DA8 chan=0x03006D00 eg_slow=0x03006D88 huff_slow=0x03006DD8 vblank=0x03006DD8 feeder=0x03007174 deepest=0x03006D00(chan) floor=0x03006654 margin=1708 band=68 transient=1708 guarantee=1640
+```
+
+Floor-relative: `chan` +1708 (deepest), `eg_slow` +1844, `frame` +1876, `huff_slow` +1924, `vblank`
++1924, `feeder` +2848. Two findings, both per-build facts rather than bounds:
+
+1. **The densest content this machine has does not deepen the transient.** `huff_slow` — the
+   long-code escape the sparse fixtures never take — runs here at +1924 B, shallower than `chan`'s
+   +1708; the decode half's bound is the same quantity PV-13 pins, not a new one. The IRQ half
+   never landed deeper than the decode half on any frame of this run either: the vblank entry's
+   floor-relative +1924 B means the deepest vblank of the run interrupted code at ≈ +1960 B
+   (entry + the 36 B trampoline/dispatch), and its ≈ 80 B tail still stops above the decode
+   minimum. `transient=` equals `margin=` on both builds — the fatal total's sampled deep end is
+   the decode half.
+2. **§13's 1,416 B stays unattributed — and that is now a bounded statement, not a mystery.**
+   Neither half of the total reaches the depth §13's one-off measured, on any content this machine
+   has: the excess was the hog build's own diagnostic machinery (the `seated_entry` print's
+   formatting frame, the crash-probe HUD) stacked on Queen content's escapes, deeper than anything
+   here exercises. What the instrument now says per build is the part that is reproducible: on the
+   product build the decode half peaks at `chan` with `guarantee=1640` B (dense) / 1816 B (short),
+   and the IRQ half stays above it. #321's first cut is picked against these numbers plus the
+   hardware budget (§12's ~360 B), not against a one-off's 1,416; the fixture bar is unchanged —
+   the hog build still dies in the first decode window, red by design, and the margin it needs is
+   the recovered budget, whatever cut buys it.
+
+The hog's seat re-measures at `margin=-60` (entry 0x03006618, same floor 0x03006654) on the build
+that carries this instrument: the 8 B shift from −52 is code-placement jitter, and the seat is
+build-dependent while the breach is not — the gate's `margin <= 0` assertion holds and the dead run
+is unchanged. (The stale "cart calibration is the remaining half" echo in
+`album-stack-hog-test` is corrected in the same change; the calibration landed with #328, and the
+remaining half is #321's post-fix pass.)
