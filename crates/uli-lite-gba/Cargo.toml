@@ -26,7 +26,7 @@ uli-lite = { path = "../uli-lite", features = ["kernels", "product"] }
 # (`frame core`, and the isolated `kern`/`ovl` arms), so turning the fast path on
 # does not remove the comparison — it just stops the product being slow by
 # default. Use `--no-default-features` to get the pure-Rust-kernel build.
-default = ["asm-fft", "asm-pre", "asm-ola", "asm-post", "asm-ms", "iwram-tables"]
+default = ["asm-fft", "asm-pre", "asm-ola", "asm-post", "asm-ms", "ewram-tables"]
 
 # Operation counts (`Ops`) and format-rule diagnostics (`xover`/`hfnz`) on the
 # hot path. Off by default: they cost ~30,000 cycles on the measured worst frame
@@ -41,17 +41,37 @@ verify = []
 # instead of reading them from the cartridge. This is the C reference's own
 # layout (it keeps all five tables in IWRAM), and it is the single largest
 # placement win measured: product frame 411,431 -> 387,879 (157% -> 148%),
-# because PRE/POST/WIN are read on every pre/post/OLA sample. It now fits
-# (`.iwram` 23,532 B of 32,512, 768 B measured stack) after the stale ~15 KiB
-# stack figure was withdrawn — see PLAN-OF-RECORD.md "Memory layout".
-# **On by default.**
+# because PRE/POST/WIN are read on every pre/post/OLA sample. The "it fits" of
+# the landing postulated a 768 B product stack; the album player's measured
+# stack (HARDWARE-CRASH.md §12–§14: guard-touch inside 512 B of the floor, the
+# hog fixture needing ~852 B bought back) withdrew that — all five tables in
+# `.iwram` leaves 6,392 B of stack, and the hardware crash is what that budget
+# bought. Retained as the explicit fast arm (the A/B it was landed with, and
+# `ewram-tables`'s control); the default is now `ewram-tables`.
 iwram-tables = []
 
 # Only the FFT twiddle table (TW, 504 words = 2,016 B) in `.iwram`. This was the
 # isolating A/B that found the placement lever (FFT 69,034 -> 61,852, -10.4%);
-# `iwram-tables` now delivers more and is on by default, so this is retained only
-# to reproduce that A/B. It is a no-op when `iwram-tables` is on.
+# retained to reproduce that A/B. Precedence: `iwram-tables` and `iwram-tw` both
+# win over `ewram-tables` (an explicit arm is an intentional arm).
 iwram-tw = []
+
+# **The stack-headroom arm (#321's first cut, HARDWARE-CRASH.md §14).** One table
+# moves: PRE (2,048 B) to `.ewram`, freeing 2,048 B of `.iwram` for the stack —
+# 2.4× the ~852 B the hog fixture needs bought back to survive a cart. TW, POST,
+# WIN and PERM stay in `.iwram`: the same-image A/B priced each table's EWRAM
+# read penalty (PRE/POST/WIN +5,120 c/frame each, PERM +1,024 c — ULI2.md
+# "Measured facts of record"), so moving all four costs +16,384 c and busts the
+# 95% producer-frame cap (96.1%), while PRE alone costs +5,120 c (product 92.0%)
+# and is the smallest subset that clears both the stack and the cycle bars. TW
+# stays regardless — the measured hot table (~6.2 cycles per twiddle load outside
+# it, cd2a771). **On by default.**
+# **ULI2-only by construction**: this placement lives in `uli-lite-gba`, and the
+# FLAC arm's dependency graph contains no `uli-lite-gba` at all (the stack crash
+# was never observed on FLAC), so no change here can touch the FLAC arm's
+# `.iwram`. `album-geometry-test`'s codec-separation leg asserts that split in
+# both directions (HARDWARE-CRASH.md §14 "Triage").
+ewram-tables = []
 
 # Hand-written ARM FFT kernels (`asm/`, PR C-1): v1 (fft_arm.s), v2, v3, v4.
 # With this on, `fft_kernel` (and so `ArmKernels::fft` and the product

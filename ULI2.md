@@ -602,6 +602,28 @@ clamped reader refill (+1,352 c — the branch stays), folding `bad` per refill.
 1,988 B (gate); code tables in `.ewram`. The product image's placement (with
 the app) is `PLAN-OF-RECORD.md` W3.4a and `AGENTS.md` gotcha 13.
 
+**Synthesis-table placement (the #321 first-cut A/B, 2026-12-27).** The five
+synthesis tables (PERM/PRE/POST/TW/WIN, 8,672 B) are placed by a `uli-lite-gba`
+feature arm: `iwram-tables` puts all five in `.iwram` (the C reference's layout,
+the fastest, and the pre-#321 default); `iwram-tw` puts only TW in `.iwram`;
+`ewram-tables` — the default since #321's first cut — moves **PRE alone**
+(2,048 B) to `.ewram` to buy back stack headroom for the hardware-crash fix
+(`HARDWARE-CRASH.md` §14). The per-table EWRAM read penalty, same-image A/B on
+the 129-frame fixture (worst `prod8` frame, every other table in `.iwram`):
+**PRE/POST/WIN each +5,120 c/frame (2.5 c/B), PERM +1,024 c (2.0 c/B); all four
+together +16,384 c** (the decomposition is self-consistent: 3 × 5,120 + 1,024).
+EWRAM is also *cheaper than cartridge* for these tables — the all-four-EWRAM arm
+ran 2,048 c/frame faster than PRE-EWRAM-rest-in-ROM — so a moved table belongs
+in EWRAM, not back in ROM. Against the product's 13,516 c of headroom to the 95%
+producer-frame cap, all four bust it (96.1%); **PRE alone (+5,120 c) is the
+smallest subset that clears both bars** — ≥ 2× the ~852 B the hog fixture needs
+bought back, and ≥ 2 points under the cap. Product effect: `.iwram` 26,120 →
+24,072 B (stack budget 6,392 → 8,440 B), producer frame 235,520 → 241,152 c
+(89.8% → **92.0%**), hog fixture margin −60 → **+1,988** (the seated breach now
+survives). Bit-exactness is placement-invariant and witnessed by the bench pins
+on every arm. The measured follow-up if a cart still crashes is PRE+POST
+(4,096 B, +10,240 c, 93.8%); PRE+POST+WIN busts the cap (95.7%).
+
 **Method that earned these numbers** (apply to any measurement-bearing change
 here): by-difference arms must be bit-exact (double-call, not remove); every
 arm carries a same-image control and two runs identical to the cycle; a kernel

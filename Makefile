@@ -367,6 +367,24 @@ ALBUM_SHORT_LOG := album-short-test.log
 ALBUM_STACK_ROM := album-stack-gate.gba
 ALBUM_STACK_LOG := album-stack-gate.log
 ALBUM_STACK_GUARANTEE_MIN := 1024
+# The **build-time** floor for the stack budget (HARDWARE-CRASH.md §14 "The stack-budget gate"):
+# `0x03007F00 − __iwram_end` must be at least this, checked on every `album-rom` build from the
+# same `size -A` listing the memory gate reads — no emulator, no album-specific term, because the
+# stack ceiling is call-graph-bounded and album-invariant (§14: content picks branches, it never
+# deepens the descent; the bake writes no `.iwram`). The floor is the declared worst-case stack
+# composite, rounded up to a 64 B multiple:
+#   2,432  `main`'s frame (measured 2026-12-07, W3.4a)
+# + 1,416  the decode descent D below the decode entry (§13/§14, `stack-probe`)
+# +   200  IRQ amplification: agb's push + the vblank/feeder handler tails (§14 "IRQ half")
+# +    68  the unsampled ASM-kernel band (`album-stack-gate`'s own term)
+# +   360  the hardware budget + jitter (§12: the cart's sampled low-water sits ~360 B deeper)
+# = 4,476 → 4,608.
+# What this gate cannot see — and why the runtime gates stay: placed geometry, not frame sizes.
+# A frame that grows inside an already-placed function may not move a section byte; that drift is
+# `album-stack-gate`'s (`guarantee ≥ 1,024`, mGBA) and the hog fixture's (the worst composite,
+# stated). The two are complementary: this refuses geometry drift before anything runs, on every
+# album; those catch depth drift the map cannot.
+ALBUM_STACK_BUDGET_MIN := 4608
 ALBUM_ART_LOG := album-art-test.log
 ALBUM_VIZ_LOG := album-viz-test.log
 
@@ -1942,6 +1960,36 @@ album-geometry-test: album-bake toolchain-check
 	    > $(GATE_NEUTRAL_CWD)/uli2-arm-check.log 2>&1 \
 	    || { cat $(GATE_NEUTRAL_CWD)/uli2-arm-check.log; echo "album-geometry-test: the ULI2 triple does not compile for $(TARGET) — the host leg above only proves the portable arm of the backend, and the product decoder, its statics and their section placement are the half a ROM actually runs"; exit 1; }
 	@echo "  backend/chain pairing leg: the triple compiles for $(TARGET) too, so the ARM arm of the backend (GbaDecoder, the .ewram/.iwram statics) is not an uncompiled half"
+#	…then the **codec-separation leg** (#321's first cut, HARDWARE-CRASH.md §14): the PRE→`.ewram`
+#	placement is a `uli-lite-gba` feature, and the stack crash it buys headroom for was only ever
+#	observed on the ULI2 arm — the FLAC arm never linked `uli-lite-gba` at all, so no placement
+#	change inside that crate can touch it. Both directions are asserted, because a one-directional
+#	negative leg passes vacuously if the dependency were ever dropped from *both* arms: the FLAC
+#	graph must contain no `uli-lite-gba`, and the ULI2 (default) graph must contain it.
+#	**`--target $(TARGET_SPEC)` is load-bearing, not decoration**: `uli-lite-gba` and
+#	`flac-lite-gba` are `[target.'cfg(target_arch = "arm")'.dependencies]`, and a `cargo tree`
+#	resolved for the host hides both unconditionally — a host-tree leg passes in both directions
+#	for the wrong reason (found by falsification: injecting `dep:uli-lite-gba` into `arm-kernel`
+#	left the host-tree leg green). The claim is about the ROM's graph, so the tree is the ROM's.
+#	The triple is the builtin `thumbv4t-none-eabi`, not `$(TARGET_SPEC)`: the JSON spec needs
+#	`-Zjson-target-spec` (which the neutral cwd's cargo does not inherit from the repo config),
+#	and `cargo tree` resolves the graph without compiling — the builtin triple carries the same
+#	`cfg(target_arch = "arm")` answer the JSON spec's arm half does.
+	@cd $(GATE_NEUTRAL_CWD) && \
+	  $(CARGO) tree --manifest-path $(ALBUM_MANIFEST) --target thumbv4t-none-eabi $(ALBUM_FLAC_BACKEND_FEATURES) \
+	    > $(GATE_NEUTRAL_CWD)/flac-tree.log 2>&1 \
+	    || { cat $(GATE_NEUTRAL_CWD)/flac-tree.log; echo "album-geometry-test: cargo tree failed for the FLAC arm — the codec-separation leg cannot be witnessed"; exit 1; }; \
+	  if grep -q 'uli-lite-gba' $(GATE_NEUTRAL_CWD)/flac-tree.log; then \
+	    echo "album-geometry-test: the FLAC arm's graph links uli-lite-gba — #321's PRE→.ewram placement (a uli-lite-gba feature) is ULI2-only: the FLAC arm never observed the stack crash and must not inherit a placement change. Keep uli-lite-gba optional behind backend-uli2 (examples/album_player/Cargo.toml)"; exit 1; \
+	  fi; \
+	  echo "  codec-separation leg: the FLAC arm's graph contains no uli-lite-gba, so PRE→.ewram (#321) cannot touch the FLAC arm's .iwram"
+	@cd $(GATE_NEUTRAL_CWD) && \
+	  $(CARGO) tree --manifest-path $(ALBUM_MANIFEST) --target thumbv4t-none-eabi \
+	    > $(GATE_NEUTRAL_CWD)/uli2-tree.log 2>&1 \
+	    || { cat $(GATE_NEUTRAL_CWD)/uli2-tree.log; echo "album-geometry-test: cargo tree failed for the ULI2 arm — the codec-separation leg cannot be witnessed"; exit 1; }; \
+	  grep -q 'uli-lite-gba' $(GATE_NEUTRAL_CWD)/uli2-tree.log \
+	    || { echo "album-geometry-test: the ULI2 arm's graph no longer contains uli-lite-gba — the negative leg above would pass vacuously, and the product codec itself is missing"; exit 1; }; \
+	  echo "  codec-separation leg: the ULI2 arm's graph does contain uli-lite-gba, so the absence above is the arm split, not a dropped dependency"
 # …and the **ROM binary itself**, for both production shapes (issue #224). Every other album
 # gate compiles `--lib` or a host `--test`, and the only targets that built `--bin album-play`
 # (`album-rom`, `album-test`, `album-card-test`) need mGBA, so they sit outside the loop after a
@@ -2559,9 +2607,12 @@ album-rom-build: toolchain-check
 	@$(SIZE) -A $(ALBUM_ROM_BIN) | grep -E '^(File|\.text|\.iwram|\.ewram|\.bss)'
 	@iwram=$$($(SIZE) -A $(ALBUM_ROM_BIN) | awk '$$3 >= 50331648 && $$3 < 50364416 { n += $$2 } END { print n + 0 }'); \
 	ewram=$$($(SIZE) -A $(ALBUM_ROM_BIN) | awk '$$3 >= 33554432 && $$3 < 33816576 { n += $$2 } END { print n + 0 }'); \
-	echo "  memory gate: iwram=$$iwram / 32768 B · ewram=$$ewram / 262144 B"; \
+	iwram_end=$$($(SIZE) -A $(ALBUM_ROM_BIN) | awk '$$3 >= 50331648 && $$3 < 50364416 { e = $$3 + $$2; if (e > m) m = e } END { print (m > 0 ? m : 50331648) }'); \
+	budget=$$((50364160 - iwram_end)); \
+	echo "  memory gate: iwram=$$iwram / 32768 B · ewram=$$ewram / 262144 B · stack budget=$$budget B (floor 0x$$(printf '%08X' $$iwram_end), SP 0x03007F00)"; \
 	[ "$$iwram" -le 32768 ] || { echo "album-rom: .iwram is $$iwram B of 32,768 — the codec's hot state does not fit beside the app; this is the memory gate, not a warning"; exit 1; }; \
-	[ "$$ewram" -le 262144 ] || { echo "album-rom: EWRAM sections are $$ewram B of 262,144 — the tables and the ring do not fit; this is the memory gate, not a warning"; exit 1; }
+	[ "$$ewram" -le 262144 ] || { echo "album-rom: EWRAM sections are $$ewram B of 262,144 — the tables and the ring do not fit; this is the memory gate, not a warning"; exit 1; }; \
+	[ "$$budget" -ge $(ALBUM_STACK_BUDGET_MIN) ] || { echo "album-rom: the stack budget is $$budget B, below the declared worst-case stack of $(ALBUM_STACK_BUDGET_MIN) B (main frame + decode descent + IRQ amplification + unsampled band + hardware budget; HARDWARE-CRASH.md §14) — placed .iwram has grown into the stack's room, and the crash this gate's floor exists to prevent is the one that arrives on hardware, not here; shrink the placed region (the #321 pattern: move a table to .ewram) or re-derive the floor from a fresh stack-probe measurement — never lower the floor to fit"; exit 1; }
 	@echo "  backend: $(BACKEND)"
 	@echo "  run: timeout -k 5 600 $(GBA_TEST_RUNNER) $(ALBUM_BACKEND_ROM) > $(ALBUM_ROM_RUN_LOG) 2>&1"
 	@echo "  judge by the log, never by the exit status. A Start-gated image with no scripted key ends"
@@ -3289,37 +3340,39 @@ album-stack-hog-rom: album-short-bake
 	agb-gbafix $(ALBUM_ROM_BIN) -o $(ALBUM_STACK_HOG_ROM)
 	@ls -l $(ALBUM_STACK_HOG_ROM)
 	@echo "  the mGBA witness is 'make album-stack-hog-test'; on a cart the screen is the log."
-	@echo "  calibrate once (§14): the current build must die within seconds — the 'hog:' line seats it;"
-	@echo "  after #321's margin work the same fixture must survive: the recovered budget is the pass."
+	@echo "  calibrated once (§14): the pre-fix build died within seconds (the 'hog:' line seats it;"
+	@echo "  cart-confirmed 2026-12-26, #328); #321's first cut (PRE → .ewram) landed 2026-12-27, so the"
+	@echo "  fixture now survives — the gate guards the fix, and a revert re-seats the breach."
 
-# The fixture's mGBA leg — the seat and the death, proved here before either goes to a cart. It
-# asserts the fixture's two claims: (1) the `hog:` line seats the decode entry **at or below**
-# `__iwram_end` (`margin <= 0`), so the breach is seated before any decode path runs and no
-# content can save the build; (2) the run **never reaches its verdict** — it dies in the first
-# decode window, the §13 shape. A pass is a dead run: the runner ends at the leash (exit 124) or
-# on whatever fault the smashed codec produces, and the log's last lines are the record. If the
-# seat goes red, the fixture no longer breaches deterministically — re-size `BYTES` with a
-# measurement (§13's table, or the cart calibration run), never to make a number look better.
+# The fixture's mGBA leg — now the fix's guard, not the breach's witness. The fixture is unchanged
+# (the same 3,456 B seat, calibrated to die pre-fix on both machines, #328); what changed is the
+# floor under it: #321's first cut (PRE to `.ewram`, the `ewram-tables` arm) lifted `__iwram_end`
+# by 2,048 B, so the seat that breached by 60 B now sits clear of it and the seated decode path
+# reaches its verdict. The gate asserts the post-fix shape: (1) the `hog:` line seats the decode
+# entry **above** `__iwram_end` (`margin > 0`) — the recovered budget is real; (2) the run **reaches
+# its verdict** — the seated path survived, §14's post-fix pass. A revert of the stack-headroom arm
+# re-seats the breach (margin <= 0, dead run) and reddens this. The seat is never re-sized to suit:
+# `BYTES` stays at §13's measured 3,456 B, so a green run here is the fix's doing, not a smaller hog.
 album-stack-hog-test: album-stack-hog-rom toolchain-check
 	@status=0; \
 	  timeout -k 5 120 $(GBA_TEST_RUNNER) $(ALBUM_STACK_HOG_ROM) > $(ALBUM_STACK_HOG_LOG) 2>&1 || status=$$?; \
-	  echo "album-stack-hog-test: the runner exited $$status (124 = the leash; a dead run is the pass)"; \
+	  echo "album-stack-hog-test: the runner exited $$status (124 = the leash; a surviving run loops past it, so the log's verdict is the witness)"; \
 	  grep -q '^\[album-rom\] hog: seat=' $(ALBUM_STACK_HOG_LOG) \
 	    || { echo "album-stack-hog-test: no 'hog:' line — the fixture did not run; see $(ALBUM_STACK_HOG_LOG)"; exit 1; }; \
 	  marg=$$(sed -n 's/^\[album-rom\] hog: .* margin=\(-\?[0-9][0-9]*\) .*/\1/p' $(ALBUM_STACK_HOG_LOG) | head -1); \
 	  [ -n "$$marg" ] \
 	    || { echo "album-stack-hog-test: the 'hog:' line carries no margin= — see $(ALBUM_STACK_HOG_LOG)"; exit 1; }; \
-	  [ "$$marg" -le 0 ] \
-	    || { echo "album-stack-hog-test: the decode entry is seated $$marg B above __iwram_end — the hog did not seat the breach (margin must be <= 0 so every decode path crosses on the first frame); re-size BYTES in src/album_play_main/stack_hog.rs with a measurement; see $(ALBUM_STACK_HOG_LOG)"; exit 1; }; \
-	  if grep -q 'verdict PASSED' $(ALBUM_STACK_HOG_LOG); then \
-	    echo "album-stack-hog-test: the run reached its verdict — the fixture did not breach; the seat or the hog is wrong, and a fixture that never failed is not a falsifier"; exit 1; \
+	  [ "$$marg" -gt 0 ] \
+	    || { echo "album-stack-hog-test: the decode entry is seated $$marg B at or below __iwram_end — the stack-headroom arm (#321, PRE to .ewram) did not lift the floor above the hog's 3,456 B seat, so the fixture still breaches; the recovered budget is not real; see $(ALBUM_STACK_HOG_LOG)"; exit 1; }; \
+	  if ! grep -q 'verdict PASSED' $(ALBUM_STACK_HOG_LOG); then \
+	    echo "album-stack-hog-test: the seated hog did NOT reach its verdict — the run died in the decode window; the recovered budget is not enough for the seated decode path to survive (§14's post-fix pass is unmet); see $(ALBUM_STACK_HOG_LOG)"; exit 1; \
 	  fi; \
 	  grep '^\[album-rom\] FAIL' $(ALBUM_STACK_HOG_LOG) | head -3 || true; \
 	  sed -n 's/^\[album-rom\] hog: /  hog: /p' $(ALBUM_STACK_HOG_LOG)
-	@echo "album-stack-hog-test passed: the fixture seated the decode entry at or below __iwram_end and the"
-	@echo "  run died in the first decode window — §13's mechanism, witnessed on both machines (the cart"
-	@echo "  calibration landed 2026-12-26, #328); the remaining half is #321's post-fix pass: the same"
-	@echo "  fixture must survive once the recovered budget is real (§14)."
+	@echo "album-stack-hog-test passed: the fixture's unchanged 3,456 B seat now sits above __iwram_end and"
+	@echo "  the seated decode path reaches its verdict — §13's mechanism, fixed. #321's first cut (PRE to"
+	@echo "  .ewram) bought back 2,048 B of .iwram, lifting the floor above the seat that breached by 60 B"
+	@echo "  before the fix (#328's cart calibration). A revert of that arm re-seats the breach and reddens this."
 
 # Which file the two album images are written to, for a caller that copies one (the album generator,
 # RB-1.4): `make -s album-print-rom [AUDITED=1] [BACKEND=…]` prints `album-rom`'s name under AUDITED=1

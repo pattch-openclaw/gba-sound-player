@@ -97,7 +97,11 @@ use uli_lite::format::{H, M};
 /// constants), or copied to `.iwram` with the `iwram-tables` feature. The
 /// reference GBA port copies them; the feature exists so the cost of that
 /// choice is measured rather than assumed (ULI2.md, Phase 1b).
-#[cfg(not(any(feature = "iwram-tables", feature = "iwram-tw")))]
+#[cfg(not(any(
+    feature = "iwram-tables",
+    feature = "iwram-tw",
+    feature = "ewram-tables"
+)))]
 mod tables {
     pub use uli_lite::tables_data::{PERM, POST, PRE, TW, WIN};
 }
@@ -107,7 +111,11 @@ mod tables {
 // hot butterfly touches on every output — so this isolates the twiddle-read
 // cost from the pre/post/OLA tables' cost, and fits `.iwram` where the full
 // `iwram-tables` set (8,672 B) does not.
-#[cfg(all(not(feature = "iwram-tables"), feature = "iwram-tw"))]
+#[cfg(all(
+    not(feature = "iwram-tables"),
+    not(feature = "ewram-tables"),
+    feature = "iwram-tw"
+))]
 mod tables {
     pub use uli_lite::tables_data::{PERM, POST, PRE, WIN};
     #[cfg_attr(target_arch = "arm", unsafe(link_section = ".iwram"))]
@@ -119,6 +127,40 @@ mod tables {
     #[cfg_attr(target_arch = "arm", unsafe(link_section = ".iwram"))]
     pub static PERM: [u16; 256] = uli_lite::tables_data::PERM;
     #[cfg_attr(target_arch = "arm", unsafe(link_section = ".iwram"))]
+    pub static PRE: [i32; 512] = uli_lite::tables_data::PRE;
+    #[cfg_attr(target_arch = "arm", unsafe(link_section = ".iwram"))]
+    pub static POST: [i32; 512] = uli_lite::tables_data::POST;
+    #[cfg_attr(target_arch = "arm", unsafe(link_section = ".iwram"))]
+    pub static TW: [i32; 504] = uli_lite::tables_data::TW;
+    #[cfg_attr(target_arch = "arm", unsafe(link_section = ".iwram"))]
+    pub static WIN: [i32; 512] = uli_lite::tables_data::WIN;
+}
+
+// **The stack-headroom arm (#321's first cut).** One table moves: PRE (2,048 B)
+// to `.ewram`, freeing 2,048 B of `.iwram` for the stack — the hardware crash's
+// budget (HARDWARE-CRASH.md §12/§14: the hog fixture needs ~852 B bought back to
+// survive on a cart, so 2,048 B is 2.4× it). Everything else stays in `.iwram`,
+// because the same-image A/B priced each table's EWRAM read penalty and only one
+// fits the cycle budget (ULI2.md "Measured facts of record", fixture corpus,
+// worst frame): PRE/POST/WIN each cost +5,120 c/frame out of `.iwram`, PERM
+// +1,024 c — so all four together are +16,384 c, which pushes the product frame
+// to 96.1% and busts the 95% producer-frame cap. PRE alone is +5,120 c (product
+// frame 92.0%, 3.0 points under the cap) and is the smallest subset that clears both
+// bars (≥2× the stack requirement, ≥2 points under the cap). TW stays in `.iwram`
+// regardless — the measured hot table (~6.2 cycles per twiddle load outside it,
+// cd2a771; only 2,016 B). POST/WIN/PERM stay put: moving them buys stack the fix
+// does not need at a cycle cost the budget does not have. Precedence: an
+// explicit `iwram-tables` or `iwram-tw` still reproduces the older arms; the
+// default is this one.
+#[cfg(all(
+    not(feature = "iwram-tables"),
+    not(feature = "iwram-tw"),
+    feature = "ewram-tables"
+))]
+mod tables {
+    #[cfg_attr(target_arch = "arm", unsafe(link_section = ".iwram"))]
+    pub static PERM: [u16; 256] = uli_lite::tables_data::PERM;
+    #[cfg_attr(target_arch = "arm", unsafe(link_section = ".ewram"))]
     pub static PRE: [i32; 512] = uli_lite::tables_data::PRE;
     #[cfg_attr(target_arch = "arm", unsafe(link_section = ".iwram"))]
     pub static POST: [i32; 512] = uli_lite::tables_data::POST;

@@ -907,3 +907,201 @@ build-dependent while the breach is not — the gate's `margin <= 0` assertion h
 is unchanged. (The stale "cart calibration is the remaining half" echo in
 `album-stack-hog-test` is corrected in the same change; the calibration landed with #328, and the
 remaining half is #321's post-fix pass.)
+
+### Landed (2026-12-27): #321's first cut — one table to `.ewram` (the `ewram-tables` arm)
+
+The geometry survey that preceded this cut closed the two levers §14 first listed: there is no fat
+decode frame to shrink (the dense escapes take the two *thinnest* functions on the path — `huff_slow`
+16 B, `eg_slow` 32 B — against `decode_frame`'s 196 B and `dec_chan`'s ~172 B, and the composite
+static worst is ≈ 720 B against a ≈ 2.2 KB decode-entry margin), and the relocation lever is closed
+by measurement too: everything left in `.iwram` is hot (gotcha 13). What the survey did *not* price
+is the synthesis tables — ~10 KB assumed hot because the C reference keeps them in IWRAM. It is the
+one block with slack, so this cut prices it.
+
+**The arm.** A fourth placement arm in `uli-lite-gba` (`ewram-tables`, now the default): TW stays in
+`.iwram` (the measured hot table — ~6.2 cycles per twiddle load outside it, cd2a771; only 2,016 B),
+and **PRE alone** (2,048 B) moves to `.ewram`. POST/WIN/PERM stay in `.iwram`. The arm is precedence-
+ordered behind the explicit `iwram-tables` and `iwram-tw` arms, so both older A/B arms still reproduce.
+
+**The price, measured per table** (same-image A/B, `uli_bench` fixture corpus, worst `prod8` frame;
+each arm is the all-`.iwram` baseline with exactly one table moved):
+
+| table | size | EWRAM penalty (c/frame) | c per byte |
+|---|---|---|---|
+| PRE  | 2,048 B | +5,120 | 2.5 |
+| POST | 2,048 B | +5,120 | 2.5 |
+| WIN  | 2,048 B | +5,120 | 2.5 |
+| PERM |   512 B | +1,024 | 2.0 |
+| all four | 6,656 B | **+16,384** | — |
+
+The decomposition is self-consistent (3 × 5,120 + 1,024 = 16,384 = the all-four arm's measured
+delta). Against the product's 13,516 c of headroom to the 95% cap (235,520 → 249,036): all four
+would push the frame to **96.1% and bust the cap**; PRE alone costs +5,120 c and is the **smallest
+subset that clears both bars** — ≥ 2× the stack requirement and ≥ 2 points under the cycle cap.
+(EWRAM is also cheaper than cartridge for these tables — the all-four-EWRAM arm beat the
+PRE-EWRAM-rest-in-ROM arm — so a moved table belongs in EWRAM, not back in ROM.)
+
+**What it bought (all measured on the merged-tree build, 2026-12-27):**
+
+- **Memory gate** (`make album-rom`): `.iwram` 26,120 → **24,072 B** (−2,048 = PRE), of 32,768;
+  stack budget 6,392 → **8,440 B**. `ewram` 132,280 / 262,144.
+- **Producer frame** (`make album-test`, product album, ULI2 arm): 235,520 → **241,152 c (+5,632)
+  = 92.0%** of the 262,144 period — under the 249,036 (95%) cap with 3.0 points of margin.
+  `underflows=0`, `coalesced=0 late=0`, every content proof MATCH, `verdict PASSED`.
+- **The hog fixture — the post-fix pass, §14's bar.** The unchanged 3,456 B seat that breached by
+  60 B now clears the lifted floor: `hog: seat=3456 entry=0x03006618 floor=0x03005E54 margin=1988`
+  (floor rose exactly PRE's 2,048 B, 0x03006654 → 0x03005E54), and the seated decode path **reaches
+  `verdict PASSED`** where it died in the first window before. `guarantee=1528` ≥ the 1,024 bound.
+  The gate's assertions inverted with it — from *witness the breach* (`margin <= 0`, dead run) to
+  *guard the fix* (`margin > 0`, verdict reached) — so a revert of this arm re-seats the breach and
+  reddens `album-stack-hog-test`. The seat is never re-sized: `BYTES` stays at §13's measured 3,456 B.
+- **Bit-exactness**: the bench's int8/int16 pins PASS on every arm (placement cannot change decoded
+  output; the pins witness it on-target), and `album-test`'s content proofs MATCH.
+
+**What this is not.** It is the first cut of the margin work, not the whole of it, and not a claim
+that every cart is now safe: it buys back 2,048 B against a ~852 B cart-calibrated requirement
+(2.4×). **Cart pass confirmed 2026-12-27** — the reporter ran `album-stack-hog.gba` from this cut
+on a real cart: the instantaneous pre-fix crash is gone, audio plays through to the end, and the
+screen reaches `PASSED` — §14's post-fix bar met on the machine that calibrated the breach (#328).
+The fallback below stays recorded as a contingency, not a pending step. If a *different* cart still
+crashes, the measured follow-up is **PRE+POST** (4,096 B, +10,240 c, product
+93.8% — still under the cap, 1.2 points of margin); PRE+POST+WIN busts it (95.7%). The optional
+`.iwram` shock absorber remains deferred — mitigation, not a fix. §14's sequencing holds: the fixtures
+are the bar, and this cut clears the one calibrated to die. **The full per-instance triage of the
+placed image — every `.iwram` instance, its footprint, its measured placement sensitivity, and the
+fallback order (PERM → POST → stop) if a cart still crashes — is recorded in the next subsection,
+"Triage: every `.iwram` instance".**
+
+### Triage: every `.iwram` instance, and the fallback order if a cart still crashes (2026-12-27)
+
+The first cut moved PRE because it was the only instance where the stack bar demanded a move and
+the cycle budget could absorb it. That was not a guess about the rest of the image — a full
+inventory of every `.iwram` placement in the product build was triaged against the measurements of
+record, and the result is the reason no further move is proposed. Placed footprint at this cut:
+**24,072 B** of the 32,768 B region (`nm` on `album-player.gba`, sizes summing exactly), leaving
+**8,440 B** of stack (`__iwram_end` 0x03005E08 → the BIOS SP 0x03007F00; the last 256 B of the
+region are BIOS-reserved and never allocated).
+
+**Tier 1 — synthesis tables (the only movable class, each priced by the same-image A/B):**
+
+| instance | B | cost to move to EWRAM | ruling |
+|---|---|---|---|
+| PRE | 2,048 | +5,120 c (2.5 c/B) | **moved** — this cut |
+| PERM | 512 | +1,024 c (2.0 c/B) | keep; cheapest c/B of the five, but 512 B is a sliver of stack — first fallback only |
+| POST | 2,048 | +5,120 c (2.5 c/B) | keep; **the documented fallback** (PRE+POST → 93.8%, 1.2 points under the cap) |
+| WIN | 2,048 | +5,120 c (2.5 c/B) | keep; PRE+POST+WIN busts the cap (95.7%) — past the fallback |
+| TW | 2,016 | ~6.2 c per twiddle load (cd2a771); FFT is 36.3% of the frame | **never move** — the most cycle-sensitive item in the image |
+
+**Tier 2 — hot decoder data (large footprints, worst sensitivity; never move):**
+
+- `HOT` (`HotState`, **8,192 B** — a third of placed IWRAM): C-3 — in EWRAM *every coefficient
+  write and the M/S pass* pay 16-bit wait states. Its size is `const`-asserted in
+  `uli-lite-gba/src/lib.rs` precisely so this budget is not re-litigated silently. The nearest
+  measured relocation analog (gotcha 13, `Producer`/`Source` to EWRAM) cost **+21,504 c on the
+  worst producer frame, +8.2 points of the ULI2 period** — that alone would eat the entire headroom
+  to the 95% cap. Footprint is not the argument here; this is the trap the inventory exists to
+  name.
+- `CLASS` (`ClassTables`, 560 B): moving it EWRAM→IWRAM measured −897 c mean / −2,498 c at the
+  densest frame (P2); `rq` is read per nonzero coefficient. 560 B is not worth ~1–2.5k c/frame.
+- `Q3` + `CLZ6` (145 B combined): decoder lookup tables, part of the hot 148 B (U6). 145 B buys
+  ~nothing of stack; even a costless move would be pointless.
+- `COMMITTED` (`position.rs`, **4 B**): written by the audio IRQ; in IWRAM deliberately, because
+  an EWRAM read-modify-write carries wait states *inside an interrupt handler*. 4 B is noise.
+
+**Tier 3 — code in `.iwram` (8,132 B; never move, as a class):** cartridge fetch at WAITCNT 4/2
+measured **2.5× the same code in IWRAM** (the project's first root-cause finding — price placement
+before asm), and EWRAM fetch is wait-state-charged too. This class is the decode chokepoints the
+crash lives in: `dec_chan` 3,820 B, `decode_frame` 1,508 B, `eg_slow` 788 B, `uli_fft_arm_v5` 780 B,
+`ola` 312 B, `huff_slow` 208 B, `uli_ola_s8/s16` 160 B each, `uli_post_arm` 84 B, `uli_pre_arm` 76 B,
+`uli_ms_arm` 68 B, two long-branch thunks 12 B each — plus the agb runtime (~412 B:
+`InterruptHandler` 144 B, the memcpy/memset family ~264 B, `program_counter` 4 B), which runs on
+every IRQ frame and is upstream code regardless. Every asm kernel in this class *is* a measured win
+(v5 −9,516, ola −3,836, post −3,061, pre −2,569, ms −2,289 mean); moving code out of IWRAM has no
+measured upside anywhere in this project's history.
+
+**Tier 4 — not in the product image (no action):** the FLAC path's `iwram-pin` tables
+(`LEADING_ONES`/`CTZ8`/`REV8` 256 B each, `BRUIJN_INDEX` 32 B — a different ROM's budget, gated off
+by default), the `flac_spike`/`uli_bench`/`uli_player` instrument copies, and `obj-shadow-iwram`'s
+`SHADOW` (measurement arm, never product).
+
+**The frontier, stated once.** The stack bar needed ~852 B bought back; PRE alone delivered 2,048 B
+(2.4×) at 92.0% of the period, 3.0 points under the cap. Every remaining instance is measured-hot
+data, code, or too small to matter — there is no instance left where removal is both
+footprint-significant *and* cycle-cheap. If a cart still crashes, the fallback order, cheapest stack
+per cycle first, is:
+
+1. **+ PERM** — +512 B for +1,024 c → ~92.4% (cheapest c/B; tiny yield, so it is a stop-gap, not a plan)
+2. **+ POST** — +2,048 B for +5,120 c → **93.8%** (the documented next step; 1.2 points of margin remain)
+3. **Stop.** PRE+POST+WIN (95.7%) trades playback for stack. Past that the remaining lever is the
+   deferred `.iwram` shock absorber — mitigation, not a fix — or the honest conclusion that the
+   hardware case is out of budget.
+
+Each fallback iteration is one bounded pass, not a cart bisect: the arm is the same `tables`-module
+feature pattern in `uli-lite-gba` (PRE+POST needs one more `link_section` flip), and
+`album-stack-hog-test` + `album-stack-gate` (`guarantee=` ≥ 1,024 B) re-price it on mGBA before it
+goes to a cart.
+
+**Scope: ULI2 only, by construction and by gate.** The whole fix — and any fallback in the order
+above — lives inside `uli-lite-gba`, which the FLAC arm's dependency graph does not contain at all
+(`backend-uli2` is the only feature that pulls it in; the FLAC arm's `flac-lite`/`flac-lite-gba`
+path never saw the stack crash). So no placement change here can touch the FLAC arm's `.iwram`, and
+the FLAC arm's layout stays exactly as measured. `album-geometry-test`'s **codec-separation leg**
+asserts the split in both directions on every run — the FLAC arm's `cargo tree` must contain **no**
+`uli-lite-gba`, and the ULI2 (default) graph must contain it, so the negative leg cannot pass
+vacuously if the dependency were ever dropped from both arms. A future edit that links
+`uli-lite-gba` into a shared or FLAC-reachable feature goes red there, by name.
+
+### The stack-budget gate — a build-time refusal against geometry drift, and why it is not album-scoped (2026-12-27)
+
+A sharp review of #321 asks the right question: moving PRE buys *margin*, not a *bound* — nothing at
+runtime stops a stack from crossing `__iwram_end` again. The GBA has no MPU, no guard pages, no
+canaries, and agb runs IRQ handlers on the interrupted code's SP (no separate IRQ stack). What
+bounds the stack is a **static** fact — the call graph is a DAG of fixed-size frames, so the worst
+case is a constant of a few kilobytes, independent of album, track count or content (§14 above:
+content picks *which* branches run and *how often*; it never deepens the descent — the hog breaches
+on silence). The question this gate answers is therefore not "will *this album* overflow IWRAM" —
+no album can; the bake writes no `.iwram` (assets/layout/glyphs land in ROM, EWRAM, VRAM) — but
+"**has this build's geometry eaten the stack's room?**", which is checkable at build time, on every
+album, with no emulator.
+
+**The gate.** Every `album-rom` build (hence every album, either codec) computes, from the same
+`size -A` listing the memory gate already reads:
+
+```
+stack budget = 0x03007F00 − __iwram_end        (SP the BIOS hands over; the region's last 256 B are BIOS-reserved)
+```
+
+and refuses by name if the budget falls below `ALBUM_STACK_BUDGET_MIN` = **4,608 B** — the declared
+worst-case stack composite, rounded up to a 64 B multiple, sourced entirely from measurements of
+record:
+
+| term | B | source |
+|---|---|---|
+| `main`'s frame (product) | 2,432 | measured 2026-12-07, W3.4a |
+| decode descent D below the decode entry | 1,416 | §13/§14, `stack-probe` |
+| IRQ amplification (agb push + vblank/feeder tails) | ~200 | §14 "IRQ half" |
+| unsampled ASM-kernel band | 68 | `album-stack-gate`'s own term |
+| hardware budget + jitter | ~360 | §12 (the cart's sampled low-water sits ~360 B deeper than mGBA's) |
+| **composite** | **4,476 → 4,608** | |
+
+Current geometry: `.iwram` 24,072 B, floor `0x03005E08`, **budget 8,440 B** — 3.8 KB above the
+floor. The pre-#321 geometry (26,120 B placed) would have answered budget 6,392 — also above it,
+and correctly so: the product's measured worst case fit pre-fix on mGBA; the crash was the hardware
+IRQ-phase event the hog fixture *states*, and the hog is a fixture worse than the product, not a
+product claim. This gate's job is the drift in between: a table moved back into `.iwram`, code
+added to the hot section, a frame that grows the placed region — any of which shrinks the budget
+toward the composite and goes red **before** anything runs.
+
+**What it cannot see, and why the runtime gates stay.** The map knows placed geometry, not frame
+sizes: a frame that grows inside an already-placed function may not move a section byte. That drift
+is `album-stack-gate`'s (`guarantee ≥ 1,024`, mGBA) and the hog fixture's (the worst composite,
+stated, content-independent). The two layers are complementary, not redundant: **this** refuses
+geometry drift for free on every build; **those** catch depth drift the map cannot. The composite
+is a measurement product, so it moves only by a fresh `stack-probe` reading — the refusal text says
+so, and forbids lowering the floor to fit.
+
+**Falsification (2026-12-27, recorded):** a 4,096 B `#[used]` stub placed in `.iwram` (the
+`#[used]` is load-bearing — an unreferenced static is dropped by `--gc-sections`, and the first
+falsification attempt passed green for exactly that reason) moved the floor to `0x03006E08` and the
+budget to 4,344 B; `make album-rom` exited 2 with the rule named. The stub was removed; the clean
+tree answers budget 8,440 B, exit 0.

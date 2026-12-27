@@ -80,8 +80,10 @@ asm-fft = ["uli-lite-gba/asm-fft"]
 iwram-tw = ["uli-lite-gba/iwram-tw"]
 
 # All synthesis tables (PERM/PRE/POST/TW/WIN) in IWRAM (uli-lite-gba/iwram-tables).
-# This is the C reference's own table layout; it fits now that the product stack
-# is measured at 768 B, not the stale ~15 KiB figure.
+# The C reference's own layout and the fastest arm — but its landing postulated a
+# 768 B product stack, a figure the album player's measured stack withdrew
+# (HARDWARE-CRASH.md §12–§14). Retained as the explicit fast arm; the default is
+# now uli-lite-gba/ewram-tables (PRE → .ewram, #321's first cut).
 iwram-tables = ["uli-lite-gba/iwram-tables"]
 
 # **Measurement-only: by-difference attribution arms** (see PLAN-OF-RECORD.md
