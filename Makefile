@@ -3845,10 +3845,15 @@ clean-cache:
 # Suite counts are pinned as floors in the uli-test idiom: a test binary that fails to *build*
 # can read as green through a pipe, so "something ran" is asserted, not inferred from silence.
 # Floors measured 2026-12-27: uli-lite 4, uli-enc 18, flac-lite 9.
+# CI_FAST_SKIP=<name> omits a crate from the loop (the per-push workflow
+# sets CI_FAST_SKIP=uli-enc: its compile alone measured 86–135 s across
+# three cold runner runs and busts the 1–2 min CI bar by itself; the suite
+# runs in the nightly leg instead). Unset = run all three.
 ci-fast: check
 	@mkdir -p $(GATE_NEUTRAL_CWD)
 	@for spec in "uli-lite:$(ULI_CRATE_MANIFEST):4" "uli-enc:$(ULI_ENC_MANIFEST):18" "flac-lite:$(FLAC_CRATE_DIR_MANIFEST):9"; do \
 	  name=$${spec%%:*}; rest=$${spec#*:}; manifest=$${rest%:*}; floor=$${rest##*:}; \
+	  if [ "$$CI_FAST_SKIP" = "$$name" ]; then echo "  $$name: skipped (CI_FAST_SKIP)"; continue; fi; \
 	  out=$$(cd $(GATE_NEUTRAL_CWD) && \
 	    $(CARGO) test --manifest-path $$manifest --target $(HOST_TRIPLE) 2>&1); \
 	  status=$$?; \
@@ -3860,7 +3865,7 @@ ci-fast: check
 	  [ "$$suites" -ge "$$floor" ] || { echo "ci-fast: $$name reported $$suites suite(s), floor $$floor — a build that collects nothing must not read as green"; exit 1; }; \
 	  echo "  $$name: $$suites suite(s) ok (floor $$floor)"; \
 	done
-	@echo "ci-fast passed: all workspaces rustfmt-clean; uli-lite, uli-enc and flac-lite host suites all reported."
+	@echo "ci-fast passed: all workspaces rustfmt-clean; the selected host suites all reported (see the per-crate lines above for any CI_FAST_SKIP)."
 	@echo "  The album/ROM gates are NOT in this set by design — run them locally (or add a slow workflow) when a change touches them."
 
 check:

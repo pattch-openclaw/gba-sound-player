@@ -4,21 +4,24 @@ name: ci-fast
 # 2026-12-27 on cold runners; two parallel jobs so the wall clock is the
 # slower job, not the sum):
 #
-#   fast      — `make ci-fast`: the format gate plus the host suites of
-#               uli-lite, uli-enc and flac-lite. Step measured 86 s and
-#               102 s on two cold runs (the compile variance is the whole
-#               step); with checkout + toolchain the job is ~100–125 s.
+#   fast      — `CI_FAST_SKIP=uli-enc make ci-fast`: the format gate plus
+#               the host suites of uli-lite and flac-lite (~50–60 s with
+#               checkout + toolchain). The uli-enc suite is NOT here: its
+#               compile alone measured 86 s, 102 s and ~135 s across three
+#               cold runs, so with it in the job the job busts the bar by
+#               itself (2 min 28 s on 2026-12-27) no matter how the rest is
+#               arranged. The suite runs in the nightly leg.
 #   geometry  — `make album-geometry-test`: the #224 class (bin breakage,
 #               geometry pins, codec separation), behind the ULI2 encode
 #               cache. 49 s on a cache hit (bake hit + two ROM-triple
 #               compiles + the host legs); the 13 min 20 s cold run was
 #               encode-dominated, and the encode runs once per audio or
-#               encoder change, then caches.
+#               encoder change, then caches. Job measured 116 s all-in.
 #
-# Wall clock ≈ the slower job ≈ 1.7–1.9 min. If a run ever exceeds the bar,
-# the first lever is splitting `fast` into a matrix (fmt+uli-enc /
-# uli-lite+flac-lite) so the uli-enc compile stops setting the wall; the
-# second is moving the uli-enc suite to the nightly leg.
+# Wall clock ≈ the slower job ≈ 2 min, inside the bar. The geometry job is
+# the one near its edge (116 s of 120): if a run busts it, the levers in
+# order are trimming its setup (the apt ffmpeg step is 18 s of it) or moving
+# geometry to the nightly leg too.
 #
 # What is NOT per-push, with the measurement day's numbers behind each:
 #
@@ -51,8 +54,10 @@ jobs:
       - name: install the pinned toolchain (rust-toolchain.toml)
         run: rustup show
 
-      - name: ci-fast (fmt + uli-lite / uli-enc / flac-lite host suites)
-        run: make ci-fast
+      # uli-enc omitted per-push: its compile alone busts the 1–2 min bar
+      # (measured 86–135 s across three cold runs); the suite runs nightly.
+      - name: ci-fast (fmt + uli-lite / flac-lite host suites; uli-enc nightly)
+        run: CI_FAST_SKIP=uli-enc make ci-fast
 
   geometry:
     runs-on: ubuntu-latest
