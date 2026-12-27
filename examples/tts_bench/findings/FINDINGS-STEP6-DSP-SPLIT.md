@@ -53,6 +53,12 @@ otherwise.
 **Cycles grew 2.75× while samples grew 2.30×.** Cycles-per-sample *rises* ~20% with sentence length. A
 fixed per-utterance cost would make it fall, not rise — so whatever this is, it is not fixed overhead.
 
+> **Superseded in magnitude, confirmed in direction.** The bounded sweep
+> ([`FINDINGS-STEP5-BOUNDED-SWEEP.md`](FINDINGS-STEP5-BOUNDED-SWEEP.md)) randomized the word sets and put
+> the number at **+14%**, not +20%, against a within-count spread of 4–6%. Roughly a third of the original
+> figure was the two hand-picked sentences differing in *content* rather than length. The rise is real;
+> this paragraph's magnitude was overstated and should be read as ~14%.
+
 Two rows are not a trend, and the run was cut by the harness timeout before the 14- and 32-word sentences
 finished (each takes minutes at these rates). **The sweep is incomplete and should not be quoted as one.**
 What the two points do establish:

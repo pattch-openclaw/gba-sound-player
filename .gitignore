@@ -195,6 +195,7 @@ __pycache__/
 # bake it first; a fresh clone has none, and `scripts/fmt_with_generated_stub.sh`'s
 # GENERATED override covers `make check` the same way it covers the album player's.
 /examples/tts_bench/src/corpus.rs
+/examples/tts_bench/src/sweep.rs
 # The generated `assets` pin module, `mod`-declared by `src/lib.rs`. A fresh clone
 # has none; `make check` formats the crate through
 # scripts/fmt_with_generated_stub.sh's GENERATED override, exactly as

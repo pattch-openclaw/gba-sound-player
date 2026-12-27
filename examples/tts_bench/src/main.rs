@@ -689,25 +689,29 @@ mod rom {
             use tts_bench::probe::{Backend as _, TtsSource as _};
 
             agb::println!(
-                "[tts-bench] --- step 5: sentence-length sweep -------------------------"
+                "[tts-bench] SWEEP: {} random word sets at 4 word counts (seed 0x{:08x})",
+                tts_bench::sweep::SWEEP_ROWS.len(),
+                tts_bench::sweep::SWEEP_SEED
             );
 
-            // Four sentences of increasing length, the same words repeated so the *content* is not a
-            // variable — only the count. Repeating a word does change what the front end produces
-            // (context rules see neighbours), so this is not a pure length sweep; it is as close as
-            // plain text allows, and the caveat is stated rather than hidden.
-            const SWEEP: [&str; 4] = [
-                "act",
-                "the cat sat on the mat near the door",
-                "the quick brown fox jumps over the lazy dog while the sun sets slowly",
-                "and if the wind should rise and the rain should fall upon the village by the sea \
-                 then we shall wait until the morning comes and speak again of what was said",
-            ];
-
-            for text in SWEEP.iter() {
+            // The texts are baked, not hand-written. The first attempt compared two arbitrary
+            // sentences and read a ~20% rise in cycles-per-sample as a length effect — but those two
+            // texts differ in *content* as well as length, so the rise may have been nothing but
+            // different phones. Several random draws at each count let the variance across trials be
+            // measured, which is what tells a length trend apart from content noise.
+            //
+            // **This sweep costs roughly 25 minutes of synthesis on hardware.** At step 4's measured
+            // rate a 20-word sentence alone is ~5.5G cycles. A timeout that cuts it short yields
+            // partial rows, and the count below says how many completed.
+            let mut done = 0usize;
+            for row in tts_bench::sweep::SWEEP_ROWS {
                 let mut source = ActiveBackend::new_source();
-                if source.feed(text).is_err() {
-                    agb::println!("[tts-bench] SWEEP: feed refused");
+                if source.feed(row.text).is_err() {
+                    agb::println!(
+                        "[tts-bench] SWEEP words={:>2} t{}: feed refused",
+                        row.words,
+                        row.trial
+                    );
                     continue;
                 }
                 let mut timers = unsafe { gba.timers.all_timers() };
@@ -735,10 +739,10 @@ mod rom {
                 drop(c);
                 drop(timers);
 
-                let words = text.split_whitespace().count() as u32;
                 let synth_n = source.samples_synthesized().unwrap_or(0);
                 let cycles = (b - a) as u64;
                 let per_sample = if synth_n > 0 { cycles / synth_n } else { 0 };
+                done += 1;
 
                 // What the engine counted for this sentence. It counts EVENTS, not time — the crate
                 // is `no_std` and has no clock — so this row reports samples and frames and lets a
@@ -746,22 +750,29 @@ mod rom {
                 let split = tts_bench::probe::dsp_split_last();
                 match split {
                     Some(sp) => agb::println!(
-                        "[tts-bench] SWEEP words={:>3} samples={:>7} {:>10} c/sample | \
-                         frames={} period={}",
-                        words,
+                        "[tts-bench] SWEEP words={:>2} t{} samples={:>7} {:>8} c/sample frames={} period={}",
+                        row.words,
+                        row.trial,
                         synth_n,
                         per_sample,
                         sp.frames,
                         sp.frame_period
                     ),
                     None => agb::println!(
-                        "[tts-bench] SWEEP words={:>3} samples={:>7} {:>10} c/sample | no counts",
-                        words,
+                        "[tts-bench] SWEEP words={:>2} t{} samples={:>7} {:>8} c/sample (no counts)",
+                        row.words,
+                        row.trial,
                         synth_n,
                         per_sample
                     ),
                 }
             }
+
+            agb::println!(
+                "[tts-bench] SWEEP: {} of {} rows completed",
+                done,
+                tts_bench::sweep::SWEEP_ROWS.len()
+            );
 
             // **What step 6 could and could not establish, stated plainly.**
             //

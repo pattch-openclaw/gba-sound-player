@@ -901,6 +901,11 @@ endif
 TTS_TEST_FEATURES := $(if $(filter stub,$(TTS_BACKEND)),,--no-default-features --features backend-$(TTS_BACKEND))
 
 TTS_CORPUS_RS := $(TTS_BENCH_DIR)/src/corpus.rs
+# The step-5 sweep corpus, generated the same way by scripts/tts_sweep_bake.py. Both are build
+# artifacts of tracked inputs; both are gitignored; and both have to be named in `check`'s GENERATED
+# list, because rustfmt resolves a `#[path]` module statically regardless of `cfg` and aborts the whole
+# workspace's fmt gate if either file is absent.
+TTS_SWEEP_RS := $(TTS_BENCH_DIR)/src/sweep.rs
 
 # The corpus module is generated (ladder step 4): scripts/tts_corpus_bake.py writes
 # src/corpus.rs from the tracked assets/moby-dick-stub.txt, and both TTS targets bake
@@ -910,7 +915,17 @@ TTS_CORPUS_RS := $(TTS_BENCH_DIR)/src/corpus.rs
 tts-corpus:
 	@python3 scripts/tts_corpus_bake.py --check 2>/dev/null || python3 scripts/tts_corpus_bake.py
 
+# The step-5 sweep corpus, baked the same way: random word sets that must be identical on host and
+# target. Only needed for a `dsp-counters` build, so it hangs off that feature rather than every TTS
+# target — a plain run should not pay for a module it does not link.
+tts-sweep:
+	@python3 scripts/tts_sweep_bake.py --check 2>/dev/null || python3 scripts/tts_sweep_bake.py
+
+ifeq ($(TTS_DSP_COUNTERS),1)
+tts-bench-rom: format tts-corpus tts-sweep
+else
 tts-bench-rom: format tts-corpus
+endif
 	cd $(TTS_BENCH_DIR) && $(CARGO) build --release --target $(TARGET_SPEC) $(TTS_FEATURES)
 	agb-gbafix $(TTS_BENCH_BIN) -o $(TTS_BENCH_ROM)
 	@echo "TTS bench ROM built: $(TTS_BENCH_ROM) (backend: $(TTS_BACKEND))"
@@ -3767,7 +3782,7 @@ check:
 	@for d in $(WORKSPACES); do (cd $$d && $(CARGO) fmt --check) || exit 1; done
 	CARGO='$(CARGO)' sh scripts/fmt_with_generated_stub.sh $(FLAC_CRATE_DIR) --check
 	CARGO='$(CARGO)' GENERATED='$(abspath $(ALBUM_ASSETS_RS)):$(abspath $(ALBUM_LAYOUT_RS)):$(abspath $(ALBUM_GLYPHS_RS))' sh scripts/fmt_with_generated_stub.sh $(ALBUM_CRATE_DIR) --check
-	CARGO='$(CARGO)' GENERATED='$(abspath $(TTS_CORPUS_RS))' sh scripts/fmt_with_generated_stub.sh $(TTS_BENCH_DIR) --check
+	CARGO='$(CARGO)' GENERATED='$(abspath $(TTS_CORPUS_RS)):$(abspath $(TTS_SWEEP_RS))' sh scripts/fmt_with_generated_stub.sh $(TTS_BENCH_DIR) --check
 	@echo "check: all workspaces rustfmt-clean"
 
 # The target spec is an *instrument*, so it gets a witness like the toolchain pin

@@ -211,10 +211,16 @@ That single fact reorders everything below.
 ### Steps 5 and 6 have now run — see [`findings/FINDINGS-STEP6-DSP-SPLIT.md`](findings/FINDINGS-STEP6-DSP-SPLIT.md)
 
 Step 6 eliminated the float update (frame period measured at 31 samples; its share under 1%). Step 5's
-sweep **contradicted step 4's prediction**: cycles-per-sample *rises* ~20% from a 1-word to a 9-word
-sentence, where a linear model predicted flat. The sweep is incomplete — the run was cut by the harness
-timeout before the two longer sentences finished — but the direction is established and reproduces step 4's
-figure to within 12 cycles on the shared input.
+sweep found that cycles-per-sample **rises with word count** — first reported at +20% from two hand-written
+sentences, then corrected to **+14%** by a bounded sweep with randomized word sets
+([`FINDINGS-STEP5-BOUNDED-SWEEP.md`](findings/FINDINGS-STEP5-BOUNDED-SWEEP.md)), against a within-count
+spread of 4–6%. The rise is real; roughly a third of the original figure was content, not length.
+
+**The sweep stopped at 5 words**, and the reason is a product constraint rather than a measurement one: the
+output buffer accumulates a whole sentence before draining, so peak memory scales with sentence length and
+a 10-word sentence needs ~220 KiB against 256 KiB of EWRAM shared with everything else. Fixing that is
+**Track 1's subject** (the flowing producer/consumer), which was blocked on Track 2 producing a real
+synthesis rate — and Track 2 now has one, so the block may be lifted.
 
 The leading candidate is now **IWRAM placement**: it is the only option that explains both findings.
 
