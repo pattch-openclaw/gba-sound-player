@@ -833,6 +833,13 @@ mod rom {
         // IRQ depth the main loop's own sampling cannot see (HARDWARE-CRASH.md §6.2).
         #[cfg(feature = "crash-probe")]
         crate::probe::sample_sp_irq();
+        // `stack-probe` (PV-13, #321's first piece): the vblank handler's entry SP,
+        // the IRQ half of the fatal total — the handler stacks on whatever SP the
+        // interrupted code left (§13 fact 2). The slot is written by this handler
+        // alone (disjoint from the decode ids), so the monotonic min stays a single
+        // writer per slot.
+        #[cfg(all(feature = "stack-probe", feature = "backend-uli2", target_arch = "arm"))]
+        backend::uli2::stack_probe::sample(backend::uli2::stack_probe::VBLANK);
         // SAFETY: one writer (this handler) and one aligned 32-bit read-modify-write, which is
         // atomic on ARM7TDMI. The readers' loads are the same-aligned read on the other side.
         let latch = unsafe {
@@ -3113,6 +3120,11 @@ mod rom {
         // (HARDWARE-CRASH.md §6.2). Probe-only: the product build has no such code.
         #[cfg(feature = "crash-probe")]
         crate::probe::sample_sp_irq();
+        // `stack-probe` (PV-13, #321's first piece): the feeder's entry SP — the
+        // other IRQ chain, and the one no instrument had named before the vblank
+        // pair. Same single-writer-per-slot argument as the vblank handler.
+        #[cfg(all(feature = "stack-probe", feature = "backend-uli2", target_arch = "arm"))]
+        backend::uli2::stack_probe::sample(backend::uli2::stack_probe::FEEDER);
         // The audit reads stay first, exactly as the harness orders them: their whole point is how
         // long the interrupt sat, and any work before them would be inside the answer
         // (`product_play_main.rs:746-760`). Two reads are ~10² cycles, far under the 16-sample grace
@@ -5477,9 +5489,12 @@ mod rom {
         let floor = unsafe { core::ptr::addr_of!(__iwram_end) } as u32;
         let minima = backend::uli2::stack_probe::minima();
         let names = backend::uli2::stack_probe::NAMES;
+        // The decode half (ids 0..4): PV-13's pinned quantities. `deepest`/`margin`/
+        // `guarantee` stay decode-only so the gate's figure stays comparable across
+        // builds; the IRQ half prints beside it and feeds `transient`.
         let mut deep: u32 = u32::MAX;
         let mut deep_name = "";
-        for (name, sp) in names.iter().zip(minima.iter()) {
+        for (name, sp) in names.iter().zip(minima.iter()).take(4) {
             if *sp != u32::MAX && *sp < deep {
                 deep = *sp;
                 deep_name = *name;
@@ -5498,11 +5513,21 @@ mod rom {
             );
             return;
         }
+        // The sampled high-water across all six slots — the conservative composite
+        // of the fatal total (the unsampled handler tails and the ASM band are
+        // priced in HARDWARE-CRASH.md §14's geometry table, not folded in here).
+        let mut worst: u32 = u32::MAX;
+        for sp in minima.iter() {
+            if *sp != u32::MAX && *sp < worst {
+                worst = *sp;
+            }
+        }
         let margin = deep as i64 - floor as i64;
+        let transient = worst as i64 - floor as i64;
         let band = backend::uli2::stack_probe::ASM_BAND_B;
         let guarantee = margin - band;
         agb::println!(
-            "[album-rom] stack: when={when} {}={} {}={} {}={} {}={} deepest=0x{deep:08X}({deep_name}) floor=0x{floor:08X} margin={margin} band={band} guarantee={guarantee}",
+            "[album-rom] stack: when={when} {}={} {}={} {}={} {}={} {}={} {}={} deepest=0x{deep:08X}({deep_name}) floor=0x{floor:08X} margin={margin} band={band} transient={transient} guarantee={guarantee}",
             names[0],
             hex(minima[0]),
             names[1],
@@ -5510,7 +5535,11 @@ mod rom {
             names[2],
             hex(minima[2]),
             names[3],
-            hex(minima[3])
+            hex(minima[3]),
+            names[4],
+            hex(minima[4]),
+            names[5],
+            hex(minima[5])
         );
     }
 

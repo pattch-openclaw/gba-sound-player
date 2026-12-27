@@ -323,16 +323,21 @@ pub fn tick(
     );
     // `stack-probe` (PV-13, #238): the codec's own decode-path minima ride the
     // mirror too — the four sample points above land after the decode, so they
-    // never see the descent this line names (HARDWARE-CRASH.md §12/§13).
+    // never see the descent this line names (HARDWARE-CRASH.md §12/§13). The two
+    // IRQ handler entries (#321's first piece) ride beside them: a cart has no
+    // println, and the screen is the log, so the IRQ half of the transient has to
+    // survive a run that dies mid-decode.
     #[cfg(all(feature = "stack-probe", feature = "backend-uli2", target_arch = "arm"))]
     {
         let minima = album_player::backend::uli2::stack_probe::minima();
         agb::println!(
-            "[album-rom] probe: codec frame=0x{:08X} chan=0x{:08X} eg_slow=0x{:08X} huff_slow=0x{:08X}",
+            "[album-rom] probe: codec frame=0x{:08X} chan=0x{:08X} eg_slow=0x{:08X} huff_slow=0x{:08X} vblank=0x{:08X} feeder=0x{:08X}",
             minima[0],
             minima[1],
             minima[2],
-            minima[3]
+            minima[3],
+            minima[4],
+            minima[5]
         );
     }
 }

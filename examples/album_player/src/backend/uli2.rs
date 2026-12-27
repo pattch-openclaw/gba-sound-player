@@ -152,8 +152,26 @@ const _: () = assert!(M == geometry::FRAME_SAMPLES as usize);
 /// band the print line carries beside the number.
 #[cfg(all(feature = "stack-probe", target_arch = "arm"))]
 pub mod stack_probe {
-    /// The sample-point names, in id order (`frame`, `chan`, `eg_slow`, `huff_slow`).
-    pub const NAMES: [&'static str; 4] = uli_lite_gba::stack_probe::NAMES;
+    /// The sample-point names, in id order (`frame`, `chan`, `eg_slow`, `huff_slow`,
+    /// `vblank`, `feeder`).
+    pub const NAMES: [&'static str; 6] = uli_lite_gba::stack_probe::NAMES;
+
+    /// Sample the current SP as path `id`'s high-water candidate. The ids are
+    /// `uli_lite_gba::stack_probe`'s constants; the app calls this at the two IRQ
+    /// handler entries (`VBLANK`, `FEEDER`) so the print line names the IRQ half
+    /// of the fatal total beside the decode half. `#[inline(always)]` is part of
+    /// the sampling contract (`stack_probe::sample`'s own doc): an out-of-line
+    /// wrapper would read SP one call frame too deep.
+    #[inline(always)]
+    pub fn sample(id: usize) {
+        uli_lite_gba::stack_probe::sample(id);
+    }
+
+    /// The two IRQ handler entry ids — the app's vblank and feeder handlers
+    /// sample through them (the seam is the only place above `src/backend/`
+    /// that may name the codec crate's constants).
+    pub const VBLANK: usize = uli_lite_gba::stack_probe::VBLANK;
+    pub const FEEDER: usize = uli_lite_gba::stack_probe::FEEDER;
 
     /// The unsampled band: the deepest prologue among the hand-written ASM kernels
     /// the synthesis wrappers call (`asm/fft_arm_v4.s` pushes 9 registers = 36 B
@@ -163,7 +181,7 @@ pub mod stack_probe {
     pub const ASM_BAND_B: i64 = 68;
 
     /// The per-path minima as seen so far; `u32::MAX` = path never sampled.
-    pub fn minima() -> [u32; 4] {
+    pub fn minima() -> [u32; 6] {
         uli_lite_gba::stack_probe::minima()
     }
 }
