@@ -218,9 +218,13 @@ spread of 4–6%. The rise is real; roughly a third of the original figure was c
 
 **The sweep stopped at 5 words**, and the reason is a product constraint rather than a measurement one: the
 output buffer accumulates a whole sentence before draining, so peak memory scales with sentence length and
-a 10-word sentence needs ~220 KiB against 256 KiB of EWRAM shared with everything else. Fixing that is
-**Track 1's subject** (the flowing producer/consumer), which was blocked on Track 2 producing a real
-synthesis rate — and Track 2 now has one, so the block may be lifted.
+a 10-word sentence needs ~220 KiB against 256 KiB of EWRAM shared with everything else. Written up in full
+at [`findings/FINDINGS-OUTPUT-BUFFER-BOUND.md`](findings/FINDINGS-OUTPUT-BUFFER-BOUND.md), with a correction
+to `DESIGNS.md` §4 — the section that sized memory for this crate bounded one of the two allocations that
+grow with sentence length, and never mentioned the other.
+
+Fixing that is **Track 1's subject** (the flowing producer/consumer), which was blocked on Track 2 producing
+a real synthesis rate — and Track 2 now has one, so the block may be lifted.
 
 The leading candidate is now **IWRAM placement**: it is the only option that explains both findings.
 
