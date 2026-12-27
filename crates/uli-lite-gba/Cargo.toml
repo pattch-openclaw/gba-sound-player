@@ -66,6 +66,11 @@ iwram-tw = []
 # and is the smallest subset that clears both the stack and the cycle bars. TW
 # stays regardless — the measured hot table (~6.2 cycles per twiddle load outside
 # it, cd2a771). **On by default.**
+# **ULI2-only by construction**: this placement lives in `uli-lite-gba`, and the
+# FLAC arm's dependency graph contains no `uli-lite-gba` at all (the stack crash
+# was never observed on FLAC), so no change here can touch the FLAC arm's
+# `.iwram`. `album-geometry-test`'s codec-separation leg asserts that split in
+# both directions (HARDWARE-CRASH.md §14 "Triage").
 ewram-tables = []
 
 # Hand-written ARM FFT kernels (`asm/`, PR C-1): v1 (fft_arm.s), v2, v3, v4.

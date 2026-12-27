@@ -1040,3 +1040,13 @@ Each fallback iteration is one bounded pass, not a cart bisect: the arm is the s
 feature pattern in `uli-lite-gba` (PRE+POST needs one more `link_section` flip), and
 `album-stack-hog-test` + `album-stack-gate` (`guarantee=` ≥ 1,024 B) re-price it on mGBA before it
 goes to a cart.
+
+**Scope: ULI2 only, by construction and by gate.** The whole fix — and any fallback in the order
+above — lives inside `uli-lite-gba`, which the FLAC arm's dependency graph does not contain at all
+(`backend-uli2` is the only feature that pulls it in; the FLAC arm's `flac-lite`/`flac-lite-gba`
+path never saw the stack crash). So no placement change here can touch the FLAC arm's `.iwram`, and
+the FLAC arm's layout stays exactly as measured. `album-geometry-test`'s **codec-separation leg**
+asserts the split in both directions on every run — the FLAC arm's `cargo tree` must contain **no**
+`uli-lite-gba`, and the ULI2 (default) graph must contain it, so the negative leg cannot pass
+vacuously if the dependency were ever dropped from both arms. A future edit that links
+`uli-lite-gba` into a shared or FLAC-reachable feature goes red there, by name.

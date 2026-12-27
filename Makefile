@@ -1914,6 +1914,36 @@ album-geometry-test: album-bake toolchain-check
 	    > $(GATE_NEUTRAL_CWD)/uli2-arm-check.log 2>&1 \
 	    || { cat $(GATE_NEUTRAL_CWD)/uli2-arm-check.log; echo "album-geometry-test: the ULI2 triple does not compile for $(TARGET) — the host leg above only proves the portable arm of the backend, and the product decoder, its statics and their section placement are the half a ROM actually runs"; exit 1; }
 	@echo "  backend/chain pairing leg: the triple compiles for $(TARGET) too, so the ARM arm of the backend (GbaDecoder, the .ewram/.iwram statics) is not an uncompiled half"
+#	…then the **codec-separation leg** (#321's first cut, HARDWARE-CRASH.md §14): the PRE→`.ewram`
+#	placement is a `uli-lite-gba` feature, and the stack crash it buys headroom for was only ever
+#	observed on the ULI2 arm — the FLAC arm never linked `uli-lite-gba` at all, so no placement
+#	change inside that crate can touch it. Both directions are asserted, because a one-directional
+#	negative leg passes vacuously if the dependency were ever dropped from *both* arms: the FLAC
+#	graph must contain no `uli-lite-gba`, and the ULI2 (default) graph must contain it.
+#	**`--target $(TARGET_SPEC)` is load-bearing, not decoration**: `uli-lite-gba` and
+#	`flac-lite-gba` are `[target.'cfg(target_arch = "arm")'.dependencies]`, and a `cargo tree`
+#	resolved for the host hides both unconditionally — a host-tree leg passes in both directions
+#	for the wrong reason (found by falsification: injecting `dep:uli-lite-gba` into `arm-kernel`
+#	left the host-tree leg green). The claim is about the ROM's graph, so the tree is the ROM's.
+#	The triple is the builtin `thumbv4t-none-eabi`, not `$(TARGET_SPEC)`: the JSON spec needs
+#	`-Zjson-target-spec` (which the neutral cwd's cargo does not inherit from the repo config),
+#	and `cargo tree` resolves the graph without compiling — the builtin triple carries the same
+#	`cfg(target_arch = "arm")` answer the JSON spec's arm half does.
+	@cd $(GATE_NEUTRAL_CWD) && \
+	  $(CARGO) tree --manifest-path $(ALBUM_MANIFEST) --target thumbv4t-none-eabi $(ALBUM_FLAC_BACKEND_FEATURES) \
+	    > $(GATE_NEUTRAL_CWD)/flac-tree.log 2>&1 \
+	    || { cat $(GATE_NEUTRAL_CWD)/flac-tree.log; echo "album-geometry-test: cargo tree failed for the FLAC arm — the codec-separation leg cannot be witnessed"; exit 1; }; \
+	  if grep -q 'uli-lite-gba' $(GATE_NEUTRAL_CWD)/flac-tree.log; then \
+	    echo "album-geometry-test: the FLAC arm's graph links uli-lite-gba — #321's PRE→.ewram placement (a uli-lite-gba feature) is ULI2-only: the FLAC arm never observed the stack crash and must not inherit a placement change. Keep uli-lite-gba optional behind backend-uli2 (examples/album_player/Cargo.toml)"; exit 1; \
+	  fi; \
+	  echo "  codec-separation leg: the FLAC arm's graph contains no uli-lite-gba, so PRE→.ewram (#321) cannot touch the FLAC arm's .iwram"
+	@cd $(GATE_NEUTRAL_CWD) && \
+	  $(CARGO) tree --manifest-path $(ALBUM_MANIFEST) --target thumbv4t-none-eabi \
+	    > $(GATE_NEUTRAL_CWD)/uli2-tree.log 2>&1 \
+	    || { cat $(GATE_NEUTRAL_CWD)/uli2-tree.log; echo "album-geometry-test: cargo tree failed for the ULI2 arm — the codec-separation leg cannot be witnessed"; exit 1; }; \
+	  grep -q 'uli-lite-gba' $(GATE_NEUTRAL_CWD)/uli2-tree.log \
+	    || { echo "album-geometry-test: the ULI2 arm's graph no longer contains uli-lite-gba — the negative leg above would pass vacuously, and the product codec itself is missing"; exit 1; }; \
+	  echo "  codec-separation leg: the ULI2 arm's graph does contain uli-lite-gba, so the absence above is the arm split, not a dropped dependency"
 # …and the **ROM binary itself**, for both production shapes (issue #224). Every other album
 # gate compiles `--lib` or a host `--test`, and the only targets that built `--bin album-play`
 # (`album-rom`, `album-test`, `album-card-test`) need mGBA, so they sit outside the loop after a
