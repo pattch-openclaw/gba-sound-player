@@ -10,6 +10,7 @@ not a merge.
 |---|---|
 | Upstream | `rommix0/glottis-tts` (MIT OR Apache-2.0) |
 | Pinned commit | `8ab2697f63a5765b41d1f212150cb6905b44602b` (`main`, 2026-12-24, "Leave the builder's folders out of the Android build") |
+| Source patches | **three**, all recorded below; none changes the audio produced |
 | Vendored at | `vendor/glottis-tts/` — `src/`, `Cargo.toml`, `README.md`, both LICENSE files, and `tts_demo.rs` (the example target, kept for re-vendoring diffs; not built here) |
 | Step | 1 of the glottis integration ladder (see [`DESIGNS.md`](DESIGNS.md) §9) |
 
@@ -37,7 +38,27 @@ Profiles in a non-workspace-root manifest are ignored by cargo; leaving the key
 out avoids a warning and changes nothing. (Upstream sets it so `cargo run` on
 the example is fast enough to listen to; irrelevant inside this workspace.)
 
-**No source patches.** `src/` is byte-for-byte upstream. In particular the two
+**3. `dsp-counters`: a measurement-only feature adding cycle counters to the synthesis loop.**
+
+Ladder step 6. Adds `src/_counters.rs` (a `DspCounters` struct: samples, frames, observed frame period)
+and threads a `&mut DspCounters` through `run_synth`, which is the one place that can see both cost
+centres — `engine::sample_fed` computes a `frame` bool gating the float update, so per-sample and
+per-frame work are separable at exactly that point.
+
+**Why it is safe to vendor.** It changes no audio. The counters increment alongside the existing work
+and nothing reads them except the harness's reporting; with the feature off the field does not exist at
+all, so a shipped build carries nothing for it. **Checked rather than asserted**: the pinned output hash
+in `tests/tts_witness.rs` passes with the feature both on and off, and glottis's own 370 upstream tests
+pass unpatched (374 with the four new counter tests).
+
+**Why only this much.** The counters count *events*, not time — the crate is `no_std` and has no access
+to the GBA's timers, so it cannot read a cycle counter itself. What they establish is the frame period
+(measured: 31 samples), which bounds what any per-frame explanation could account for. Attributing the
+remaining cycles to specific resonators would need per-call-site counters inside `_vtm.rs` — a much
+larger patch for a narrower question, and one worth taking only if IWRAM placement and sample-rate
+reduction both fail. See [`findings/FINDINGS-STEP6-DSP-SPLIT.md`](findings/FINDINGS-STEP6-DSP-SPLIT.md).
+
+**No other source patches.** Beyond the three above, `src/` is byte-for-byte upstream. In particular the two
 things that could have needed patching did not:
 
 - **`no_std` + `alloc`**: glottis declares `#![cfg_attr(not(test), no_std)]` and

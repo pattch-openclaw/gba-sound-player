@@ -84,6 +84,15 @@ backend-stub = []
 backend-glottis = ["dep:glottis"]
 backend-mbrola = []
 
+# Ladder step 6: enable the vendored engine's measurement-only cycle counters.
+#
+# **This changes no audio.** It adds counters around the synthesis loop's two cost centres so a run
+# can say where its cycles went; the samples produced are byte-identical with it on or off, and the
+# pinned hash in tests/tts_witness.rs is checked under both. No shipped build enables it — it exists
+# to answer one question (findings/FINDINGS-STEP4-BISECT.md: where do ~34,585 cycles per sample go?)
+# and nothing else.
+dsp-counters = ["glottis?/dsp-counters"]
+
 [dependencies.glottis]
 # Vendored source, pinned commit recorded in PATCHES.md. Path dependency so the
 # ROM build is reproducible without network; the workspace member list below

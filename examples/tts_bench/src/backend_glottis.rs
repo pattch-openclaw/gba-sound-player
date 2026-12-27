@@ -286,6 +286,21 @@ impl GlottisSource {
             }
         }; // `fut` dropped here; the borrow of `sink` ends
         result.map_err(|e| e)?;
+
+        // Ladder step 6: where this sentence's cycles went, split at the frame gate.
+        //
+        // The counters are *counts*, not timings — the vendored crate is `no_std` and has no access
+        // to the GBA's timers, so it cannot read a cycle counter itself. What it can say is how many
+        // samples and frames a sentence produced, which is what lets a caller divide an externally
+        // measured total into per-sample and per-frame shares. Measurement-only: absent unless
+        // `dsp-counters` is on, and the audio is byte-identical either way (the pinned hash in
+        // tests/tts_witness.rs is checked under both).
+        #[cfg(feature = "dsp-counters")]
+        {
+            let c = speaker.counters;
+            crate::probe::record_dsp_counters(c.samples, c.frames, c.observed_frame_period());
+        }
+
         let buffer_out = sink.buffer;
 
         // The engine-output witness: how many samples glottis produced for this sentence,

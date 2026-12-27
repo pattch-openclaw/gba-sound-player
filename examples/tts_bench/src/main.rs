@@ -669,6 +669,128 @@ mod rom {
             );
         }
 
+        // --- Steps 5 + 6: the sentence-length sweep and the DSP split --------------
+        //
+        // Step 4 left two questions open, and both are answered by the same measurement run.
+        //
+        // **Step 5** asked whether `MAX_WORDS_PER_SENTENCE = 60` is a constraint or a free parameter.
+        // The ladder wanted cycles/sample at 1, 5, 20 and 60-word sentences. Step 4's finding — cost
+        // is linear in samples with no meaningful fixed cost per utterance — predicts the sweep will
+        // be flat, and this measures whether that prediction holds rather than assuming it.
+        //
+        // **Step 6** asks where the per-sample cycles go: the resonator path or the per-frame float
+        // update. The vendored engine counts samples and frames under `dsp-counters`; this divides an
+        // externally measured total by those counts.
+        //
+        // Both are behind `dsp-counters` because both need the counters. Without it the block does not
+        // compile, so a shipped build carries neither.
+        #[cfg(feature = "dsp-counters")]
+        {
+            use tts_bench::probe::{Backend as _, TtsSource as _};
+
+            agb::println!(
+                "[tts-bench] --- step 5: sentence-length sweep -------------------------"
+            );
+
+            // Four sentences of increasing length, the same words repeated so the *content* is not a
+            // variable — only the count. Repeating a word does change what the front end produces
+            // (context rules see neighbours), so this is not a pure length sweep; it is as close as
+            // plain text allows, and the caveat is stated rather than hidden.
+            const SWEEP: [&str; 4] = [
+                "act",
+                "the cat sat on the mat near the door",
+                "the quick brown fox jumps over the lazy dog while the sun sets slowly",
+                "and if the wind should rise and the rain should fall upon the village by the sea \
+                 then we shall wait until the morning comes and speak again of what was said",
+            ];
+
+            for text in SWEEP.iter() {
+                let mut source = ActiveBackend::new_source();
+                if source.feed(text).is_err() {
+                    agb::println!("[tts-bench] SWEEP: feed refused");
+                    continue;
+                }
+                let mut timers = unsafe { gba.timers.all_timers() };
+                let mut c = CycleCounter::start(&mut timers);
+                let a = c.read();
+
+                let mut buf = [0i16; 512];
+                loop {
+                    if source.is_finished() {
+                        break;
+                    }
+                    match source.pull_frame(&mut buf) {
+                        Ok(0) => {
+                            if source.is_finished() {
+                                break;
+                            }
+                        }
+                        Ok(_) => {}
+                        Err(_) => break,
+                    }
+                }
+
+                let b = c.read();
+                c.stop();
+                drop(c);
+                drop(timers);
+
+                let words = text.split_whitespace().count() as u32;
+                let synth_n = source.samples_synthesized().unwrap_or(0);
+                let cycles = (b - a) as u64;
+                let per_sample = if synth_n > 0 { cycles / synth_n } else { 0 };
+
+                // What the engine counted for this sentence. It counts EVENTS, not time — the crate
+                // is `no_std` and has no clock — so this row reports samples and frames and lets a
+                // reader do the division; it does not claim a cycle split it cannot measure.
+                let split = tts_bench::probe::dsp_split_last();
+                match split {
+                    Some(sp) => agb::println!(
+                        "[tts-bench] SWEEP words={:>3} samples={:>7} {:>10} c/sample | \
+                         frames={} period={}",
+                        words,
+                        synth_n,
+                        per_sample,
+                        sp.frames,
+                        sp.frame_period
+                    ),
+                    None => agb::println!(
+                        "[tts-bench] SWEEP words={:>3} samples={:>7} {:>10} c/sample | no counts",
+                        words,
+                        synth_n,
+                        per_sample
+                    ),
+                }
+            }
+
+            // **What step 6 could and could not establish, stated plainly.**
+            //
+            // The engine counts events, not time: it is `no_std` and has no access to the GBA's timers,
+            // so it cannot tell us how many cycles the float update costs. What it establishes is the
+            // frame PERIOD — measured below — which bounds what any per-frame explanation could account
+            // for. At ~31 samples a frame, the float work runs once per 31 samples; even at an extreme
+            // 3,000 cycles per `powf` and three calls, that is ~9,000 cycles per frame or ~290 per
+            // sample — under 1% of the ~34,585 measured. **The float update cannot explain the cost.**
+            //
+            // That is a real result, and it is the one step 6 was for: it eliminates a candidate by
+            // measurement rather than by estimate. Attributing the remaining cycles to specific
+            // resonators would need per-call-site counters inside `_vtm.rs` — a much larger patch for a
+            // narrower question, and one worth taking only if IWRAM placement and sample-rate reduction
+            // both fail.
+            if let Some(sp) = tts_bench::probe::dsp_split_last() {
+                let ok = sp.frame_period >= 16 && sp.frame_period <= 64;
+                agb::println!(
+                    "[tts-bench] STEP-6: frame period {} samples — {}",
+                    sp.frame_period,
+                    if ok {
+                        "as expected (~32), so the float update runs once per ~31 samples"
+                    } else {
+                        "OUT OF RANGE (expected ~32) — re-read the per-frame reasoning before trusting it"
+                    }
+                );
+            }
+        }
+
         // --- Streaming seam verification (#302) -------------------------------
         //
         // Synthesize SMOKE_TEXT through the streaming TtsSource interface, drain into

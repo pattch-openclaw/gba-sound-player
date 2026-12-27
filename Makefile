@@ -881,7 +881,20 @@ opus-test: toolchain-check
 # TTS_BACKEND selects which engine to build. Default is "stub" (no real engine).
 # Future: TTS_BACKEND=glottis builds with --features backend-glottis, etc.
 TTS_BACKEND ?= stub
-TTS_FEATURES := $(if $(filter stub,$(TTS_BACKEND)),,--features backend-$(TTS_BACKEND))
+# The feature set, assembled explicitly per case rather than composed. Composition kept getting the
+# separator wrong: one draft produced `--features ,dsp-counters`, which silently dropped the backend and
+# built a **stub** ROM that still printed "built" while measuring nothing; another space-separated, which
+# cargo rejects outright. Explicit branches have no failure mode, and the log's own `backend=` line is
+# what caught the first one.
+ifeq ($(TTS_BACKEND),stub)
+TTS_FEATURES :=
+else ifeq ($(TTS_DSP_COUNTERS),1)
+# Ladder step 6: the vendored engine's measurement-only cycle counters. Adds a sentence-length sweep
+# and a per-sample/per-frame cost split to the log. Changes no audio — the pinned hash holds either way.
+TTS_FEATURES := --features backend-$(TTS_BACKEND),dsp-counters
+else
+TTS_FEATURES := --features backend-$(TTS_BACKEND)
+endif
 # The host witness takes the same arm selection as the ROM build, but spelled
 # with --no-default-features so exactly one backend is on (the crate's #303
 # guard refuses none and main.rs refuses two engines together).

@@ -484,6 +484,59 @@ pub fn synthesize_to_buffer(
     Ok(written)
 }
 
+// --- Ladder step 6: DSP cost attribution --------------------------------------
+//
+// The vendored engine counts samples and frames but cannot read a cycle counter — it is `no_std`
+// and knows nothing about the GBA's timers. So the split happens here: the caller brackets an
+// utterance with its own counter, and these counts say how to divide what it measured.
+//
+// Only present under `dsp-counters`. A shipped build carries none of this.
+#[cfg(feature = "dsp-counters")]
+mod dsp_counters {
+    use core::cell::UnsafeCell;
+
+    /// What the last synthesis said about where its cycles went.
+    #[derive(Default, Clone, Copy)]
+    pub struct DspSplit {
+        /// Samples synthesized — the denominator.
+        pub samples: u64,
+        /// Frame (float-update) boundaries taken.
+        pub frames: u64,
+        /// Observed frame period in samples. Expected ~32; a different number means the per-frame
+        /// cost estimate is misattributed and any split built on it should not be trusted.
+        pub frame_period: u64,
+    }
+
+    // SAFETY: single-threaded by construction — the ROM has no threads, and the host witness runs
+    // one synthesis at a time. `UnsafeCell` needs an explicit `Sync` impl to sit in a `static`.
+    struct SingleThreaded(UnsafeCell<Option<DspSplit>>);
+    unsafe impl Sync for SingleThreaded {}
+
+    static LAST: SingleThreaded = SingleThreaded(UnsafeCell::new(None));
+
+    /// Record what a synthesis reported. Called from the backend after each sentence.
+    pub fn record(samples: u64, frames: u64, frame_period: u64) {
+        unsafe {
+            *LAST.0.get() = Some(DspSplit {
+                samples,
+                frames,
+                frame_period,
+            });
+        }
+    }
+
+    /// The most recent synthesis's split, if one has run.
+    pub fn last() -> Option<DspSplit> {
+        // `*ptr` on an `Option<DspSplit>` copies it because DspSplit is Copy; `.copied()` is for
+        // `Option<&T>` and does not apply here.
+        let v: &Option<DspSplit> = unsafe { &*LAST.0.get() };
+        *v
+    }
+}
+
+#[cfg(feature = "dsp-counters")]
+pub use dsp_counters::{last as dsp_split_last, record as record_dsp_counters};
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -50,6 +50,9 @@ WriteSample, or to a SpeechSink for the float samples and the trace.
 
 extern crate alloc;
 
+#[cfg(feature = "dsp-counters")]
+pub mod _counters;
+
 mod _dict;
 mod _dread;
 mod _dur;
@@ -153,17 +156,43 @@ async fn run_synth<O: SpeechSink>(
     out: &mut O,
     f0: &mut f32,
     mut sound_at: impl FnMut(usize, f32) -> (f32, f32),
+    #[cfg(feature = "dsp-counters")] counters: &mut _counters::DspCounters,
 ) -> Result<(), O::Error> {
+    // Ladder step 6: the two cost centres, counted separately.
+    //
+    // `synth.sample()` internally computes a `frame` bool and gates the float update on it, so the
+    // split is available at exactly one place — but only from outside, by timing the call with and
+    // without a frame boundary. This loop cannot see that bool, so it counts what it *can*: the
+    // whole per-sample call, and the frame work this loop itself does (`sound_at`, which reads the
+    // contour). The resonator path is whatever remains after subtracting both.
+    //
+    // **What this loop can and cannot attribute.** It counts samples and frames, but it does not
+    // time `sound_at` or `synth.sample()` individually — doing that would need a cycle source this
+    // crate has no access to (it is `no_std` and knows nothing about the GBA's timers). So the
+    // split published below is *counts*, and the cycles come from outside: the caller brackets the
+    // whole utterance with its own counter, and the counts here say how to divide it.
+    //
+    // Measurement-only: with `dsp-counters` off, none of this exists. With it on, the samples are
+    // byte-identical — only counters move.
     while synth.is_running() {
         if synth.wants_frame() {
             let (s, f) = synth.position();
             let (hz, effort) = sound_at(s, f);
             *f0 = hz;
             synth.set_effort(effort);
+            #[cfg(feature = "dsp-counters")]
+            {
+                counters.frames += 1;
+            }
         }
         let seg = synth.segment();
         out.sample(synth.sample(*f0), seg).await?;
+        #[cfg(feature = "dsp-counters")]
+        {
+            counters.samples += 1;
+        }
     }
+
     Ok(())
 }
 
@@ -308,6 +337,10 @@ pub struct Speaker {
     pub trace: bool,
     language: Language,
     synth: _synth::engine,
+    /// Where the synthesis loop spent its cycles, split at the frame gate. Measurement-only: the
+    /// field does not exist unless `dsp-counters` is on, so a shipped build carries nothing for it.
+    #[cfg(feature = "dsp-counters")]
+    pub counters: _counters::DspCounters,
     contour: _f0::Contour,
     next_seg: usize, // stream index for the next segment
     started: bool,
@@ -385,6 +418,8 @@ impl Speaker {
         Speaker {
             language: Language::English,
             synth: _synth::engine::new(),
+            #[cfg(feature = "dsp-counters")]
+            counters: _counters::DspCounters::default(),
             rate: 1.0,
             trace: false,
             contour: _f0::Contour::new(),
@@ -441,9 +476,14 @@ impl Speaker {
             seg,
             word_start,
         ) {
-            run_synth(&mut self.synth, out, &mut self.f0, |s, f| {
-                (self.contour.hz_at(s, f), 0.0)
-            })
+            run_synth(
+                &mut self.synth,
+                out,
+                &mut self.f0,
+                |s, f| (self.contour.hz_at(s, f), 0.0),
+                #[cfg(feature = "dsp-counters")]
+                &mut self.counters,
+            )
             .await?;
         }
         Ok(())

@@ -202,11 +202,21 @@ That single fact reorders everything below.
 | option | standing after step 4 | why |
 |---|---|---|
 | **Reduce sample rate** | **Effective, crudest lever** | Cost is linear in samples, so halving the rate halves total cost directly. Changes pitch/tempo unless the engine's internal rate changes too — a quality decision, not a free win. |
-| **IWRAM placement** | **Serious candidate** | If the ~34,000 c/sample is memory stalls rather than arithmetic, moving filter state and tables to IWRAM is the fix. The repo has measured both directions before (the OBJ-shadow A/B: 973/1,030 c in EWRAM vs 434/535 c in IWRAM). Step 6 should say which it is. |
+| **IWRAM placement** | **Leading candidate after steps 5–6** | The only option that explains *both* findings: step 4's silence-costs-as-much-as-speech, and step 5's cost rising ~20% with sentence length (a longer utterance has a larger working set). Cheap to test against the existing memory gate, and the repo has measured both directions before (the OBJ-shadow A/B: 973/1,030 c in EWRAM vs 434/535 c in IWRAM). |
 | **Smaller bit depth / simpler calculations** | Plausible | Fewer resonators or narrower Q would cut the per-sample loop directly. Needs step 6 to know *which* resonator costs what — cutting the wrong one buys nothing. |
 | **Hand-written ASM in IWRAM** | Strongest lever, most expensive | Worth it only if step 6 shows the loop is arithmetic-bound rather than memory-bound. Do it last; everything above is cheaper. |
-| **Float → integer conversion** | **Low value** | The hot path is *already* fixed-point (Q28 coefficients, Q27 signals, integer biquads). Only the per-frame update is float — every 32nd sample, ~3 `powf` calls, roughly 94 c/sample by estimate. Not the problem unless step 6 says otherwise. |
+| ~~**Float → integer conversion**~~ | **Eliminated by step 6** | The hot path is already fixed-point (Q28 coefficients, Q27 signals, integer biquads), and step 6 measured the frame period at **31 samples**: even at an extreme 3,000 cycles per `powf` and three calls, the float update is ~290 c/sample — **under 1%** of the ~34,585 measured. It cannot explain the cost. See [`findings/FINDINGS-STEP6-DSP-SPLIT.md`](findings/FINDINGS-STEP6-DSP-SPLIT.md). |
 | ~~Pre-tokenize at bake time~~ | **Ruled out** | Step 4 measured it: the front end is not the dominant cost. `plain` and `phones` both run at 18k–30k c/sample, and silence at 20,824. Removing front-end work would save a fraction of a total dominated by something else. |
+
+### Steps 5 and 6 have now run — see [`findings/FINDINGS-STEP6-DSP-SPLIT.md`](findings/FINDINGS-STEP6-DSP-SPLIT.md)
+
+Step 6 eliminated the float update (frame period measured at 31 samples; its share under 1%). Step 5's
+sweep **contradicted step 4's prediction**: cycles-per-sample *rises* ~20% from a 1-word to a 9-word
+sentence, where a linear model predicted flat. The sweep is incomplete — the run was cut by the harness
+timeout before the two longer sentences finished — but the direction is established and reproduces step 4's
+figure to within 12 cycles on the shared input.
+
+The leading candidate is now **IWRAM placement**: it is the only option that explains both findings.
 
 ### What step 6 must answer before any of these is chosen
 
