@@ -1,0 +1,113 @@
+name: ci-fast
+
+# The per-push gate, sized to the repo's 1–2 minute CI bar (measured
+# 2026-12-27 on cold runners; two parallel jobs so the wall clock is the
+# slower job, not the sum):
+#
+#   fast      — `CI_FAST_SKIP=uli-enc make ci-fast`: the format gate plus
+#               the host suites of uli-lite and flac-lite (~50–60 s with
+#               checkout + toolchain). The uli-enc suite is NOT here: its
+#               compile alone measured 86 s, 102 s and ~135 s across three
+#               cold runs, so with it in the job the job busts the bar by
+#               itself (2 min 28 s on 2026-12-27) no matter how the rest is
+#               arranged. It is not in CI at all: per the 2026-12-27 ruling
+#               (#238) there is no nightly leg — PRs carry their long runs
+#               manually, as they always have, and `make ci-fast` with no
+#               CI_FAST_SKIP is that manual pass.
+#   geometry  — `make album-geometry-test`: the #224 class (bin breakage,
+#               geometry pins, codec separation), behind the ULI2 encode
+#               cache. 49 s on a cache hit (bake hit + two ROM-triple
+#               compiles + the host legs); the 13 min 20 s cold run was
+#               encode-dominated, and the encode runs once per audio or
+#               encoder change, then caches. Job measured 116 s all-in.
+#
+# Wall clock ≈ the slower job ≈ 2 min, inside the bar. The geometry job is
+# the one near its edge (116 s of 120): if a run busts it, the levers in
+# order are trimming its setup (the apt ffmpeg step is 18 s of it) or moving
+# geometry out of per-push entirely (local/manual).
+#
+# What is NOT per-push, with the measurement day's numbers behind each:
+#
+#   - album-stack-gate (~4 min measured twice): cannot fit the bar in any
+#     configuration, and per the 2026-12-27 ruling (#238) there is no
+#     nightly leg to give it — it stays a local/manual gate, which is how
+#     every long run in this repo has always been verified.
+#   - The album emulator gates and the hog fixture: local gates, minutes to
+#     tens of minutes. Their value is a maintainer's calibration (the hog's
+#     seat, the cart margin), not a runner's.
+#
+# The pinned toolchain comes from rust-toolchain.toml (nightly-2026-09-04 +
+# rust-src/rustfmt); `rustup show` installs it in each job before make runs,
+# so neither job builds on an unpinned compiler — the instrument the whole
+# repo's cycle records are keyed to.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  fast:
+    runs-on: ubuntu-latest
+    steps:
+      # No `lfs: true` here: this job never bakes, so the ~149 MB LFS audio
+      # is dead weight. The geometry job carries its own LFS checkout.
+      - uses: actions/checkout@v4
+
+      - name: install the pinned toolchain (rust-toolchain.toml)
+        run: rustup show
+
+      # uli-enc omitted per-push: its compile alone busts the 1–2 min bar
+      # (measured 86–135 s across three cold runs). Not in CI at all — the
+      # manual long-run verification carries it (#238 ruling, 2026-12-27).
+      - name: ci-fast (fmt + uli-lite / flac-lite host suites; uli-enc manual)
+        run: CI_FAST_SKIP=uli-enc make ci-fast
+
+  geometry:
+    runs-on: ubuntu-latest
+    steps:
+      # The source audio (assets/sound/*.wav, ~149 MB) is Git LFS; checkout
+      # fetches LFS only when asked, and without it the bake's ffmpeg leg
+      # reads a 130-byte pointer and refuses with "Invalid data" (the
+      # 2026-12-27 second run died exactly there).
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - name: install the pinned toolchain (rust-toolchain.toml)
+        run: rustup show
+
+      # The ULI2 encode cache the bake itself maintains (keyed inside by
+      # sha256 over the padded sources, the prep scripts, the encoder binary
+      # and the knobs). actions/cache keeps it warm across runs so this
+      # job's bake is a cache hit on every run that does not touch audio or
+      # the encoder; a miss re-encodes once and repopulates.
+      - name: cache the ULI2 encode cache
+        uses: actions/cache@v4
+        with:
+          path: examples/album_player/target/uli2-encode-cache
+          key: uli2-encode-${{ hashFiles('examples/album_player/assets/sound/**', 'examples/album_player/album*.toml', 'examples/album_player/layout_spec.toml', 'scripts/album_bake.py', 'scripts/uli_prep.py', 'crates/uli-enc/src/**', 'crates/uli-lite/src/**', 'crates/uli-lite/examples/**') }}
+          restore-keys: uli2-encode-
+
+      - name: python for the album bake (plain python3 is what album_bake.py runs)
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: python deps for album_bake / uli_prep
+        run: pip install numpy scipy soundfile fonttools pillow
+
+      # The bake shells out to ffmpeg twice: album_art.py decodes the cover
+      # art, uli_prep.py decodes/resamples the source audio on an
+      # encode-cache miss. The hosted image carries no ffmpeg on PATH (the
+      # first run died on FileNotFoundError in album_art.py), and the art
+      # leg runs even on a cache hit. The pinned 7.0.2 static build this
+      # host uses is not needed here: the geometry leg asserts geometry, not
+      # stream bytes, so the distro ffmpeg is sufficient.
+      - name: ffmpeg for the album bake (cover decode + prep)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+
+      - name: album-geometry-test (both ROM triples; bake behind the encode cache)
+        run: make album-geometry-test
