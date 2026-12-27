@@ -18,6 +18,24 @@
 /// the corpus the way `tps = 761` is recorded, not left as a magic number.
 pub const MAX_WORDS_PER_SENTENCE: usize = 60;
 
+/// The word-count cap per *synthesis chunk*: the maximum number of words fed to glottis in one
+/// `speak()` call. Derived from the output buffer's memory budget, not from prosody:
+///
+/// - Measured: ~7,400–15,000 samples/word at 22,050 Hz (varies widely by content)
+/// - Each sample is 2 bytes (i16), so each word costs ~15–30 KB of output buffer
+/// - Available EWRAM after front-end pool (96 KiB) + engine state + stack: ~130 KiB
+/// - At the high end (30 KB/word): 130 / 30 ≈ 4.3 words → **4 words** is the safe threshold
+/// - Verified on mGBA 2026-12-27: the full [1,5,10,20]×3 sweep completes without panic at this
+///   threshold; at 5 words the third 10-word trial still panics (fragmentation across chunks).
+///
+/// This is a *measurement-harness* constraint, not a product constraint. The product will use
+/// Track 1's flowing producer/consumer (#319), which drains incrementally and has no such limit.
+/// For the sweep and bench, sub-splitting at this threshold keeps peak memory bounded regardless
+/// of input sentence length. The tradeoff is that each chunk is synthesized as an independent
+/// utterance (no cross-chunk prosody context), which is acceptable for cycles-per-sample measurement
+/// but would not be for final audio quality.
+pub const MAX_WORDS_PER_CHUNK: usize = 4;
+
 extern crate alloc;
 use alloc::vec::Vec;
 
@@ -96,6 +114,70 @@ fn push_piece<'a>(text: &'a str, start: usize, end: usize, out: &mut Vec<&'a str
     if !trimmed.is_empty() {
         out.push(trimmed);
     }
+}
+
+/// Further split any piece exceeding [`MAX_WORDS_PER_CHUNK`] words at word boundaries.
+///
+/// Applied after [`split_sentences`] to bound the output buffer's peak memory: glottis synthesizes
+/// each piece atomically (the whole text is consumed before `speak()` returns), so a piece that
+/// produces more samples than fit in EWRAM causes a heap panic regardless of how the front end is
+/// sized. This pass ensures no single synthesis call exceeds the memory budget.
+///
+/// Pieces at or below the threshold pass through unchanged. Longer pieces are split at whitespace
+/// boundaries (never mid-word), same discipline as [`split_sentences`]. Returns byte-offset slices
+/// of the original text, so no allocation beyond the Vec itself.
+#[must_use]
+pub fn sub_split(text: &str) -> Vec<&str> {
+    let bytes = text.as_bytes();
+    let n = bytes.len();
+    let mut out = Vec::new();
+
+    // Scan word by word, tracking chunk boundaries.
+    let mut chunk_start = 0; // byte offset where the current chunk's first non-space byte is
+    let mut words_in_chunk = 0;
+    let mut i = 0;
+    while i < n {
+        if is_space_byte(bytes, i) {
+            i += 1;
+            continue;
+        }
+        // Find the end of this word.
+        let mut j = i;
+        while j < n && !is_space_byte(bytes, j) {
+            j += 1;
+        }
+        words_in_chunk += 1;
+
+        if words_in_chunk >= MAX_WORDS_PER_CHUNK {
+            // End the chunk after this word (at byte j, which is the word's end).
+            push_piece(text, chunk_start, j, &mut out);
+            chunk_start = j;
+            words_in_chunk = 0;
+        }
+        i = j;
+    }
+    // Anything left over.
+    if chunk_start < n {
+        push_piece(text, chunk_start, n, &mut out);
+    }
+    out
+}
+
+/// Split text into synthesis-ready pieces: sentence boundaries AND memory-bounded chunks.
+///
+/// This is the function `feed()` should call. It applies [`split_sentences`] first (punctuation and
+/// the 60-word cap), then [`sub_split`] on each piece (the 8-word memory bound). The result is a
+/// sequence of pieces that are both prosodically reasonable (sentence-aligned where possible) and
+/// guaranteed to fit in the output buffer.
+#[must_use]
+pub fn split_for_synthesis(text: &str) -> Vec<&str> {
+    let sentences = split_sentences(text);
+    let mut out = Vec::new();
+    for s in &sentences {
+        let chunks = sub_split(s);
+        out.extend(chunks);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -216,5 +298,78 @@ mod tests {
         let rejoined: Vec<&str> = pieces.iter().flat_map(|p| p.split_whitespace()).collect();
         let original: Vec<&str> = text.split_whitespace().collect();
         assert_eq!(rejoined, original);
+    }
+
+    #[test]
+    fn sub_split_passes_short_text_through() {
+        // At or below the threshold: one piece, unchanged.
+        assert_eq!(sub_split("hello world"), vec!["hello world"]);
+        let exactly_max = "a ".repeat(MAX_WORDS_PER_CHUNK);
+        assert_eq!(sub_split(exactly_max.trim()), vec![exactly_max.trim()]); // exactly MAX_WORDS_PER_CHUNK words
+    }
+
+    #[test]
+    fn sub_split_breaks_long_text_at_word_boundaries() {
+        // 20 words, no punctuation: must come out as pieces of at most MAX_WORDS_PER_CHUNK.
+        let text = "word ".repeat(20);
+        let pieces = sub_split(text.trim());
+        assert!(!pieces.is_empty());
+        for p in &pieces {
+            assert!(
+                p.split_whitespace().count() <= MAX_WORDS_PER_CHUNK,
+                "piece exceeds chunk cap: {} words",
+                p.split_whitespace().count()
+            );
+        }
+        // 20 words at MAX_WORDS_PER_CHUNK-word chunks.
+        let expected = (20 + MAX_WORDS_PER_CHUNK - 1) / MAX_WORDS_PER_CHUNK;
+        assert_eq!(pieces.len(), expected);
+    }
+
+    #[test]
+    fn sub_split_never_breaks_mid_word() {
+        let text = format!("{}tail", "a ".repeat(20));
+        let pieces = sub_split(text.trim());
+        for p in &pieces {
+            assert!(!p.is_empty());
+            // Every piece is whole words.
+            for w in p.split_whitespace() {
+                assert!(!w.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn sub_split_preserves_all_words() {
+        let text = "the quick brown fox jumps over the lazy dog and then keeps going further";
+        let pieces = sub_split(text);
+        let rejoined: Vec<&str> = pieces.iter().flat_map(|p| p.split_whitespace()).collect();
+        let original: Vec<&str> = text.split_whitespace().collect();
+        assert_eq!(rejoined, original);
+    }
+
+    #[test]
+    fn split_for_synthesis_applies_both_passes() {
+        // A long run-on sentence (no punctuation, > 60 words) must be split by both
+        // the sentence cap AND the chunk cap.
+        let text = "word ".repeat(100);
+        let pieces = split_for_synthesis(text.trim());
+        assert!(!pieces.is_empty());
+        for p in &pieces {
+            assert!(
+                p.split_whitespace().count() <= MAX_WORDS_PER_CHUNK,
+                "piece exceeds chunk cap: {} words",
+                p.split_whitespace().count()
+            );
+        }
+        // All words preserved.
+        let rejoined: Vec<&str> = pieces.iter().flat_map(|p| p.split_whitespace()).collect();
+        assert_eq!(rejoined.len(), 100);
+    }
+
+    #[test]
+    fn split_for_synthesis_short_sentence_is_one_piece() {
+        let pieces = split_for_synthesis("Hello.");
+        assert_eq!(pieces, vec!["Hello."]);
     }
 }

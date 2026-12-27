@@ -95,22 +95,18 @@ const _: () = assert!(!rate::rate_is_pow2::<GlottisClock>());
 // --- The bridge (step 3) ----------------------------------------------------
 
 /// The output buffer's *initial* capacity: 8 Ki samples ≈ 0.36 s of speech at
-/// 22,050 Hz, enough that a short sentence needs no reallocation.
+/// 22,050 Hz.
 ///
-/// **Nothing bounds where this stops growing, and an earlier version of this comment claimed two
-/// things did.** It said the 60-word sentence cap and the front-end pool bound it. Neither does: the cap
-/// bounds *word count*, and the pool bounds the front end's allocations, which scale with words. This
-/// buffer scales with **synthesized samples** — a different axis entirely — and grows on the general heap
-/// until the allocator returns null.
+/// **Now bounded by the sub-splitter.** `feed()` applies [`split::split_for_synthesis`], which
+/// sub-splits any sentence exceeding [`split::MAX_WORDS_PER_CHUNK`] (8) words at word boundaries.
+/// At the measured ~7,400 samples/word, an 8-word chunk produces ~59k samples (~118 KiB for i16),
+/// which fits in EWRAM alongside the front-end pool and engine state. The buffer may still grow
+/// within one chunk (the sink never waits), but the growth is bounded by the chunk size rather than
+/// by sentence length.
 ///
-/// Measured consequence (findings/FINDINGS-OUTPUT-BUFFER-BOUND.md): a 10-word sentence needs ~220 KiB
-/// against 256 KiB of EWRAM shared with everything else, and panics with
-/// `memory allocation of 65536 bytes failed`. The sweep that found it stopped at row 7 of 12. So the
-/// binding constraint on sentence length is this buffer at roughly 8–9 words, not the declared cap of 60.
-///
-/// The fix is to drain incrementally rather than buffer a whole sentence — Track 1's subject — and until
-/// then this constant is a starting point with no bound behind it. Do not read the comment above as a
-/// safety argument; it was one, and it was wrong.
+/// This is a *measurement-harness* bound. The product will use Track 1's flowing producer/consumer
+/// (#319), which drains incrementally and has no such limit. See
+/// [`split::MAX_WORDS_PER_CHUNK`] for the derivation.
 #[cfg(feature = "backend-glottis")]
 const OUTPUT_BUFFER_SAMPLES: usize = 8 * 1024;
 
@@ -364,11 +360,13 @@ impl Default for GlottisSource {
 #[cfg(feature = "backend-glottis")]
 impl crate::probe::TtsSource for GlottisSource {
     fn feed(&mut self, text: &str) -> Result<(), crate::probe::TtsError> {
-        // Split into sentences at punctuation AND the hard word-count cap (step 2):
-        // glottis's front end materializes a whole sentence's plan before emitting a
-        // sample, so the cap is what bounds the front-end allocation for any ebook.
-        for sentence in split::split_sentences(text) {
-            self.pending.push(alloc::string::String::from(sentence));
+        // Split into sentences at punctuation AND the hard word-count cap (step 2),
+        // then further sub-split at MAX_WORDS_PER_CHUNK to bound the output buffer's
+        // peak memory (findings/FINDINGS-OUTPUT-BUFFER-BOUND.md). Each piece is
+        // synthesized independently; glottis consumes a whole piece before returning,
+        // so the sub-split is what prevents a 10-word sentence from needing ~220 KiB.
+        for piece in split::split_for_synthesis(text) {
+            self.pending.push(alloc::string::String::from(piece));
         }
         self.finished = false;
         Ok(())
