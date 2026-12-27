@@ -904,14 +904,20 @@ TTS_BACKEND ?= stub
 # built a **stub** ROM that still printed "built" while measuring nothing; another space-separated, which
 # cargo rejects outright. Explicit branches have no failure mode, and the log's own `backend=` line is
 # what caught the first one.
+# TTS_IWRAM=1 appends ,iwram-hot to the feature list (places glottis's hot DSP in IWRAM).
+ifeq ($(TTS_IWRAM),1)
+TTS_IWRAM_feat := ,iwram-hot
+else
+TTS_IWRAM_feat :=
+endif
 ifeq ($(TTS_BACKEND),stub)
 TTS_FEATURES :=
 else ifeq ($(TTS_DSP_COUNTERS),1)
 # Ladder step 6: the vendored engine's measurement-only cycle counters. Adds a sentence-length sweep
 # and a per-sample/per-frame cost split to the log. Changes no audio — the pinned hash holds either way.
-TTS_FEATURES := --features backend-$(TTS_BACKEND),dsp-counters
+TTS_FEATURES := --features backend-$(TTS_BACKEND),dsp-counters$(TTS_IWRAM_feat)
 else
-TTS_FEATURES := --features backend-$(TTS_BACKEND)
+TTS_FEATURES := --features backend-$(TTS_BACKEND)$(TTS_IWRAM_feat)
 endif
 # The host witness takes the same arm selection as the ROM build, but spelled
 # with --no-default-features so exactly one backend is on (the crate's #303

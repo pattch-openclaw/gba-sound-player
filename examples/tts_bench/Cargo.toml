@@ -93,6 +93,10 @@ backend-mbrola = []
 # and nothing else.
 dsp-counters = ["glottis?/dsp-counters"]
 
+# Place glottis's hot DSP functions in IWRAM for zero-wait-state execution.
+# Measurement-only: changes no audio, only code placement.
+iwram-hot = ["glottis?/iwram-hot"]
+
 [dependencies.glottis]
 # Vendored source, pinned commit recorded in PATCHES.md. Path dependency so the
 # ROM build is reproducible without network; the workspace member list below

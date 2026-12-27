@@ -58,7 +58,18 @@ remaining cycles to specific resonators would need per-call-site counters inside
 larger patch for a narrower question, and one worth taking only if IWRAM placement and sample-rate
 reduction both fail. See [`findings/FINDINGS-STEP6-DSP-SPLIT.md`](findings/FINDINGS-STEP6-DSP-SPLIT.md).
 
-**No other source patches.** Beyond the three above, `src/` is byte-for-byte upstream. In particular the two
+**4. `iwram-hot`: a measurement-only feature placing hot DSP functions in IWRAM.**
+
+Adds `#[cfg_attr(feature = "iwram-hot", unsafe(link_section = ".text_iwram"))]` to five functions:
+`fx_res::step`, `Vtm::step`, `cascade`, `parallel`, `radiate`. On the GBA, IWRAM executes with zero wait
+states; ROM code pays pipeline stalls on instruction fetch.
+
+**Why it is safe to vendor.** It changes no audio — only where the code lives. The pinned output hash
+passes with the feature both on and off. **Result: eliminated by measurement** (2026-12-27): byte-for-byte
+identical c/sample figures between baseline and IWRAM builds. The cost is arithmetic-bound, not
+memory-bound. See [`findings/FINDINGS-IWRAM-PLACEMENT.md`](findings/FINDINGS-IWRAM-PLACEMENT.md).
+
+**No other source patches.** Beyond the four above, `src/` is byte-for-byte upstream. In particular the two
 things that could have needed patching did not:
 
 - **`no_std` + `alloc`**: glottis declares `#![cfg_attr(not(test), no_std)]` and

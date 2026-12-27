@@ -321,3 +321,4 @@ __pycache__/
 # TTS bench ROM and log (AUDIOBOOK-PLAYER.md §0 scaffold): build output, never source.
 /tts-bench.gba
 /tts-bench.log
+tts-bench*.log

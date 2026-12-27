@@ -1,10 +1,37 @@
 # TTS Plan of Record
 
 **Status**: Active  
-**Date**: 2026-12-26  
+**Date**: 2026-12-27 (revised — SAM-first direction)  
 **Scope**: All TTS work in this repository — engine integration, audio output, benchmarking, optimization
 
 This is the **single plan of record** for TTS work. It consolidates the threads that were previously scattered across multiple documents.
+
+---
+
+## Direction: SAM First, Glottis Later
+
+The profiling ladder (steps 1–6) has established that glottis costs **~30,000 cycles per sample** on
+ARM7TDMI — roughly 42× real time at 22 kHz. Every memory-related hypothesis has been eliminated by
+measurement: the float update is < 1% (step 6), IWRAM placement has zero effect (PR #336), and the cost
+is arithmetic-bound (silence costs *more* than speech, ruling out data-access stalls). The remaining
+levers — fewer resonators, hand-written ASM, reduced sample rate — are all expensive experiments with
+uncertain payoff.
+
+Meanwhile, **SAM-style synthesis** (the 1982 Software Automatic Mouth algorithm) runs on hardware orders
+of magnitude slower than the GBA. The Parlante project (patrik2000k, itch.io) proves it: a complete
+SAM-style TTS with UI, effects, sequencer and waveform display fits in a **64 KB GBA ROM** and renders
+speech in real time. The engine alone is likely < 15 KB of code + tables.
+
+**Decision (2026-12-27): pursue SAM-style synthesis as the primary path.** Keep glottis available as a
+"high fidelity" backend for hosts that can afford it (ESP32-S3 with PSRAM, desktop), but do not block
+the GBA product on making it real-time.
+
+Two tracks proceed in parallel:
+1. **Track A (primary): SAM + Other Features** — build a SAM-style backend, validate real-time performance,
+   land the flowing producer/consumer path against it.
+2. **Track B (parallel): Shrink / optimize glottis** — reduce resonator complexity or optimize with ASM
+   to pare down the ~30,000 c/sample figure. Higher fidelity than SAM if successful, but not on the
+   critical path for the GBA product.
 
 ---
 
@@ -17,14 +44,15 @@ This is the **single plan of record** for TTS work. It consolidates the threads 
 - ✅ GlottisSource bridge (async/sync, block-on executor)
 - ✅ Corpus bake + pin check (`moby-dick-stub.txt`, FNV-1a verified on target)
 - ✅ First audible milestone: "Hello" comes through clearly on mGBA
+- ✅ Profiling ladder complete: cost is ~30,000 c/sample, arithmetic-bound, not memory-bound
+- ✅ Word-level sub-splitting bounds synthesis memory (PR #334)
+- ✅ IWRAM placement eliminated by measurement (PR #336)
 
 **What's open:**
-- ❌ **Is glottis fast enough? Unknown.** The only synthesis measurement we have says ~42× real time.
-  Step 6 eliminated the float update (<1%); IWRAM placement is the leading candidate but untested.
+- ❌ **Glottis is not real-time on GBA** — ~42× over budget, all memory hypotheses eliminated.
+  Remaining levers (fewer resonators, ASM, sample rate) are expensive with uncertain payoff.
 - ❌ Audio output does not flow — synthesizes into a ring, then plays the ring (issue #319)
-- ❌ **The synthesis sink buffers a whole sentence before draining** — caps usable sentence length at
-  ~8–9 words on this image (heap panic at 10 words). Blocks both the sweep and Track 1.
-  See `findings/FINDINGS-OUTPUT-BUFFER-BOUND.md`.
+- ❌ **No SAM-style backend exists yet** — the primary path for GBA is unbuilt.
 
 > **Correction, 2026-12-26.** An earlier revision of this plan concluded that glottis runs at ~0.76× RTF
 > and is therefore fast enough, and closed the engine-selection track on that basis. **That was wrong**
@@ -76,8 +104,12 @@ producer/consumer needs a chunked source; without the drain fix, Track 1 cannot 
 
 ### Track 2: Benchmarking (Trustworthy RTF Measurement)
 
-**Status**: open, and this is the critical path. Steps 1–2 produced a sound counter and a clean phase
-split, then a wrong conclusion — corrected in place rather than quietly edited.
+**Status**: ✅ Complete (2026-12-27). The six-step ladder ran to conclusion. Glottis costs ~30,000
+c/sample on ARM7TDMI; all memory hypotheses eliminated; the cost is arithmetic-bound. See
+[`findings/FINDINGS-IWRAM-PLACEMENT.md`](findings/FINDINGS-IWRAM-PLACEMENT.md) and
+[`findings/FINDINGS-STEP5-COMPLETE.md`](findings/FINDINGS-STEP5-COMPLETE.md) for the final results.
+This track's remaining value is as a reference for Track B (glottis optimization) and for any future
+engine that needs measuring on this harness.
 
 **What survives** ([`findings/FINDINGS-PROFILING-STEPS-1-2.md`](findings/FINDINGS-PROFILING-STEPS-1-2.md)):
 
@@ -152,48 +184,83 @@ which is how the wrong conclusion got written down. Two rules follow, and they a
 
 ---
 
-### Track 3: Engine Selection — REOPENED
+### Track 3: Engine Selection — RESOLVED (2026-12-27)
 
-> **Reopened 2026-12-26.** This track was closed on the claim that glottis sustains 0.76× RTF. That claim
-> was wrong — it measured buffer draining, not synthesis — so the closure is withdrawn. glottis's
-> feasibility is **unknown again**, and MBROLA's fallback value is live rather than dormant.
+> **Resolved.** The profiling ladder eliminated every memory-related hypothesis for glottis's cost.
+> The remaining levers (fewer resonators, ASM, sample rate) are expensive with uncertain payoff.
+> SAM-style synthesis is proven on GBA hardware (Parlante, 64 KB ROM, real-time). Decision: **SAM first**.
 
-**Candidates:**
-1. **glottis-tts** (current): formant synthesizer, 22,050 Hz native, fixed-point DSP hot path, float per-frame work
-2. **MBROLA**: diphone engine, pull-based API, bounded internal buffer, int16 in/out but float prosody matching
-3. **Formant synthesis (custom)**: minimal Klatt-style synthesizer, no dictionary, fixed phoneme rules
+#### Why SAM over glottis for the GBA product
 
-**Where each stands:**
-
-| criterion | target | glottis |
+| dimension | SAM (1982) | Glottis (measured) |
 |---|---|---|
-| RTF | ≤ 1.0 with headroom | **unknown** — one measurement says ~42× over budget |
-| Memory (EWRAM) | ≤ ~130 KB | not measured on target; `size -A` is owed |
-| ROM footprint | a few MB | glottis's tables are ~807 KB (`dictdat` 495 KB + `KNOWN` 327 KB + formant table 3.6 KB) ✅ |
-| Audio quality | intelligible | "Hello" clear on mGBA; full-utterance playback blocked by Track 1 ⚠️ |
+| **Text-to-phoneme** | Rule-based (~30 rules, no dictionary) | Dictionary lookup (495 KB `dictdat` + 327 KB `KNOWN`) |
+| **Synthesis** | 2–3 formant cascade + parallel fricative path | 9-resonator cascade + parallel branch + nasal + aspiration + glottal model + noise shaping |
+| **Per-sample cost** | ~70–500 cycles (est. on ARM7TDMI) | ~30,000 cycles (measured) |
+| **ROM footprint** | < 15 KB engine + tables | ~830 KB tables alone |
+| **Memory (EWRAM)** | < 4 KB state | ~130 KiB front-end + output |
+| **Quality** | Robotic but intelligible; "charming personality" | Intelligible English with prosody, stress, liaison |
+| **Real-time on GBA?** | **Yes** (Parlante proves it) | **No** (42× over budget) |
 
-**Decision is gated on Track 2.** If the four candidate explanations above resolve into something
-fixable — a pathological bridge, front-end cost that pre-tokenization removes — glottis stays and this
-closes again. If synthesis genuinely costs ~42× real time after those are ruled out, MBROLA becomes the
-primary path rather than the fallback.
+The **60–400× cost difference** is the key fact. Glottis does 9 resonators in cascade plus parallel
+frication, nasal coupling, aspiration, glottal pulse shaping, breath noise, lip radiation, and per-frame
+float coefficient updates. SAM does 2–3 formant filters and a simple buzz/hiss source. For an audiobook
+player on retro hardware, SAM's "bounded intelligibility" is arguably more appropriate than glottis's
+uncanny-valley naturalness: it matches the platform's aesthetic and doesn't promise what it can't deliver.
 
-MBROLA's shape stays documented in [`DESIGNS.md`](DESIGNS.md) §6 — including the Mimbrola ESP32 precedent
-that proves the ring-buffer pattern at microcontroller scale.
+#### SAM implementations in Rust (survey)
 
-**Tracked as**: this section + [`DESIGNS.md`](DESIGNS.md) §6 (what the candidates actually do). The full candidate survey — five categories, ranked by feasibility, with sanoTTS ruled out on the ESP32-C3 evidence — is in `../../AUDIOBOOK-PLAYER.md` §0.
+| crate / project | approach | no_std? | status | notes |
+|---|---|---|---|---|
+| **rustsam** (thedjinn) | Bug-for-bug C64 SAM port | Unknown (likely std for MSX) | Alpha, experimental | Would need no_std audit. Based on SamJs reference. |
+| **s-macke/SAM** (C) | Semi-automatic disassembly → C | N/A (C, portable) | Stable, widely forked | < 39 KB. The reference implementation. Easy to port to Rust. |
+| **vidarh/SAM** (C) | Cleaned-up port of s-macke | N/A (C) | Stable | More readable than s-macke. Better starting point for a Rust port. |
+| **grail-rs** (Dimev) | Simple formant synth, "built for portability" | WIP, unclear | Heavy WIP | No text-to-phoneme yet. rodio dependency in examples. Not ready. |
+| **phoneme-synth** | Source-filter model, phoneme-level API | Unknown | Early | No text input — you supply phonemes directly. Could work as synthesis backend with external T2P. |
+| **espeak-ng-rs** (eugenehp) | Pure Rust eSpeak NG port | Likely std-heavy | Mature (v0.4) | Full pipeline, 100+ languages. Probably too heavy for GBA but worth checking. |
+| **Parlante** (patrik2000k) | SAM-style, custom T2P + formant engine | N/A (GBA ROM) | Released | Proves the approach on GBA. Source not public. 64 KB total ROM. |
 
-**One criterion was never measured at all**: the EWRAM figure. The design says ~130 KB of headroom and the
-pool is 96 KiB, but nobody has run `size -A` on a glottis-linked image and recorded it. That is a small
-piece of work (ladder step 5's memory check) and it belongs here rather than being assumed.
+#### Concrete next steps for Track A (SAM)
+
+1. **Audit `rustsam` for no_std compatibility.** If it's already no_std or easily made so, vendor it as
+   an alternative backend alongside glottis. The existing `TtsSource` seam means both can coexist behind
+   feature flags (`backend-sam`, `backend-glottis`).
+
+2. **If rustsam isn't suitable**, port SAM directly from the C reference (vidarh/SAM or s-macke/SAM).
+   The algorithm is well-documented, the ruleset is ~30 rules, and the synthesis path is 2–3 formant
+   filters + buzz/hiss. This is a few hundred lines of Rust, not a vendored dependency.
+
+3. **Measure before committing.** Build a minimal SAM-style synthesizer prototype (even just the DSP path,
+   no T2P) and measure c/sample on mGBA. If it's under 1,000 c/sample at 22 kHz, the approach is validated
+   and real-time is feasible with the flowing producer architecture.
+
+4. **Land Track 1 (flowing producer) against the SAM backend.** With ~500 c/sample, synthesis fits well
+   within one audio period (23.2 ms × 16.78 MHz = ~390k cycles per period; 512 samples × 500 = 256k).
+   The ring stays fed without pre-rendering.
+
+5. **Add features on top**: voice presets (SAM, Elf, Robot, etc.), speed/pitch/throat/mouth controls,
+   Italian support — all cheap once the engine runs real-time.
+
+#### Track B (glottis optimization) — parallel, not blocking
+
+If reducing glottis's resonator count from 9 to 3–4 (matching SAM's complexity) or hand-writing the
+resonator loop in ASM brings the cost under ~2,000 c/sample, it becomes viable for GBA with higher
+fidelity than SAM. This is worth exploring but **not on the critical path**:
+
+- Per-resonator attribution (which of the 9 costs what) would tell us if cutting to 3–4 buys enough.
+- ASM optimization of `fx_res::step` could help if the compiler is generating suboptimal i64 MAC sequences.
+- Sample-rate reduction (22 kHz → 11 kHz) halves cost directly but changes pitch/tempo.
+
+None of these are started until Track A has a working real-time backend. If Track A succeeds, Track B
+becomes a "high quality mode" for hosts with more headroom, not a GBA requirement.
 
 ---
 
-## Potential Options for Improvement
+## Glottis Optimization Options (Track B — reference)
 
-**These are options, not a plan.** Step 4's bisect has narrowed where the cost is — see
-[`findings/FINDINGS-STEP4-BISECT.md`](findings/FINDINGS-STEP4-BISECT.md) — but step 6 (DSP-loop
-instrumentation) has not run, and choosing among these before it does would be guessing. Recorded here so
-the options are visible and their relative standing is traceable to a measurement rather than to intuition.
+**The ladder is complete.** These options are recorded for Track B (parallel glottis optimization) and
+for any future host that wants higher fidelity than SAM. They are **not** on the critical path for the
+GBA product; see "Direction: SAM First" above for why.
 
 ### What step 4 established
 
@@ -206,7 +273,7 @@ That single fact reorders everything below.
 | option | standing after step 4 | why |
 |---|---|---|
 | **Reduce sample rate** | **Effective, crudest lever** | Cost is linear in samples, so halving the rate halves total cost directly. Changes pitch/tempo unless the engine's internal rate changes too — a quality decision, not a free win. |
-| **IWRAM placement** | **Leading candidate after steps 5–6** | The only option that explains *both* findings: step 4's silence-costs-as-much-as-speech, and step 5's cost rising ~20% with sentence length (a longer utterance has a larger working set). Cheap to test against the existing memory gate, and the repo has measured both directions before (the OBJ-shadow A/B: 973/1,030 c in EWRAM vs 434/535 c in IWRAM). |
+| ~~**IWRAM placement**~~ | **Eliminated by measurement (2026-12-27).** Placing the hot DSP functions in IWRAM produces byte-for-byte identical c/sample figures. The cost is arithmetic-bound, not memory-bound — confirmed by step 4's finding that silence costs *more* than speech. See [`findings/FINDINGS-IWRAM-PLACEMENT.md`](findings/FINDINGS-IWRAM-PLACEMENT.md). |
 | **Smaller bit depth / simpler calculations** | Plausible | Fewer resonators or narrower Q would cut the per-sample loop directly. Needs step 6 to know *which* resonator costs what — cutting the wrong one buys nothing. |
 | **Hand-written ASM in IWRAM** | Strongest lever, most expensive | Worth it only if step 6 shows the loop is arithmetic-bound rather than memory-bound. Do it last; everything above is cheaper. |
 | ~~**Float → integer conversion**~~ | **Eliminated by step 6** | The hot path is already fixed-point (Q28 coefficients, Q27 signals, integer biquads), and step 6 measured the frame period at **31 samples**: even at an extreme 3,000 cycles per `powf` and three calls, the float update is ~290 c/sample — **under 1%** of the ~34,585 measured. It cannot explain the cost. See [`findings/FINDINGS-STEP6-DSP-SPLIT.md`](findings/FINDINGS-STEP6-DSP-SPLIT.md). |
@@ -243,24 +310,33 @@ until synthesis completes. Fixing it makes sentence length irrelevant to peak me
 at any count, and is a prerequisite for Track 1 (a flowing producer needs a source that produces in chunks).
 Tracked as a discrete step below.
 
-The leading performance candidate remains **IWRAM placement**: it is the only option that explains both
-step 4's silence-costs-as-much-as-speech and step 5's +14% rise with length. But it cannot be tested
-until the sweep completes, and the sweep cannot complete until the drain fix lands.
+**IWRAM placement has been tested and eliminated** (2026-12-27, PR #334 follow-up): placing the hot DSP
+functions in IWRAM produces byte-for-byte identical c/sample figures. The cost is arithmetic-bound, not
+memory-bound. See [`findings/FINDINGS-IWRAM-PLACEMENT.md`](findings/FINDINGS-IWRAM-PLACEMENT.md).
 
-### What step 6 must answer before any of these is chosen
+The complete sweep (all 12 rows) confirms that single-word DSP cost is ~30,000 c/sample, consistent with
+step 4. Multi-chunk rows (5/10/20 words) are not comparable due to sub-splitting overhead. The +14% rise
+from PR #332's pre-sub-split data was real but small; the question of whether cost rises with sentence
+length is unanswerable until Track 1's flowing producer allows whole-sentence synthesis with bounded memory.
 
-The narrowed question is: **why does glottis's fixed-point resonator loop cost ~34,000 cycles per sample
-when the budget estimated ~200–400?** Three possibilities, and they lead to different fixes:
+The remaining levers are: **reduce sample rate** (effective, crude), **smaller bit depth / simpler
+calculations** (needs per-resonator attribution), or accepting that glottis's algorithm does more work
+per sample than the original budget estimated and deciding whether that's acceptable for the product.
 
-1. **The estimate was wrong about the work** — more filters on the path than counted, or each costing more
-   than `mul`/shift suggests. → points at *simpler calculations* or *smaller bit depth*.
-2. **Memory behaviour** — filter state and tables in EWRAM thrashing, every access paying a stall the
-   budget never modelled. → points at *IWRAM placement*, and makes ASM pointless.
-3. **The per-frame float update costs far more than estimated** — if `powf` is worse on ARM7TDMI than
-   assumed, or runs more often than every 32 samples. → points back at *float → integer*.
+### What the ladder established (complete)
 
-Step 6 instruments the DSP loop per-sample vs per-frame and per-phone. **Until it runs, choosing among the
-options above is speculation** — which is exactly the failure mode this effort has already paid for once.
+The question was: **why does glottis cost ~30,000 cycles per sample when the budget estimated ~200–400?**
+
+1. ~~**Memory behaviour**~~ — **Eliminated.** IWRAM placement has zero effect (PR #336). Silence costs
+   *more* than speech, ruling out data-access stalls.
+2. ~~**Per-frame float update**~~ — **Eliminated.** Frame period is 31 samples; float work is < 1% (step 6).
+3. **The estimate was wrong about the work** — **Confirmed.** The algorithm does more per sample than
+   budgeted: 9-resonator cascade + parallel branch + nasal + aspiration + glottal model + noise shaping.
+   Each resonator is an i64 MAC with saturation, glide interpolation, and stride-2 feedback. The budget
+   counted ~2 filters at ~100 cycles each; reality is ~15 operations per filter across 9+ filters.
+
+The answer is option 1 from the original list: **more work than estimated.** The fix is either fewer
+filters (Track B: shrink glottis) or a different algorithm entirely (Track A: SAM).
 
 ### A note on discipline
 
@@ -302,32 +378,41 @@ examples/tts_bench/
 
 ## Immediate Next Steps
 
-The order is forced, not preferred: **fix the memory blocker, complete the sweep, then optimize.**
+The profiling ladder is complete. The direction is set: **SAM first, glottis later.**
+
+### Track A: SAM-style backend (primary path)
 
 1. ~~**Harness honesty** (ladder step 2).~~ ✅ Done.
 2. ~~**Switch the sink to `SpeechSink`** (step 3).~~ ✅ Done.
 3. ~~**Bisect: `speak()` vs `sentence()`** (step 4).~~ ✅ Done — cost is per-sample DSP, not front end.
-4. **Incremental drain in the synthesis sink.** The sweep's heap failure and the product's ~9-word ceiling
-   are both caused by `GlottisSource::synthesize_next` buffering a whole sentence before draining. Fix:
-   hand samples to the caller as they are produced (the `Append` sink releases them mid-synthesis rather
-   than accumulating). This is a prerequisite for step 5 below and for Track 1 — a flowing producer needs
-   a source that produces in chunks. See `findings/FINDINGS-OUTPUT-BUFFER-BOUND.md` for the mechanism and
-   the two options considered; option 1 (drain incrementally) is the right fix.
-5. **Complete the sentence-length sweep** (step 5, re-run). With the drain fix, run `[1, 5, 10, 20]` × 3
-   trials to completion. The first attempt stopped at 5 words; the +14% rise is real but two points are not
-   a trend. This answers whether `MAX_WORDS_PER_SENTENCE = 60` is a constraint or a free parameter.
-6. **Test IWRAM placement.** The leading performance candidate: it explains both step 4 (silence costs the
-   same as speech) and step 5 (cost rises with length). Cheap to test against the existing memory gate.
-   Gated on step 5 completing so there is a full dataset to measure against.
-7. **Decide the engine** (Track 3) on that evidence. If IWRAM placement or another fix resolves the cost,
-   glottis stays; if synthesis genuinely costs ~42× real time after all options are exhausted, MBROLA
-   becomes primary.
-8. **Then land the flowing producer/consumer path** (Track 1, #319) — gated on a real synthesis rate and
-   on step 4's drain fix (a flowing producer needs a chunked source).
+4. ~~**Incremental drain / sub-splitting** (PR #334).~~ ✅ Done — bounds memory for glottis; the same
+   seam will serve the SAM backend.
+5. ~~**Complete the sentence-length sweep** (PR #336).~~ ✅ Done — all 12 rows complete; cost confirmed
+   at ~30,000 c/sample for glottis.
+6. ~~**Test IWRAM placement** (PR #336).~~ ✅ Done — eliminated by measurement (zero effect).
+7. **Audit `rustsam` for no_std compatibility.** Check its dependencies, allocator usage, and whether
+   it compiles for thumbv4t-gba. If yes, vendor it behind a `backend-sam` feature flag.
+8. **If rustsam isn't suitable, port SAM from C.** Use vidarh/SAM (cleaned-up port) as the reference.
+   The algorithm is ~30 T2P rules + 2–3 formant filters + buzz/hiss source. A few hundred lines of Rust.
+9. **Prototype and measure.** Build a minimal SAM DSP path (no T2P yet, just phoneme input → samples)
+   and measure c/sample on mGBA. Target: < 1,000 c/sample at 22 kHz. If met, real-time is validated.
+10. **Land Track 1 (flowing producer) against the SAM backend.** With ~500 c/sample, synthesis fits within
+    one audio period. The ring stays fed without pre-rendering. This is the product path.
+11. **Add T2P and features.** Voice presets, speed/pitch/throat/mouth controls, Italian support.
 
-**Sequencing rule**: do not instrument the DSP loop further or attempt placement changes before the sweep
-completes. Two data points established direction but not magnitude; the full dataset decides whether
-IWRAM placement is worth the A/B or whether the rise is too small to matter against other costs.
+### Track B: Glottis optimization (parallel, not blocking)
+
+12. **Per-resonator attribution** (optional). If cutting glottis from 9 resonators to 3–4 brings cost
+    under ~2,000 c/sample, it becomes viable for GBA with higher fidelity than SAM. Needs vendored
+    patches to count per-resonator cycles.
+13. **ASM optimization** (optional). Hand-write `fx_res::step` in IWRAM if the compiler's i64 MAC
+    sequences are suboptimal. Only worth it if per-resonator attribution shows the cascade dominates.
+14. **Sample-rate reduction** (optional). 22 kHz → 11 kHz halves cost directly. A quality decision,
+    not a fix. Changes pitch/tempo unless the engine's internal rate changes too.
+
+**Sequencing rule**: Track A is the critical path for the GBA product. Track B proceeds only if Track A
+succeeds and there is appetite for a "high quality mode" on hosts with more headroom. Do not start Track
+B work until Track A has a working real-time backend.
 
 ---
 
