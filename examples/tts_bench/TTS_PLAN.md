@@ -184,29 +184,51 @@ piece of work (ladder step 5's memory check) and it belongs here rather than bei
 
 ---
 
-## Optimization Opportunities (Deferred)
+## Potential Options for Improvement
 
-These come **after** we know where the cost is. Track 2's attribution work is what tells us whether any
-of them is worth doing — and right now we do not have a trustworthy cost to attribute.
+**These are options, not a plan.** Step 4's bisect has narrowed where the cost is — see
+[`findings/FINDINGS-STEP4-BISECT.md`](findings/FINDINGS-STEP4-BISECT.md) — but step 6 (DSP-loop
+instrumentation) has not run, and choosing among these before it does would be guessing. Recorded here so
+the options are visible and their relative standing is traceable to a measurement rather than to intuition.
 
-### Float → Integer Conversion
+### What step 4 established
 
-**Question**: Would it be feasible to convert glottis's floating-point arithmetic operations to integer arithmetic?
+Cost is **linear in samples synthesized** (~34,585 c/sample, fit error under 1.1% across three utterances),
+and it holds on **silence**: `[[pause 50]]` produces no phonemes and still costs 20,824 c/sample against a
+budget of ~331. The DSP loop runs at ~57× over budget whether or not there is anything to synthesize.
 
-**Analysis** (from [`findings/ANALYSIS-FP-MEMORY-PROFILE.md`](findings/ANALYSIS-FP-MEMORY-PROFILE.md) and [`DESIGNS.md`](DESIGNS.md) §6):
-- glottis's per-sample DSP is **already fixed-point** (Q28 coefficients, Q27 signals, integer biquads)
-- The float work is concentrated **per-frame** (every 32 samples), not per-sample
-- ~3 `libm::powf` calls per frame (the expensive ones on ARM7TDMI)
-- Table lookups for cos/exp (not libm): ~3 KiB of lookup tables in ROM
+That single fact reorders everything below.
 
-**Verdict**: The hot path is already integer. Converting the per-frame float work to integer would require:
-- Replacing `libm::powf` with fixed-point approximations (possible, but requires care)
-- Accepting some quality loss (the float work shapes prosody and formant transitions)
+| option | standing after step 4 | why |
+|---|---|---|
+| **Reduce sample rate** | **Effective, crudest lever** | Cost is linear in samples, so halving the rate halves total cost directly. Changes pitch/tempo unless the engine's internal rate changes too — a quality decision, not a free win. |
+| **IWRAM placement** | **Serious candidate** | If the ~34,000 c/sample is memory stalls rather than arithmetic, moving filter state and tables to IWRAM is the fix. The repo has measured both directions before (the OBJ-shadow A/B: 973/1,030 c in EWRAM vs 434/535 c in IWRAM). Step 6 should say which it is. |
+| **Smaller bit depth / simpler calculations** | Plausible | Fewer resonators or narrower Q would cut the per-sample loop directly. Needs step 6 to know *which* resonator costs what — cutting the wrong one buys nothing. |
+| **Hand-written ASM in IWRAM** | Strongest lever, most expensive | Worth it only if step 6 shows the loop is arithmetic-bound rather than memory-bound. Do it last; everything above is cheaper. |
+| **Float → integer conversion** | **Low value** | The hot path is *already* fixed-point (Q28 coefficients, Q27 signals, integer biquads). Only the per-frame update is float — every 32nd sample, ~3 `powf` calls, roughly 94 c/sample by estimate. Not the problem unless step 6 says otherwise. |
+| ~~Pre-tokenize at bake time~~ | **Ruled out** | Step 4 measured it: the front end is not the dominant cost. `plain` and `phones` both run at 18k–30k c/sample, and silence at 20,824. Removing front-end work would save a fraction of a total dominated by something else. |
 
-**When to pursue**: Only if a measurement shows per-frame float is the bottleneck. There is currently no
-trustworthy measurement either way — the withdrawn 0.76× figure was draining, not DSP — so this stays
-deferred until Track 2 produces a real synthesis cost. Do not optimize against a number that has not
-survived scrutiny (AGENTS.md gotcha 13: placement and cost are measured facts, not tidiness).
+### What step 6 must answer before any of these is chosen
+
+The narrowed question is: **why does glottis's fixed-point resonator loop cost ~34,000 cycles per sample
+when the budget estimated ~200–400?** Three possibilities, and they lead to different fixes:
+
+1. **The estimate was wrong about the work** — more filters on the path than counted, or each costing more
+   than `mul`/shift suggests. → points at *simpler calculations* or *smaller bit depth*.
+2. **Memory behaviour** — filter state and tables in EWRAM thrashing, every access paying a stall the
+   budget never modelled. → points at *IWRAM placement*, and makes ASM pointless.
+3. **The per-frame float update costs far more than estimated** — if `powf` is worse on ARM7TDMI than
+   assumed, or runs more often than every 32 samples. → points back at *float → integer*.
+
+Step 6 instruments the DSP loop per-sample vs per-frame and per-phone. **Until it runs, choosing among the
+options above is speculation** — which is exactly the failure mode this effort has already paid for once.
+
+### A note on discipline
+
+AGENTS.md gotcha 13: *placement and cost are measured facts, not tidiness.* Every option above changes
+either memory placement or arithmetic, and both have measured consequences in this repo — moving per-frame
+state between memories cost +8.2 points of the ULI2 period when it was tried as a tidy-up. None of these
+should be attempted without an A/B and a re-run of the memory gate.
 
 ---
 
