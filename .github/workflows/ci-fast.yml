@@ -35,7 +35,13 @@ jobs:
   ci-fast:
     runs-on: ubuntu-latest
     steps:
+      # The source audio (assets/sound/*.wav, ~149 MB) is Git LFS; checkout
+      # fetches LFS only when asked, and without it the bake's ffmpeg leg
+      # reads a 130-byte pointer and refuses with "Invalid data" (the
+      # 2026-12-27 second run died exactly there).
       - uses: actions/checkout@v4
+        with:
+          lfs: true
 
       - name: install the pinned toolchain (rust-toolchain.toml)
         run: rustup show
