@@ -49,7 +49,7 @@ const _: () = rate::check::<SamClock>();
 /// **Heap-allocated, not stack.** The GBA's stack is ~6 KB after .iwram;
 /// a fixed-size array of this size would overflow it. Use `Vec<i16>` instead.
 #[cfg(feature = "backend-sam")]
-const RING_CAPACITY: usize = 4 * 1024;
+const RING_CAPACITY: usize = 8 * 1024;
 
 /// The SAM source: text in through the seam, samples out, one chunk at a time.
 #[cfg(feature = "backend-sam")]
