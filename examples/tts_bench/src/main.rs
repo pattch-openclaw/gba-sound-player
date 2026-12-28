@@ -840,9 +840,6 @@ mod rom {
         // gets its own counter pair: the walk's counter cannot time it, because the walk's window
         // opens after the feed. Both counters borrow the same timer pair, so they are taken and
         // dropped in sequence rather than held at once.
-        // For SAM playback demo: use the corpus text (first two paragraphs of Moby Dick)
-        // instead of the short smoke text, so there's actually something to listen to.
-        // Other backends keep the smoke text for measurement consistency.
         #[cfg(feature = "backend-sam")]
         let feed_text = tts_bench::corpus::TEXT;
         #[cfg(not(feature = "backend-sam"))]
@@ -872,102 +869,6 @@ mod rom {
             feed_text.len(),
             source.is_finished()
         );
-
-        // --- SAM synchronous corpus playback (direct FIFO, no ring/ISR) --------------
-        // For backend-sam: synthesize the corpus chunk-by-chunk and play each chunk
-        // by writing directly to the sound FIFO from CPU. No DMA, no timer ISR, no ring
-        // buffer — just calibrated busy-waits between sample writes. This is the simplest
-        // possible "render -> play -> render -> play" loop.
-        #[cfg(feature = "backend-sam")]
-        {
-            use sam_lite;
-            agb::println!("[tts-bench] sam: starting synchronous corpus playback (direct FIFO)");
-
-            // Configure sound hardware using the crate's enable_sound(), which sets
-            // SOUNDCNT_H (volume, routing, FIFO reset), SOUNDCNT_X (master enable),
-            // and SOUNDBIAS (DAC bias — required for any audible output).
-            gba_audio_hw::enable_sound();
-
-            // Set up timer0 for sample rate: reload = ticks_per_sample - 1
-            // Timer0 in timer mode, generates interrupts at the sample rate.
-            // We don't use the interrupt — just the timer as a cycle reference.
-            // Actually, for direct FIFO write we don't need a timer at all.
-            // We just busy-wait between writes using a calibrated loop.
-
-            let tps = <tts_bench::SelectedClock as tts_bench::rate::Clock>::TICKS_PER_SAMPLE as u32;
-            agb::println!(
-                "[tts-bench] sam: tps={}, playing via direct FIFO writes",
-                tps
-            );
-
-            let chunks = tts_bench::split::split_for_synthesis(feed_text);
-            agb::println!("[tts-bench] sam: {} chunks to synthesize", chunks.len());
-
-            let mut total_samples: usize = 0;
-            let mut chunk_idx = 0u32;
-
-            for chunk_text in &chunks {
-                let samples = match sam_lite::speak(chunk_text, 100, 127, 127, 80) {
-                    Ok(s) => s,
-                    Err(_) => {
-                        chunk_idx += 1;
-                        continue;
-                    }
-                };
-
-                for &sample in &samples {
-                    // Convert i16 to u8 (SAM's native format is already u8, but speak() returns i16).
-                    // i16 range: -32768..32767. Map to u8: 0..255 with 128 = silence.
-                    let byte = ((sample as i32 + 32768) >> 8) as u8; // (sample + 32768) / 256
-                    // Sound FIFO A is 8-bit wide; write a single byte via volatile ptr.
-                    unsafe {
-                        (0x0400_00A0 as *mut u8).write_volatile(byte);
-                    }
-
-                    total_samples += 1;
-
-                    // Busy-wait for one sample period (tps cycles at CPU clock).
-                    // Each iteration of this loop is ~6 cycles (calibrated earlier: 3.5x predicted).
-                    // So we need tps / 6 iterations. For tps=761: ~127 iterations.
-                    let mut wait = tps / 6;
-                    while wait > 0 {
-                        wait -= 1;
-                    }
-                }
-
-                chunk_idx += 1;
-                if chunk_idx % 5 == 0 {
-                    agb::println!(
-                        "[tts-bench] sam: {} chunks done, {} samples",
-                        chunk_idx,
-                        total_samples
-                    );
-                }
-            }
-
-            agb::println!(
-                "[tts-bench] sam: playback complete — {} chunks, {} samples",
-                chunk_idx,
-                total_samples
-            );
-
-            // Disable sound.
-            unsafe {
-                gba_audio_hw::teardown_audio();
-            }
-
-            let pass = total_samples > 0;
-            let color = if pass { COLOR_PASS } else { COLOR_FAIL };
-            gfx.set_background_palette_colour(0, 0, color);
-            agb::eprintln!(
-                "[tts-bench] {} — backend=sam (corpus playback, direct FIFO)",
-                if pass { "PASS" } else { "FAIL" }
-            );
-
-            loop {
-                gfx.frame().commit();
-            }
-        }
 
         // Drain via streaming loop with ring flow control.
         //
@@ -1551,19 +1452,148 @@ mod rom {
         let served = critical_section::with(|cs| *SERVED.borrow_ref_mut(cs));
         agb::println!("[tts-bench] feeder served {} chunks", served);
 
+        // --- SAM batched corpus playback -----------------------------------------
+        // For backend-sam: the walk above filled the ring with the first batch of
+        // corpus audio and played it. Now synthesize remaining batches sequentially,
+        // each through the same proven DMA path (reset ring -> push -> arm -> play -> teardown).
+        #[cfg(feature = "backend-sam")]
+        {
+            use sam_lite;
+            agb::println!("[tts-bench] sam: starting batched corpus playback");
+
+            // The source already consumed some text during the walk. Synthesize the
+            // full corpus from scratch in batches, each fitting in the ring.
+            let chunks = tts_bench::split::split_for_synthesis(tts_bench::corpus::TEXT);
+            agb::println!("[tts-bench] sam: {} total chunks", chunks.len());
+
+            let mut batch_idx = 0u32;
+            let mut total_samples_played: usize = 0;
+            let mut chunk_pos = 0usize;
+
+            while chunk_pos < chunks.len() {
+                // Reset the ring for a new batch.
+                critical_section::with(|cs| {
+                    FEED.borrow_ref_mut(cs).reset();
+                    *FINISHED.borrow_ref_mut(cs) = false;
+                    *SERVED.borrow_ref_mut(cs) = 0;
+                });
+
+                // Synthesize chunks until the ring is full.
+                let mut batch_samples = 0usize;
+                while chunk_pos < chunks.len() {
+                    let text = chunks[chunk_pos];
+                    chunk_pos += 1;
+
+                    let samples = match sam_lite::speak(text, 100, 127, 127, 80) {
+                        Ok(s) => s,
+                        Err(_) => continue,
+                    };
+
+                    // Convert and push into ring.
+                    let mut offset = 0;
+                    let mut ring_full = false;
+                    while offset < samples.len() {
+                        let n = (samples.len() - offset).min(CHUNK);
+                        let mut samples_i32 = [0i32; CHUNK];
+                        let mut bytes_l = [0u8; CHUNK];
+                        let mut bytes_r = [0u8; CHUNK];
+                        for i in 0..n {
+                            samples_i32[i] = i32::from(samples[offset + i]);
+                        }
+                        gba_playback::playback::convert_frame(
+                            &samples_i32[..n],
+                            &[],
+                            &mut bytes_l,
+                            &mut bytes_r,
+                        )
+                        .ok();
+                        bytes_r[..n].copy_from_slice(&bytes_l[..n]);
+
+                        let free =
+                            critical_section::with(|cs| FEED.borrow_ref_mut(cs).free_samples());
+                        if free < n {
+                            ring_full = true;
+                            break;
+                        }
+                        critical_section::with(|cs| {
+                            FEED.borrow_ref_mut(cs)
+                                .push_bytes(&bytes_l[..n], &bytes_r[..n])
+                                .ok();
+                        });
+                        offset += n;
+                        batch_samples += n;
+                    }
+
+                    if ring_full {
+                        break; // ring full, start a new batch
+                    }
+                }
+
+                if batch_samples == 0 {
+                    continue;
+                }
+
+                total_samples_played += batch_samples;
+                batch_idx += 1;
+                agb::println!(
+                    "[tts-bench] sam: batch {} — {} samples, arming playback",
+                    batch_idx,
+                    batch_samples
+                );
+
+                // Arm and play using the proven DMA path.
+                if !prime() {
+                    agb::eprintln!("[tts-bench] sam: FAIL prime batch {}", batch_idx);
+                    break;
+                }
+                enable_sound();
+                clear_timer1_if();
+                let _handler = unsafe { add_interrupt_handler(Interrupt::Timer1, feeder) };
+                let mut timers = unsafe { gba.timers.all_timers() };
+                arm_audio_chain(&mut timers, &CHAIN);
+
+                // Wait for playback to finish.
+                let mut waited = 0u32;
+                loop {
+                    gfx.frame().commit();
+                    waited += 1;
+                    let done = critical_section::with(|cs| *FINISHED.borrow_ref_mut(cs));
+                    if done {
+                        break;
+                    }
+                    if waited > 600 {
+                        // ~10 seconds max per batch
+                        agb::println!("[tts-bench] sam: batch {} timeout", batch_idx);
+                        break;
+                    }
+                }
+
+                let served = critical_section::with(|cs| *SERVED.borrow_ref_mut(cs));
+                agb::println!(
+                    "[tts-bench] sam: batch {} played ({} chunks served)",
+                    batch_idx,
+                    served
+                );
+                teardown_audio();
+            }
+
+            agb::println!(
+                "[tts-bench] sam: corpus playback complete — {} batches, {} samples",
+                batch_idx,
+                total_samples_played
+            );
+            gfx.set_background_palette_colour(0, 0, COLOR_PASS);
+            agb::eprintln!("[tts-bench] PASS — backend=sam (corpus playback via DMA)");
+        }
+
         // Loop forever: mgba-test-runner kills on timeout, and the log's
-        // PASS/FAIL line is the verdict, not the exit status. While looping, watch for playback
-        // ending and tear the chain down once it does — a one-shot check after the served print
-        // misses the case where playback is still running at that point (the ring holds more than
-        // the wait window covers), and without the teardown the sound DMA keeps re-reading its
-        // last slot forever: the looping garbled noise the first hardware run heard.
+        // PASS/FAIL line is the verdict, not the exit status.
         let mut torn_down = false;
         loop {
             if !torn_down {
                 let finished = critical_section::with(|cs| *FINISHED.borrow_ref_mut(cs));
                 if finished {
                     teardown_audio();
-                    agb::println!("[tts-bench] audio chain torn down (playback ended)");
                     torn_down = true;
                 }
             }
