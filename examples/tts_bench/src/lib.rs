@@ -305,6 +305,12 @@ pub mod probe;
 pub mod split;
 pub mod stats;
 
+/// Voice configuration for TTS synthesis parameters.
+///
+/// Provides bake-time defaults and a structure for dynamic updates via a settings UI.
+#[cfg(feature = "backend-sam")]
+pub mod voice_config;
+
 // The generated corpus module (ladder step 4): written by
 // scripts/tts_corpus_bake.py from the tracked assets/moby-dick-stub.txt, carrying
 // the text plus its FNV-1a 64 pin. Gitignored — a function of a tracked input —

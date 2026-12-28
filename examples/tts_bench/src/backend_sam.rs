@@ -24,6 +24,9 @@ extern crate alloc;
 #[cfg(feature = "backend-sam")]
 use alloc::{string::String, vec, vec::Vec};
 
+#[cfg(feature = "backend-sam")]
+use crate::voice_config;
+
 // --- The chain clock ---------------------------------------------------------
 //
 // sam-lite outputs at 22,050 Hz natively. The GBA chain runs at 22,046 Hz
@@ -95,14 +98,19 @@ impl SamSource {
     /// Synthesize the next queued chunk into the ring.
     ///
     /// sam-lite is synchronous: this runs to completion for one chunk and returns.
+    /// Voice parameters are read from the current voice configuration, which can be
+    /// updated dynamically via a settings UI (future work).
     fn synthesize_next(&mut self) -> Result<bool, crate::probe::TtsError> {
         if let Some(chunk) = self.pending.first_mut() {
             let text = chunk.clone();
             self.pending.remove(0);
 
-            // Synthesize via sam-lite. Parameters: pitch=100, mouth=127, throat=127,
-            // speed=80 (standard SAM voice).
-            let samples = sam_lite::speak(&text, 100, 127, 127, 80)
+            // Read current voice configuration (bake-time default for now,
+            // dynamic updates via settings UI in the future).
+            let config = voice_config::current_voice_config();
+
+            // Synthesize via sam-lite with configured parameters.
+            let samples = sam_lite::speak(&text, config.pitch, config.mouth, config.throat, config.speed)
                 .map_err(|_e| crate::probe::TtsError::EngineError("sam-lite synthesis failed"))?;
 
             // Write samples into the ring. If the ring can't hold them all,

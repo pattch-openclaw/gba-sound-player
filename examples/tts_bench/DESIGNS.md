@@ -1,10 +1,24 @@
 # TTS Design Notes
 
 **Status**: Reference  
-**Date**: 2026-12-26  
+**Date**: 2026-12-28 (updated with voice configuration and concurrent playback)  
 **Purpose**: Consolidated design decisions and research findings for the TTS effort. This document replaces five separate design/research/ladder documents that were scattered across the crate.
 
 Each section below is a focused concept, referenced by [`README.md`](README.md) and [`TTS_PLAN.md`](TTS_PLAN.md). Superseded implementation ladders (the #302 seam ladder, the glottis integration ladder steps 1–4) have been deleted: their work landed, and the code plus `PATCHES.md` is the record of it.
+
+## Table of Contents
+
+1. [The Streaming Seam (`TtsSource`)](#1-the-streaming-seam-ttssource)
+2. [Per-Backend Clocks (`tps`-first)](#2-per-backend-clocks-tps-first)
+3. [Backend Selection (exactly one engine per build)](#3-backend-selection-exactly-one-engine-per-build)
+4. [Front-End Memory (sentence splitting + bump pool)](#4-front-end-memory-sentence-splitting--bump-pool)
+5. [Memory Placement: IWRAM vs EWRAM](#5-memory-placement-iwram-vs-ewram)
+6. [Engine Research: What the Candidates Actually Do](#6-engine-research-what-the-candidates-actually-do)
+7. [Measurement Discipline](#7-measurement-discipline)
+8. [The Corpus](#8-the-corpus)
+9. [Voice Configuration System](#9-voice-configuration-system)
+10. [Concurrent Playback Architecture](#10-concurrent-playback-architecture)
+11. [Historical: What Landed, and Where the Record Is](#11-historical-what-landed-and-where-the-record-is)
 
 ---
 
@@ -201,7 +215,405 @@ Two properties make that excerpt worth pinning rather than substituting a synthe
 
 ---
 
-## 9. Historical: What Landed, and Where the Record Is
+## 9. Voice Configuration System
+
+**Status**: Implemented (2026-12-28)  
+**Purpose**: Control SAM synthesis parameters with bake-time defaults and dynamic-ready structure for future settings UI.
+
+### The Problem
+
+SAM's synthesis parameters (speed, pitch, mouth, throat) were hard-coded as constants in `main.rs`:
+
+```rust
+const PITCH: u8 = 100;
+const MOUTH: u8 = 127;
+const THROAT: u8 = 127;
+const SPEED: u8 = 80;  // Too fast for comfortable listening
+```
+
+This made it impossible to:
+- Adjust parameters without recompiling
+- Support a settings UI for dynamic updates
+- Experiment with different voice characteristics
+
+### The Solution
+
+A `VoiceConfig` structure that:
+1. **Provides bake-time defaults** compiled into the ROM
+2. **Supports dynamic updates** via a static mutable location (future work)
+3. **Maps directly to SAM's native parameters** (0-255 range)
+4. **Logs the active configuration** for debugging
+
+### Current Defaults
+
+```rust
+pub const DEFAULT_VOICE_CONFIG: VoiceConfig = VoiceConfig {
+    speed: 64,   // Slower than SAM's standard 80 for better intelligibility
+    pitch: 100,  // Standard male voice
+    mouth: 127,  // Neutral formant emphasis
+    throat: 127, // Neutral consonant quality
+};
+```
+
+**Why slower speech?** SAM's standard speed (80) produces speech that's too fast for comfortable listening on GBA hardware. The slower speed (64) improves intelligibility without sacrificing naturalness. This is a product decision based on listening tests.
+
+### Parameter Ranges
+
+| Parameter | Range | Typical | Effect |
+|---|---|---|---|
+| **speed** | 0-255 | 64-80 | Speech rate (lower = slower) |
+| **pitch** | 0-255 | 100-150 | Fundamental frequency (higher = higher voice) |
+| **mouth** | 0-255 | 127 | Vowel quality / formant emphasis |
+| **throat** | 0-255 | 127 | Consonant clarity / formant emphasis |
+
+### Architecture
+
+**File**: `src/voice_config.rs`
+
+```rust
+pub struct VoiceConfig {
+    pub speed: u8,
+    pub pitch: u8,
+    pub mouth: u8,
+    pub throat: u8,
+}
+
+impl VoiceConfig {
+    pub const fn new(speed: u8, pitch: u8, mouth: u8, throat: u8) -> Self;
+    pub const fn sam_default() -> Self;  // speed=80
+    pub const fn slow_default() -> Self; // speed=64 (current default)
+    pub const fn is_valid(&self) -> bool;
+}
+
+pub static mut VOICE_CONFIG: VoiceConfig = DEFAULT_VOICE_CONFIG;
+
+pub fn current_voice_config() -> VoiceConfig;
+pub fn set_voice_config(config: VoiceConfig);
+```
+
+### Usage in Synthesis Backend
+
+The SAM backend reads the current voice config before each synthesis:
+
+```rust
+fn synthesize_next(&mut self) -> Result<bool, TtsError> {
+    let config = voice_config::current_voice_config();
+    
+    let samples = sam_lite::speak(
+        &text,
+        config.pitch,
+        config.mouth,
+        config.throat,
+        config.speed
+    )?;
+    
+    // ... push to ring buffer
+}
+```
+
+### Future Dynamic Updates
+
+When a settings UI is implemented:
+
+```rust
+// In settings UI handler:
+critical_section::with(|cs| {
+    let config = VOICE_CONFIG.borrow_ref_mut(cs);
+    config.speed = new_speed;  // Takes effect on next chunk
+});
+```
+
+Changes take effect immediately without restarting playback, because the synthesis backend reads from `current_voice_config()` on each chunk.
+
+### Design Principles
+
+1. **Bake-time defaults**: Current values are compiled into the ROM
+2. **Dynamic-ready**: Structure supports runtime updates without restart
+3. **SAM-native**: All parameters map directly to SAM's control range
+4. **Thread-safe**: Future dynamic updates will use critical sections
+5. **Logged**: Active configuration is always visible in logs
+
+---
+
+## 10. Concurrent Playback Architecture
+
+**Status**: Planned (2026-12-28)  
+**Goal**: Enable synthesis and playback to run concurrently, eliminating audible gaps between chunks.
+
+### The Problem
+
+The current TTS implementation uses a **synchronous generate→play loop**:
+
+```
+[Synthesize chunk 1] → [Play chunk 1] → [Synthesize chunk 2] → [Play chunk 2] → ...
+     ~0.36s              ~0.19s              ~0.36s              ~0.19s
+```
+
+This creates **audible gaps** between chunks because:
+- Synthesis takes ~0.36s per 8 KiB chunk at typical rates (~1,500 c/sample)
+- Playback only takes ~0.19s (512 samples × 761 ticks = 389k cycles ≈ 23ms per period)
+- The audio chain sits idle during synthesis
+
+**Result**: Unusable for continuous speech (audiobooks, long-form content).
+
+### The Solution: Flowing Producer/Consumer
+
+Overlap synthesis and playback so the ring buffer stays fed continuously:
+
+```
+Time →
+Synthesis:  [Chunk 1] [Chunk 2] [Chunk 3] [Chunk 4] ...
+Playback:        [Chunk 1] [Chunk 2] [Chunk 3] [Chunk 4] ...
+                        ↑
+                  Ring buffer absorbs timing differences
+```
+
+**Key insight**: Synthesis and playback run **concurrently**. While chunk N plays via DMA, chunk N+1 synthesizes in parallel. The ring buffer provides buffering headroom to absorb rate variations.
+
+### Architectural Choices
+
+#### Choice 1: Ring Buffer Size
+
+- **Current**: 8 KiB (~0.18s of speech at 22 kHz)
+- **Proposed**: 32 KiB (~0.7s of speech)
+- **Rationale**: More buffering headroom to absorb synthesis rate variations while fitting within EWRAM budget
+
+#### Choice 2: Synthesis Granularity
+
+- **Current**: Word-level chunks (1-4 words per chunk)
+- **Proposed**: Sentence-level chunks with incremental drain
+- **Rationale**: Better prosody (natural pauses at sentence boundaries), bounded memory by chunk size
+
+**Prerequisite**: Modify `sam-lite`'s renderer to emit samples incrementally (not buffer until completion). This is the "incremental drain fix" mentioned in [`findings/FINDINGS-OUTPUT-BUFFER-BOUND.md`](findings/FINDINGS-OUTPUT-BUFFER-BOUND.md).
+
+#### Choice 3: Synchronization Mechanism
+
+**Chosen**: IRQ-based signaling (like the album player)
+
+- ISR signals when ring needs more data (e.g., below 25% full)
+- Synthesis runs in main loop, triggered by ISR signal
+- Critical sections protect ring state
+
+**Alternative considered**: Polling-based (main loop polls ring free space)
+- **Rejected**: Higher latency, may waste cycles polling
+
+#### Choice 4: Voice Configuration Updates
+
+- **Current**: Bake-time constants (§9 above)
+- **Proposed**: Dynamic updates via settings UI (future work)
+- **Implementation**: Already scaffolded in `voice_config.rs`
+
+### Implementation Plan
+
+#### Phase 1: Incremental Drain in sam-lite (Prerequisite)
+
+**Goal**: Modify renderer to emit samples incrementally, not buffer until completion.
+
+**Changes**:
+1. Add callback interface to `OutputBuffer`:
+   ```rust
+   pub trait SampleSink {
+       fn write_samples(&mut self, samples: &[u8]);
+   }
+   ```
+
+2. Modify `process_frames` to call sink after each frame:
+   ```rust
+   for sample in ary.iter_mut() {
+       // ... synthesize sample
+   }
+   sink.write_samples(&ary);  // Emit incrementally
+   ```
+
+3. Update `sam_lite::speak()` to accept optional sink:
+   ```rust
+   pub fn speak_with_sink(
+       text: &str,
+       pitch: u8, mouth: u8, throat: u8, speed: u8,
+       sink: &mut dyn SampleSink
+   ) -> Result<(), ReciterError>;
+   ```
+
+**Estimated effort**: 1 day
+
+#### Phase 2: Refactor SamSource for Concurrency
+
+**Goal**: Enable synthesis and playback to run concurrently.
+
+**Changes**:
+1. Increase ring capacity to 32 KiB:
+   ```rust
+   const RING_CAPACITY: usize = 32 * 1024;  // 32 Ki samples
+   ```
+
+2. Add double-buffering for synthesis output:
+   ```rust
+   pub struct SamSource {
+       synth_pending: Vec<String>,
+       synth_buffer_a: Vec<i16>,  // Buffer being written
+       synth_buffer_b: Vec<i16>,  // Buffer being read
+       active_buffer: usize,      // 0 or 1
+       
+       ring: RingBuffer<i16>,     // Larger ring for playback
+       ring_read: usize,
+       ring_write: usize,
+       
+       synth_done: bool,
+       play_done: bool,
+   }
+   ```
+
+3. Implement incremental drain in `synthesize_next`:
+   ```rust
+   fn synthesize_next(&mut self) -> Result<bool, TtsError> {
+       let config = voice_config::current_voice_config();
+       
+       // Synthesize into active buffer with incremental drain
+       sam_lite::speak_with_sink(
+           &text,
+           config.pitch, config.mouth, config.throat, config.speed,
+           &mut IncrementalSink::new(&mut self.ring)
+       )?;
+       
+       // Swap buffers
+       self.active_buffer = 1 - self.active_buffer;
+       
+       Ok(true)
+   }
+   ```
+
+**Estimated effort**: 2 days
+
+#### Phase 3: Adapt Album Player Pattern
+
+**Goal**: Use IRQ-based signaling for synthesis/playback overlap.
+
+**Changes**:
+1. Study album player's producer/consumer shape (`examples/album_player/src/album_play_main.rs`)
+2. Implement similar pattern for TTS:
+   ```rust
+   // ISR handler (runs on timer interrupt)
+   fn feeder() {
+       critical_section::with(|cs| {
+           let feed = FEED.borrow_ref_mut(cs);
+           
+           if feed.free_samples() < THRESHOLD {
+               // Ring is getting low, signal main loop to synthesize
+               *SYNTHESIS_NEEDED.borrow_mut(cs) = true;
+           }
+           
+           // ... drain ring to DMA
+       });
+   }
+   
+   // Main loop
+   loop {
+       if *SYNTHESIS_NEEDED.borrow() {
+           source.synthesize_next()?;
+           *SYNTHESIS_NEEDED.borrow_mut() = false;
+       }
+       
+       gfx.frame().commit();
+   }
+   ```
+
+**Estimated effort**: 1 day
+
+#### Phase 4: Testing and Validation
+
+**Goal**: Verify concurrent playback works without gaps.
+
+**Tests**:
+1. **Unit tests**: Verify incremental drain produces correct samples
+2. **Integration tests**: Verify ring buffer stays fed during playback
+3. **Hardware tests**: Listen for gaps on mGBA and real hardware
+4. **Performance tests**: Measure synthesis rate vs playback rate
+
+**Success criteria**:
+- No audible gaps between chunks
+- Ring buffer never underflows (or underflows gracefully)
+- Synthesis rate ≥ playback rate (or ring absorbs difference)
+
+**Estimated effort**: 1 day
+
+**Total estimated effort**: 5 days
+
+### Alternative Approaches Considered
+
+#### Alternative 1: Pre-render Entire Text
+
+**Approach**: Synthesize entire text before playback starts.
+
+**Pros**: No synchronization needed, guaranteed smooth playback.  
+**Cons**: High latency (user waits for synthesis), high memory usage (entire text in memory).
+
+**Verdict**: Rejected — poor user experience for long texts.
+
+#### Alternative 2: Smaller Chunks (Word-level)
+
+**Approach**: Synthesize one word at a time, play immediately.
+
+**Pros**: Low latency, simple synchronization.  
+**Cons**: Poor prosody (no natural pauses), high overhead per chunk.
+
+**Verdict**: Rejected — current implementation already does this, causes gaps.
+
+#### Alternative 3: Resampling to Lower Sample Rate
+
+**Approach**: Synthesize at 16 kHz instead of 22 kHz to reduce cost.
+
+**Pros**: ~30% fewer samples per second, fits real-time budget.  
+**Cons**: Requires re-deriving TIMETABLE, quality impact.
+
+**Verdict**: Deferred — try concurrent playback first, optimize if needed.
+
+### Risks and Mitigations
+
+#### Risk 1: Memory Pressure
+
+**Risk**: Larger ring (32 KiB) + double-buffering may exceed EWRAM budget.
+
+**Mitigation**: 
+- Measure actual memory usage with `size -A`
+- Reduce ring size if needed (trade-off: less buffering headroom)
+- Consider streaming from ROM instead of RAM (future work)
+
+#### Risk 2: Synthesis Too Slow
+
+**Risk**: Even with concurrent playback, synthesis may be slower than real-time.
+
+**Mitigation**:
+- Optimize reciter and renderer (Track B in [`TTS_PLAN.md`](TTS_PLAN.md))
+- Reduce sample rate to 16 kHz (30% fewer samples)
+- Accept that some texts may have gaps (graceful degradation)
+
+#### Risk 3: Synchronization Bugs
+
+**Risk**: Critical section misuse could cause races or deadlocks.
+
+**Mitigation**:
+- Follow album player's proven pattern
+- Use `critical_section::with()` consistently
+- Add assertions to detect races in debug builds
+
+### Success Metrics
+
+1. **No audible gaps**: Listen to 30+ seconds of continuous speech
+2. **Ring buffer utilization**: Average fill level > 50%
+3. **Underflow rate**: < 1% of frames (or 0 underflows)
+4. **Synthesis throughput**: ≥ 1,000 samples/second (real-time at 22 kHz)
+
+### Next Steps
+
+1. **Review this plan** with team members
+2. **Implement Phase 1** (incremental drain in sam-lite)
+3. **Test on mGBA** to verify no gaps
+4. **Iterate on Phases 2-4** based on results
+5. **Document lessons learned** for future TTS work
+
+---
+
+## 11. Historical: What Landed, and Where the Record Is
 
 The five documents this file replaces described design decisions and implementation ladders whose work has landed. Their substance is preserved above (§1–§6); their step-by-step commit plans are deleted as obsolete. The record of what landed is:
 

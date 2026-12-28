@@ -1473,17 +1473,18 @@ mod rom {
         #[cfg(feature = "backend-sam")]
         {
             use sam_lite;
+            use tts_bench::voice_config;
 
             // Fixture text: changing this breaks the pinned audio test.
             const SAM_TEXT: &str = "Hello";
 
-            // SAM synthesis parameters (standard voice).
-            const PITCH: u8 = 100;
-            const MOUTH: u8 = 127;
-            const THROAT: u8 = 127;
-            const SPEED: u8 = 80;
+            // Read voice configuration (bake-time default, dynamic-ready structure).
+            let config = voice_config::current_voice_config();
 
-            agb::println!("[tts-bench] sam: starting playback loop for '{}'", SAM_TEXT);
+            agb::println!(
+                "[tts-bench] sam: starting playback loop for '{}' (speed={} pitch={} mouth={} throat={})",
+                SAM_TEXT, config.speed, config.pitch, config.mouth, config.throat
+            );
 
             // Reset ring state.
             critical_section::with(|cs| {
@@ -1514,7 +1515,10 @@ mod rom {
                 let text = chunks[chunk_idx];
                 chunk_idx += 1;
 
-                let samples = match sam_lite::speak(text, PITCH, MOUTH, THROAT, SPEED) {
+                // Read current voice config (will support dynamic updates in future).
+                let config = voice_config::current_voice_config();
+
+                let samples = match sam_lite::speak(text, config.pitch, config.mouth, config.throat, config.speed) {
                     Ok(s) => s,
                     Err(e) => {
                         agb::eprintln!("[tts-bench] sam: chunk {} failed: {:?}", chunk_idx - 1, e);

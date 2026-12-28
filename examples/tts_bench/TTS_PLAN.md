@@ -419,7 +419,20 @@ The profiling ladder is complete. The direction is set: **SAM first, glottis lat
     takes ~0.19 s — so synthesis is ~2× slower than playback. True real-time streaming requires
     either faster synthesis or a larger ring that buffers ahead. Study the album player's
     producer/consumer shape (`examples/album_player/src/album_play_main.rs`) and adapt.
+    
+    **Design**: See [`DESIGNS.md`](DESIGNS.md) §10 "Concurrent Playback Architecture" for the full
+    plan: ring buffer sizing (32 KiB), synthesis granularity (sentence-level with incremental drain),
+    synchronization mechanism (IRQ-based signaling), and a 4-phase implementation plan (~5 days).
+    
+    **Prerequisite**: Incremental drain in sam-lite's renderer (§10 Phase 1) — modify the renderer
+    to emit samples incrementally rather than buffering until completion. This is the "incremental
+    drain fix" from [`findings/FINDINGS-OUTPUT-BUFFER-BOUND.md`](findings/FINDINGS-OUTPUT-BUFFER-BOUND.md).
 11. **Add T2P and features.** Voice presets, speed/pitch/throat/mouth controls, Italian support.
+    
+    **Voice configuration**: Implemented (2026-12-28). See [`DESIGNS.md`](DESIGNS.md) §9 "Voice
+    Configuration System" for the `VoiceConfig` structure with bake-time defaults and dynamic-ready
+    architecture. Current default: speed=64 (slower than SAM's standard 80 for better intelligibility).
+    Future work: settings UI for dynamic parameter updates.
 
 ### Track B: Glottis optimization (parallel, not blocking)
 
@@ -439,8 +452,10 @@ B work until Track A has a working real-time backend.
 
 ## References
 
-- **Design decisions and research findings**: [`DESIGNS.md`](DESIGNS.md) — the streaming seam (§1), per-backend clocks (§2), backend selection (§3), front-end memory (§4), memory placement (§5), engine research (§6), measurement discipline (§7), the corpus (§8), what landed where (§9)
+- **Design decisions and research findings**: [`DESIGNS.md`](DESIGNS.md) — the streaming seam (§1), per-backend clocks (§2), backend selection (§3), front-end memory (§4), memory placement (§5), engine research (§6), measurement discipline (§7), the corpus (§8), voice configuration system (§9), concurrent playback architecture (§10), what landed where (§11)
 - **Profiling ladder**: [`findings/LADDER-PROFILING-MEASUREMENT.md`](findings/LADDER-PROFILING-MEASUREMENT.md)
 - **Allocator investigation**: [`findings/FINDINGS-ALLOCATOR-INVESTIGATION.md`](findings/FINDINGS-ALLOCATOR-INVESTIGATION.md)
 - **FP/memory analysis**: [`findings/ANALYSIS-FP-MEMORY-PROFILE.md`](findings/ANALYSIS-FP-MEMORY-PROFILE.md)
+- **SAM measurement**: [`findings/FINDINGS-SAM-MEASUREMENT.md`](findings/FINDINGS-SAM-MEASUREMENT.md)
+- **Output buffer bound**: [`findings/FINDINGS-OUTPUT-BUFFER-BOUND.md`](findings/FINDINGS-OUTPUT-BUFFER-BOUND.md)
 - **Vendored engine deviations**: [`PATCHES.md`](PATCHES.md)
