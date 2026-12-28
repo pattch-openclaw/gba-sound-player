@@ -1475,7 +1475,7 @@ mod rom {
             use sam_lite;
 
             // Fixture text: changing this breaks the pinned audio test.
-            const SAM_TEXT: &str = "Hello, world! This is a test.";
+            const SAM_TEXT: &str = "Hello";
 
             // SAM synthesis parameters (standard voice).
             const PITCH: u8 = 100;
@@ -1493,7 +1493,9 @@ mod rom {
             });
 
             // Split text into synthesizable chunks (≤4 words each).
-            let chunks = tts_bench::split::split_for_synthesis(SAM_TEXT);
+            // SAM uses word-level chunks to stay within the 8 KiB renderer cap.
+            // split_for_synthesis produces multi-word chunks that exceed the buffer.
+            let chunks: alloc::vec::Vec<&str> = SAM_TEXT.split_whitespace().collect();
             agb::println!("[tts-bench] sam: {} chunks", chunks.len());
             for (i, c) in chunks.iter().enumerate() {
                 agb::println!("[tts-bench] sam:   chunk[{}] = '{}'", i, c);

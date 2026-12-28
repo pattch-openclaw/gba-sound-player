@@ -166,3 +166,28 @@ fn this_is_a_test_content() {
     let nz = samples.iter().filter(|&&s| s != 0).count();
     eprintln!("non-zero: {} / {}", nz, samples.len());
 }
+
+#[test]
+fn frame_count_for_smoke_phrases() {
+    // Check how many frames each phrase produces and what the uncapped size would be
+    for text in &["Hello", "world", "This is a test.", "Hello, world!", "Call me Ishmael"] {
+        let phoneme_str = sam_lite::reciter::text_to_phonemes(text).unwrap();
+        let phonemes = sam_lite::parser::parse_phonemes(&phoneme_str).unwrap();
+        let prepared = sam_lite::renderer::prepare_frames(&phonemes, 100, 127, 127, false);
+        let frames = prepared.frame_count;
+        let speed = 80u32;
+        // Uncapped formula from the comment: 176.4 * frames * speed / 50 (bytes)
+        let uncapped_bytes = (176.4_f64 * frames as f64 * speed as f64 / 50.0) as usize;
+        eprintln!("'{}': {} phonemes, {} frames, uncapped ~{} bytes ({:.1} KB)",
+            text, phonemes.len(), frames, uncapped_bytes, uncapped_bytes as f64 / 1024.0);
+    }
+}
+
+#[test]
+fn word_level_fits() {
+    for word in &["Hello,", "world!", "This", "is", "a", "test."] {
+        let samples = sam_lite::speak(word, 100, 127, 127, 80).unwrap();
+        let nz = samples.iter().filter(|&&s| s != 0).count();
+        eprintln!("'{}' -> {} samples, {} non-zero", word, samples.len(), nz);
+    }
+}

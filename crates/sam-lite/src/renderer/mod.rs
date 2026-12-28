@@ -1309,8 +1309,10 @@ pub fn render(
 ) -> Vec<u8> {
     let prepared_frames = prepare_frames(phonemes, pitch, mouth, throat, sing_mode);
 
-    // Create output buffer, capped at 8 KiB to fit in EWRAM on the GBA.
-    // The uncapped formula (176.4 * frames * speed) can exceed available memory.
+    // Output buffer capped at 8 KiB. The GBA heap is tight (~130 KiB available
+    // after statics); larger allocations fail. At speed=80, 8 KiB covers ~29
+    // frames per chunk. The splitter must produce chunks small enough to fit;
+    // see MAX_WORDS_PER_CHUNK in split.rs.
     let size = 8192;
     let mut output = OutputBuffer::new(size);
 
