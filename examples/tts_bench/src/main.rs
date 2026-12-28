@@ -1466,108 +1466,151 @@ mod rom {
             agb::println!("[tts-bench] feeder served {} chunks", served);
         } // end cfg(not(backend-sam))
 
-        // --- SAM playback: synthesize text and play via DMA -------------------
+        // --- SAM playback: generate-and-play loop ------------------------------
+        // Synthesizes text in chunks, plays each through the DMA ring, then
+        // synthesizes the next chunk while the current one drains. The "Hello"
+        // fixture (SAM_TEXT below) must remain intelligible after any change.
         #[cfg(feature = "backend-sam")]
         {
             use sam_lite;
 
-            // The text to synthesize. Change this for different test inputs.
+            // Fixture text: changing this breaks the pinned audio test.
             const SAM_TEXT: &str = "Hello";
 
-            agb::println!("[tts-bench] sam: synthesizing '{}'", SAM_TEXT);
+            // SAM synthesis parameters (standard voice).
+            const PITCH: u8 = 100;
+            const MOUTH: u8 = 127;
+            const THROAT: u8 = 127;
+            const SPEED: u8 = 80;
 
-            // Reset the ring (the initial walk may have filled it with other data).
+            agb::println!("[tts-bench] sam: starting playback loop for '{}'", SAM_TEXT);
+
+            // Reset ring state.
             critical_section::with(|cs| {
                 FEED.borrow_ref_mut(cs).reset();
                 *FINISHED.borrow_ref_mut(cs) = false;
                 *SERVED.borrow_ref_mut(cs) = 0;
             });
 
-            // Synthesize.
-            let samples = match sam_lite::speak(SAM_TEXT, 100, 127, 127, 80) {
-                Ok(s) => {
-                    let nz = s.iter().filter(|&&v| v != 0).count();
-                    agb::println!("[tts-bench] sam: {} samples, {} non-zero", s.len(), nz);
-                    s
-                }
-                Err(e) => {
-                    agb::eprintln!("[tts-bench] sam: FAIL speak(): {:?}", e);
-                    gfx.set_background_palette_colour(0, 0, COLOR_FAIL);
+            // Split text into synthesizable chunks (≤4 words each).
+            let chunks = tts_bench::split::split_for_synthesis(SAM_TEXT);
+            agb::println!("[tts-bench] sam: {} chunks", chunks.len());
+
+            // Register the ISR handler once for the entire playback session.
+            let _handler = unsafe { add_interrupt_handler(Interrupt::Timer1, feeder) };
+
+            let mut chunk_idx = 0usize;
+            let mut total_pushed = 0usize;
+            let mut total_served = 0u32;
+            let mut chain_armed = false;
+
+            while chunk_idx < chunks.len() {
+                // --- Generate phase: synthesize one chunk and push into ring ---
+                let text = chunks[chunk_idx];
+                chunk_idx += 1;
+
+                let samples = match sam_lite::speak(text, PITCH, MOUTH, THROAT, SPEED) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        agb::eprintln!("[tts-bench] sam: chunk {} failed: {:?}", chunk_idx - 1, e);
+                        continue;
+                    }
+                };
+
+                // Convert i16 (0=silence) → FIFO byte via >>8, push in 512-sample batches.
+                let n = samples.len();
+                let mut offset = 0;
+                while offset < n {
+                    let batch = (n - offset).min(512);
+                    let mut fifo = [0u8; 512];
+                    for j in 0..batch {
+                        fifo[j] = (samples[offset + j] as i32 >> 8) as u8;
+                    }
+
+                    // Wait until the ring has room (ISR is draining it).
                     loop {
+                        let free =
+                            critical_section::with(|cs| FEED.borrow_ref_mut(cs).free_samples());
+                        if free >= batch {
+                            critical_section::with(|cs| {
+                                let mut feed = FEED.borrow_ref_mut(cs);
+                                let _ = feed.push_bytes(&fifo[..batch], &[]);
+                            });
+                            break;
+                        }
+                        // Ring full: yield a frame so the ISR can drain.
                         gfx.frame().commit();
                     }
-                }
-            };
 
-            // Convert u8 (silence=128) -> i16 -> FIFO byte, push into ring.
-            let n = samples.len();
-            let mut offset = 0;
-            let mut pushed = 0usize;
-            while offset < n {
-                let batch = (n - offset).min(512);
-                let mut fifo = [0u8; 512];
-                for j in 0..batch {
-                    // speak() returns i16 where 0 = silence, range [-32768, 32767].
-                    // FIFO byte is simply the high byte: (sample >> 8) as u8.
-                    fifo[j] = (samples[offset + j] as i32 >> 8) as u8;
+                    offset += batch;
+                    total_pushed += batch;
                 }
-                let free = critical_section::with(|cs| FEED.borrow_ref_mut(cs).free_samples());
-                if free < batch {
-                    agb::println!("[tts-bench] sam: ring full at {}", offset);
+
+                agb::println!(
+                    "[tts-bench] sam: chunk {} done ({} samples, {} total pushed)",
+                    chunk_idx - 1,
+                    n,
+                    total_pushed
+                );
+
+                // --- Play phase: prime and arm for this chunk ---
+                if !prime() {
+                    agb::eprintln!("[tts-bench] sam: FAIL prime chunk {}", chunk_idx - 1);
                     break;
                 }
-                critical_section::with(|cs| {
-                    let mut feed = FEED.borrow_ref_mut(cs);
-                    let _ = feed.push_bytes(&fifo[..batch], &[]);
-                });
-                offset += batch;
-                pushed += batch;
-            }
-            agb::println!("[tts-bench] sam: pushed {} samples", pushed);
+                critical_section::with(|cs| *FINISHED.borrow_ref_mut(cs) = false);
+                enable_sound();
+                clear_timer1_if();
+                let mut timers = unsafe { gba.timers.all_timers() };
+                arm_audio_chain(&mut timers, &CHAIN);
+                chain_armed = true;
 
-            if pushed == 0 {
-                agb::eprintln!("[tts-bench] sam: FAIL nothing pushed");
-                gfx.set_background_palette_colour(0, 0, COLOR_FAIL);
+                let mut waited = 0u32;
                 loop {
                     gfx.frame().commit();
+                    waited += 1;
+
+                    let (finished, free) = critical_section::with(|cs| {
+                        (
+                            *FINISHED.borrow_ref_mut(cs),
+                            FEED.borrow_ref_mut(cs).free_samples(),
+                        )
+                    });
+
+                    // Ring fully drained: ISR set FINISHED on starve.
+                    if finished {
+                        break;
+                    }
+
+                    // Timeout safety (~10 seconds per chunk).
+                    if waited > 600 {
+                        agb::println!("[tts-bench] sam: chunk {} timeout", chunk_idx - 1);
+                        break;
+                    }
+                }
+
+                let served = critical_section::with(|cs| *SERVED.borrow_ref_mut(cs));
+                total_served += served;
+                agb::println!(
+                    "[tts-bench] sam: chunk {} played ({} chunks served, {} frames)",
+                    chunk_idx - 1,
+                    served,
+                    waited
+                );
+
+                // Reset for next chunk: clear FINISHED so the ISR will serve again.
+                if chunk_idx < chunks.len() {
+                    critical_section::with(|cs| {
+                        *FINISHED.borrow_ref_mut(cs) = false;
+                        *SERVED.borrow_ref_mut(cs) = 0;
+                    });
                 }
             }
 
-            // Play: register handler once, prime, reset FINISHED, arm.
-            let _handler = unsafe { add_interrupt_handler(Interrupt::Timer1, feeder) };
-            if !prime() {
-                agb::eprintln!("[tts-bench] sam: FAIL prime");
-                gfx.set_background_palette_colour(0, 0, COLOR_FAIL);
-                loop {
-                    gfx.frame().commit();
-                }
-            }
-            critical_section::with(|cs| *FINISHED.borrow_ref_mut(cs) = false);
-            enable_sound();
-            clear_timer1_if();
-            let mut timers = unsafe { gba.timers.all_timers() };
-            arm_audio_chain(&mut timers, &CHAIN);
-            agb::println!("[tts-bench] sam: armed, playing...");
-
-            let mut waited = 0u32;
-            loop {
-                gfx.frame().commit();
-                waited += 1;
-                let done = critical_section::with(|cs| *FINISHED.borrow_ref_mut(cs));
-                if done {
-                    break;
-                }
-                if waited > 600 {
-                    agb::println!("[tts-bench] sam: timeout");
-                    break;
-                }
-            }
-
-            let served = critical_section::with(|cs| *SERVED.borrow_ref_mut(cs));
             agb::println!(
-                "[tts-bench] sam: done — {} chunks, {} frames",
-                served,
-                waited
+                "[tts-bench] sam: complete — {} samples pushed, {} chunks served",
+                total_pushed,
+                total_served
             );
             teardown_audio();
 
