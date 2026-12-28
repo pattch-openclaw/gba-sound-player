@@ -1468,15 +1468,18 @@ mod rom {
 
         // --- SAM playback: generate-and-play loop ------------------------------
         // Synthesizes text in chunks, plays each through the DMA ring, then
-        // synthesizes the next chunk while the current one drains. The "Hello"
-        // fixture (SAM_TEXT below) must remain intelligible after any change.
+        // synthesizes the next chunk while the current one drains.
         #[cfg(feature = "backend-sam")]
         {
             use sam_lite;
             use tts_bench::voice_config;
 
-            // Fixture text: changing this breaks the pinned audio test.
-            const SAM_TEXT: &str = "Hello";
+            // Fixture text: set at build time via TTS_SAM_TEXT environment variable.
+            // Default is "Hello" for the pinned audio test. Set to smoke text for testing.
+            const SAM_TEXT: &str = match option_env!("TTS_SAM_TEXT") {
+                Some(text) => text,
+                None => "Hello",
+            };
 
             // Read voice configuration (bake-time default, dynamic-ready structure).
             let config = voice_config::current_voice_config();
