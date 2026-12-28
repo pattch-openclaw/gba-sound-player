@@ -1,7 +1,6 @@
 use alloc::vec;
 use alloc::vec::Vec;
 use core::cmp::Ordering;
-use libm::sinf;
 
 use crate::parser::Phoneme;
 
@@ -837,7 +836,7 @@ struct PreparedFrames {
     frames: Vec<Frame>
 }
 
-fn prepare_frames(phonemes: &[Phoneme], pitch: u8, mouth: u8, throat: u8, sing_mode: bool) -> PreparedFrames {
+pub fn prepare_frames(phonemes: &[Phoneme], pitch: u8, mouth: u8, throat: u8, sing_mode: bool) -> PreparedFrames {
     let frequency_data = set_mouth_and_throat(mouth, throat);
     let mut frames = create_frames(pitch, phonemes, &frequency_data);
     let t = create_transitions(&mut frames, phonemes);
@@ -853,9 +852,9 @@ fn prepare_frames(phonemes: &[Phoneme], pitch: u8, mouth: u8, throat: u8, sing_m
 
     // Rescale volume from decibels to the linear scale.
     for frame in frames.iter_mut() {
-        frame.a1 = AMPLITUDE_RESCALE_TABLE[frame.a1 as usize];
-        frame.a2 = AMPLITUDE_RESCALE_TABLE[frame.a2 as usize];
-        frame.a3 = AMPLITUDE_RESCALE_TABLE[frame.a3 as usize];
+        frame.a1 = AMPLITUDE_RESCALE_TABLE[(frame.a1 as usize).min(15)];
+        frame.a2 = AMPLITUDE_RESCALE_TABLE[(frame.a2 as usize).min(15)];
+        frame.a3 = AMPLITUDE_RESCALE_TABLE[(frame.a3 as usize).min(15)];
     }
 
     PreparedFrames {
@@ -873,14 +872,14 @@ const TIMETABLE: &[[u8; 5]] = &[
     [199,   0,   0,  54,  54]  // voiced sample 1
 ];
 
-struct OutputBuffer {
-    buffer: Vec<u8>,
-    position: usize,
-    old_timetable_index: usize
+pub struct OutputBuffer {
+    pub buffer: Vec<u8>,
+    pub position: usize,
+    pub old_timetable_index: usize
 }
 
 impl OutputBuffer {
-    fn new(size: usize) -> Self {
+    pub fn new(size: usize) -> Self {
         Self {
             buffer: vec![0; size],
             position: 0,
@@ -894,14 +893,19 @@ impl OutputBuffer {
 
         self.old_timetable_index = index;
 
-        // Write a little bit in advance
-        for (index, sample) in array.into_iter().enumerate() {
-            self.buffer[self.position / 50 + index] = sample;
+        // Write a little bit in advance, with bounds check.
+        let base = self.position / 50;
+        for (i, sample) in array.into_iter().enumerate() {
+            let idx = base + i;
+            if idx < self.buffer.len() {
+                self.buffer[idx] = sample;
+            }
         }
     }
 
     fn get(&self) -> &[u8] {
-        &self.buffer[..(self.position / 50)]
+        let end = (self.position / 50).min(self.buffer.len());
+        &self.buffer[..end]
     }
 
     fn write(&mut self, index: usize, a: u8) {
@@ -1162,7 +1166,12 @@ const SAMPLED_CONSONANT_VALUES_ZERO: &[u8] = &[
 
 fn render_sample_inner(output: &mut OutputBuffer, sample_page: u16, off: u8, index1: u8, value1: u8, index0: u8, value0: u8) {
     let mut bit = 8;
-    let mut sample = SAMPLE_TABLE[sample_page as usize + off as usize];
+    let idx = sample_page as usize + off as usize;
+    if idx >= SAMPLE_TABLE.len() {
+        for _ in 0..8 { output.write(index1 as usize, 128); }
+        return;
+    }
+    let mut sample = SAMPLE_TABLE[idx];
 
     loop {
         if sample & 128 != 0 {
@@ -1232,11 +1241,31 @@ fn render_sample(output: &mut OutputBuffer, last_sample_offset: usize, consonant
     last_sample_offset
 }
 
-fn sinus(x: u8) -> i8 {
-    (sinf(2.0 * core::f32::consts::PI * (x as f32 / 256.0)) * 127.0) as i8
+/// Precomputed sin table: replaces libm::sinf to avoid its stack usage on embedded targets.
+pub const SIN_TABLE: [i16; 256] = [
+    0, 3, 6, 9, 12, 15, 18, 21, 24, 27, 30, 33, 36, 39, 42, 45,
+    48, 51, 54, 57, 59, 62, 65, 67, 70, 73, 75, 78, 80, 82, 85, 87,
+    89, 91, 94, 96, 98, 100, 102, 103, 105, 107, 108, 110, 112, 113, 114, 116,
+    117, 118, 119, 120, 121, 122, 123, 123, 124, 125, 125, 126, 126, 126, 126, 126,
+    127, 126, 126, 126, 126, 126, 125, 125, 124, 123, 123, 122, 121, 120, 119, 118,
+    117, 116, 114, 113, 112, 110, 108, 107, 105, 103, 102, 100, 98, 96, 94, 91,
+    89, 87, 85, 82, 80, 78, 75, 73, 70, 67, 65, 62, 59, 57, 54, 51,
+    48, 45, 42, 39, 36, 33, 30, 27, 24, 21, 18, 15, 12, 9, 6, 3,
+    0, -3, -6, -9, -12, -15, -18, -21, -24, -27, -30, -33, -36, -39, -42, -45,
+    -48, -51, -54, -57, -59, -62, -65, -67, -70, -73, -75, -78, -80, -82, -85, -87,
+    -89, -91, -94, -96, -98, -100, -102, -103, -105, -107, -108, -110, -112, -113, -114, -116,
+    -117, -118, -119, -120, -121, -122, -123, -123, -124, -125, -125, -126, -126, -126, -126, -126,
+    -127, -126, -126, -126, -126, -126, -125, -125, -124, -123, -123, -122, -121, -120, -119, -118,
+    -117, -116, -114, -113, -112, -110, -108, -107, -105, -103, -102, -100, -98, -96, -94, -91,
+    -89, -87, -85, -82, -80, -78, -75, -73, -70, -67, -65, -62, -59, -57, -54, -51,
+    -48, -45, -42, -39, -36, -33, -30, -27, -24, -21, -18, -15, -12, -9, -6, -3,
+];
+
+fn sinus(x: u8) -> i16 {
+    SIN_TABLE[x as usize]
 }
 
-fn process_frames(output: &mut OutputBuffer, speed: u8, prepared_frames: &PreparedFrames) {
+pub fn process_frames(output: &mut OutputBuffer, speed: u8, prepared_frames: &PreparedFrames) {
     let mut frame_count = prepared_frames.frame_count;
     let frames = &prepared_frames.frames;
 
@@ -1253,6 +1282,9 @@ fn process_frames(output: &mut OutputBuffer, speed: u8, prepared_frames: &Prepar
     let mut mem38 = (glottal_pulse * 3) / 4;
 
     while frame_count > 0 {
+        if pos >= frames.len() {
+            break;
+        }
         let flags = frames[pos].sampled_consonant_flag;
 
         // unvoiced sampled phoneme?
@@ -1369,14 +1401,10 @@ fn process_frames(output: &mut OutputBuffer, speed: u8, prepared_frames: &Prepar
 pub fn render(phonemes: &[Phoneme], pitch: u8, mouth: u8, throat: u8, speed: u8, sing_mode: bool) -> Vec<u8> {
     let prepared_frames = prepare_frames(phonemes, pitch, mouth, throat, sing_mode);
 
-    // Create output buffer
-    let mut output = OutputBuffer::new(
-        (
-            176.4_f32 * // 22050 / 125
-            phonemes.iter().fold(0, |length, phoneme| length + phoneme.length as usize) as f32 * // Combined phoneme length in frames.
-            speed as f32
-        ) as usize
-    );
+    // Create output buffer, capped at 8 KiB to fit in EWRAM on the GBA.
+    // The uncapped formula (176.4 * frames * speed) can exceed available memory.
+    let size = 8192;
+    let mut output = OutputBuffer::new(size);
 
     process_frames(&mut output, speed, &prepared_frames);
 

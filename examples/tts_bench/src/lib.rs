@@ -245,7 +245,9 @@ pub mod rate {
 // silently selecting stub or failing to resolve at all.
 #[cfg(feature = "backend-glottis")]
 pub use crate::backend_glottis::GlottisClock as SelectedClock;
-#[cfg(not(feature = "backend-glottis"))]
+#[cfg(feature = "backend-sam")]
+pub use crate::backend_sam::SamClock as SelectedClock;
+#[cfg(not(any(feature = "backend-glottis", feature = "backend-sam")))]
 pub use crate::backend_stub::StubClock as SelectedClock;
 
 /// The selected backend's declared timer0 overflow amount (ticks per sample).
@@ -335,6 +337,8 @@ pub mod sweep;
 
 #[cfg(feature = "backend-glottis")]
 pub mod backend_glottis;
+#[cfg(feature = "backend-sam")]
+pub mod backend_sam;
 #[cfg(feature = "backend-stub")]
 pub mod backend_stub;
 

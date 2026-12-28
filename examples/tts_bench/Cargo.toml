@@ -83,6 +83,7 @@ backend-stub = []
 #   backend-mbrola  = ["dep:mbrola-rs"] # not yet vendored
 backend-glottis = ["dep:glottis"]
 backend-mbrola = []
+backend-sam = ["dep:sam-lite"]
 
 # Ladder step 6: enable the vendored engine's measurement-only cycle counters.
 #
@@ -104,6 +105,11 @@ iwram-hot = ["glottis?/iwram-hot"]
 path = "vendor/glottis-tts"
 optional = true
 default-features = false
+
+[dependencies.sam-lite]
+# The SAM-style speech synthesizer crate (crates/sam-lite/).
+path = "../../crates/sam-lite"
+optional = true
 
 # Same profile choices as examples/opus_spike/: the release build is what
 # later PRs measure, so optimization must match what ships to the emulator.

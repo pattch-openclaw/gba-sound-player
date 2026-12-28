@@ -421,6 +421,23 @@ impl Backend for GlottisBackend {
     }
 }
 
+/// The SAM backend — table-driven formant synthesis via `sam-lite`.
+///
+/// Expected to be orders of magnitude cheaper per sample than glottis's
+/// 9-resonator cascade. See `backend_sam` for the architecture.
+#[cfg(feature = "backend-sam")]
+pub struct SamBackend;
+
+#[cfg(feature = "backend-sam")]
+impl Backend for SamBackend {
+    const NAME: &'static str = "sam";
+    type Source = crate::backend_sam::SamSource;
+
+    fn new_source() -> Self::Source {
+        crate::backend_sam::SamSource::new()
+    }
+}
+
 // --- The backend-selection guard (#303) -------------------------------------
 //
 // A build with no `backend-*` feature selected used to link the stub anyway and
@@ -432,13 +449,14 @@ impl Backend for GlottisBackend {
 #[cfg(not(any(
     feature = "backend-stub",
     feature = "backend-glottis",
-    feature = "backend-mbrola"
+    feature = "backend-mbrola",
+    feature = "backend-sam"
 )))]
 compile_error!(
     "tts_bench: no TTS backend selected. Build with exactly one of \
-     --features backend-stub (the scaffold's synthetic source), or a future \
-     engine feature such as backend-glottis / backend-mbrola. An unselected \
-     build must not silently run the stub and report PASS (issue #303)."
+     --features backend-stub (the scaffold's synthetic source), or an engine \
+     feature such as backend-glottis / backend-sam / backend-mbrola. An \
+     unselected build must not silently run the stub and report PASS (#303)."
 );
 
 /// Drive synthesis into a buffer, returning the total samples produced.
