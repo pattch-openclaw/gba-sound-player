@@ -962,6 +962,8 @@ endif
 
 # Build separate ROMs for different fixture texts (SAM backend only).
 # These allow testing both the "Hello" fixture and the smoke text without code changes.
+# Note: These produce distinctly named output files (tts-bench-hello.gba, tts-bench-smoke.gba)
+# alongside the default tts-bench.gba from `make tts-bench`. All can coexist.
 tts-bench-hello-rom:
 	@$(MAKE) tts-bench-rom TTS_BACKEND=sam TTS_SAM_TEXT=Hello TTS_BENCH_ROM=tts-bench-hello.gba TTS_BENCH_LOG=tts-bench-hello.log
 
