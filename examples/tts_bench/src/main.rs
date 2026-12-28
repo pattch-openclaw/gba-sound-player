@@ -1475,6 +1475,54 @@ mod rom {
             use tts_bench::generic_backend::GenericTtsBackend;
             use tts_bench::backend_sam_incremental::{SamIncrementalRenderer, sam_renderer_factory};
 
+            // ========================================
+            // COMPREHENSIVE MEMORY PROFILING INSTRUMENTATION
+            // ========================================
+            
+            agb::println!("[tts-bench] sam: === MEMORY PROFILING START ===");
+            
+            // 1. Capture initial stack pointer at entry to this section
+            let sp_initial: u32;
+            unsafe { core::arch::asm!("mov {0}, sp", out(reg) sp_initial); }
+            agb::println!("[tts-bench] sam: [SP-0] Initial SP: 0x{:08X}", sp_initial);
+            
+            // 2. Calculate available stack space (from SP to top of IWRAM)
+            const IWRAM_TOP: u32 = 0x03008000;
+            let stack_available_initial = IWRAM_TOP.saturating_sub(sp_initial);
+            agb::println!("[tts-bench] sam: [STACK] Available at entry: {} bytes ({:.1} KiB)", 
+                          stack_available_initial, stack_available_initial as f32 / 1024.0);
+            
+            // 3. Check what's in .iwram section by examining known symbols
+            // From map file, we know these addresses:
+            agb::println!("[tts-bench] sam: [IWRAM] Known .iwram contents (from map):");
+            agb::println!("  __aeabi_memcpy @ 0x03000000 (~200 B)");
+            agb::println!("  interrupt_handler @ 0x03000198 (~144 B)"); 
+            agb::println!("  program_counter @ 0x03000228 (~4 B)");
+            agb::println!("  Total .iwram section: ~556 bytes ends at 0x0300022C");
+            
+            // 4. Calculate gap between end of .iwram and current SP
+            const IWRAM_SECTION_END: u32 = 0x03000230;  // Aligned end of .iwram
+            if sp_initial > IWRAM_SECTION_END {
+                let gap = sp_initial - IWRAM_SECTION_END;
+                agb::println!("[tts-bench] sam: [GAP] Space between .iwram end and SP: {} bytes ({:.1} KiB)", 
+                              gap, gap as f32 / 1024.0);
+                agb::println!("[tts-bench] sam: [WARNING] This gap is UNACCOUNTED FOR in the map file!");
+            }
+            
+            // 5. Test heap allocation to verify EWRAM is working
+            use alloc::vec::Vec;
+            let mut test_vec: Vec<u8> = Vec::new();
+            match test_vec.try_reserve(16384) {
+                Ok(_) => agb::println!("[tts-bench] sam: [HEAP] EWRAM allocation test (16 KiB): OK"),
+                Err(e) => {
+                    agb::println!("[tts-bench] sam: [HEAP] EWRAM allocation FAILED: {:?}", e);
+                    gfx.set_background_palette_colour(0, 0, COLOR_FAIL);
+                    // Can't continue without heap
+                }
+            }
+            
+            agb::println!("[tts-bench] sam: === END PROFILING PHASE 1 ===");
+            
             // Fixture text: set at build time via TTS_SAM_TEXT environment variable.
             const SAM_TEXT: &str = match option_env!("TTS_SAM_TEXT") {
                 Some(text) => text,
@@ -1486,12 +1534,32 @@ mod rom {
                 SAM_TEXT
             );
 
+            // ========================================
+            // PROFILING PHASE 2: BEFORE BACKEND CREATION
+            // ========================================
+            
+            let sp_before_backend: u32;
+            unsafe { core::arch::asm!("mov {0}, sp", out(reg) sp_before_backend); }
+            agb::println!("[tts-bench] sam: [SP-1] Before backend creation: 0x{:08X}", sp_before_backend);
+            
             // Create backend with modest ring buffer (8 Ki samples = ~0.37s at 22 kHz).
             // Heap-allocated in EWRAM, not on stack.
             let mut backend = GenericTtsBackend::<SamIncrementalRenderer>::new(
                 8 * 1024,
                 |text| sam_renderer_factory(text, 100, 127, 127, 64),
             );
+            
+            let sp_after_backend: u32;
+            unsafe { core::arch::asm!("mov {0}, sp", out(reg) sp_after_backend); }
+            agb::println!("[tts-bench] sam: [SP-2] After backend creation: 0x{:08X}", sp_after_backend);
+            
+            // Check if SP changed (indicates stack usage during construction)
+            if sp_before_backend != sp_after_backend {
+                let delta = sp_before_backend as i32 - sp_after_backend as i32;
+                agb::println!("[tts-bench] sam: [STACK-DELTA] Backend creation used {} bytes of stack", delta);
+            } else {
+                agb::println!("[tts-bench] sam: [STACK-DELTA] No net stack change from backend creation");
+            }
 
             // Feed text into the backend.
             if let Err(e) = backend.feed(SAM_TEXT) {
@@ -1510,8 +1578,20 @@ mod rom {
                 // MEMORY-EFFICIENT PRIME: Pull initial samples using small stack buffer.
                 // Only 64 samples (128 bytes) instead of 512 (1 KiB).
                 const PRIME_CHUNK: usize = 64;
+                
+                agb::println!("[tts-bench] sam: [PRIME] Attempting to pull {} initial samples", PRIME_CHUNK);
+                
+                let sp_before_prime: u32;
+                unsafe { core::arch::asm!("mov {0}, sp", out(reg) sp_before_prime); }
+                
                 let mut prime_samples = [0i16; PRIME_CHUNK];
                 let prime_n = backend.pull_frame(&mut prime_samples).unwrap_or(0);
+                
+                let sp_after_prime: u32;
+                unsafe { core::arch::asm!("mov {0}, sp", out(reg) sp_after_prime); }
+                
+                agb::println!("[tts-bench] sam: [PRIME] Got {} samples, SP: 0x{:08X} -> 0x{:08X}", 
+                              prime_n, sp_before_prime, sp_after_prime);
                 
                 if prime_n > 0 {
                     // Convert and push to DMA ring using small buffers.
@@ -1527,14 +1607,24 @@ mod rom {
                         let mut feed = FEED.borrow_ref_mut(cs);
                         let _ = feed.push_bytes(&fifo_l[..prime_n], &fifo_r[..prime_n]);
                     });
+                    
+                    agb::println!("[tts-bench] sam: [PRIME] Pushed {} samples to DMA ring", prime_n);
                 }
 
                 // Now prime should succeed since we have data.
+                agb::println!("[tts-bench] sam: [PRIME] Calling prime()...");
+                let sp_before_audio_prime: u32;
+                unsafe { core::arch::asm!("mov {0}, sp", out(reg) sp_before_audio_prime); }
+                
                 if prime() {
+                    agb::println!("[tts-bench] sam: [PRIME] prime() succeeded, SP: 0x{:08X}", sp_before_audio_prime);
+                    
                     enable_sound();
                     clear_timer1_if();
                     let mut timers = unsafe { gba.timers.all_timers() };
                     arm_audio_chain(&mut timers, &CHAIN);
+                    
+                    agb::println!("[tts-bench] sam: [AUDIO] Audio chain armed successfully");
 
                     // MEMORY-EFFICIENT MAIN LOOP:
                     // - Reuse same small buffers across iterations (allocated once outside loop)
@@ -1545,6 +1635,15 @@ mod rom {
                     let mut fifo_l = [0u8; CHUNK_SIZE];
                     let mut fifo_r = [0u8; CHUNK_SIZE];
                     
+                    agb::println!("[tts-bench] sam: [LOOP] Allocated buffers: samples={}B, fifo_l={}B, fifo_r={}B",
+                                  core::mem::size_of_val(&samples),
+                                  core::mem::size_of_val(&fifo_l),
+                                  core::mem::size_of_val(&fifo_r));
+                    
+                    let sp_before_loop: u32;
+                    unsafe { core::arch::asm!("mov {0}, sp", out(reg) sp_before_loop); }
+                    agb::println!("[tts-bench] sam: [LOOP] SP before loop: 0x{:08X}", sp_before_loop);
+                    
                     let mut total_pushed = 0usize;
                     let mut frame_count = 0u32;
                     const TIMEOUT_FRAMES: u32 = 1800; // ~30 seconds at 60 FPS
@@ -1552,6 +1651,14 @@ mod rom {
                     loop {
                         gfx.frame().commit();
                         frame_count += 1;
+                        
+                        // Log first few iterations to see SP behavior
+                        if frame_count <= 3 {
+                            let sp_in_loop: u32;
+                            unsafe { core::arch::asm!("mov {0}, sp", out(reg) sp_in_loop); }
+                            agb::println!("[tts-bench] sam: [LOOP-{}] SP in iteration {}: 0x{:08X}", 
+                                          frame_count, frame_count, sp_in_loop);
+                        }
 
                         // Check if we're done.
                         if backend.is_finished() {

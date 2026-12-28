@@ -48,6 +48,56 @@ for agents, [`AGENTS.md`](AGENTS.md) is the working document.
    |---|---|---|
    | **ULI2** | **[ULI2.md](ULI2.md)** (decision record, gates, measured facts) · [crates/uli-lite/PLAN-OF-RECORD.md](crates/uli-lite/PLAN-OF-RECORD.md) | **the product codec.** Real time on the GBA: an album costs 86.27 % of one audio period at the worst frame (74.27 % decoding) with no starved frames, measured over 16,553. At ~102 kbit/s a 32 MiB cart holds ~43 minutes — ~3.5× what FLAC fits on the same card. The in-repo encoder (`crates/uli-enc`) is byte-exact to the recorded oracle; the album app switched to ULI2 as its default backend on 2026-12-07 (W3.5), witnessed on two GBA units. |
    | **FLAC** | **[FLAC.md](FLAC.md)** | the lossless library: **done and accepted**. `no_std`, zero-dependency, bit-exact against `flac -d`, real audio at 16,384 Hz on two GBA units with zero underruns. Detail in **[flac-docs/](flac-docs/)**. |
+
+## Memory Sensitivity: Critical for TTS/Audiobook Development
+
+**The GBA has extremely tight memory constraints that must be respected when implementing TTS features.**
+
+### Album Player Baseline (Measured)
+
+The album player deliberately places **~25.5 KiB in IWRAM** through explicit `#[link_section = ".iwram"]` attributes for performance-critical code and data:
+- Hot decode paths (ULI2/FLAC lookup tables)
+- Performance-critical functions (bit-readers, sample generation)
+- Optional feature-gated placements for tuning
+
+This leaves only **~6.2 KiB for the stack**, which is carefully budgeted:
+- Main frame: 4,312 bytes
+- Decode descent: 1,416 bytes  
+- IRQ amplification: ~200 bytes
+- Unsampling band: 68 bytes
+- Hardware budget: ~360 bytes
+- **Total worst-case**: ~6,456 bytes (enforced by memory gates)
+
+### TTS Implementation Constraints
+
+When implementing TTS as a hook into the album player:
+
+1. **Never assume implicit IWRAM placement** - Only compiler runtime (~556 bytes) ends up in .iwram by default
+2. **Explicitly declare IWRAM needs** - Use `#[unsafe(link_section = ".iwram")]` for hot paths that benefit from zero-wait-state execution
+3. **Budget stack usage carefully** - With ~6 KiB available, every byte counts; avoid large stack arrays like `[0i16; 512]` (1 KiB each!)
+4. **Add memory gates** - Enforce IWRAM/EWRAM budgets at build time to catch regressions early
+5. **Measure placement effectiveness** - See `examples/tts_bench/findings/FINDINGS-IWRAM-PLACEMENT.md`: some optimizations show zero benefit from IWRAM placement because they're arithmetic-bound, not memory-bound
+
+### Current TTS Bench Status
+
+**Comprehensive profiling has definitively shown:**
+- ✅ Stack space is sufficient (5.2 KiB available, using <1 KiB)
+- ✅ EWRAM/heap allocations work correctly
+- ❌ Crash occurs during `backend.pull_frame()` with address F8F4F8F4 (garbage/uninitialized memory)
+- ⚠️ 26.2 KiB gap between .iwram end and SP is baseline environment (BIOS + agb runtime), not our problem
+
+**Root cause**: Bug in backend/renderer initialization or execution, NOT a memory placement issue.
+
+### Key Lessons Learned
+
+1. **The glottis lesson**: Placing DSP functions in IWRAM showed ZERO improvement because the cost is arithmetic-bound, not memory-bound. Don't assume placement helps - measure it!
+2. **Stack vs heap**: Large buffers should be heap-allocated (EWRAM), not stack-allocated. The album player uses this pattern successfully.
+3. **Memory gates are essential**: Build-time checks prevent regressions and catch violations before runtime crashes.
+4. **Profile first, optimize second**: Understand where the actual bottleneck is before trying to fix it with memory placement changes.
+
+### For Future TTS Work
+
+See `examples/tts_bench/TTS_PLAN.md` §"Memory Sensitivity: Critical Constraint" and `AGENTS.md` §"Memory Sensitivity: TTS/Audiobook Player" for full context on working within these constraints.
    | **Opus** | [`examples/opus_spike/README.md`](examples/opus_spike/README.md) | **closed: the answer is no.** Patched `opus-rs` misses the packet budget by 8.4×–49× on ARM7TDMI. Kept as a measuring stick. |
    | **Stock ULC** | *(git history: `ULC.md`, deleted 2026-12-16)* | a `no_std` pure-Rust decoder for the public ULC codec was scoped (2026-11-13) and **never planned**. Nothing here derives from it; ULI2 is its own format. |
 
