@@ -51,8 +51,8 @@ Two tracks proceed in parallel:
 **What's open:**
 - ❌ **Glottis is not real-time on GBA** — ~42× over budget, all memory hypotheses eliminated.
   Remaining levers (fewer resonators, ASM, sample rate) are expensive with uncertain payoff.
-- ❌ Audio output does not flow — synthesizes into a ring, then plays the ring (issue #319)
-- ❌ **No SAM-style backend exists yet** — the primary path for GBA is unbuilt.
+- ❌ Audio output does not flow — synchronous generate→play loop has audible gaps between chunks (issue #319, Track A step 10)
+- ✅ **SAM-style backend exists and produces intelligible speech on mGBA** (PR #340, merged 2026-12-28). Synchronous playback works; flowing producer/consumer is next.
 
 > **Correction, 2026-12-26.** An earlier revision of this plan concluded that glottis runs at ~0.76× RTF
 > and is therefore fast enough, and closed the engine-selection track on that basis. **That was wrong**
@@ -404,15 +404,21 @@ The profiling ladder is complete. The direction is set: **SAM first, glottis lat
    [`findings/FINDINGS-RUSTSAM-AUDIT.md`](findings/FINDINGS-RUSTSAM-AUDIT.md).
    **Recommendation: port from rustsam as reference** — copy tables, rewrite reciter/parser/renderer
    for no_std + i16. Expected effort: ~2–3 days.
-8. **Port SAM using rustsam as reference.** Copy sample tables (~500 lines hex), port reciter (~30 rules,
-   replace HashMap with sorted array), port parser (~970 lines, mechanical), write minimal renderer
-   producing i16 samples. Wire into `TtsSource` behind `backend-sam`.
-9. **Prototype and measure.** Build a minimal SAM DSP path (no T2P yet, just phoneme input → samples)
-   and measure c/sample on mGBA. Target: < 1,000 c/sample at 22 kHz. If met, real-time is validated.
-   **Sample rate**: start at 22 kHz (rustsam's native rate); 16 kHz or 32 kHz only if measurement
-   shows it's necessary (see audit findings for the tradeoffs).
-10. **Land Track 1 (flowing producer) against the SAM backend.** With ~500 c/sample, synthesis fits within
-    one audio period. The ring stays fed without pre-rendering. This is the product path.
+8. ~~**Port SAM using rustsam as reference.**~~ ✅ Done (PR #340, merged 2026-12-28).
+   `crates/sam-lite/` — no_std, zero deps, i16 output. Reciter + parser ported from rustsam;
+   renderer rewritten with SIN_TABLE replacing libm::sinf. Wired behind `backend-sam`.
+9. ~~**Prototype and measure.**~~ ✅ Done (PR #340). Measured ~724–1,500 c/sample on mGBA
+   (target was < 1,000; typical text is at or near target). Audible speech verified:
+   "Hello" fixture plays correctly, smoke text recognizable. Synchronous generate→play loop
+   with word-level splitting (8 KiB renderer cap fits single words at speed=80).
+   **Known limitation**: synchronous playback causes start/stop artifacts between chunks.
+10. **Land Track 1 (flowing producer) against the SAM backend.** ← **NEXT**
+    The synchronous loop works but has audible gaps between chunks. The fix is to overlap
+    synthesis and playback: synthesize chunk N+1 while chunk N plays via DMA. At ~1,500 c/sample,
+    synthesizing one 8 KiB chunk (~4,096 samples) takes ~6M cycles ≈ 0.36 s, while playing it
+    takes ~0.19 s — so synthesis is ~2× slower than playback. True real-time streaming requires
+    either faster synthesis or a larger ring that buffers ahead. Study the album player's
+    producer/consumer shape (`examples/album_player/src/album_play_main.rs`) and adapt.
 11. **Add T2P and features.** Voice presets, speed/pitch/throat/mouth controls, Italian support.
 
 ### Track B: Glottis optimization (parallel, not blocking)
