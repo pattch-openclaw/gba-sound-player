@@ -1534,9 +1534,13 @@ mod rom {
                 let mut offset = 0;
                 while offset < n {
                     let batch = (n - offset).min(512);
-                    let mut fifo = [0u8; 512];
+                    let mut fifo_l = [0u8; 512];
+                    let mut fifo_r = [0u8; 512];
                     for j in 0..batch {
-                        fifo[j] = (samples[offset + j] as i32 >> 8) as u8;
+                        // Convert i16 sample to u8 FIFO byte (>>8 gives the high byte)
+                        let sample_byte = (samples[offset + j] as i32 >> 8) as u8;
+                        fifo_l[j] = sample_byte;
+                        fifo_r[j] = sample_byte;  // Duplicate mono to both channels
                     }
 
                     // Wait until the ring has room (ISR is draining it).
@@ -1546,7 +1550,7 @@ mod rom {
                         if free >= batch {
                             critical_section::with(|cs| {
                                 let mut feed = FEED.borrow_ref_mut(cs);
-                                let _ = feed.push_bytes(&fifo[..batch], &[]);
+                                let _ = feed.push_bytes(&fifo_l[..batch], &fifo_r[..batch]);
                             });
                             break;
                         }
