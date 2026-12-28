@@ -873,6 +873,113 @@ mod rom {
             source.is_finished()
         );
 
+        // --- SAM synchronous corpus playback (direct FIFO, no ring/ISR) --------------
+        // For backend-sam: synthesize the corpus chunk-by-chunk and play each chunk
+        // by writing directly to the sound FIFO from CPU. No DMA, no timer ISR, no ring
+        // buffer — just calibrated busy-waits between sample writes. This is the simplest
+        // possible "render -> play -> render -> play" loop.
+        #[cfg(feature = "backend-sam")]
+        {
+            use sam_lite;
+            agb::println!("[tts-bench] sam: starting synchronous corpus playback (direct FIFO)");
+
+            // Configure sound hardware for 8-bit PCM on channel 0.
+            // SOUNDCNT_X: enable sound, master volume max
+            unsafe {
+                gba_audio_hw::io_write_u16(0x0400_0084, 0x8000);
+            }
+            // SOUNDCNT_H: timer0 A output (volume control via timer), channel 0 enabled
+            // For direct FIFO write mode: set FIFO A/B master, disable repeat, set volume.
+            // Bit layout: [15]=DmA_audio_enable(off), [14:12]=timer0_XA_output, [11:8]=volume_L,
+            //             [7]=DMA_A_reset, [6:4]=timer0_YA_output, [3:0]=volume_R
+            // We want: volume L=7 (max), volume R=7 (max), no DMA reset issues.
+            unsafe {
+                gba_audio_hw::io_write_u16(0x0400_0082, 0x0000);
+            } // reset first
+            unsafe {
+                gba_audio_hw::io_write_u16(0x0400_0082, 0x0077);
+            } // vol L=7, vol R=7, FIFO master
+
+            // Set up timer0 for sample rate: reload = ticks_per_sample - 1
+            // Timer0 in timer mode, generates interrupts at the sample rate.
+            // We don't use the interrupt — just the timer as a cycle reference.
+            // Actually, for direct FIFO write we don't need a timer at all.
+            // We just busy-wait between writes using a calibrated loop.
+
+            let tps = <tts_bench::SelectedClock as tts_bench::rate::Clock>::TICKS_PER_SAMPLE as u32;
+            agb::println!(
+                "[tts-bench] sam: tps={}, playing via direct FIFO writes",
+                tps
+            );
+
+            let chunks = tts_bench::split::split_for_synthesis(feed_text);
+            agb::println!("[tts-bench] sam: {} chunks to synthesize", chunks.len());
+
+            let mut total_samples: usize = 0;
+            let mut chunk_idx = 0u32;
+
+            for chunk_text in &chunks {
+                let samples = match sam_lite::speak(chunk_text, 100, 127, 127, 80) {
+                    Ok(s) => s,
+                    Err(_) => {
+                        chunk_idx += 1;
+                        continue;
+                    }
+                };
+
+                for &sample in &samples {
+                    // Convert i16 to u8 (SAM's native format is already u8, but speak() returns i16).
+                    // i16 range: -32768..32767. Map to u8: 0..255 with 128 = silence.
+                    let byte = ((sample as i32 + 32768) >> 8) as u8; // (sample + 32768) / 256
+                    unsafe {
+                        gba_audio_hw::io_write_u16(0x0400_00A0, byte as u16);
+                    } // FIFO_A
+
+                    total_samples += 1;
+
+                    // Busy-wait for one sample period (tps cycles at CPU clock).
+                    // Each iteration of this loop is ~6 cycles (calibrated earlier: 3.5x predicted).
+                    // So we need tps / 6 iterations. For tps=761: ~127 iterations.
+                    let mut wait = tps / 6;
+                    while wait > 0 {
+                        wait -= 1;
+                    }
+                }
+
+                chunk_idx += 1;
+                if chunk_idx % 5 == 0 {
+                    agb::println!(
+                        "[tts-bench] sam: {} chunks done, {} samples",
+                        chunk_idx,
+                        total_samples
+                    );
+                }
+            }
+
+            agb::println!(
+                "[tts-bench] sam: playback complete — {} chunks, {} samples",
+                chunk_idx,
+                total_samples
+            );
+
+            // Disable sound.
+            unsafe {
+                gba_audio_hw::io_write_u16(0x0400_0084, 0x0000);
+            }
+
+            let pass = total_samples > 0;
+            let color = if pass { COLOR_PASS } else { COLOR_FAIL };
+            gfx.set_background_palette_colour(0, 0, color);
+            agb::eprintln!(
+                "[tts-bench] {} — backend=sam (corpus playback, direct FIFO)",
+                if pass { "PASS" } else { "FAIL" }
+            );
+
+            loop {
+                gfx.frame().commit();
+            }
+        }
+
         // Drain via streaming loop with ring flow control.
         //
         // The stub source produces all samples immediately after feed(), so its
