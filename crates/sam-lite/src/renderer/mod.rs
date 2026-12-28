@@ -881,7 +881,7 @@ pub struct OutputBuffer {
 impl OutputBuffer {
     pub fn new(size: usize) -> Self {
         Self {
-            buffer: vec![0; size],
+            buffer: vec![128; size],
             position: 0,
             old_timetable_index: 0
         }

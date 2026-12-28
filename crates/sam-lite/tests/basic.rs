@@ -33,3 +33,4 @@ fn different_text_produces_different_output() {
     assert!(a.iter().any(|&s| s != 0), "hello should not be silent");
     assert!(b.iter().any(|&s| s != 0), "world should not be silent");
 }
+
