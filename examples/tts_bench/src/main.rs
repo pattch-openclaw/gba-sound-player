@@ -840,11 +840,19 @@ mod rom {
         // gets its own counter pair: the walk's counter cannot time it, because the walk's window
         // opens after the feed. Both counters borrow the same timer pair, so they are taken and
         // dropped in sequence rather than held at once.
+        // For SAM playback demo: use the corpus text (first two paragraphs of Moby Dick)
+        // instead of the short smoke text, so there's actually something to listen to.
+        // Other backends keep the smoke text for measurement consistency.
+        #[cfg(feature = "backend-sam")]
+        let feed_text = tts_bench::corpus::TEXT;
+        #[cfg(not(feature = "backend-sam"))]
+        let feed_text = SMOKE_TEXT;
+
         let cyc_feed = {
             let mut t = unsafe { gba.timers.all_timers() };
             let mut c = CycleCounter::start(&mut t);
             let a = c.read();
-            let r = source.feed(SMOKE_TEXT);
+            let r = source.feed(feed_text);
             let b = c.read();
             c.stop();
             drop(c);
@@ -861,7 +869,7 @@ mod rom {
         agb::println!(
             "[tts-bench] feed: {} cycles for {} bytes of text, is_finished={} after",
             cyc_feed,
-            SMOKE_TEXT.len(),
+            feed_text.len(),
             source.is_finished()
         );
 
