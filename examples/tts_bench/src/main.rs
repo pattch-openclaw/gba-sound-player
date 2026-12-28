@@ -1546,7 +1546,10 @@ mod rom {
                             let mut fifo_r = [0u8; 256];
                             
                             for j in 0..batch {
-                                let sample_byte = (samples[offset + j] as i32 >> 8) as u8;
+                                // sam-lite outputs i16 where silence=0 (converted from u8 via ((s-128)*256))
+                                // GBA FIFO expects u8 where silence=128
+                                // So we need: (i16 >> 8) + 128 to convert back
+                                let sample_byte = ((samples[offset + j] as i32 >> 8) + 128) as u8;
                                 fifo_l[j] = sample_byte;
                                 fifo_r[j] = sample_byte;
                             }
@@ -1608,7 +1611,10 @@ mod rom {
                                 let mut fifo_r = [0u8; 256];
                                 
                                 for j in 0..batch {
-                                    let sample_byte = (samples[offset + j] as i32 >> 8) as u8;
+                                    // sam-lite outputs i16 where silence=0 (converted from u8 via ((s-128)*256))
+                                    // GBA FIFO expects u8 where silence=128
+                                    // So we need: (i16 >> 8) + 128 to convert back
+                                    let sample_byte = ((samples[offset + j] as i32 >> 8) + 128) as u8;
                                     fifo_l[j] = sample_byte;
                                     fifo_r[j] = sample_byte;
                                 }
