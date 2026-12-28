@@ -883,22 +883,10 @@ mod rom {
             use sam_lite;
             agb::println!("[tts-bench] sam: starting synchronous corpus playback (direct FIFO)");
 
-            // Configure sound hardware for 8-bit PCM on channel 0.
-            // SOUNDCNT_X: enable sound, master volume max
-            unsafe {
-                gba_audio_hw::io_write_u16(0x0400_0084, 0x8000);
-            }
-            // SOUNDCNT_H: timer0 A output (volume control via timer), channel 0 enabled
-            // For direct FIFO write mode: set FIFO A/B master, disable repeat, set volume.
-            // Bit layout: [15]=DmA_audio_enable(off), [14:12]=timer0_XA_output, [11:8]=volume_L,
-            //             [7]=DMA_A_reset, [6:4]=timer0_YA_output, [3:0]=volume_R
-            // We want: volume L=7 (max), volume R=7 (max), no DMA reset issues.
-            unsafe {
-                gba_audio_hw::io_write_u16(0x0400_0082, 0x0000);
-            } // reset first
-            unsafe {
-                gba_audio_hw::io_write_u16(0x0400_0082, 0x0077);
-            } // vol L=7, vol R=7, FIFO master
+            // Configure sound hardware using the crate's enable_sound(), which sets
+            // SOUNDCNT_H (volume, routing, FIFO reset), SOUNDCNT_X (master enable),
+            // and SOUNDBIAS (DAC bias — required for any audible output).
+            gba_audio_hw::enable_sound();
 
             // Set up timer0 for sample rate: reload = ticks_per_sample - 1
             // Timer0 in timer mode, generates interrupts at the sample rate.
@@ -931,9 +919,10 @@ mod rom {
                     // Convert i16 to u8 (SAM's native format is already u8, but speak() returns i16).
                     // i16 range: -32768..32767. Map to u8: 0..255 with 128 = silence.
                     let byte = ((sample as i32 + 32768) >> 8) as u8; // (sample + 32768) / 256
+                    // Sound FIFO A is 8-bit wide; write a single byte via volatile ptr.
                     unsafe {
-                        gba_audio_hw::io_write_u16(0x0400_00A0, byte as u16);
-                    } // FIFO_A
+                        (0x0400_00A0 as *mut u8).write_volatile(byte);
+                    }
 
                     total_samples += 1;
 
@@ -964,7 +953,7 @@ mod rom {
 
             // Disable sound.
             unsafe {
-                gba_audio_hw::io_write_u16(0x0400_0084, 0x0000);
+                gba_audio_hw::teardown_audio();
             }
 
             let pass = total_samples > 0;
