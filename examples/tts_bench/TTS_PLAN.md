@@ -8,6 +8,26 @@ This is the **single plan of record** for TTS work. It consolidates the threads 
 
 ---
 
+## Memory Sensitivity: Critical Constraint
+
+**The TTS audiobook player will be based on the album player code and must follow its explicit IWRAM management patterns.**
+
+The album player deliberately places ~25.5 KiB in IWRAM through `#[link_section = ".iwram"]` attributes, leaving only ~6.2 KiB for the stack. This is carefully budgeted with memory gates that enforce placement constraints at build time.
+
+**Implications for TTS implementation:**
+
+1. **Never assume implicit IWRAM placement** - Only compiler runtime (~556 bytes) ends up in .iwram by default
+2. **Explicitly declare IWRAM needs** - Use `#[unsafe(link_section = ".iwram")]` for hot paths that benefit from zero-wait-state execution
+3. **Budget stack usage carefully** - With ~6 KiB available, every byte counts; avoid large stack arrays
+4. **Add memory gates** - Enforce IWRAM/EWRAM budgets at build time to catch regressions early
+5. **Measure placement effectiveness** - See `findings/FINDINGS-IWRAM-PLACEMENT.md`: some optimizations show zero benefit from IWRAM placement because they're arithmetic-bound, not memory-bound
+
+**Current status**: The concurrent playback implementation fails with stack overflow (~3.5 KiB allocations on ~5.3 KiB available stack). The fix requires following the album player's pattern of deliberate placement + careful budgeting rather than trying to work within unmanaged constraints.
+
+See AGENTS.md §"Memory Sensitivity: TTS/Audiobook Player" for full context.
+
+---
+
 ## Direction: SAM First, Glottis Later
 
 The profiling ladder (steps 1–6) has established that glottis costs **~30,000 cycles per sample** on
