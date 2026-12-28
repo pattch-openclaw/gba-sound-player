@@ -10,6 +10,3 @@ categories = ["multimedia::audio", "no-std"]
 [dependencies]
 # Intentionally EMPTY. Zero dependencies: the GBA target is core+alloc only.
 
-[dependencies.libm]
-version = "0.2"
-default-features = false

@@ -71,10 +71,13 @@ mod rom {
 
     #[cfg(feature = "backend-glottis")]
     use tts_bench::probe::GlottisBackend as ActiveBackend;
-    #[cfg(not(feature = "backend-glottis"))]
-    #[cfg(feature = "backend-mbrola")]
-    use tts_bench::probe::MbrolaBackend as ActiveBackend;
-    #[cfg(not(any(feature = "backend-glottis", feature = "backend-mbrola")))]
+    #[cfg(feature = "backend-sam")]
+    use tts_bench::probe::SamBackend as ActiveBackend;
+    #[cfg(not(any(
+        feature = "backend-glottis",
+        feature = "backend-sam",
+        feature = "backend-mbrola"
+    )))]
     use tts_bench::probe::StubBackend as ActiveBackend;
 
     // Exactly one backend: if two engine features are somehow on together, the
@@ -82,6 +85,10 @@ mod rom {
     #[cfg(all(feature = "backend-glottis", feature = "backend-mbrola"))]
     compile_error!(
         "tts_bench: backend-glottis and backend-mbrola are mutually exclusive; select exactly one backend (issue #303)"
+    );
+    #[cfg(all(feature = "backend-glottis", feature = "backend-sam"))]
+    compile_error!(
+        "tts_bench: backend-glottis and backend-sam are mutually exclusive; select exactly one backend"
     );
 
     /// Ring buffer size in samples per channel. glottis opens its first utterance with a
@@ -1417,9 +1424,9 @@ mod rom {
         // backend: the stub synthesizes nothing real, while glottis (step 3) does —
         // so "no real synthesis yet" is true of one and false of the other, and a
         // log that says the same thing for both would misreport the glottis run.
-        #[cfg(feature = "backend-glottis")]
+        #[cfg(any(feature = "backend-glottis", feature = "backend-sam"))]
         let label = "real synthesis, not yet measured";
-        #[cfg(not(feature = "backend-glottis"))]
+        #[cfg(not(any(feature = "backend-glottis", feature = "backend-sam")))]
         let label = "no real synthesis yet";
         agb::eprintln!(
             "[tts-bench] {} — backend={} ({})",
