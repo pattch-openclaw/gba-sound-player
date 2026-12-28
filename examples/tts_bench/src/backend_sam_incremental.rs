@@ -71,52 +71,34 @@ impl SamIncrementalRenderer {
 
 impl IncrementalRenderer for SamIncrementalRenderer {
     fn render_next(&mut self, out: &mut [i16]) -> Result<usize, TtsError> {
-        agb::println!("[tts-bench] sam_incremental: render_next() ENTER");
-        
         if self.renderer.is_finished() {
-            agb::println!("[tts-bench] sam_incremental: renderer finished, returning Ok(0)");
             return Ok(0);
         }
         
-        agb::println!("[tts-bench] sam_incremental: [RENDER] Calling self.renderer.render_next()...");
         // Render one frame into the output buffer
         let has_more = self.renderer.render_next(&mut self.output_buffer);
-        agb::println!("[tts-bench] sam_incremental: [RENDER] render_next() returned, has_more={}", has_more);
         
         // Convert u8 samples to i16 and copy to output
         let available = self.output_buffer.position;
-        let buffer_len = self.output_buffer.buffer.len();
-        agb::println!("[tts-bench] sam_incremental: [BUFFER-STATE] position={}, buffer.len()={}", available, buffer_len);
-        
-        if available > buffer_len {
-            agb::println!("[tts-bench] sam_incremental: [ERROR] position {} exceeds buffer length {}!", available, buffer_len);
-            // This shouldn't happen - indicates corruption
-        }
-        
         let to_copy = out.len().min(available);
-        agb::println!("[tts-bench] sam_incremental: [CONVERT] available={}, to_copy={}", available, to_copy);
         
         for i in 0..to_copy {
             // Convert from unsigned 8-bit (silence at 128) to signed 16-bit
             let u8_sample = self.output_buffer.buffer[i];
             out[i] = ((u8_sample as i16) - 128) * 256;
         }
-        agb::println!("[tts-bench] sam_incremental: [CONVERT] Conversion complete");
         
         // Clear the buffer for next render
         if to_copy < available {
-            agb::println!("[tts-bench] sam_incremental: [BUFFER] Shifting remaining samples");
             // Shift remaining samples to the front
             for i in 0..(available - to_copy) {
                 self.output_buffer.buffer[i] = self.output_buffer.buffer[i + to_copy];
             }
             self.output_buffer.position = available - to_copy;
         } else {
-            agb::println!("[tts-bench] sam_incremental: [BUFFER] Resetting position to 0");
             self.output_buffer.position = 0;
         }
         
-        agb::println!("[tts-bench] sam_incremental: render_next() returning Ok({})", to_copy);
         Ok(to_copy)
     }
 
