@@ -1504,11 +1504,15 @@ mod rom {
             let _handler = unsafe { add_interrupt_handler(Interrupt::Timer1, feeder) };
 
             // PRE-BUFFERING STRATEGY:
-            // 1. Synthesize first few chunks into ring buffer before starting playback
+            // 1. Synthesize first chunk into ring buffer before starting playback
             // 2. As playback drains chunks, synthesize more in the background
             // 3. This creates concurrency without using broken incremental API
+            //
+            // IMPORTANT: Ring capacity is RING_SAMPLES (16,384). Each word chunk produces
+            // ~16K samples, so we can only pre-buffer ONE chunk before ring fills.
+            // Trying to buffer more causes deadlock (ring full, no playback draining it).
             
-            const PRE_BUFFER_CHUNKS: usize = 3;  // Pre-buffer 3 chunks ahead
+            const PRE_BUFFER_CHUNKS: usize = 1;  // Only 1 chunk fits in ring buffer
             let mut chunk_idx = 0usize;
             let mut total_pushed = 0usize;
 
