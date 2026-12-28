@@ -4,6 +4,9 @@ use core::cmp::Ordering;
 
 use crate::parser::Phoneme;
 
+pub mod incremental;
+pub use incremental::IncrementalSamRenderer;
+
 // Frequency data for each of the three formant waveforms
 const FREQUENCY_DATA: (&[u8], &[u8], &[u8]) = (
     &[
