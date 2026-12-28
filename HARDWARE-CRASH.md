@@ -31,7 +31,10 @@ depth so the transient never reaches the floor: shrink the
 deepest frame on the decode path, move cold state out of IWRAM (gotcha 13: measured A/B + memory-gate
 re-run); blocked on step 1. (3) **`.iwram` shock absorber** — optional mitigation only, not a fix.
 Budget against the hardware case, not mGBA: the capture's `min_sp` sits ~360 B deeper than mGBA's
-control.
+control. **The product-album end-to-end cart pass landed 2026-12-28** (§14 "Landed: the
+product-album end-to-end cart pass"): the reporter ran the Queen album on the real cart on the
+post-#321-cut build — played to the end, no crash. One ledger mismatch is recorded as an open
+observation there; it is not a reopening of the stack crash.
 
 ## 1. The observations (as reported)
 
@@ -1105,3 +1108,33 @@ so, and forbids lowering the floor to fit.
 falsification attempt passed green for exactly that reason) moved the floor to `0x03006E08` and the
 budget to 4,344 B; `make album-rom` exited 2 with the rule named. The stub was removed; the clean
 tree answers budget 8,440 B, exit 0.
+
+### Landed (2026-12-28): the product-album end-to-end cart pass — the Queen album
+
+§14's sequencing rule 3 judges every fix iteration on three legs: one bounded cart pass per
+fixture, **plus a product-album run as the representative end-to-end sanity check**. Fixture B's
+cart pass is recorded above (#328, pre-fix crash → post-fix `PASSED`). This records the third leg.
+
+**The run.** The reporter baked the Queen album (*A Night at the Opera* — the crashing album of
+§1/§11/§12, 14 tracks, 49:37, ULI2 88 kbit/s, `[viz]` streams + `pirate-bg` backdrop) on the
+post-#321-cut build (the `ewram-tables` arm: PRE to `.ewram`, stack budget 8,440 B) and played it
+**end to end on the real cart**. Result: **no crash** — none of the §1 signatures (green, blocks,
+frozen frame, garble) appeared across the full album, and the audio played throughout. On the
+machine that crashed, with the content that crashed it, the fix holds end to end.
+
+**What this does and does not establish.** Per §8's falsification rule the crash's named observable
+flipped FAIL→PASS on the right machine — the sanity check passes. Per §14's own framing this is the
+*representative* check, not the primary falsifier: it does not replace the calibrated fixtures (a
+pass on the Queen album alone was never the bar — §12's capture took 14.26 minutes and varied
+run to run), and it does not retire Fixture B, whose red-by-design/reverted-breach role is unchanged.
+
+**The open observation: a ledger mismatch.** The run did **not** pass the ledger — as reported by
+the reporter, minor and **not audible** while listening to the album end to end. It is recorded
+here as an observation, not a crash finding: the stack mechanism's observables (guard, HUD,
+crash signature) are absent, and §13/§14 attribute the crash to the decode stack, not the ledger.
+**Not yet diagnosed:** which ledger row mismatched; whether the run involved skips or revisits
+(a straight play of this 14-track album is 14 visits, below **#310**'s 24-visit threshold — so
+#310, the visit-log row corruption, is only a candidate if the run exceeded it); and whether the
+mismatch reproduces on mGBA, where the `println!` mirror makes the ledger readable. Those are the
+first facts to capture. Until then this is a separate defect to triage, and the crash fix's
+record stands on the no-crash result above.
