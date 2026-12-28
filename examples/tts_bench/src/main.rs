@@ -1509,31 +1509,23 @@ mod rom {
             // Register the ISR handler once for the entire playback session.
             let _handler = unsafe { add_interrupt_handler(Interrupt::Timer1, feeder) };
 
-            // PRE-BUFFERING STRATEGY:
-            // 1. Synthesize first chunk into ring buffer before starting playback
-            // 2. As playback drains chunks, synthesize more in the background
-            // 3. This creates concurrency without using broken incremental API
-            //
-            // IMPORTANT: Ring capacity is RING_SAMPLES (16,384). Each word chunk produces
-            // ~16K samples, so we can only pre-buffer ONE chunk before ring fills.
-            // Trying to buffer more causes deadlock (ring full, no playback draining it).
+            // STREAMING STRATEGY:
+            // Synthesize first chunk to prime the ring, then synthesize more as playback drains.
+            // Each word chunk produces ~16K samples which fills the entire ring (16K capacity),
+            // so we can only buffer one chunk ahead. After that, synthesis must keep pace with playback.
             
-            const PRE_BUFFER_CHUNKS: usize = 1;  // Only 1 chunk fits in ring buffer
             let mut chunk_idx = 0usize;
             let mut total_pushed = 0usize;
 
-            // Phase 1: Pre-buffer initial chunks
-            agb::println!("[tts-bench] sam: [PRE-BUFFER] Synthesizing first {} chunks...", PRE_BUFFER_CHUNKS.min(chunks.len()));
-            
-            for _ in 0..PRE_BUFFER_CHUNKS.min(chunks.len()) {
-                if chunk_idx >= chunks.len() {
-                    break;
-                }
+            // Prime the ring with first chunk (required for prime() to succeed)
+            if chunks.is_empty() {
+                agb::eprintln!("[tts-bench] sam: no chunks to synthesize");
+                gfx.set_background_palette_colour(0, 0, COLOR_FAIL);
+            } else {
+                let text = chunks[0];
+                chunk_idx = 1;  // Start from second chunk in main loop
                 
-                let text = chunks[chunk_idx];
-                chunk_idx += 1;
-                
-                // Synthesize synchronously (handles buffering internally)
+                agb::println!("[tts-bench] sam: [PRIME] Synthesizing first chunk...");
                 match sam_lite::speak(text, config.pitch, config.mouth, config.throat, config.speed) {
                     Ok(samples) => {
                         let n = samples.len();
@@ -1541,20 +1533,17 @@ mod rom {
                         // Convert and push to DMA ring
                         let mut offset = 0;
                         while offset < n {
-                            let batch = (n - offset).min(256);  // Small batches for memory safety
+                            let batch = (n - offset).min(256);
                             let mut fifo_l = [0u8; 256];
                             let mut fifo_r = [0u8; 256];
                             
                             for j in 0..batch {
-                                // sam-lite outputs i16 where silence=0 (converted from u8 via ((s-128)*256))
-                                // GBA FIFO expects u8 where silence=128
-                                // So we need: (i16 >> 8) + 128 to convert back
                                 let sample_byte = ((samples[offset + j] as i32 >> 8) + 128) as u8;
                                 fifo_l[j] = sample_byte;
                                 fifo_r[j] = sample_byte;
                             }
 
-                            // Wait until ring has room
+                            // Wait until ring has room (should be plenty on first push)
                             loop {
                                 let free = critical_section::with(|cs| {
                                     FEED.borrow_ref_mut(cs).free_samples()
@@ -1573,19 +1562,22 @@ mod rom {
                             total_pushed += batch;
                         }
                         
-                        agb::println!("[tts-bench] sam: [PRE-BUFFER] Chunk {} done ({} samples)", chunk_idx - 1, n);
+                        agb::println!("[tts-bench] sam: [PRIME] First chunk done ({} samples)", n);
                     }
                     Err(e) => {
-                        agb::eprintln!("[tts-bench] sam: chunk {} failed: {:?}", chunk_idx - 1, e);
+                        agb::eprintln!("[tts-bench] sam: first chunk failed: {:?}", e);
+                        gfx.set_background_palette_colour(0, 0, COLOR_FAIL);
                     }
                 }
             }
 
             // Phase 2: Start playback and continue synthesizing in background
+            agb::println!("[tts-bench] sam: [PHASE-2] About to call prime()...");
             if !prime() {
                 agb::eprintln!("[tts-bench] sam: FAIL prime");
                 gfx.set_background_palette_colour(0, 0, COLOR_FAIL);
             } else {
+                agb::println!("[tts-bench] sam: [PHASE-2] prime() succeeded, arming audio...");
                 enable_sound();
                 clear_timer1_if();
                 let mut timers = unsafe { gba.timers.all_timers() };
@@ -1639,6 +1631,14 @@ mod rom {
                             }
                             
                             agb::println!("[tts-bench] sam: chunk {} done ({} samples)", chunk_idx - 1, n);
+                            
+                            // DEBUG: Log ring state after each chunk
+                            let (ready, free) = critical_section::with(|cs| {
+                                let feed = FEED.borrow_ref(cs);
+                                (feed.ready(), feed.free_samples())
+                            });
+                            agb::println!("[tts-bench] sam: [RING-STATE] after chunk {}: ready={}, free={}", 
+                                          chunk_idx - 1, ready, free);
                         }
                         Err(e) => {
                             agb::eprintln!("[tts-bench] sam: chunk {} failed: {:?}", chunk_idx - 1, e);
