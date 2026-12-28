@@ -85,6 +85,10 @@ backend-glottis = ["dep:glottis"]
 backend-mbrola = []
 backend-sam = ["dep:sam-lite"]
 
+# Use the baked Moby Dick corpus as TTS input instead of "Hello" or smoke text.
+# This enables testing with realistic, longer prose (1,507 bytes, ~90-105 seconds of speech).
+tts-corpus-text = []
+
 # Ladder step 6: enable the vendored engine's measurement-only cycle counters.
 #
 # **This changes no audio.** It adds counters around the synthesis loop's two cost centres so a run

@@ -1476,10 +1476,16 @@ mod rom {
             use tts_bench::voice_config;
 
             // Fixture text: set at build time via TTS_SAM_TEXT environment variable.
+            // Default is "Hello" for the pinned audio test. Set to smoke text or corpus for testing.
+            // For corpus ROM builds (feature tts-corpus-text), use the baked Moby Dick excerpt.
+            #[cfg(not(feature = "tts-corpus-text"))]
             const SAM_TEXT: &str = match option_env!("TTS_SAM_TEXT") {
                 Some(text) => text,
                 None => "Hello",
             };
+            
+            #[cfg(feature = "tts-corpus-text")]
+            const SAM_TEXT: &str = tts_bench::corpus::TEXT;
 
             // Read voice configuration.
             let config = voice_config::current_voice_config();

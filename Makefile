@@ -970,6 +970,11 @@ tts-bench-hello-rom:
 tts-bench-smoke-rom:
 	@$(MAKE) tts-bench-rom TTS_BACKEND=sam TTS_SAM_TEXT='Hello, world! This is a test.' TTS_BENCH_ROM=tts-bench-smoke.gba TTS_BENCH_LOG=tts-bench-smoke.log
 
+# Corpus ROM: uses the baked Moby Dick excerpt (1,507 bytes, ~90-105 seconds of speech).
+# This tests concurrent playback with realistic, longer prose rather than short fixtures.
+tts-bench-corpus-rom:
+	@$(MAKE) tts-bench-rom TTS_BACKEND=sam,tts-corpus-text TTS_BENCH_ROM=tts-bench-corpus.gba TTS_BENCH_LOG=tts-bench-corpus.log
+
 tts-bench-hello: tts-bench-hello-rom
 	timeout -k 5 300 $(GBA_TEST_RUNNER) tts-bench-hello.gba 2>&1 | tee tts-bench-hello.log || true
 	@grep -q '^\[tts-bench\] PASS' tts-bench-hello.log || { echo "tts-bench-hello: harness/pin failure — see tts-bench-hello.log"; exit 1; }
