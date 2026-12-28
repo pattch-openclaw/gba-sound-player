@@ -300,6 +300,8 @@ pub const fn dma_words() -> u32 {
 // per-declaration checks every backend's does (#304).
 const _: () = rate::check::<SelectedClock>();
 
+pub mod generic_backend;
+pub mod incremental;
 pub mod pool;
 pub mod probe;
 pub mod ring_buffer;
@@ -346,6 +348,8 @@ pub mod sweep;
 pub mod backend_glottis;
 #[cfg(feature = "backend-sam")]
 pub mod backend_sam;
+#[cfg(feature = "backend-sam")]
+pub mod backend_sam_incremental;
 #[cfg(feature = "backend-stub")]
 pub mod backend_stub;
 
