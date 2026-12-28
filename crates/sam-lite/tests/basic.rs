@@ -103,3 +103,66 @@ fn smoke_text_chunks() {
         }
     }
 }
+
+#[test]
+fn smoke_split_chunks() {
+    let text = "Hello, world! This is a test.";
+    // Reproduce split_for_synthesis logic
+    let pieces: Vec<String> = text.split(|c| c == '.' || c == '!' || c == '?' || c == ';' || c == ':' || c == ',' || c == '\n')
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.trim().to_string())
+        .collect();
+    eprintln!("sentence pieces: {:?}", pieces);
+    
+    // Now apply MAX_WORDS_PER_CHUNK = 4 splitting
+    let mut chunks = Vec::new();
+    for piece in &pieces {
+        let words: Vec<&str> = piece.split_whitespace().collect();
+        for w in words.chunks(4) {
+            chunks.push(w.join(" "));
+        }
+    }
+    eprintln!("final chunks ({}):", chunks.len());
+    for (i, c) in chunks.iter().enumerate() {
+        let samples = sam_lite::speak(c, 100, 127, 127, 80).unwrap();
+        let nz = samples.iter().filter(|&&s| s != 0).count();
+        eprintln!("  [{}] '{}' -> {} samples, {} non-zero", i, c, samples.len(), nz);
+    }
+}
+
+#[test]
+fn hello_world_content() {
+    let samples = sam_lite::speak("Hello, world!", 100, 127, 127, 80).unwrap();
+    eprintln!("'Hello, world!' -> {} samples", samples.len());
+    // Find where non-zero content starts and ends
+    let first_nz = samples.iter().position(|&s| s != 0).unwrap_or(samples.len());
+    let last_nz = samples.iter().rposition(|&s| s != 0).unwrap_or(0);
+    eprintln!("first non-zero at {}, last at {}", first_nz, last_nz);
+    
+    // Check: is there a silent gap in the middle (between "Hello" and "world")?
+    let mut gaps = 0;
+    let mut in_silence = false;
+    for i in first_nz..=last_nz {
+        if samples[i] == 0 && !in_silence { gaps += 1; in_silence = true; }
+        else if samples[i] != 0 { in_silence = false; }
+    }
+    eprintln!("silent gaps within content: {}", gaps);
+    
+    // Compare with just "Hello"
+    let hello = sam_lite::speak("Hello", 100, 127, 127, 80).unwrap();
+    eprintln!("'Hello' alone -> {} samples", hello.len());
+    // Are the first N samples identical?
+    let match_len = hello.iter().zip(samples.iter()).take_while(|(a, b)| a == b).count();
+    eprintln!("'Hello' matches first {} samples of 'Hello, world!'", match_len);
+}
+
+#[test]
+fn this_is_a_test_content() {
+    let samples = sam_lite::speak("This is a test.", 100, 127, 127, 80).unwrap();
+    eprintln!("'This is a test.' -> {} samples", samples.len());
+    let first_nz = samples.iter().position(|&s| s != 0).unwrap_or(samples.len());
+    eprintln!("first non-zero at {}", first_nz);
+    // Is it all zeros (silent)?
+    let nz = samples.iter().filter(|&&s| s != 0).count();
+    eprintln!("non-zero: {} / {}", nz, samples.len());
+}

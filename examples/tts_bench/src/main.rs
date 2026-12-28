@@ -1475,7 +1475,7 @@ mod rom {
             use sam_lite;
 
             // Fixture text: changing this breaks the pinned audio test.
-            const SAM_TEXT: &str = "Hello";
+            const SAM_TEXT: &str = "Hello, world! This is a test.";
 
             // SAM synthesis parameters (standard voice).
             const PITCH: u8 = 100;
@@ -1495,6 +1495,9 @@ mod rom {
             // Split text into synthesizable chunks (≤4 words each).
             let chunks = tts_bench::split::split_for_synthesis(SAM_TEXT);
             agb::println!("[tts-bench] sam: {} chunks", chunks.len());
+            for (i, c) in chunks.iter().enumerate() {
+                agb::println!("[tts-bench] sam:   chunk[{}] = '{}'", i, c);
+            }
 
             // Register the ISR handler once for the entire playback session.
             let _handler = unsafe { add_interrupt_handler(Interrupt::Timer1, feeder) };
@@ -1598,9 +1601,13 @@ mod rom {
                     waited
                 );
 
-                // Reset for next chunk: clear FINISHED so the ISR will serve again.
+                // Tear down and reset for the next chunk. Without teardown,
+                // stale DMA state or pending interrupts can cause audio artifacts
+                // (e.g., repeating the tail of the previous chunk).
                 if chunk_idx < chunks.len() {
+                    teardown_audio();
                     critical_section::with(|cs| {
+                        FEED.borrow_ref_mut(cs).reset();
                         *FINISHED.borrow_ref_mut(cs) = false;
                         *SERVED.borrow_ref_mut(cs) = 0;
                     });
