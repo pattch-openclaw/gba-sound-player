@@ -302,6 +302,7 @@ const _: () = rate::check::<SelectedClock>();
 
 pub mod pool;
 pub mod probe;
+pub mod ring_buffer;
 pub mod split;
 pub mod stats;
 

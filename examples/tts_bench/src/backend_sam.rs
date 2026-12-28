@@ -17,6 +17,7 @@
 //! for one chunk and returns. Peak memory is O(chunk_size), not O(sentence_length).
 
 use crate::rate;
+use crate::ring_buffer::TtsRingBuffer;
 use crate::split;
 
 #[cfg(feature = "backend-sam")]
@@ -45,29 +46,24 @@ const _: () = rate::check::<SamClock>();
 
 // --- The bridge --------------------------------------------------------------
 
-/// Ring capacity: 4 Ki samples ≈ 0.18 s of speech at 22 kHz.
-/// sam-lite produces all samples for one chunk at once, so this is the
-/// maximum any single synthesis call can produce before draining.
+/// Ring capacity: 16 Ki samples ≈ 0.74 s of speech at 22 kHz.
+/// Increased from 8 Ki to support slower speech speeds (speed parameter).
+/// Matches sam-lite's renderer buffer size to avoid allocation failures.
 ///
 /// **Heap-allocated, not stack.** The GBA's stack is ~6 KB after .iwram;
-/// a fixed-size array of this size would overflow it. Use `Vec<i16>` instead.
+/// a fixed-size array of this size would overflow it. Use `TtsRingBuffer` instead.
 #[cfg(feature = "backend-sam")]
-const RING_CAPACITY: usize = 8 * 1024;
+const RING_CAPACITY: usize = 16 * 1024;
 
 /// The SAM source: text in through the seam, samples out, one chunk at a time.
 #[cfg(feature = "backend-sam")]
 pub struct SamSource {
     /// Chunks queued by `feed()`, not yet synthesized.
     pending: Vec<String>,
-    /// Bounded ring buffer: synthesized samples not yet drained.
-    /// Heap-allocated (GBA stack is ~6 KB; a fixed array would overflow).
-    ring: Vec<i16>,
-    /// Read cursor into `ring`.
-    ring_read: usize,
-    /// Write cursor into `ring`.
-    ring_write: usize,
-    /// Number of samples currently in the ring.
-    ring_filled: usize,
+    /// Ring buffer for streaming audio samples from synthesis to playback.
+    /// Decouples producer (synthesis) from consumer (playback), allowing them
+    /// to run at different rates. Sized to support slower speech speeds.
+    ring: TtsRingBuffer,
     /// Whether all fed text has been synthesized and drained.
     finished: bool,
     /// What the last pull_frame did.
@@ -84,10 +80,7 @@ impl SamSource {
     pub fn new() -> Self {
         Self {
             pending: Vec::new(),
-            ring: vec![0; RING_CAPACITY],
-            ring_read: 0,
-            ring_write: 0,
-            ring_filled: 0,
+            ring: TtsRingBuffer::new(RING_CAPACITY),
             finished: false,
             last: None,
             syntheses: 0,
@@ -113,18 +106,18 @@ impl SamSource {
             let samples = sam_lite::speak(&text, config.pitch, config.mouth, config.throat, config.speed)
                 .map_err(|_e| crate::probe::TtsError::EngineError("sam-lite synthesis failed"))?;
 
-            // Write samples into the ring. If the ring can't hold them all,
-            // write what fits (the chunk size is bounded by MAX_WORDS_PER_CHUNK
-            // so this should never overflow in practice).
-            let mut written = 0;
-            for &s in &samples {
-                if self.ring_filled >= RING_CAPACITY {
-                    break;
-                }
-                self.ring[self.ring_write] = s;
-                self.ring_write = (self.ring_write + 1) % RING_CAPACITY;
-                self.ring_filled += 1;
-                written += 1;
+            // Write samples into the ring buffer.
+            // The ring buffer will write as many as fit; if the chunk is too large,
+            // we'll lose some samples, but with 32 Ki capacity this should be rare.
+            let written = self.ring.write(&samples);
+            
+            // Log if we couldn't write all samples (shouldn't happen with proper chunking)
+            if written < samples.len() {
+                agb::println!(
+                    "[tts-bench] sam: WARNING ring buffer full, wrote {}/{} samples",
+                    written,
+                    samples.len()
+                );
             }
 
             self.syntheses += 1;
@@ -156,14 +149,9 @@ impl crate::probe::TtsSource for SamSource {
     }
 
     fn pull_frame(&mut self, out: &mut [i16]) -> Result<usize, crate::probe::TtsError> {
-        // Drain what's in the ring first.
-        if self.ring_filled > 0 {
-            let n = out.len().min(self.ring_filled);
-            for i in 0..n {
-                out[i] = self.ring[self.ring_read];
-                self.ring_read = (self.ring_read + 1) % RING_CAPACITY;
-            }
-            self.ring_filled -= n;
+        // Drain what's in the ring buffer first.
+        if !self.ring.is_empty() {
+            let n = self.ring.read(out);
             self.last = Some(crate::probe::PullReport {
                 phase: crate::probe::PullPhase::Drained,
                 samples: n,
@@ -182,13 +170,8 @@ impl crate::probe::TtsSource for SamSource {
 
         self.synthesize_next()?;
 
-        if self.ring_filled > 0 {
-            let n = out.len().min(self.ring_filled);
-            for i in 0..n {
-                out[i] = self.ring[self.ring_read];
-                self.ring_read = (self.ring_read + 1) % RING_CAPACITY;
-            }
-            self.ring_filled -= n;
+        if !self.ring.is_empty() {
+            let n = self.ring.read(out);
             self.last = Some(crate::probe::PullReport {
                 phase: crate::probe::PullPhase::Synthesized,
                 samples: n,
@@ -204,7 +187,7 @@ impl crate::probe::TtsSource for SamSource {
     }
 
     fn is_finished(&self) -> bool {
-        self.finished && self.ring_filled == 0 && self.pending.is_empty()
+        self.finished && self.ring.is_empty() && self.pending.is_empty()
     }
 
     fn last_pull(&self) -> Option<crate::probe::PullReport> {
@@ -221,9 +204,7 @@ impl crate::probe::TtsSource for SamSource {
 
     fn reset(&mut self) {
         self.pending.clear();
-        self.ring_read = 0;
-        self.ring_write = 0;
-        self.ring_filled = 0;
+        self.ring.clear();
         self.finished = false;
         self.last = None;
         self.syntheses = 0;

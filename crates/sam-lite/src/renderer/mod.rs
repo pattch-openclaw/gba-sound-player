@@ -1309,11 +1309,11 @@ pub fn render(
 ) -> Vec<u8> {
     let prepared_frames = prepare_frames(phonemes, pitch, mouth, throat, sing_mode);
 
-    // Output buffer capped at 8 KiB. The GBA heap is tight (~130 KiB available
-    // after statics); larger allocations fail. At speed=80, 8 KiB covers ~29
-    // frames per chunk. The splitter must produce chunks small enough to fit;
-    // see MAX_WORDS_PER_CHUNK in split.rs.
-    let size = 8192;
+    // Output buffer sized to support slower speech speeds.
+    // Increased from 8 KiB to 16 KiB to allow the speed parameter to work better.
+    // The GBA heap is tight (~130 KiB available after statics), so we can't go too large.
+    // 16 KiB should be enough for most chunks at reasonable speeds.
+    let size = 16384;
     let mut output = OutputBuffer::new(size);
 
     process_frames(&mut output, speed, &prepared_frames);
