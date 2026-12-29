@@ -1217,3 +1217,116 @@ Rather than pursue fixing low-level incremental synthesis (which would require m
 - ✅ Much simpler to implement correctly
 
 Sample-level streaming can be added later if needed (by fixing `ConcurrentSynthesizer` or refactoring `render()`), but chunk-based approach gets us working concurrent playback now without blocking on perfecting low-level control.
+
+---
+
+## Revised Acceptance Criteria for Concurrent TTS Synthesis (2026-12-30)
+
+### Current Implementation Status
+
+The current PR D implementation uses **chunk-based concurrency**: text is split into sentences/phrases, each synthesized completely with `speak()`, then distributed to a ring buffer. This enables concurrent synthesis and playback but operates at the **sentence level**, not the sample level.
+
+### New Requirements (Target Architecture)
+
+The TTS engine should be redesigned to support **sample-level concurrent synthesis** with the following characteristics:
+
+#### Engine Design
+1. **Own its internal buffer**: The synthesizer maintains its own output buffer, tracking both synthesis state and buffer fill level
+2. **Synthesize directly to internal buffer**: Audio is generated into this buffer, not returned as owned Vec chunks
+3. **Emit from buffer on request**: Consumers pull samples from the buffer (e.g., for DMA playback)
+4. **Keep buffer full during synthesis**: When synthesis is requested, ensure the buffer has data available
+
+#### Consumer API
+```rust
+// Hand next chunk of text to synthesize
+tts_engine.submit_text_chunk(text: &str) -> Result<(), Error>;
+
+// Begin/continue background synthesis  
+tts_engine.start_synthesis();
+
+// Pull next bit of audio for playback
+tts_engine.get_audio_samples(count: usize) -> &[i16];
+
+// Push to speakers (consumer responsibility)
+```
+
+### Acceptance Criteria
+
+1. **No glitches in audio**: Continuous playback without artifacts, clicks, or drops
+2. **TTS happens concurrently with audio playback**: Synthesis and DMA drain occur simultaneously
+3. **Granular suspend/resume synthesis**: Can pause and resume at sample-level granularity
+4. **Buffer-level concurrency**: Synthesis operates on samples/frames, not words or sentences
+5. **No gaps in audio**: Ring buffer never starves during normal operation
+6. **Byte-exact equivalence**: Generated audio matches bulk `speak()` output exactly
+7. **Arbitrarily long sequences**: Can synthesize novel-length texts by filling/draining internal buffer
+
+### Gap Analysis: Current vs Target
+
+| Requirement | Current State | Gap |
+|-------------|---------------|-----|
+| Own internal buffer | ❌ Uses external RingFeed, no internal buffer | Need to add internal synthesis buffer |
+| Synthesize to internal buffer | ❌ `speak()` returns owned Vec | Need write-through API |
+| Emit from buffer on request | ⚠️ Partial (RingFeed supports this) | Need direct access to synth buffer |
+| Keep buffer full | ⚠️ Producer loop checks free space | Need auto-refill logic |
+| Submit text chunks | ❌ No chunk submission API | Need new interface |
+| Start/continue synthesis | ❌ Implicit in producer loop | Need explicit control |
+| Get audio samples | ⚠️ Via RingFeed.take_chunk() | Need direct synth buffer access |
+| No glitches | ✅ Works for short texts | Untested for novel-length |
+| Concurrent playback | ✅ Producer/consumer pattern works | ✅ Achieved |
+| Granular suspend/resume | ❌ Sentence-level only | Need sample-level control |
+| Buffer-level concurrency | ❌ Sentence-level granularity | Need frame/sample level |
+| No gaps | ⚠️ Depends on synthesis speed vs playback | May need larger buffer or faster synth |
+| Byte-exact equivalence | ✅ speak() is validated reference | Must match exactly |
+| Arbitrarily long texts | ⚠️ Chunk-based works but not truly streaming | Need true incremental synthesis |
+
+### Why Current Approach Falls Short
+
+The chunk-based approach using `speak()` provides concurrent synthesis and playback, but:
+
+1. **Latency**: First audio starts only after first sentence synthesizes completely
+2. **Granularity**: Can't suspend/resume mid-sentence; must wait for complete chunks
+3. **Memory**: Each chunk requires temporary storage during synthesis
+4. **Responsiveness**: No way to inject new text while previous chunk is synthesizing
+
+### Path Forward Options
+
+#### Option A: Fix ConcurrentSynthesizer (Sample-Level Streaming)
+- Make `ConcurrentSynthesizer` match `render()` exactly (leading silence, buffer sizing)
+- Add internal buffer management with auto-refill
+- Expose submit/start/get_audio API
+- **Effort**: High (requires matching render() behavior precisely)
+- **Risk**: May uncover more subtle initialization differences
+
+#### Option B: Refactor render() for Incremental Mode
+- Modify `render()` to support incremental synthesis with state preservation
+- Keep single code path (no duplication between batch and streaming)
+- Add internal buffer + consumer API
+- **Effort**: Medium-High (refactoring proven code)
+- **Risk**: Could introduce regressions in batch synthesis
+
+#### Option C: Hybrid Approach (Recommended)
+- Keep chunk-based approach for simplicity and correctness
+- Add text submission queue to allow injecting new chunks while synthesizing current one
+- Increase ring buffer size to reduce latency perception
+- Document limitations clearly (sentence-level granularity)
+- **Effort**: Low-Medium (incremental improvements)
+- **Benefit**: Works now, can evolve to full sample-level later
+
+### Recommendation
+
+**Proceed with Option C for immediate implementation**, then evaluate whether Options A or B are necessary based on actual use cases:
+
+1. Implement text submission queue (allows queuing multiple chunks)
+2. Validate with novel-length texts (measure latency, check for gaps)
+3. If sentence-level granularity proves insufficient, pursue Option A or B
+4. Document trade-offs clearly for future maintainers
+
+The current chunk-based approach enables concurrent synthesis and playback today. Sample-level streaming is an optimization that may not be necessary for audiobook use cases where sentence boundaries are natural pause points.
+
+### ROM Build Status
+
+✅ **ROM builds successfully** (`make tts-bench-rom TTS_BACKEND=sam`)
+✅ **ROM runs and passes** on mGBA with current chunk-based implementation
+⚠️ **Not yet validated** for novel-length texts or concurrent synthesis under load
+
+Next step: Test with corpus text to measure real-world performance and identify any gaps.
