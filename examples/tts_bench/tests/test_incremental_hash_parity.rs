@@ -184,3 +184,58 @@ fn synthesize_incrementally(text: &str, pitch: u8, mouth: u8, throat: u8, speed:
         .map(|&s| ((s as i16) - 128) * 256)
         .collect()
 }
+
+/// Diagnostic: find the first divergent sample between batch and incremental.
+#[test]
+fn diagnostic_find_first_divergence() {
+    use sam_lite::renderer::{IncrementalSamRenderer, OutputBuffer, prepare_frames};
+
+    let text = "Hello";
+    let (pitch, mouth, throat, speed) = (100u8, 127u8, 127u8, 64u8);
+
+    let phoneme_str = sam_lite::reciter::text_to_phonemes(text).unwrap();
+    let phonemes = sam_lite::parser::parse_phonemes(&phoneme_str).unwrap();
+
+    // Batch
+    let batch_u8 = sam_lite::renderer::render(&phonemes, pitch, mouth, throat, speed, false);
+
+    // Incremental
+    let prepared_frames = prepare_frames(&phonemes, pitch, mouth, throat, false);
+    let mut renderer = IncrementalSamRenderer::new(prepared_frames, speed);
+    let mut output = OutputBuffer::new(128 * 1024);
+    while !renderer.is_finished() {
+        if !renderer.render_next(&mut output) { break; }
+    }
+    let inc_len = output.sample_count();
+    let inc_u8 = &output.buffer[..inc_len];
+
+    // Skip leading silence
+    let batch_start = batch_u8.iter().position(|&b| b != 128).unwrap_or(0);
+    let inc_start = inc_u8.iter().position(|&b| b != 128).unwrap_or(0);
+    let batch_audio = &batch_u8[batch_start..];
+    let inc_audio = &inc_u8[inc_start..];
+
+    eprintln!("Batch audio: {} samples, Inc audio: {} samples", batch_audio.len(), inc_audio.len());
+
+    let min_len = batch_audio.len().min(inc_audio.len());
+    let mut first_diff = None;
+    for i in 0..min_len {
+        if batch_audio[i] != inc_audio[i] {
+            first_diff = Some(i);
+            break;
+        }
+    }
+
+    match first_diff {
+        Some(i) => {
+            eprintln!("First divergence at sample {}: batch={} inc={}", i, batch_audio[i], inc_audio[i]);
+            let s = i.saturating_sub(10);
+            let e = (i + 10).min(min_len);
+            eprintln!("  batch[{}..{}]: {:?}", s, e, &batch_audio[s..e]);
+            eprintln!("  inc[{}..{}]:   {:?}", s, e, &inc_audio[s..e]);
+        }
+        None => eprintln!("No divergence in first {} samples!", min_len),
+    }
+
+    assert_eq!(batch_audio.len(), inc_audio.len(), "Length mismatch after silence removal");
+}
