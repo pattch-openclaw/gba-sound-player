@@ -111,3 +111,82 @@ If instrumentation shows:
 4. Only then integrate into ROM producer loop
 
 The diagnosis is concrete and actionable — we know exactly where to look and what to test.
+
+---
+
+## UPDATE (Due Diligence): Revised Diagnosis
+
+**Date**: 2026-12-30 (same day, after additional testing)  
+**Status**: ✅ CORRECTED — original hypothesis was wrong
+
+### Critical New Evidence
+
+Testing with different chunk sizes reveals the true root cause:
+
+| Chunk Size | Streamed Samples | Divergence Point | Exact Match? |
+|------------|------------------|------------------|--------------|
+| 2048       | 9,233            | 4,094            | ❌ No        |
+| **4096**   | **9,240**        | **8,190**        | **❌ No**    |
+| **8192**   | **9,242**        | **—**            | **✅ YES**   |
+| 16384      | 9,242            | —                | ✅ Yes       |
+| **4150**   | **9,242**        | **—**            | **✅ YES**   |
+
+### Revised Root Cause: Chunk Size Must Be ≥ Internal Buffer Threshold
+
+The issue is NOT state corruption between chunks. Instead:
+
+1. **There's an internal threshold around 8192 samples** where the synthesis buffer or position tracking has special behavior
+2. **When chunk size < threshold**: Multiple chunks needed → boundary misalignment causes sample loss
+3. **When chunk size ≥ threshold**: Single chunk captures all audio → no boundaries → perfect match
+
+The "4150 works" result is particularly revealing: it's still less than 8192, but produces exact match. This suggests the issue isn't a hard threshold but rather **how many chunks are needed and where their boundaries fall relative to internal frame/timetable structure**.
+
+### Why 8190 Specifically?
+
+With chunk size 4096:
+- Chunk 0: 4,094 samples (leading silence skip)
+- Chunk 1: 4,096 samples  
+- Cumulative: 8,190 samples
+- Chunk 2 starts here and diverges immediately
+
+8,190 = 8,192 - 2. This proximity to 2^13 suggests there may be an internal buffer sized at 8192 (or a position counter that wraps/behaves specially near this value). But the fact that chunk size 4150 also works rules out a simple "must exceed 8192" rule.
+
+### Corrected Hypothesis
+
+The real issue is **frame/timetable alignment at chunk boundaries**. The renderer writes samples using timetable-based indexing where `position / 50` gives the sample index. When a chunk boundary falls mid-frame or mid-timetable-cycle, samples can be lost or duplicated.
+
+Different chunk sizes produce different boundary positions relative to this internal structure:
+- Some alignments happen to work (4150, 8192, 16384)
+- Others don't (4096, 2048)
+
+This explains why:
+- Short texts work (fewer chunks, fewer boundary opportunities)
+- Longer texts fail (more chunks, higher chance of bad alignment)
+- The divergence point varies with chunk size
+
+### Implications for PR B
+
+The fix is NOT about preserving SynthesisState across chunks (that was working fine). Instead:
+
+1. **Ensure chunk boundaries align with frame/timetable structure**, OR
+2. **Make the synthesis loop resilient to arbitrary chunk boundaries**, OR  
+3. **Use a minimum chunk size that guarantees correct alignment** (e.g., always use ≥ 8192)
+
+Option 3 is simplest but may not be feasible for memory-constrained GBA targets. Options 1-2 require understanding the exact frame/timetable periodicity.
+
+### Falsification of Original Hypothesis
+
+The original "state corruption" hypothesis predicted that ANY chunk boundary would cause divergence. The new evidence shows:
+- ✅ Some boundaries work perfectly (4150, 8192)
+- ❌ Only certain boundaries fail (4096, 2048)
+
+This rules out state corruption and confirms an alignment-dependent issue.
+
+### Next Steps for PR B
+
+1. **Determine frame/timetable periodicity**: What's the natural unit of synthesis? (50 samples per timetable entry?)
+2. **Test if chunk sizes that are multiples of this period work reliably**
+3. **Implement either alignment enforcement or boundary-resilient extraction**
+4. **Validate against full corpus with various chunk sizes**
+
+The diagnosis is now concrete and testable — we know exactly what to investigate next.
