@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 
 use crate::incremental::IncrementalRenderer;
 use crate::probe::TtsError;
-use sam_lite::renderer::{prepare_frames, IncrementalSamRenderer, OutputBuffer};
+use sam_lite::renderer::{IncrementalSamRenderer, OutputBuffer, prepare_frames};
 
 /// Incremental renderer for SAM TTS engine.
 ///
@@ -35,29 +35,23 @@ impl SamIncrementalRenderer {
     /// * `mouth` - Mouth parameter (0-255)
     /// * `throat` - Throat parameter (0-255)
     /// * `speed` - Speed parameter (0-255)
-    pub fn new(
-        text: &str,
-        pitch: u8,
-        mouth: u8,
-        throat: u8,
-        speed: u8,
-    ) -> Result<Self, TtsError> {
+    pub fn new(text: &str, pitch: u8, mouth: u8, throat: u8, speed: u8) -> Result<Self, TtsError> {
         // Convert text to phonemes
         let phoneme_str = sam_lite::reciter::text_to_phonemes(text)
             .map_err(|_| TtsError::EngineError("Failed to convert text to phonemes"))?;
-        
+
         let phonemes = sam_lite::parser::parse_phonemes(&phoneme_str)
             .map_err(|_| TtsError::EngineError("Failed to parse phonemes"))?;
-        
+
         // Prepare frames for rendering
         let prepared_frames = prepare_frames(&phonemes, pitch, mouth, throat, false);
-        
+
         // Create incremental renderer
         let renderer = IncrementalSamRenderer::new(prepared_frames, speed);
-        
+
         // Create output buffer (large enough for most chunks)
         let output_buffer = OutputBuffer::new(16384);
-        
+
         Ok(Self {
             renderer,
             output_buffer,
@@ -74,20 +68,20 @@ impl IncrementalRenderer for SamIncrementalRenderer {
         if self.renderer.is_finished() {
             return Ok(0);
         }
-        
+
         // Render one frame into the output buffer
         let has_more = self.renderer.render_next(&mut self.output_buffer);
-        
+
         // Convert u8 samples to i16 and copy to output
         let available = self.output_buffer.position;
         let to_copy = out.len().min(available);
-        
+
         for i in 0..to_copy {
             // Convert from unsigned 8-bit (silence at 128) to signed 16-bit
             let u8_sample = self.output_buffer.buffer[i];
             out[i] = ((u8_sample as i16) - 128) * 256;
         }
-        
+
         // Clear the buffer for next render
         if to_copy < available {
             // Shift remaining samples to the front
@@ -98,7 +92,7 @@ impl IncrementalRenderer for SamIncrementalRenderer {
         } else {
             self.output_buffer.position = 0;
         }
-        
+
         Ok(to_copy)
     }
 
@@ -138,13 +132,13 @@ mod tests {
     #[test]
     fn test_sam_renderer_initial_state() {
         let mut renderer = SamIncrementalRenderer::new("hello", 100, 127, 127, 64).unwrap();
-        
+
         // Initially should not be finished
         assert!(!renderer.is_finished());
-        
+
         let mut buffer = [0i16; 64];
         let n = renderer.render_next(&mut buffer).unwrap();
-        
+
         // Should produce some samples (or at least not crash)
         // Note: exact count depends on phoneme structure
         assert!(n >= 0);

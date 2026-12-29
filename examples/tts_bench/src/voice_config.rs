@@ -166,7 +166,10 @@ pub fn set_voice_config(config: VoiceConfig) {
     // Log that we would update (for debugging)
     agb::println!(
         "[tts-bench] voice: set speed={} pitch={} mouth={} throat={}",
-        config.speed, config.pitch, config.mouth, config.throat
+        config.speed,
+        config.pitch,
+        config.mouth,
+        config.throat
     );
 }
 

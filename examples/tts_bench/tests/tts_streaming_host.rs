@@ -127,7 +127,10 @@ fn streaming_producer_consumer_no_deadlock() {
 
             // Timeout after 5 seconds
             if start.elapsed() > Duration::from_secs(5) {
-                panic!("streaming deadlock: only drained {} of {} samples", total_drained, expected_total);
+                panic!(
+                    "streaming deadlock: only drained {} of {} samples",
+                    total_drained, expected_total
+                );
             }
         }
 
@@ -187,7 +190,10 @@ fn stereo_channels_stay_synced() {
         right_channel.push(byte); // Same data to both channels
     }
 
-    assert_eq!(left_channel, right_channel, "L/R channels must be identical");
+    assert_eq!(
+        left_channel, right_channel,
+        "L/R channels must be identical"
+    );
     eprintln!("Stereo sync: {} samples, L=R", left_channel.len());
 }
 
@@ -234,7 +240,11 @@ fn ring_buffer_never_overflows() {
     }
 
     // Max occupancy must never exceed capacity
-    assert!(max_occupancy <= 8192, "ring overflow: max occupancy {}", max_occupancy);
+    assert!(
+        max_occupancy <= 8192,
+        "ring overflow: max occupancy {}",
+        max_occupancy
+    );
     eprintln!("Ring buffer test: max occupancy {}/8192", max_occupancy);
 }
 
@@ -302,7 +312,10 @@ fn concurrent_synthesis_and_playback() {
 
             // Timeout after 10 seconds
             if start.elapsed() > Duration::from_secs(10) {
-                panic!("concurrent playback deadlock: only drained {} of {} samples", total_drained, expected_total);
+                panic!(
+                    "concurrent playback deadlock: only drained {} of {} samples",
+                    total_drained, expected_total
+                );
             }
         }
 
@@ -313,7 +326,10 @@ fn concurrent_synthesis_and_playback() {
     let drained = consumer.join().unwrap();
 
     assert_eq!(drained, expected_total);
-    eprintln!("Concurrent test: synthesized and played {} samples", drained);
+    eprintln!(
+        "Concurrent test: synthesized and played {} samples",
+        drained
+    );
 }
 
 #[test]
@@ -350,7 +366,11 @@ fn sample_conversion_correctness() {
         let converted = ((sample as i32 >> 8) + 128) as u8;
 
         // Verify it's in valid range
-        assert!(converted <= 255, "converted sample out of range: {}", converted);
+        assert!(
+            converted <= 255,
+            "converted sample out of range: {}",
+            converted
+        );
 
         // Verify silence (0) maps to 128
         if sample == 0 {
@@ -358,5 +378,8 @@ fn sample_conversion_correctness() {
         }
     }
 
-    eprintln!("Sample conversion: verified for {} test values", test_samples.len());
+    eprintln!(
+        "Sample conversion: verified for {} test values",
+        test_samples.len()
+    );
 }

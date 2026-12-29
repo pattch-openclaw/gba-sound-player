@@ -50,7 +50,10 @@ mod tests {
         let hash1 = hash_samples_i16le(&samples1);
         let hash2 = hash_samples_i16le(&samples2);
 
-        assert_ne!(hash1, hash2, "Different data should produce different hashes");
+        assert_ne!(
+            hash1, hash2,
+            "Different data should produce different hashes"
+        );
     }
 
     #[test]

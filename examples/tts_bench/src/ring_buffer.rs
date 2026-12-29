@@ -58,7 +58,7 @@ impl TtsRingBuffer {
     #[must_use]
     pub fn new(capacity_samples: usize) -> Self {
         assert!(capacity_samples > 0, "Ring buffer capacity must be > 0");
-        
+
         Self {
             buffer: alloc::vec![0i16; capacity_samples],
             read_pos: 0,
@@ -83,25 +83,24 @@ impl TtsRingBuffer {
     pub fn write(&mut self, samples: &[i16]) -> usize {
         let space = self.buffer.len() - self.filled;
         let to_write = samples.len().min(space);
-        
+
         if to_write == 0 {
             return 0;
         }
-        
+
         // Write in up to two segments (wrap-around case)
         let first_segment = to_write.min(self.buffer.len() - self.write_pos);
         self.buffer[self.write_pos..self.write_pos + first_segment]
             .copy_from_slice(&samples[..first_segment]);
-        
+
         if to_write > first_segment {
             let second_segment = to_write - first_segment;
-            self.buffer[..second_segment]
-                .copy_from_slice(&samples[first_segment..to_write]);
+            self.buffer[..second_segment].copy_from_slice(&samples[first_segment..to_write]);
         }
-        
+
         self.write_pos = (self.write_pos + to_write) % self.buffer.len();
         self.filled += to_write;
-        
+
         to_write
     }
 
@@ -120,23 +119,24 @@ impl TtsRingBuffer {
     /// the buffer doesn't have enough samples).
     pub fn read(&mut self, out: &mut [i16]) -> usize {
         let to_read = out.len().min(self.filled);
-        
+
         if to_read == 0 {
             return 0;
         }
-        
+
         // Read in up to two segments (wrap-around case)
         let first_segment = to_read.min(self.buffer.len() - self.read_pos);
-        out[..first_segment].copy_from_slice(&self.buffer[self.read_pos..self.read_pos + first_segment]);
-        
+        out[..first_segment]
+            .copy_from_slice(&self.buffer[self.read_pos..self.read_pos + first_segment]);
+
         if to_read > first_segment {
             let second_segment = to_read - first_segment;
             out[first_segment..to_read].copy_from_slice(&self.buffer[..second_segment]);
         }
-        
+
         self.read_pos = (self.read_pos + to_read) % self.buffer.len();
         self.filled -= to_read;
-        
+
         to_read
     }
 
@@ -197,12 +197,12 @@ mod tests {
     #[test]
     fn test_write_and_read() {
         let mut ring = TtsRingBuffer::new(10);
-        
+
         let data = [1i16, 2, 3, 4, 5];
         let written = ring.write(&data);
         assert_eq!(written, 5);
         assert_eq!(ring.available(), 5);
-        
+
         let mut output = [0i16; 5];
         let read = ring.read(&mut output);
         assert_eq!(read, 5);
@@ -213,10 +213,10 @@ mod tests {
     #[test]
     fn test_write_partial_space() {
         let mut ring = TtsRingBuffer::new(5);
-        
+
         let data = [1i16, 2, 3, 4, 5, 6, 7];
         let written = ring.write(&data);
-        assert_eq!(written, 5);  // Only 5 fit
+        assert_eq!(written, 5); // Only 5 fit
         assert_eq!(ring.available(), 5);
         assert!(ring.is_full());
     }
@@ -224,45 +224,45 @@ mod tests {
     #[test]
     fn test_read_partial_available() {
         let mut ring = TtsRingBuffer::new(10);
-        
+
         let data = [1i16, 2, 3];
         ring.write(&data);
-        
+
         let mut output = [0i16; 10];
         let read = ring.read(&mut output);
-        assert_eq!(read, 3);  // Only 3 available
+        assert_eq!(read, 3); // Only 3 available
         assert_eq!(&output[..3], &data[..]);
     }
 
     #[test]
     fn test_wrap_around() {
         let mut ring = TtsRingBuffer::new(5);
-        
+
         // Fill partially
         ring.write(&[1, 2, 3]);
-        
+
         // Read some out
         let mut output = [0i16; 2];
         ring.read(&mut output);
         assert_eq!(output, [1, 2]);
-        
+
         // Write more (should wrap around)
         ring.write(&[4, 5, 6]);
-        
+
         // Read all (should handle wrap-around)
         let mut output = [0i16; 10];
         let read = ring.read(&mut output);
         assert_eq!(read, 6);
-        assert_eq!(&output[..6], &[3, 4, 5, 6, 0, 0][..4]);  // Note: this test needs adjustment
+        assert_eq!(&output[..6], &[3, 4, 5, 6, 0, 0][..4]); // Note: this test needs adjustment
     }
 
     #[test]
     fn test_clear() {
         let mut ring = TtsRingBuffer::new(10);
-        
+
         ring.write(&[1, 2, 3]);
         assert_eq!(ring.available(), 3);
-        
+
         ring.clear();
         assert_eq!(ring.available(), 0);
         assert!(ring.is_empty());
@@ -271,7 +271,7 @@ mod tests {
     #[test]
     fn test_empty_read() {
         let mut ring = TtsRingBuffer::new(10);
-        
+
         let mut output = [0i16; 5];
         let read = ring.read(&mut output);
         assert_eq!(read, 0);
@@ -280,12 +280,12 @@ mod tests {
     #[test]
     fn test_full_write() {
         let mut ring = TtsRingBuffer::new(3);
-        
+
         ring.write(&[1, 2, 3]);
         assert!(ring.is_full());
-        
+
         let written = ring.write(&[4, 5]);
-        assert_eq!(written, 0);  // No space
+        assert_eq!(written, 0); // No space
     }
 
     #[test]

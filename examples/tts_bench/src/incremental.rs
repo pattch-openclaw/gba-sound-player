@@ -101,12 +101,12 @@ mod tests {
     impl IncrementalRenderer for MockRenderer {
         fn render_next(&mut self, out: &mut [i16]) -> Result<usize, TtsError> {
             let to_write = out.len().min(self.samples_remaining);
-            
+
             for i in 0..to_write {
                 out[i] = self.current_sample;
                 self.current_sample = self.current_sample.wrapping_add(1);
             }
-            
+
             self.samples_remaining -= to_write;
             Ok(to_write)
         }
@@ -129,7 +129,7 @@ mod tests {
         };
 
         let mut buffer = [0i16; 5];
-        
+
         // First render
         let n = renderer.render_next(&mut buffer).unwrap();
         assert_eq!(n, 5);
@@ -143,7 +143,7 @@ mod tests {
 
         // Should be finished now
         assert!(renderer.is_finished());
-        
+
         // Rendering after finish should return 0
         let n = renderer.render_next(&mut buffer).unwrap();
         assert_eq!(n, 0);
@@ -157,7 +157,7 @@ mod tests {
         };
 
         let mut buffer = [0i16; 5];
-        
+
         // Render all samples
         renderer.render_next(&mut buffer).unwrap();
         assert!(renderer.is_finished());
@@ -165,7 +165,7 @@ mod tests {
         // Reset and render again
         renderer.reset();
         assert!(!renderer.is_finished());
-        
+
         let n = renderer.render_next(&mut buffer).unwrap();
         assert_eq!(n, 3);
         assert_eq!(buffer[..3], [100, 101, 102]);

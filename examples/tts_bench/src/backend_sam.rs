@@ -103,8 +103,14 @@ impl SamSource {
             let config = voice_config::current_voice_config();
 
             // Synthesize via sam-lite with configured parameters.
-            let samples = sam_lite::speak(&text, config.pitch, config.mouth, config.throat, config.speed)
-                .map_err(|_e| crate::probe::TtsError::EngineError("sam-lite synthesis failed"))?;
+            let samples = sam_lite::speak(
+                &text,
+                config.pitch,
+                config.mouth,
+                config.throat,
+                config.speed,
+            )
+            .map_err(|_e| crate::probe::TtsError::EngineError("sam-lite synthesis failed"))?;
 
             // Write samples into the ring buffer.
             // The ring buffer will write as many as fit; if the chunk is too large,

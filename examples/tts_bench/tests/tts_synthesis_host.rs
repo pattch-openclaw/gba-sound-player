@@ -4,7 +4,7 @@
 //! building a ROM. They catch synthesis bugs, buffer overflow risks, and parameter
 //! issues without needing mGBA or manual audio verification.
 //!
-//! Run with: `make tts-test-host` or 
+//! Run with: `make tts-test-host` or
 //!   cd /tmp && cargo test --manifest-path /home/pi/gba-sound-player/examples/tts_bench/Cargo.toml \
 //!     --target x86_64-unknown-linux-gnu --features backend-sam --test tts_synthesis_host
 
@@ -42,14 +42,7 @@ fn chunk_size_within_ring_capacity() {
     const RING_CAPACITY_SAMPLES: usize = 8192; // 16 KiB / 2 bytes per i16
     const MAX_CHUNK_SAMPLES: usize = RING_CAPACITY_SAMPLES / 2; // 50% headroom
 
-    let test_texts = vec![
-        "Hello",
-        "world",
-        "Ishmael",
-        "precisely",
-        "Call",
-        "me",
-    ];
+    let test_texts = vec!["Hello", "world", "Ishmael", "precisely", "Call", "me"];
 
     for text in test_texts {
         let samples = sam_lite::speak(text, 100, 127, 127, 64).unwrap();
@@ -114,7 +107,13 @@ fn no_silent_chunks_in_normal_text() {
         let samples = sam_lite::speak(chunk, 100, 127, 127, 64).unwrap();
         let rms = calculate_rms(&samples);
 
-        eprintln!("Chunk {}: '{}' → {} samples, RMS={:.1}", i, chunk, samples.len(), rms);
+        eprintln!(
+            "Chunk {}: '{}' → {} samples, RMS={:.1}",
+            i,
+            chunk,
+            samples.len(),
+            rms
+        );
 
         assert!(
             rms > 50.0,
@@ -179,7 +178,10 @@ fn speed_parameter_affects_duration() {
     let slow = sam_lite::speak("Test", 100, 127, 127, 64).unwrap().len();
     let fast = sam_lite::speak("Test", 100, 127, 127, 80).unwrap().len();
 
-    eprintln!("Speed test: speed=64 → {} samples, speed=80 → {} samples", slow, fast);
+    eprintln!(
+        "Speed test: speed=64 → {} samples, speed=80 → {} samples",
+        slow, fast
+    );
 
     assert!(
         slow > fast,
@@ -206,7 +208,11 @@ fn empty_text_produces_empty_output() {
 #[test]
 fn whitespace_only_produces_empty_output() {
     let samples = sam_lite::speak("   \n\t  ", 100, 127, 127, 64).unwrap();
-    assert_eq!(samples.len(), 0, "whitespace-only text should produce no samples");
+    assert_eq!(
+        samples.len(),
+        0,
+        "whitespace-only text should produce no samples"
+    );
 }
 
 #[test]
@@ -215,7 +221,11 @@ fn single_character_produces_audio() {
     assert!(!samples.is_empty(), "single character should produce audio");
 
     let rms = calculate_rms(&samples);
-    assert!(rms > 50.0, "single character should be audible (RMS={:.1})", rms);
+    assert!(
+        rms > 50.0,
+        "single character should be audible (RMS={:.1})",
+        rms
+    );
 }
 
 #[test]
