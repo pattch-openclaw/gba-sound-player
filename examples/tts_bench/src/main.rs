@@ -73,8 +73,10 @@ mod rom {
 
     #[cfg(feature = "backend-glottis")]
     use tts_bench::probe::GlottisBackend as ActiveBackend;
-    #[cfg(feature = "backend-sam")]
+    #[cfg(all(feature = "backend-sam", not(feature = "backend-sam-streaming")))]
     use tts_bench::probe::SamBackend as ActiveBackend;
+    #[cfg(feature = "backend-sam-streaming")]
+    use tts_bench::probe::SamStreamingBackend as ActiveBackend;
     #[cfg(not(any(
         feature = "backend-glottis",
         feature = "backend-sam",
