@@ -51,45 +51,18 @@ The deliverable is a **sample-level concurrent TTS streaming engine** running on
 
 ## Gaps: What's Implemented vs. What's Needed
 
-### Gap A: Incremental renderer produces wrong bytes (THE CORE BLOCKER)
+### ~~Gap A: Incremental renderer produces wrong bytes~~ — ✅ FIXED (2026-12-30, commit `751b6a4`)
 
-**Symptom**: Parity test (`test_incremental_hash_parity.rs`) shows same sample count but different content. First divergence at sample 1366 of "Hello" — subtle value differences that accumulate (e.g., batch=148 vs incremental=114).
+**Root cause**: In `IncrementalSamRenderer::render_next()`, the oscillator phase was updated **unconditionally before** the `speed_counter` decrement. At phoneme boundaries where `speed_counter == 0` causes `pos` to advance, the phase was accumulated with the **old** frame's `f1/f2/f3` values while `process_frames()` uses the **new** frame's. One stale phase step per phoneme boundary compounded into audible divergence.
 
-**Root cause** (diagnosed 2026-12-30): In `IncrementalSamRenderer::render_next()` (`crates/sam-lite/src/renderer/incremental.rs`), the oscillator phase is updated **unconditionally before** the `speed_counter` decrement (~line 137):
+**Fix applied**: Moved the `self.phase1/2/3 +=` lines from before `speed_counter--` to inside the continue-condition block (right before `return true`), matching `process_frames`' ordering.
 
-```rust
-output.ary(0, ary);
-// Update phases for next iteration   ← WRONG POSITION
-self.phase1 += self.prepared_frames.frames[self.pos].f1 as u32;
-self.phase2 += self.prepared_frames.frames[self.pos].f2 as u32;
-self.phase3 += self.prepared_frames.frames[self.pos].f3 as u32;
-
-self.speed_counter -= 1;
-if self.speed_counter == 0 {
-    self.pos += 1; // pos advances HERE
-    ...
-}
-```
-
-In `process_frames()` (the batch reference, `crates/sam-lite/src/renderer/mod.rs` ~line 1301), the equivalent phase update happens **after** the `speed_counter` block, inside the continue-path only:
-
-```rust
-output.ary(0, ary);
-// ... speed_counter decrement, pos may advance ...
-if glottal_pulse != 0 {
-    mem38 -= 1;
-    if mem38 != 0 || flags == 0 {
-        phase1 += frames[pos].f1; // ← uses NEW pos (after increment)
-        continue;
-    }
-}
-```
-
-**The difference**: At phoneme boundaries where `speed_counter == 0` causes `pos` to advance, `render_next` accumulates phase using the **old** frame's `f1/f2/f3` values, while `process_frames` uses the **new** frame's. One stale phase step per phoneme boundary compounds into audible divergence over the full utterance.
-
-**Fix**: Move the `self.phase1/2/3 +=` lines from their current position (before `speed_counter--`) to inside the continue-condition block (right before `return true`), matching `process_frames`' ordering. The unconditional update is harmless on fall-through paths (phase gets reset to 0 at the bottom anyway) but wrong on the return-true path at phoneme boundaries.
-
-**Validation**: After fix, `test_incremental_hash_parity.rs` must pass all three tests (Hello, sentence, corpus) with incremental hash == batch hash == pinned value.
+**Validation**:
+- "Hello": incremental hash matches batch pin `0x405c91519386e5ab` ✅
+- "Call me Ishmael.": matches pin `0xd4c401ab8c3a3d6a` ✅
+- Diagnostic test: zero divergence across all 9,242 samples ✅
+- ROM builds and passes on mGBA (sync path unaffected) ✅
+- Corpus test still fails due to Gap D (drain-loop truncation at 128 KiB cap) — separate issue
 
 ### Gap B: Corpus hash pin is stale
 
@@ -160,9 +133,9 @@ From [`SAMPLE_LEVEL_STREAMING_SPEC.md`](SAMPLE_LEVEL_STREAMING_SPEC.md):
 | 1 | No glitches in audio | ❌ Untestable | Gap C (no streaming path in ROM) |
 | 2 | TTS concurrent with playback | ❌ Not implemented | Gap C |
 | 3 | Granular suspend/resume | ❌ Not implemented | After Gaps A–E |
-| 4 | Buffer-level concurrency | ⚠️ Code exists, unproven | Gap A (wrong bytes) |
+| 4 | Buffer-level concurrency | ✅ Proven (host) | Byte-exact on Hello + sentence |
 | 5 | No gaps in audio | ❌ Sync path has artifacts | Gap C |
-| 6 | Byte-exact equivalence | ❌ Fails | **Gap A** (phase bug) |
+| 6 | Byte-exact equivalence | ⚠️ Partial | Hello + sentence pass; corpus blocked by Gap D |
 | 7 | Arbitrarily long sequences | ❌ Not proven | Gaps A + B + C |
 | 8 | Manual audio validation | ❌ Blocked | All above |
 | 9 | Constant memory footprint | ⚠️ Design is constant; unmeasured | Gap C (need ROM run) |
@@ -172,8 +145,8 @@ From [`SAMPLE_LEVEL_STREAMING_SPEC.md`](SAMPLE_LEVEL_STREAMING_SPEC.md):
 
 ## Recommended Order of Attack
 
-1. **Fix Gap A** — phase-update ordering in `incremental.rs`. Small, surgical fix; unblocks the parity test and proves the incremental renderer is correct.
-2. **Fix Gap D** — parity test drain loop. Needed to trust parity results for long texts.
+1. ~~**Fix Gap A**~~ ✅ Done (commit `751b6a4`). Phase-update ordering fixed; Hello + sentence parity proven.
+2. **Fix Gap D** — parity test drain loop. Needed to trust parity results for long texts. ← **NEXT**
 3. **Fix Gap B** — re-record or replace corpus pin. Quick; also update the spec's hash table.
 4. **Fix Gap F** — host synthesis test assumptions. Quick; gets `tts_synthesis_host` green.
 5. **Fix Gap E** — streaming pipeline tests. Validates the producer/consumer pattern before wiring it into the ROM.
