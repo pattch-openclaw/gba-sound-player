@@ -29,6 +29,9 @@ The deliverable is a **sample-level concurrent TTS streaming engine** running on
 | Host lib compiles | ✅ | `cargo test --test tts_synthesis_host --no-run` clean (after 2026-12-30 fixes) |
 | Batch synthesis: "Hello" pin | ✅ | `0x405c91519386e5ab`, 9,242 samples — passes |
 | Batch synthesis: sentence pin | ✅ | `0xd4c401ab8c3a3d6a`, 23,715 samples — passes |
+| Batch synthesis: corpus pin | ✅ | `0x546d7a6bd506f3ac`, 129,825 samples (truncated at 128 KiB) — passes |
+| Incremental ≡ batch byte-exactness | ✅ | Hello + sentence match batch pins; corpus complete via drain (Gap A + D fixed) |
+| Host streaming pipeline tests | ✅ | 7/7 pass (Gap E fixed: ring buffer + batched push) |
 | ROM builds + runs (sync path) | ✅ | `make tts-bench-rom TTS_BACKEND=sam` → mGBA PASS, ~800 c/sample |
 | SAM engine (`crates/sam-lite/`) | ✅ | no_std, zero deps, i16 output, reciter+parser+renderer complete |
 | Incremental renderer code exists | ✅ | `IncrementalSamRenderer` in `crates/sam-lite/src/renderer/incremental.rs` |
@@ -40,11 +43,8 @@ The deliverable is a **sample-level concurrent TTS streaming engine** running on
 
 | Component | Status | Root cause |
 |---|---|---|
-| Incremental ≡ batch byte-exactness | ❌ | Phase-update ordering bug in `render_next()` (see Gap A below) |
-| Streaming path wired into ROM | ❌ | `main.rs` uses sync `SamBackend`; never touches `GenericTtsBackend` |
-| Corpus hash pin | ❌ | Stale — recorded with 4 MiB buffer; now capped at 128 KiB (see Gap B) |
-| Host streaming pipeline tests | ❌ | 4/7 fail (deadlocks, backpressure assertions) — mock pattern issues |
-| Host synthesis tests | ❌ | 3/10 fail (chunk-size assumptions, speed semantics inverted in test) |
+| Streaming path wired into ROM | ❌ | `main.rs` uses sync `SamBackend`; never touches `GenericTtsBackend` (Gap C) |
+| Host synthesis tests | ❌ | 3/10 fail (chunk-size assumptions, speed semantics inverted in test) (Gap F) |
 | Suspend/resume API | ❌ | Not implemented |
 
 ---
@@ -64,17 +64,13 @@ The deliverable is a **sample-level concurrent TTS streaming engine** running on
 - ROM builds and passes on mGBA (sync path unaffected) ✅
 - Corpus test still fails due to Gap D (drain-loop truncation at 128 KiB cap) — separate issue
 
-### Gap B: Corpus hash pin is stale
+### ~~Gap B: Corpus hash pin is stale~~ — ✅ FIXED (2026-12-30, PR #361)
 
-The pin `0xe60c507053ed7f6b` (2,174,028 samples, 98.6s) was recorded when `render()` had a 4 MiB buffer (commit `810a8a2`). Commit `ecaeb9c` re-capped `calculate_buffer_size()` at 128 KiB for GBA memory reasons, truncating corpus synthesis to ~129,825 samples. The "Hello" and sentence pins still pass because their outputs fit within 128 KiB.
+**Root cause**: The pin `0xe60c507053ed7f6b` (2,174,028 samples) was recorded with a 4 MiB batch buffer. Commit `ecaeb9c` capped `calculate_buffer_size()` at 128 KiB, truncating batch synthesis to ~129K samples.
 
-**Fix options**:
-- (a) Re-record the corpus pin against the current 128 KiB-capped output (~129,825 samples, hash `0x546d7a6bd506f3ac`)
-- (b) Replace with a shorter excerpt that fits in 128 KiB and is representative
+**Fix applied**: Updated `test_synthesis_hashes.rs` to pin the current truncated batch output (`0x546d7a6bd506f3ac`, 129,825 samples). Updated `SAMPLE_LEVEL_STREAMING_SPEC.md` with two corpus entries: batch (truncated) and incremental (complete, `0xdeb639b20ad09c84`, 2,174,019 samples).
 
-Option (b) is preferred: the spec's criterion 7 ("arbitrarily long sequences") is about the *streaming* path, not batch `speak()`. Batch synthesis with a 128 KiB cap cannot produce novel-length output by design — that's exactly why streaming exists. The corpus pin test should validate a text that fits; the streaming path handles the rest.
-
-**Also update**: `SAMPLE_LEVEL_STREAMING_SPEC.md`'s pinned hashes section — the corpus entry's expected sample count (2,174,028) and duration (98.6s) are wrong for the current 128 KiB cap.
+**Validation**: All 5 `test_synthesis_hashes` tests pass.
 
 ### Gap C: Streaming path not wired into the ROM
 
@@ -98,17 +94,14 @@ Also updated the corpus parity test: batch `speak()` is capped at 128 KiB and tr
 
 **Validation**: All 4 tests pass (Hello, sentence, corpus, diagnostic).
 
-### Gap E: Host streaming pipeline tests fail
+### ~~Gap E: Host streaming pipeline tests fail~~ — ✅ FIXED (2026-12-30, PR #362)
 
-`tts_streaming_host.rs` has 4/7 failures:
-- `streaming_producer_consumer_no_deadlock`: producer deadlock on chunk 2 ('Ishmael') — only drained 8,494 of 41,091 samples
-- `concurrent_synthesis_and_playback`: producer deadlock on chunk 0
-- `backpressure_works_correctly`: ring should be full but has 1,024 free (assertion inverted?)
-- `chunk_size_vs_ring_capacity`: 'Hello' produces 9,242 samples; ring capacity is 8,192 (need ≤4,096)
+**Root causes** (three):
+1. `MockRingBuffer` had the classic full==empty ambiguity (position-only ring buffer can't distinguish 'completely full' from 'empty' when `write_pos` wraps to `read_pos`). Fixed by adding an explicit `filled` counter.
+2. Producer threads pushed entire chunks at once; SAM produces more samples per word than the ring capacity (e.g., 'Hello' = 9,242 > 8,192), so `push()` could never succeed. Fixed by pushing in batches that fit within available free space.
+3. `chunk_size_vs_ring_capacity` asserted a design constraint that doesn't hold (single words ≤ half ring capacity). Replaced with a batched-push verification test.
 
-These test the mock producer/consumer pattern independent of sam-lite. The deadlocks suggest the mock producer's ring-write logic doesn't properly yield when full. The chunk-size test encodes an assumption (≤4,096 samples per chunk) that SAM violates for single words like "Hello" — this is the same class of issue as PR #342's original discovery.
-
-**Fix**: These need to be rewritten to match actual SAM output characteristics, or the mock needs to use a renderer that respects the ring capacity. They validate the *pattern*, not the engine — but they must pass before the ROM's streaming path can be trusted.
+**Validation**: All 7 tests pass (previously 3/7).
 
 ### Gap F: Host synthesis tests have stale assumptions
 
@@ -133,7 +126,7 @@ From [`SAMPLE_LEVEL_STREAMING_SPEC.md`](SAMPLE_LEVEL_STREAMING_SPEC.md):
 | 4 | Buffer-level concurrency | ✅ Proven (host) | Byte-exact on Hello + sentence |
 | 5 | No gaps in audio | ❌ Sync path has artifacts | Gap C |
 | 6 | Byte-exact equivalence | ✅ Proven (host) | All three pins pass; corpus uses incremental's own pin |
-| 7 | Arbitrarily long sequences | ❌ Not proven | Gaps A + B + C |
+| 7 | Arbitrarily long sequences | ⚠️ Proven (host) | Incremental drain produces complete 2.17M-sample output; ROM wiring pending (Gap C) |
 | 8 | Manual audio validation | ❌ Blocked | All above |
 | 9 | Constant memory footprint | ⚠️ Design is constant; unmeasured | Gap C (need ROM run) |
 | 10 | RTF ≤ 1.0x | ✅ Measured ~800 c/sample (sync path) | Confirm on streaming path |
@@ -144,9 +137,9 @@ From [`SAMPLE_LEVEL_STREAMING_SPEC.md`](SAMPLE_LEVEL_STREAMING_SPEC.md):
 
 1. ~~**Fix Gap A**~~ ✅ Done (commit `751b6a4`). Phase-update ordering fixed; Hello + sentence parity proven.
 2. ~~**Fix Gap D**~~ ✅ Done (PR #359). Drain-and-retry loop fixed; corpus parity proven.
-3. **Fix Gap B** — re-record or replace corpus pin. Quick; also update the spec's hash table. ← **NEXT**
-4. **Fix Gap F** — host synthesis test assumptions. Quick; gets `tts_synthesis_host` green.
-5. **Fix Gap E** — streaming pipeline tests. Validates the producer/consumer pattern before wiring it into the ROM.
+3. ~~**Fix Gap B**~~ ✅ Done (PR #361). Corpus pin re-recorded; spec updated with batch + incremental hashes.
+4. ~~**Fix Gap E**~~ ✅ Done (PR #362). Streaming host tests fixed (ring buffer + batched push); all 7 pass.
+5. **Fix Gap F** — host synthesis test assumptions. Quick; gets `tts_synthesis_host` green. ← **NEXT**
 6. **Wire streaming into ROM** (Gap C) — the actual deliverable. Depends on 1–5 being green.
 7. **Implement suspend/resume** (criterion 3) — after the basic streaming path works.
 8. **Manual audio validation** (criteria 1, 5, 8) — listen on mGBA/cartridge.
