@@ -1002,6 +1002,24 @@ tts-test: toolchain-check tts-corpus
 	  $(CARGO) test --manifest-path $(TTS_BENCH_MANIFEST) --target $(HOST_TRIPLE) $(TTS_TEST_FEATURES)
 	@echo "tts-test passed: TTS bench scaffold pins hold on the host ($(TTS_BACKEND) arm)"
 
+# Layer 1: Host-side synthesis verification (DESIGNS.md §12)
+# Tests sam-lite produces correct audio before building a ROM
+tts-test-host: toolchain-check
+	@mkdir -p $(GATE_NEUTRAL_CWD)
+	cd $(GATE_NEUTRAL_CWD) && \
+	  $(CARGO) test --manifest-path $(TTS_BENCH_MANIFEST) --target $(HOST_TRIPLE) \
+	    --features backend-sam --test tts_synthesis_host
+	@echo "tts-test-host passed: synthesis verification complete"
+
+# Layer 2: Streaming pipeline verification (DESIGNS.md §12)
+# Tests producer/consumer loop without actual GBA hardware
+tts-test-streaming: toolchain-check
+	@mkdir -p $(GATE_NEUTRAL_CWD)
+	cd $(GATE_NEUTRAL_CWD) && \
+	  $(CARGO) test --manifest-path $(TTS_BENCH_MANIFEST) --target $(HOST_TRIPLE) \
+	    --features backend-sam --test tts_streaming_host
+	@echo "tts-test-streaming passed: streaming pipeline verification complete"
+
 uli-test: toolchain-check
 	cd crates/uli-lite && \
 	  $(CARGO) check --release --target $(TARGET_SPEC) -Zbuild-std=core,alloc

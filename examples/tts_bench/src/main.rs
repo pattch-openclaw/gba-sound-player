@@ -50,6 +50,7 @@ mod rom {
     };
     use gba_playback::checksum::Fnv1a64;
     use gba_playback::playback::{Chunk, RingFeed};
+    use tts_bench::audio_hash::hash_samples_i16le;
     use tts_bench::probe::{Backend, TtsSource};
     use tts_bench::rate;
     use tts_bench::split;
@@ -1585,7 +1586,9 @@ mod rom {
                                 total_pushed += batch;
                             }
                             
-                            agb::println!("[tts-bench] sam: [PRIME] First chunk done ({} samples)", n);
+                            // Compute FNV-1a hash for validation against host-side reference
+                            let hash = hash_samples_i16le(&samples);
+                            agb::println!("[tts-bench] sam: [PRIME] First chunk done ({} samples, hash={:#018x})", n, hash);
                         }
                         Err(e) => {
                             agb::eprintln!("[tts-bench] sam: first chunk failed: {:?}", e);

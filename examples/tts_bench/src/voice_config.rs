@@ -60,7 +60,7 @@ impl VoiceConfig {
     #[must_use]
     pub const fn sam_default() -> Self {
         Self {
-            speed: 80,  // Standard SAM speed
+            speed: 64,  // Standard SAM speed
             pitch: 100, // Standard male voice
             mouth: 127, // Neutral formant emphasis
             throat: 127,

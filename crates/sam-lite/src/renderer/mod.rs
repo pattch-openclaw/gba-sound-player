@@ -1332,10 +1332,10 @@ pub fn render(
     let total_phoneme_length: usize = phonemes.iter().map(|p| p.length as usize).sum();
     let calculated_size = (176.4_f32 * total_phoneme_length as f32 * speed as f32) as usize + 1;
     
-    // Minimum buffer size, capped at reasonable maximum to avoid excessive allocation on GBA
-    // Note: For long texts (corpus), this may still be insufficient. The proper fix is
-    // streaming synthesis, but for now we allow up to 4 MiB to handle longer passages.
-    let size = calculated_size.max(1024).min(4 * 1024 * 1024);
+    // Minimum buffer size, capped at GBA EWRAM limit (256 KB total, but we need room for other data)
+    // For long texts, this will truncate - proper solution is streaming synthesis.
+    // Cap at 128 KiB to leave room for stack, heap, and other allocations.
+    let size = calculated_size.max(1024).min(128 * 1024);
     
     let mut output = OutputBuffer::new(size);
 

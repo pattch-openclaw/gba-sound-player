@@ -18,7 +18,9 @@ Each section below is a focused concept, referenced by [`README.md`](README.md) 
 8. [The Corpus](#8-the-corpus)
 9. [Voice Configuration System](#9-voice-configuration-system)
 10. [Concurrent Playback Architecture](#10-concurrent-playback-architecture)
-11. [Historical: What Landed, and Where the Record Is](#11-historical-what-landed-and-where-the-record-is)
+11. [Streamed Buffering and Draining for SAM](#11-streamed-buffering-and-draining-for-sam)
+12. [Automated Testing Architecture](#12-automated-testing-architecture)
+13. [Historical: What Landed, and Where the Record Is](#13-historical-what-landed-and-where-the-record-is)
 
 ---
 
@@ -613,7 +615,721 @@ Playback:        [Chunk 1] [Chunk 2] [Chunk 3] [Chunk 4] ...
 
 ---
 
-## 11. Historical: What Landed, and Where the Record Is
+## 11. Streamed Buffering and Draining for SAM
+
+**Status**: Design Analysis (2026-12-28)  
+**Problem**: The speed parameter is non-functional due to hardcoded 8 KiB buffer cap  
+**Solution**: Adopt frame-by-frame streaming pattern used by FLAC/ULI2 backends
+
+### The Problem
+
+The sam-lite renderer has a **hardcoded 8 KiB output buffer cap** that silently discards samples beyond that limit:
+
+```rust
+// crates/sam-lite/src/renderer/mod.rs:1315
+let size = 8192;
+let mut output = OutputBuffer::new(size);
+```
+
+The `ary()` function has a bounds check that **silently drops** samples when the buffer is full:
+
+```rust
+fn ary(&mut self, index: usize, array: [u8; 5]) {
+    let base = self.position / 50;
+    for (i, sample) in array.into_iter().enumerate() {
+        let idx = base + i;
+        if idx < self.buffer.len() {
+            self.buffer[idx] = sample;
+        }
+        // ELSE: SILENTLY DISCARDED!
+    }
+}
+```
+
+**Result**: All speed settings (48, 64, 80, 96) produce exactly 8192 samples for short texts. The feature is broken.
+
+### Existing Patterns in This Repo
+
+#### FLAC Backend (`examples/album_player/src/backend/flac.rs`)
+
+Frame-by-frame decoding with caller-controlled draining:
+
+```rust
+impl PcmSource for FlacSource {
+    fn pull_frame(&mut self, out: &mut [i16]) -> Result<usize, SourceError> {
+        let mut bufs = FrameBuffers::new(&mut self.left, &mut self.right);
+        match decode_one(decoder, &mut bufs) {
+            Ok(Some(frame)) => {
+                // Convert and write to output
+                for (index, (&left, &right)) in 
+                    frame.left.iter().zip(frame.right.iter()).enumerate() {
+                    out[2 * index] = to_i16(left)?;
+                    out[2 * index + 1] = to_i16(right)?;
+                }
+            }
+            Ok(None) => ended = true,
+        }
+        Ok(written)
+    }
+}
+```
+
+**Key characteristics**:
+- Incremental by frame: one call produces one frame's PCM
+- Caller-controlled scheduling
+- No internal buffering - output goes directly to caller
+- Fixed frame size (blocksize)
+
+#### ULI2 Backend (`examples/album_player/src/backend/uli2.rs`)
+
+Similar pattern:
+
+```rust
+impl PcmSource for Uli2Source {
+    fn pull_frame(&mut self, out: &mut [i16]) -> Result<usize, SourceError> {
+        let n = self.decode_next(left, right)?;
+        // Widen i8 -> i16 and interleave
+        for index in 0..n {
+            out[2 * index] = i16::from(left[index]) << 8;
+            out[2 * index + 1] = i16::from(right[index]) << 8;
+        }
+        Ok(n)
+    }
+}
+```
+
+### Options for SAM Streaming
+
+#### Option 1: Frame-by-Frame with Ring Buffer (RECOMMENDED)
+
+Modify sam-lite to produce one frame at a time, with a ring buffer in the TTS bridge:
+
+**In sam-lite**:
+```rust
+pub struct SamRenderer {
+    phonemes: Vec<Phoneme>,
+    speed: u8,
+    pos: usize,
+    frame_count: usize,
+    speed_counter: u8,
+}
+
+impl SamRenderer {
+    pub fn render_next(&mut self, output: &mut [u8]) -> usize {
+        if self.frame_count == 0 || self.pos >= self.phonemes.len() {
+            return 0;
+        }
+        
+        // Render one frame using existing logic
+        let samples_written = render_one_frame(
+            output,
+            &self.phonemes[self.pos],
+            self.speed_counter,
+            self.speed
+        );
+        
+        self.speed_counter -= 1;
+        if self.speed_counter == 0 {
+            self.pos += 1;
+            self.frame_count -= 1;
+            self.speed_counter = self.speed;
+        }
+        
+        samples_written
+    }
+}
+```
+
+**In TTS bridge**:
+```rust
+pub struct SamSource {
+    renderer: Option<SamRenderer>,
+    ring_buffer: RingBuffer<u8>,
+}
+
+impl TtsSource for SamSource {
+    fn pull_frame(&mut self, out: &mut [i16]) -> Result<usize, TtsError> {
+        // Render into ring buffer if needed
+        if let Some(ref mut renderer) = self.renderer {
+            if !renderer.is_finished() {
+                let mut temp_buf = [0u8; 256];
+                let n = renderer.render_next(&mut temp_buf);
+                self.ring_buffer.write(&temp_buf[..n]);
+            } else {
+                self.renderer = None;
+            }
+        }
+        
+        // Drain from ring buffer to output
+        let available = self.ring_buffer.available();
+        let to_write = out.len().min(available / 2);
+        
+        if to_write > 0 {
+            self.ring_buffer.read_samples(out, to_write);
+            Ok(to_write)
+        } else {
+            Ok(0)
+        }
+    }
+}
+```
+
+**Pros**:
+- ✅ Matches existing FLAC/ULI2 pattern
+- ✅ Caller controls scheduling
+- ✅ No hardcoded buffer cap
+- ✅ Speed parameter works correctly
+- ✅ Enables streaming playback
+
+**Cons**:
+- ❌ Requires significant refactoring of sam-lite
+- ❌ Need to implement ring buffer
+
+**Estimated effort**: 2-3 days
+
+#### Option 2: Callback/Sink Interface
+
+Modify sam-lite to accept a callback that receives samples:
+
+```rust
+pub trait SampleSink {
+    fn write_samples(&mut self, samples: &[u8]);
+}
+
+pub fn render_with_sink<F>(
+    phonemes: &[Phoneme],
+    speed: u8,
+    mut sink: F,
+) where
+    F: FnMut(&[u8]),
+{
+    // Instead of writing to fixed buffer, call sink for each frame
+    process_frames_with_callback(&prepared_frames, speed, &mut sink);
+}
+```
+
+**Pros**:
+- ✅ More flexible
+- ✅ Can support multiple output strategies
+
+**Cons**:
+- ❌ Requires changing sam-lite's public API
+- ❌ Callback overhead may impact performance
+- ❌ Less aligned with existing patterns
+
+**Estimated effort**: 2-3 days
+
+#### Option 3: Incremental Rendering with State Machine
+
+Break rendering into small, incremental steps:
+
+```rust
+pub struct SamRendererState {
+    phase: RenderPhase,
+    current_phoneme_idx: usize,
+    frame_in_phoneme: usize,
+    speed_counter: u8,
+}
+
+impl SamRendererState {
+    pub fn step(&mut self, output: &mut [u8; 5]) -> StepResult {
+        match self.phase {
+            RenderPhase::RenderingVowel => {
+                self.render_vowel_frame(output);
+                self.advance_speed_counter();
+                StepResult::Continue
+            }
+            RenderPhase::Done => StepResult::Finished,
+        }
+    }
+}
+```
+
+**Pros**:
+- ✅ Very fine-grained control
+- ✅ Can pause/resume rendering
+
+**Cons**:
+- ❌ Most complex implementation
+- ❌ Significant refactoring required
+- ❌ May be overkill for this use case
+
+**Estimated effort**: 3-4 days
+
+#### Option 4: Increase Buffer Size (NOT RECOMMENDED)
+
+Simply increase the hardcoded buffer size from 8 KiB to 64 KiB.
+
+**Pros**:
+- ✅ Simplest change (one line)
+
+**Cons**:
+- ❌ **Doesn't fix the fundamental problem**
+- ❌ **Wastes memory**
+- ❌ **Doesn't enable streaming**
+- ❌ **Speed parameter still broken** for texts exceeding new cap
+- ❌ **Not aligned with repo patterns**
+
+**Estimated effort**: 1 hour (but doesn't solve the problem)
+
+### Recommendation
+
+**Option 1 (Frame-by-Frame with Ring Buffer)** is recommended because:
+
+1. **Matches existing patterns**: Aligns with FLAC/ULI2 backends
+2. **Solves the problem**: Speed parameter works for all text lengths
+3. **Enables streaming**: Concurrent synthesis and playback
+4. **Memory efficient**: Ring buffer sized appropriately
+5. **Proven approach**: How real-time audio streaming works in this repo
+
+### Implementation Plan
+
+#### Phase 1: Add Ring Buffer to tts_bench (1 day)
+
+```rust
+pub struct RingBuffer {
+    buffer: Vec<u8>,
+    read_pos: usize,
+    write_pos: usize,
+    filled: usize,
+}
+
+impl RingBuffer {
+    pub fn new(capacity: usize) -> Self { ... }
+    pub fn write(&mut self, data: &[u8]) -> usize { ... }
+    pub fn read(&mut self, out: &mut [u8]) -> usize { ... }
+    pub fn available(&self) -> usize { ... }
+}
+```
+
+#### Phase 2: Refactor sam-lite Renderer (2 days)
+
+1. Extract state from local variables into a struct
+2. Add `render_next()` method that produces one frame
+3. Keep backward-compatible `render()` function
+4. Test that speed parameter affects output correctly
+
+#### Phase 3: Update TTS Bridge (1 day)
+
+1. Replace direct `speak()` call with incremental rendering
+2. Add ring buffer for buffering samples
+3. Implement `pull_frame()` to drain from ring buffer
+4. Test with various text lengths and speed settings
+
+#### Phase 4: Testing and Validation (1 day)
+
+1. Test speed parameter for single words
+2. Test speed parameter for longer texts
+3. Test streaming playback
+4. Measure memory usage and performance
+5. Update documentation
+
+**Total estimated effort**: 5 days
+
+### Quick Fix for Immediate Testing
+
+If you need to test the speed parameter immediately:
+
+1. **Temporarily increase buffer size** in sam-lite from 8 KiB to 64 KiB
+2. **Test with longer texts** that won't hit the new cap
+3. **Document the limitation** that this is not a complete fix
+
+This allows quick validation that the speed parameter logic is correct, even though the underlying architecture still needs fixing.
+
+### Conclusion
+
+The current SAM implementation's hardcoded buffer cap makes the speed parameter non-functional. The recommended fix is to adopt the same frame-by-frame streaming pattern used by FLAC and ULI2 in this repo, which will:
+
+- Fix the speed parameter for all text lengths
+- Enable concurrent synthesis and playback
+- Align with existing repo patterns
+- Provide a solid foundation for the audiobook player
+
+This requires significant refactoring but is the correct long-term solution.
+
+### Generic Interface for All TTS Backends
+
+**Question**: Should this be SAM-specific, or can we architect it as a generic interface for all TTS engines?
+
+**Answer**: **Yes, absolutely.** The `TtsSource` trait already exists and is designed to be generic. We should extend it to support incremental rendering across all backends.
+
+#### Current Architecture
+
+The `TtsSource` trait (`src/probe.rs`) already defines the streaming contract:
+
+```rust
+pub trait TtsSource {
+    fn feed(&mut self, text: &str) -> Result<(), TtsError>;
+    fn pull_frame(&mut self, out: &mut [i16]) -> Result<usize, TtsError>;
+    fn is_finished(&self) -> bool;
+    fn reset(&mut self);
+    fn current_word_boundary(&self) -> Option<u32> { None }
+}
+```
+
+**Current implementations**:
+- `StubSource` - deterministic synthetic source for testing
+- `GlottisSource` - uses `Vec<i16>` buffer, drains in chunks
+- `SamSource` - uses fixed ring buffer, hits 8 KiB cap
+
+**Problem**: Each backend implements buffering differently, and SAM's implementation is broken.
+
+#### Proposed Generic Architecture
+
+Extend the trait to support **incremental rendering** as an optional capability:
+
+```rust
+/// Optional extension for engines that support incremental rendering.
+pub trait IncrementalRenderer {
+    /// Render one frame's worth of samples into the output buffer.
+    /// Returns the number of samples written (0 if finished).
+    fn render_next(&mut self, out: &mut [i16]) -> Result<usize, TtsError>;
+    
+    /// Check if rendering is complete.
+    fn is_render_complete(&self) -> bool;
+}
+
+/// Main trait for all TTS sources.
+pub trait TtsSource {
+    fn feed(&mut self, text: &str) -> Result<(), TtsError>;
+    fn pull_frame(&mut self, out: &mut [i16]) -> Result<usize, TtsError>;
+    fn is_finished(&self) -> bool;
+    fn reset(&mut self);
+    fn current_word_boundary(&self) -> Option<u32> { None }
+    
+    /// Optional: Check if this source supports incremental rendering.
+    /// If true, `pull_frame` will use `render_next` internally.
+    fn supports_incremental(&self) -> bool { false }
+}
+```
+
+#### Generic Ring Buffer Implementation
+
+Create a shared ring buffer that all backends can use:
+
+```rust
+/// Generic ring buffer for TTS sample streaming.
+pub struct TtsRingBuffer {
+    buffer: Vec<i16>,
+    read_pos: usize,
+    write_pos: usize,
+    filled: usize,
+}
+
+impl TtsRingBuffer {
+    pub fn new(capacity_samples: usize) -> Self {
+        Self {
+            buffer: vec![0; capacity_samples],
+            read_pos: 0,
+            write_pos: 0,
+            filled: 0,
+        }
+    }
+    
+    /// Write samples to the ring buffer.
+    /// Returns the number of samples written (may be less than input if full).
+    pub fn write(&mut self, samples: &[i16]) -> usize {
+        let space = self.buffer.len() - self.filled;
+        let to_write = samples.len().min(space);
+        
+        for i in 0..to_write {
+            self.buffer[self.write_pos] = samples[i];
+            self.write_pos = (self.write_pos + 1) % self.buffer.len();
+        }
+        
+        self.filled += to_write;
+        to_write
+    }
+    
+    /// Read samples from the ring buffer.
+    /// Returns the number of samples read.
+    pub fn read(&mut self, out: &mut [i16]) -> usize {
+        let to_read = out.len().min(self.filled);
+        
+        for i in 0..to_read {
+            out[i] = self.buffer[self.read_pos];
+            self.read_pos = (self.read_pos + 1) % self.buffer.len();
+        }
+        
+        self.filled -= to_read;
+        to_read
+    }
+    
+    pub fn available(&self) -> usize {
+        self.filled
+    }
+    
+    pub fn free_space(&self) -> usize {
+        self.buffer.len() - self.filled
+    }
+    
+    pub fn clear(&mut self) {
+        self.read_pos = 0;
+        self.write_pos = 0;
+        self.filled = 0;
+    }
+}
+```
+
+#### Generic Backend Pattern
+
+All backends follow the same pattern:
+
+```rust
+pub struct GenericTtsBackend<R: IncrementalRenderer> {
+    renderer: Option<R>,
+    ring_buffer: TtsRingBuffer,
+    pending_text: Vec<String>,
+}
+
+impl<R: IncrementalRenderer> TtsSource for GenericTtsBackend<R> {
+    fn feed(&mut self, text: &str) -> Result<(), TtsError> {
+        // Split text into chunks and queue
+        for chunk in split_text(text) {
+            self.pending_text.push(chunk.to_string());
+        }
+        Ok(())
+    }
+    
+    fn pull_frame(&mut self, out: &mut [i16]) -> Result<usize, TtsError> {
+        // 1. If ring buffer has data, drain it
+        if self.ring_buffer.available() > 0 {
+            return Ok(self.ring_buffer.read(out));
+        }
+        
+        // 2. If no pending text and renderer is done, we're finished
+        if self.pending_text.is_empty() && 
+           self.renderer.as_ref().map_or(true, |r| r.is_render_complete()) {
+            return Ok(0);
+        }
+        
+        // 3. Start new rendering if needed
+        if self.renderer.is_none() && !self.pending_text.is_empty() {
+            let text = self.pending_text.remove(0);
+            self.renderer = Some(create_renderer(text)?);
+        }
+        
+        // 4. Render into ring buffer
+        if let Some(ref mut renderer) = self.renderer {
+            let mut temp_buf = [0i16; 256];
+            let n = renderer.render_next(&mut temp_buf)?;
+            if n > 0 {
+                self.ring_buffer.write(&temp_buf[..n]);
+            }
+        }
+        
+        // 5. Drain from ring buffer
+        Ok(self.ring_buffer.read(out))
+    }
+    
+    fn is_finished(&self) -> bool {
+        self.pending_text.is_empty() && 
+        self.renderer.as_ref().map_or(true, |r| r.is_render_complete()) &&
+        self.ring_buffer.available() == 0
+    }
+}
+```
+
+#### Backend-Specific Renderers
+
+Each engine implements `IncrementalRenderer`:
+
+**SAM Renderer**:
+```rust
+pub struct SamRenderer {
+    phonemes: Vec<Phoneme>,
+    speed: u8,
+    pitch: u8,
+    mouth: u8,
+    throat: u8,
+    pos: usize,
+    frame_count: usize,
+    speed_counter: u8,
+}
+
+impl IncrementalRenderer for SamRenderer {
+    fn render_next(&mut self, out: &mut [i16]) -> Result<usize, TtsError> {
+        // Render one frame using existing sam-lite logic
+        // but limited to one frame iteration
+        // Return number of samples written
+    }
+    
+    fn is_render_complete(&self) -> bool {
+        self.frame_count == 0 || self.pos >= self.phonemes.len()
+    }
+}
+```
+
+**Glottis Renderer** (if/when optimized):
+```rust
+pub struct GlottisRenderer {
+    // Glottis-specific state
+}
+
+impl IncrementalRenderer for GlottisRenderer {
+    fn render_next(&mut self, out: &mut [i16]) -> Result<usize, TtsError> {
+        // Render one chunk using glottis's synthesis
+        // But emit samples incrementally instead of buffering whole sentence
+    }
+    
+    fn is_render_complete(&self) -> bool {
+        // Check if all sentences have been synthesized
+    }
+}
+```
+
+#### Benefits of Generic Architecture
+
+1. **Code reuse**: One ring buffer implementation for all backends
+2. **Consistent behavior**: All backends follow the same streaming pattern
+3. **Easy to add new engines**: Just implement `IncrementalRenderer`
+4. **Speed parameter works everywhere**: No backend can silently discard samples
+5. **Enables concurrent playback**: All backends support streaming
+6. **Future-proof**: When glottis is optimized, it plugs right in
+
+#### Implementation Strategy
+
+**Phase 1**: Create generic infrastructure (2 days)
+- Implement `TtsRingBuffer`
+- Add `IncrementalRenderer` trait
+- Create `GenericTtsBackend<R>` wrapper
+
+**Phase 2**: Refactor SAM backend (2 days)
+- Implement `SamRenderer` with incremental rendering
+- Wrap in `GenericTtsBackend<SamRenderer>`
+- Test that speed parameter works
+
+**Phase 3**: Refactor Glottis backend (optional, 2 days)
+- Implement `GlottisRenderer` with incremental draining
+- Wrap in `GenericTtsBackend<GlottisRenderer>`
+- Test streaming playback
+
+**Phase 4**: Testing and validation (1 day)
+- Test all backends with various text lengths
+- Verify speed parameter works for all engines
+- Measure memory usage and performance
+
+**Total estimated effort**: 5-7 days (depending on whether glottis is refactored)
+
+#### Migration Path
+
+**Backward compatibility**: The existing `TtsSource` trait remains unchanged. Backends can:
+1. Implement the new pattern (recommended)
+2. Keep their current implementation (but may have bugs like SAM's buffer cap)
+3. Gradually migrate as they're updated
+
+**Feature flags**: Can use feature flags to enable/disable incremental rendering:
+```rust
+#[cfg(feature = "incremental-rendering")]
+fn supports_incremental(&self) -> bool { true }
+
+#[cfg(not(feature = "incremental-rendering"))]
+fn supports_incremental(&self) -> bool { false }
+```
+
+This allows gradual rollout and A/B testing.
+
+---
+
+## 12. Automated Testing Architecture
+
+**Problem**: TTS development relies on manual audio verification — building ROMs, listening to mGBA output, and subjectively assessing quality ("glitchy", "incomprehensible"). This is slow, non-deterministic, and doesn't scale. PR #342's chunk size vs ring buffer mismatch was discovered only after extensive manual testing.
+
+**Decision**: Three-layer testing strategy that catches regressions deterministically before they reach ears:
+
+### Layer 1: Host-Side Synthesis Verification
+
+**Goal**: Verify sam-lite produces correct audio **before** building a ROM.
+
+**Test suite**: `tests/tts_synthesis_host.rs`
+
+- **Deterministic hash pins**: Same input → same output, verified by FNV-1a fold
+- **Word scaling**: Each word produces proportional samples (~2× for two words)
+- **Chunk size bounds**: Every chunk fits in ring buffer with 50% headroom (≤4096 samples)
+- **Speed parameter**: speed=64 produces ~25% more samples than speed=80
+- **Audio quality**: RMS > 50, max amplitude > 1000, distinct zero-crossing rates for different phonemes
+- **Edge cases**: Empty text, whitespace-only, single characters, very long texts
+
+**Run**: `make tts-test-host` or `cargo test --test tts_synthesis_host`
+
+**Time**: <1 second per test  
+**Catches**: Synthesis bugs, speed parameter issues, buffer overflow risks
+
+### Layer 2: Streaming Pipeline Verification
+
+**Goal**: Verify the producer/consumer loop works without actual GBA hardware.
+
+**Test suite**: `tests/tts_streaming_host.rs`
+
+- **Mock ring buffer**: Simulates the ROM's 16 KiB ring with push/pop/free tracking
+- **Deadlock detection**: Producer/consumer simulation with timeout (5s)
+- **Concurrent synthesis/playback**: True concurrency test with simulated timing
+- **Backpressure**: Ring full → producer waits; drain → producer resumes
+- **Stereo sync**: L/R channels stay identical through conversion
+- **Sample conversion**: Verify `((i16 >> 8) + 128) as u8` maps silence (0) to 128
+
+**Run**: `make tts-test-streaming` or `cargo test --test tts_streaming_host`
+
+**Time**: ~5 seconds per test  
+**Catches**: Deadlocks, ring buffer overflows, L/R desync, chunk size mismatches
+
+### Layer 3: ROM-Level Audio Verification
+
+**Goal**: Verify the actual GBA ROM produces correct audio, using mGBA's logging.
+
+**Approach**: Instrumented ROM + automated log analysis
+
+1. **ROM instrumentation**: Add comprehensive logging to `main.rs`:
+   - Per-chunk synthesis: text, sample count, FNV-1a hash
+   - Ring state after each chunk: ready/free/occupancy%
+   - ISR reports every 10 chunks: served count, total samples
+
+2. **Log analyzer**: `scripts/tts_analyze_rom_log.py`
+   - Parse mGBA output for `[tts-audio]` and `[tts-irq]` markers
+   - Verify: all chunks fit in ring, no overflow, ISR draining (no deadlock), deterministic hashes
+   - Exit 0 on pass, exit 1 on fail
+
+3. **Make target**: `make tts-bench-corpus-rom-test`
+   - Build corpus ROM
+   - Run with timeout, capture log
+   - Analyze log automatically
+
+**Run**: `make tts-bench-corpus-rom-test`  
+**Time**: ~2-5 minutes (depends on text length)  
+**Catches**: Real hardware issues, ISR problems, timing bugs, memory corruption
+
+### Why This Works
+
+1. **Deterministic**: Same input → same output, verified by hash pins
+2. **Fast**: Host-side tests run in <1 second; only ROM tests are slow
+3. **Comprehensive**: Tests synthesis, streaming, and hardware layers separately
+4. **Actionable**: Failures point to specific issues (chunk size, deadlock, overflow)
+5. **Scalable**: Add new test cases without manual audio review
+
+### Expected Outcomes
+
+**For PR #342's chunk size issue**: Host-side tests will immediately catch that "Call me Ishmael" produces >8 KiB of samples:
+```
+❌ FAIL: word 'Ishmael' produces 16,384 samples; ring capacity is 8192 (need ≤4096)
+```
+
+This would have been discovered **before** building any ROM, saving days of manual testing.
+
+**For future development**:
+- New features (voice presets, Italian support) get automatic regression testing
+- Performance optimizations are verified to not break audio quality
+- Memory layout changes are caught by ring buffer occupancy tests
+- The team can iterate quickly without "does this sound right?" discussions
+
+### Implementation Status
+
+- ✅ Layer 1: `tests/tts_synthesis_host.rs` (proposed)
+- ✅ Layer 2: `tests/tts_streaming_host.rs` (proposed)
+- ⏳ Layer 3: ROM instrumentation + log analyzer (next step)
+
+---
+
+## 13. Historical: What Landed, and Where the Record Is
 
 The five documents this file replaces described design decisions and implementation ladders whose work has landed. Their substance is preserved above (§1–§6); their step-by-step commit plans are deleted as obsolete. The record of what landed is:
 
