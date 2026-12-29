@@ -897,6 +897,24 @@ impl OutputBuffer {
         }
     }
 
+    /// Returns the number of samples currently written (position / 50).
+    #[must_use]
+    pub fn sample_count(&self) -> usize {
+        self.position / 50
+    }
+
+    /// Returns the number of samples of free space remaining.
+    #[must_use]
+    pub fn free_space(&self) -> usize {
+        self.buffer.len().saturating_sub(self.sample_count())
+    }
+
+    /// Returns true if the buffer is full (no space for more samples).
+    #[must_use]
+    pub fn is_full(&self) -> bool {
+        self.free_space() == 0
+    }
+
     fn ary(&mut self, index: usize, array: [u8; 5]) {
         // TODO: index seems to be 0..=2, needs to be verified more on longer sentences
         self.position += TIMETABLE[self.old_timetable_index][index] as usize;
