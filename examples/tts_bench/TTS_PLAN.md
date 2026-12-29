@@ -1326,10 +1326,29 @@ The current chunk-based approach enables concurrent synthesis and playback today
 
 ### ROM Build Status and Manual Validation
 
-✅ **ROM builds successfully**: `make tts-bench-rom TTS_BACKEND=sam`  
-✅ **ROM location**: `/home/pi/gba-sound-player/tts-bench.gba`  
-✅ **Automated tests pass**: mGBA headless run shows `[tts-bench] PASS`  
-⚠️ **Manual audio validation required**: Must be verified by human listening on mGBA or cartridge hardware
+❌ **ROM builds but produces INCORRECT output**: `make tts-bench-rom TTS_BACKEND=sam`  
+⚠️ **ROM location**: `/home/pi/gba-sound-player/tts-bench.gba` (DO NOT USE FOR VALIDATION)  
+❌ **Hash mismatch**: ROM produces `0xabc33660dfc28980`, expected pin for "Hello" is `0x405c91519386e5ab`  
+❌ **Incomplete synthesis**: Only 4096 samples produced, should be ~9242 for "Hello"  
+❌ **Audible regression**: Current implementation does not play full text correctly
+
+#### Critical Issues with Current Implementation
+
+1. **Wrong output size**: Synthesizes only 4096 samples instead of complete "Hello" (~9242 samples)
+2. **Hash mismatch**: Output doesn't match pinned reference hash
+3. **Not testing corpus**: ROM uses "Hello" by default, not the full Moby Dick corpus
+4. **Chunk-based approach broken**: The sentence-splitting + ring buffer distribution isn't working correctly
+
+#### Required Fixes Before Validation
+
+Before this PR can be considered for manual audio validation:
+
+1. **Fix synthesis completeness**: Ensure full text is synthesized, not truncated at 4096 samples
+2. **Validate against pins**: ROM output hash must match host-side `speak()` reference exactly
+3. **Test with corpus**: Build ROM with `TTS_BACKEND=sam TTS_SAM_TEXT=<corpus>` or enable `tts-corpus-text` feature
+4. **Verify chunk distribution**: Confirm all synthesized samples reach the ring buffer and are played
+
+**Current status**: This implementation is NOT ready for manual validation. It produces incorrect, incomplete audio.
 
 #### Manual Validation Procedure
 
