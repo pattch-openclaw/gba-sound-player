@@ -66,8 +66,14 @@ impl IncrementalRenderer {
         let prepared_frames = renderer::prepare_frames(&phonemes, pitch, mouth, throat, false);
         let state = renderer::SynthesisState::new(&prepared_frames, speed);
         
-        // Size buffer for full synthesis (same as render())
-        let size = renderer::calculate_buffer_size(&phonemes, speed);
+        // Compute buffer size directly without the 128 KiB cap from calculate_buffer_size().
+        // For IncrementalRenderer, we need larger buffers for long texts like the full corpus.
+        // Use the same formula with a 1 MiB cap and add 1% safety margin for boundary handling.
+        let total_phoneme_length: usize = phonemes.iter().map(|p| p.length as usize).sum();
+        let calculated_size = (176.4_f32 * total_phoneme_length as f32 * speed as f32) as usize + 1;
+        // Add 1% headroom to prevent off-by-few-samples overflow at buffer boundaries
+        let size_with_margin = calculated_size + (calculated_size / 100);
+        let size = size_with_margin.max(1024).min(1024 * 1024); // 1 MiB cap
         let output_buffer = renderer::OutputBuffer::new(size);
         
         Ok(Self {
