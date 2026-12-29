@@ -108,6 +108,24 @@ The `fast` cell is the exception by design: it is generated, so
 `make uli-accept ULI_ACCEPT_ONLY=fast` is the one acceptance measurement that runs
 on a bare checkout.
 
+## Memory Sensitivity: TTS/Audiobook Player
+
+**The TTS audiobook player is extremely memory-sensitive and must follow the album player's explicit IWRAM management patterns.**
+
+The album player deliberately places ~25.5 KiB in IWRAM through `#[link_section = ".iwram"]` attributes for performance-critical code and data, leaving only ~6.2 KiB for the stack. This is carefully budgeted with memory gates that enforce placement constraints.
+
+When implementing TTS features as a hook into the album player:
+
+1. **Never assume implicit IWRAM placement** - Only 556 bytes of compiler runtime ends up in .iwram by default
+2. **Explicitly declare IWRAM needs** - Use `#[unsafe(link_section = ".iwram")]` for hot paths that benefit from zero-wait-state execution
+3. **Budget stack usage carefully** - With ~6 KiB available, every byte counts; avoid large stack arrays
+4. **Add memory gates** - Enforce IWRAM/EWRAM budgets at build time to catch regressions early
+5. **Measure, don't guess** - The FINDINGS-IWRAM-PLACEMENT.md shows that some optimizations (like glottis DSP) showed zero benefit from IWRAM placement because they're arithmetic-bound, not memory-bound
+
+The TTS bench currently fails with concurrent playback due to stack overflow (~3.5 KiB allocations on ~5.3 KiB available stack). The fix requires following the album player's pattern of deliberate placement + careful budgeting rather than trying to work within unmanaged constraints.
+
+See `examples/tts_bench/findings/FINDINGS-IWRAM-PLACEMENT.md` for measured results on IWRAM placement effectiveness.
+
 ## Gotchas found the hard way
 
 1. **The ULI2 oracle is a binary, not a specification.** Byte-exactness against

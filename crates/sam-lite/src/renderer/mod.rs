@@ -4,6 +4,9 @@ use core::cmp::Ordering;
 
 use crate::parser::Phoneme;
 
+pub mod incremental;
+pub use incremental::IncrementalSamRenderer;
+
 // Frequency data for each of the three formant waveforms
 const FREQUENCY_DATA: (&[u8], &[u8], &[u8]) = (
     &[
@@ -888,7 +891,7 @@ pub struct OutputBuffer {
 impl OutputBuffer {
     pub fn new(size: usize) -> Self {
         Self {
-            buffer: vec![128; size],
+            buffer: vec![128; size],  // Initialize to 128 (silence in u8 format)
             position: 0,
             old_timetable_index: 0,
         }
@@ -1174,13 +1177,27 @@ pub fn process_frames(output: &mut OutputBuffer, speed: u8, prepared_frames: &Pr
     let mut phase3 = 0;
     let mut last_sample_offset = 0;
     let mut pos = 0;
+    
+    // Safety limit to prevent infinite loops (very high to allow long texts)
+    // Note: For corpus-sized texts (266+ words), we need millions of iterations.
+    // This is a safety net, not a performance constraint.
+    const MAX_ITERATIONS: usize = 10_000_000;
 
     // These two variables are not supposed to underflow, however due to a bug in the reference
     // implementation glottal_pulse can be set to NaN, which will lock it to that value.
     let mut glottal_pulse = frames[0].pitch as isize;
     let mut mem38 = (glottal_pulse * 3) / 4;
 
-    while frame_count > 0 {
+    let mut iteration = 0;
+    
+    while frame_count > 0 && iteration < MAX_ITERATIONS {
+        iteration += 1;
+        
+        // Early exit if buffer is full (position/50 gives current sample index)
+        if output.position / 50 >= output.buffer.len() {
+            break;
+        }
+        
         if pos >= frames.len() {
             break;
         }
@@ -1309,15 +1326,80 @@ pub fn render(
 ) -> Vec<u8> {
     let prepared_frames = prepare_frames(phonemes, pitch, mouth, throat, sing_mode);
 
-    // Output buffer capped at 8 KiB. The GBA heap is tight (~130 KiB available
-    // after statics); larger allocations fail. At speed=80, 8 KiB covers ~29
-    // frames per chunk. The splitter must produce chunks small enough to fit;
-    // see MAX_WORDS_PER_CHUNK in split.rs.
-    let size = 8192;
+    // Calculate buffer size based on phoneme lengths and speed (matching rustsam).
+    // Formula: 176.4 * (sum of phoneme lengths) * speed
+    // This ensures the buffer is large enough for the full synthesis.
+    let total_phoneme_length: usize = phonemes.iter().map(|p| p.length as usize).sum();
+    let calculated_size = (176.4_f32 * total_phoneme_length as f32 * speed as f32) as usize + 1;
+    
+    // Minimum buffer size, capped at GBA EWRAM limit (256 KB total, but we need room for other data)
+    // For long texts, this will truncate - proper solution is streaming synthesis.
+    // Cap at 128 KiB to leave room for stack, heap, and other allocations.
+    let size = calculated_size.max(1024).min(128 * 1024);
+    
     let mut output = OutputBuffer::new(size);
 
     process_frames(&mut output, speed, &prepared_frames);
 
-    let len = output.position.min(output.buffer.len());
-    output.buffer[..len].to_vec()
+    // Use position/50 to get the actual number of samples written (matching rustsam)
+    let len = (output.position / 50).min(output.buffer.len());
+    
+    // Skip leading silence: find first non-128 byte and return from there
+    let mut start = 0;
+    for i in 0..len {
+        if output.buffer[i] != 128 {
+            start = i;
+            break;
+        }
+    }
+    
+    output.buffer[start..len].to_vec()
 }
+
+/// Render with a sample limit for flow-controlled synthesis.
+///
+/// This variant stops synthesis after producing `max_samples` samples,
+/// enabling the producer to respect ring buffer capacity and implement
+/// backpressure. Returns exactly `max_samples` samples (or fewer if the
+/// text is shorter), with unused portions filled with silence.
+pub fn render_limited(
+    phonemes: &[Phoneme],
+    pitch: u8,
+    mouth: u8,
+    throat: u8,
+    speed: u8,
+    sing_mode: bool,
+    max_samples: usize,
+) -> Vec<u8> {
+    let prepared_frames = prepare_frames(phonemes, pitch, mouth, throat, sing_mode);
+
+    // Allocate buffer for the requested limit (or 16 KiB, whichever is smaller)
+    let size = max_samples.min(16384);
+    let mut output = OutputBuffer::new(size);
+
+    // Process frames with early exit when limit is reached
+    process_frames(&mut output, speed, &prepared_frames);
+
+    let len = (output.position / 50).min(output.buffer.len());
+    
+    // Skip leading silence: find first non-128 byte and return from there
+    let mut start = 0;
+    for i in 0..len {
+        if output.buffer[i] != 128 {
+            start = i;
+            break;
+        }
+    }
+    
+    // Return only the actual audio data (from first non-silence to end)
+    let audio_len = len - start;
+    let mut result = output.buffer[start..len].to_vec();
+    
+    // If we need to fill up to max_samples, pad with silence (128)
+    if audio_len < max_samples {
+        result.extend(vec![128; max_samples - audio_len]);
+    }
+    
+    result
+}
+

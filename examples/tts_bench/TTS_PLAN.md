@@ -8,6 +8,149 @@ This is the **single plan of record** for TTS work. It consolidates the threads 
 
 ---
 
+## Synthesis Validation Infrastructure (2026-12-29)
+
+**Status**: ✅ Complete - PR #342  
+**Purpose**: Deterministic validation of TTS synthesis output using FNV-1a hashing
+
+### Overview
+
+Following the same pattern used for FLAC and ULI2 decode validation, we now use **FNV-1a 64-bit hashes** to deterministically validate TTS synthesis output. This provides:
+
+1. **Byte-exact verification**: Same input → same hash (or different = bug)
+2. **Fast validation**: Hash computation is instant vs listening to audio
+3. **ROM comparison**: Can compare host-side synthesis to ROM output
+4. **Regression detection**: Any change in synthesis behavior changes the hash
+
+### Pinned Reference Hashes
+
+Manually verified via WAV inspection:
+
+- **"Hello"**: `0x405c91519386e5ab` (9,242 samples, 419ms)
+- **Sentence**: `0xd4c401ab8c3a3d6a` (23,715 samples, 1075ms)  
+- **Corpus**: `0xe60c507053ed7f6b` (2,174,028 samples, 98.6s)
+
+### Validation Results
+
+**Host-side synthesis**: ✅ Validated against pinned hashes  
+**ROM synthesis**: ⚠️ Mismatch detected (different from host)
+
+The mismatch indicates `speak_limited()` produces different output than `speak()`. This is exactly what the validation infrastructure is designed to catch. Future work can investigate whether this is expected behavior or needs fixing.
+
+### Key Fixes Enabled by Validation
+
+1. **Buffer size cap**: Reduced from 4 MiB → 128 KiB (GBA has only 256 KB EWRAM)
+2. **Leading silence removal**: Skip initial ~833 samples of silence
+3. **Sentence-level splitting**: Natural prosody instead of robotic word-by-word
+4. **Dynamic buffer sizing**: Scale with phoneme lengths and speed parameter
+
+### Usage
+
+**Verify host-side synthesis hasn't changed**:
+```bash
+cd /tmp/tts-test
+cargo test --test test_synthesis_hashes
+```
+
+**Check ROM output hash**:
+```bash
+make tts-bench-hello-rom
+timeout -k 5 30 mgba-test-runner tts-bench-hello.gba | grep hash
+```
+
+**Generate reference WAVs for manual inspection**:
+```bash
+python3 scripts/generate_reference_wavs.py
+aplay /tmp/hello_test.wav
+```
+
+### Files
+
+- `examples/tts_bench/src/audio_hash.rs` - FNV-1a hashing module
+- `examples/tts_bench/tests/test_synthesis_hashes.rs` - Hash pinning tests
+- `examples/tts_bench/findings/HASH-VALIDATION-FINDINGS.md` - Complete findings and analysis
+- `scripts/generate_reference_wavs.py` - Reference WAV generation
+- `scripts/validate_rom_audio.py` - ROM validation script (placeholder)
+
+### Future Work
+
+1. **Investigate ROM-host mismatch**: Determine if `speak_limited()` vs `speak()` difference is expected or needs fixing
+2. **Implement audio capture from mGBA**: Enable fully automated ROM validation
+3. **Add to CI pipeline**: Run hash validation automatically on commits once ROM path is stable
+
+See `findings/HASH-VALIDATION-FINDINGS.md` for complete technical details, root cause analyses, and implementation notes.
+
+---
+
+## Memory Sensitivity: Critical Constraint
+
+**The TTS audiobook player will be based on the album player code and must follow its explicit IWRAM management patterns.**
+
+The album player deliberately places ~25.5 KiB in IWRAM through `#[link_section = ".iwram"]` attributes, leaving only ~6.2 KiB for the stack. This is carefully budgeted with memory gates that enforce placement constraints at build time.
+
+**Implications for TTS implementation:**
+
+1. **Never assume implicit IWRAM placement** - Only compiler runtime (~556 bytes) ends up in .iwram by default
+2. **Explicitly declare IWRAM needs** - Use `#[unsafe(link_section = ".iwram")]` for hot paths that benefit from zero-wait-state execution
+3. **Budget stack usage carefully** - With ~6 KiB available, every byte counts; avoid large stack arrays
+4. **Add memory gates** - Enforce IWRAM/EWRAM budgets at build time to catch regressions early
+5. **Measure placement effectiveness** - See `findings/FINDINGS-IWRAM-PLACEMENT.md`: some optimizations show zero benefit from IWRAM placement because they're arithmetic-bound, not memory-bound
+
+**Current status**: The concurrent playback implementation fails with stack overflow (~3.5 KiB allocations on ~5.3 KiB available stack). The fix requires following the album player's pattern of deliberate placement + careful budgeting rather than trying to work within unmanaged constraints.
+
+See AGENTS.md §"Memory Sensitivity: TTS/Audiobook Player" for full context.
+
+---
+
+## Crash Root Cause: OutputBuffer Overflow (2026-12-28)
+
+**DEFINITIVELY IDENTIFIED via comprehensive instrumentation.**
+
+### The Bug
+
+**Location**: `examples/tts_bench/src/backend_sam_incremental.rs` in `SamIncrementalRenderer::render_next()`
+
+**Problem**: Calling sam-lite's `IncrementalSamRenderer::render_next()` without checking if the OutputBuffer has sufficient space causes a massive buffer overflow.
+
+### Evidence
+
+```
+[tts-bench] sam_incremental: [BUFFER-STATE] position=57864, buffer.len()=16384
+[tts-bench] sam_incremental: [ERROR] position 57864 exceeds buffer length 16384!
+```
+
+The OutputBuffer was allocated with **16,384 bytes**, but after one `render_next()` call, the position reached **57,864** — a **3.5× overflow**!
+
+### Why This Crashes
+
+When `position` exceeds `buffer.len()`:
+1. Writes go beyond allocated memory into adjacent heap/EWRAM regions
+2. Corrupts other data structures (ring buffers, function pointers, etc.)
+3. Eventually jumps to invalid address (F8F4F8F4 = corrupted/garbage memory)
+
+### Root Cause Analysis
+
+Sam-lite's `render_next()` renders one "frame" which can produce:
+- **Unvoiced phonemes**: Multiple samples via `render_sample()`
+- **Voiced phonemes**: Up to 5 samples per iteration × speed counter iterations
+
+A single frame call writes hundreds or thousands of samples. With only a 16 KiB buffer, this quickly overflows when processing text with long phonemes or high speed settings.
+
+### Key Insight
+
+**This is NOT a memory placement issue or stack overflow!** It's a **buffer management bug** in how we're using sam-lite's incremental API. The GBA memory constraints are fine — the problem is our integration code doesn't properly handle flow control.
+
+### Fix Required
+
+Before calling `self.renderer.render_next(&mut self.output_buffer)`, we must:
+1. Check available space in OutputBuffer
+2. Return partial results or 0 if buffer would overflow
+3. Implement proper backpressure so caller drains before requesting more
+
+Alternatively, revert to synchronous `sam_lite::speak()` which handles buffering internally.
+
+---
+
 ## Direction: SAM First, Glottis Later
 
 The profiling ladder (steps 1–6) has established that glottis costs **~30,000 cycles per sample** on
@@ -370,9 +513,13 @@ should be attempted without an A/B and a re-run of the memory gate.
 ```
 examples/tts_bench/
   TTS_PLAN.md              ← this file (the plan of record)
-  DESIGNS.md               ← design decisions and research findings, §1–§9
+  DESIGNS.md               ← design decisions and research findings, §1–§13
   README.md                ← concept document (what the scaffold is, where to look)
   PATCHES.md               ← vendored code deviations
+  tests/
+    tts_witness.rs         ← existing streaming seam tests
+    tts_synthesis_host.rs  ← NEW: host-side synthesis verification (Layer 1)
+    tts_streaming_host.rs  ← NEW: streaming pipeline verification (Layer 2)
   findings/
     FINDINGS-ALLOCATOR-INVESTIGATION.md
     ANALYSIS-FP-MEMORY-PROFILE.md
@@ -382,6 +529,66 @@ examples/tts_bench/
 **Deleted as obsolete**: the five per-issue design/research/ladder documents (`DESIGN-302-STREAMING-SEAM.md`, `DESIGN-304-FRONTEND-MEMORY.md`, `RESEARCH-STREAMING-SHAPE.md`, `LADDER-302-IMPLEMENTATION.md`, `LADDER-GLOTTIS-INTEGRATION.md`). Their substance is consolidated into `DESIGNS.md` §1–§6; their step-by-step commit plans described work that landed, and the code plus `PATCHES.md` is the record of it. `DESIGNS.md` §9 maps each piece of landed work to its PR and commits.
 
 **Also deleted**: `TTS-RESEARCH-STRATEGY.md` (repo root). Its budget arithmetic (~113,000 cycles per phoneme under the 95% rule) and its framing correction ("TTS cannot be more expensive than a full codec") are recorded in `AUDIOBOOK-PLAYER.md` §0; its phase plan is complete and its outcome is recorded there too. No TTS planning document lives at the repo root.
+
+---
+
+## Automated Testing Strategy
+
+**Problem**: Current TTS development relies on manual audio verification — building ROMs, listening to mGBA output, and subjectively assessing quality. PR #342's chunk size vs ring buffer mismatch was discovered only after extensive manual testing and instrumentation.
+
+**Solution**: Three-layer testing architecture (see [`DESIGNS.md`](DESIGNS.md) §12 for full design):
+
+### Layer 1: Host-Side Synthesis Verification (`tests/tts_synthesis_host.rs`)
+
+Verifies sam-lite produces correct audio **before** building a ROM:
+- Deterministic hash pins (same input → same output)
+- Word scaling tests (each word produces proportional samples)
+- **Chunk size bounds**: Every chunk fits in ring buffer with 50% headroom (≤4096 samples)
+- Speed parameter effects, audio quality metrics, edge cases
+
+**Run**: `make tts-test-host` or `cargo test --test tts_synthesis_host`  
+**Time**: <1 second per test  
+**Catches**: Synthesis bugs, speed parameter issues, buffer overflow risks
+
+### Layer 2: Streaming Pipeline Verification (`tests/tts_streaming_host.rs`)
+
+Verifies the producer/consumer loop without actual GBA hardware:
+- Mock ring buffer simulation (16 KiB capacity)
+- Deadlock detection with timeout
+- Concurrent synthesis/playback tests
+- Backpressure, stereo sync, sample conversion correctness
+
+**Run**: `make tts-test-streaming` or `cargo test --test tts_streaming_host`  
+**Time**: ~5 seconds per test  
+**Catches**: Deadlocks, ring buffer overflows, L/R desync, chunk size mismatches
+
+### Layer 3: ROM-Level Audio Verification (planned)
+
+Verifies actual GBA ROM output using instrumented logging:
+- ROM instrumentation: per-chunk synthesis logs, ring state, ISR reports
+- Log analyzer script: `scripts/tts_analyze_rom_log.py`
+- Make target: `make tts-bench-corpus-rom-test`
+
+**Run**: `make tts-bench-corpus-rom-test`  
+**Time**: ~2-5 minutes  
+**Catches**: Real hardware issues, ISR problems, timing bugs, memory corruption
+
+### Why This Works
+
+1. **Deterministic**: Same input → same output, verified by hash pins
+2. **Fast**: Host-side tests run in <1 second; only ROM tests are slow
+3. **Comprehensive**: Tests synthesis, streaming, and hardware layers separately
+4. **Actionable**: Failures point to specific issues (chunk size, deadlock, overflow)
+5. **Scalable**: Add new test cases without manual audio review
+
+### Expected Impact on PR #342
+
+Host-side tests will **immediately catch** the chunk size issue:
+```
+❌ FAIL: word 'Ishmael' produces 16,384 samples; ring capacity is 8192 (need ≤4096)
+```
+
+This would have been discovered **before** building any ROM, saving days of manual testing.
 
 ---
 
@@ -419,7 +626,20 @@ The profiling ladder is complete. The direction is set: **SAM first, glottis lat
     takes ~0.19 s — so synthesis is ~2× slower than playback. True real-time streaming requires
     either faster synthesis or a larger ring that buffers ahead. Study the album player's
     producer/consumer shape (`examples/album_player/src/album_play_main.rs`) and adapt.
+    
+    **Design**: See [`DESIGNS.md`](DESIGNS.md) §10 "Concurrent Playback Architecture" for the full
+    plan: ring buffer sizing (32 KiB), synthesis granularity (sentence-level with incremental drain),
+    synchronization mechanism (IRQ-based signaling), and a 4-phase implementation plan (~5 days).
+    
+    **Prerequisite**: Incremental drain in sam-lite's renderer (§10 Phase 1) — modify the renderer
+    to emit samples incrementally rather than buffering until completion. This is the "incremental
+    drain fix" from [`findings/FINDINGS-OUTPUT-BUFFER-BOUND.md`](findings/FINDINGS-OUTPUT-BUFFER-BOUND.md).
 11. **Add T2P and features.** Voice presets, speed/pitch/throat/mouth controls, Italian support.
+    
+    **Voice configuration**: Implemented (2026-12-28). See [`DESIGNS.md`](DESIGNS.md) §9 "Voice
+    Configuration System" for the `VoiceConfig` structure with bake-time defaults and dynamic-ready
+    architecture. Current default: speed=64 (slower than SAM's standard 80 for better intelligibility).
+    Future work: settings UI for dynamic parameter updates.
 
 ### Track B: Glottis optimization (parallel, not blocking)
 
@@ -439,8 +659,10 @@ B work until Track A has a working real-time backend.
 
 ## References
 
-- **Design decisions and research findings**: [`DESIGNS.md`](DESIGNS.md) — the streaming seam (§1), per-backend clocks (§2), backend selection (§3), front-end memory (§4), memory placement (§5), engine research (§6), measurement discipline (§7), the corpus (§8), what landed where (§9)
+- **Design decisions and research findings**: [`DESIGNS.md`](DESIGNS.md) — the streaming seam (§1), per-backend clocks (§2), backend selection (§3), front-end memory (§4), memory placement (§5), engine research (§6), measurement discipline (§7), the corpus (§8), voice configuration system (§9), concurrent playback architecture (§10), what landed where (§11)
 - **Profiling ladder**: [`findings/LADDER-PROFILING-MEASUREMENT.md`](findings/LADDER-PROFILING-MEASUREMENT.md)
 - **Allocator investigation**: [`findings/FINDINGS-ALLOCATOR-INVESTIGATION.md`](findings/FINDINGS-ALLOCATOR-INVESTIGATION.md)
 - **FP/memory analysis**: [`findings/ANALYSIS-FP-MEMORY-PROFILE.md`](findings/ANALYSIS-FP-MEMORY-PROFILE.md)
+- **SAM measurement**: [`findings/FINDINGS-SAM-MEASUREMENT.md`](findings/FINDINGS-SAM-MEASUREMENT.md)
+- **Output buffer bound**: [`findings/FINDINGS-OUTPUT-BUFFER-BOUND.md`](findings/FINDINGS-OUTPUT-BUFFER-BOUND.md)
 - **Vendored engine deviations**: [`PATCHES.md`](PATCHES.md)

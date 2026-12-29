@@ -469,6 +469,10 @@ TTS_BENCH_ROM := tts-bench.gba
 TTS_BENCH_LOG ?= tts-bench.log
 TTS_BENCH_BIN := $(TTS_BENCH_DIR)/target/$(TARGET)/release/tts-bench
 
+# TTS_SAM_TEXT selects which fixture text to synthesize in the SAM backend.
+# Default is "Hello" (the pinned audio test). Set to "smoke" for the smoke text.
+TTS_SAM_TEXT ?= Hello
+
 # --- the Album Player's Phase 0 probes (ALBUM-PLAYER.md §11, §13 AP-0) -------
 # Three throwaway probe ROMs and one host gate, all from examples/album_probe/
 # (its own workspace, same pattern). The shared modules are `#[path]` includes of
@@ -950,11 +954,36 @@ tts-bench-rom: format tts-corpus tts-sweep
 else
 tts-bench-rom: format tts-corpus
 endif
-	cd $(TTS_BENCH_DIR) && $(CARGO) build --release --target $(TARGET_SPEC) $(TTS_FEATURES)
+	cd $(TTS_BENCH_DIR) && TTS_SAM_TEXT='$(TTS_SAM_TEXT)' $(CARGO) build --release --target $(TARGET_SPEC) $(TTS_FEATURES)
 	agb-gbafix $(TTS_BENCH_BIN) -o $(TTS_BENCH_ROM)
-	@echo "TTS bench ROM built: $(TTS_BENCH_ROM) (backend: $(TTS_BACKEND))"
+	@echo "TTS bench ROM built: $(TTS_BENCH_ROM) (backend: $(TTS_BACKEND), text: $(TTS_SAM_TEXT))"
 	@echo "  run: timeout -k 5 300 $(GBA_TEST_RUNNER) $(TTS_BENCH_ROM) | tee $(TTS_BENCH_LOG)"
 	@echo "  judge by the log's '[tts-bench] PASS' line, never by the exit status"
+
+# Build separate ROMs for different fixture texts (SAM backend only).
+# These allow testing both the "Hello" fixture and the smoke text without code changes.
+# Note: These produce distinctly named output files (tts-bench-hello.gba, tts-bench-smoke.gba)
+# alongside the default tts-bench.gba from `make tts-bench`. All can coexist.
+tts-bench-hello-rom:
+	@$(MAKE) tts-bench-rom TTS_BACKEND=sam TTS_SAM_TEXT=Hello TTS_BENCH_ROM=tts-bench-hello.gba TTS_BENCH_LOG=tts-bench-hello.log
+
+tts-bench-smoke-rom:
+	@$(MAKE) tts-bench-rom TTS_BACKEND=sam TTS_SAM_TEXT='Hello, world! This is a test.' TTS_BENCH_ROM=tts-bench-smoke.gba TTS_BENCH_LOG=tts-bench-smoke.log
+
+# Corpus ROM: uses the baked Moby Dick excerpt (1,507 bytes, ~90-105 seconds of speech).
+# This tests concurrent playback with realistic, longer prose rather than short fixtures.
+tts-bench-corpus-rom:
+	@$(MAKE) tts-bench-rom TTS_BACKEND=sam,tts-corpus-text TTS_BENCH_ROM=tts-bench-corpus.gba TTS_BENCH_LOG=tts-bench-corpus.log
+
+tts-bench-hello: tts-bench-hello-rom
+	timeout -k 5 300 $(GBA_TEST_RUNNER) tts-bench-hello.gba 2>&1 | tee tts-bench-hello.log || true
+	@grep -q '^\[tts-bench\] PASS' tts-bench-hello.log || { echo "tts-bench-hello: harness/pin failure — see tts-bench-hello.log"; exit 1; }
+	@echo "tts-bench-hello done: tts-bench-hello.log"
+
+tts-bench-smoke: tts-bench-smoke-rom
+	timeout -k 5 300 $(GBA_TEST_RUNNER) tts-bench-smoke.gba 2>&1 | tee tts-bench-smoke.log || true
+	@grep -q '^\[tts-bench\] PASS' tts-bench-smoke.log || { echo "tts-bench-smoke: harness/pin failure — see tts-bench-smoke.log"; exit 1; }
+	@echo "tts-bench-smoke done: tts-bench-smoke.log"
 
 tts-bench: tts-bench-rom
 	timeout -k 5 300 $(GBA_TEST_RUNNER) $(TTS_BENCH_ROM) 2>&1 | tee $(TTS_BENCH_LOG) || true
@@ -972,6 +1001,24 @@ tts-test: toolchain-check tts-corpus
 	cd $(GATE_NEUTRAL_CWD) && \
 	  $(CARGO) test --manifest-path $(TTS_BENCH_MANIFEST) --target $(HOST_TRIPLE) $(TTS_TEST_FEATURES)
 	@echo "tts-test passed: TTS bench scaffold pins hold on the host ($(TTS_BACKEND) arm)"
+
+# Layer 1: Host-side synthesis verification (DESIGNS.md §12)
+# Tests sam-lite produces correct audio before building a ROM
+tts-test-host: toolchain-check
+	@mkdir -p $(GATE_NEUTRAL_CWD)
+	cd $(GATE_NEUTRAL_CWD) && \
+	  $(CARGO) test --manifest-path $(TTS_BENCH_MANIFEST) --target $(HOST_TRIPLE) \
+	    --features backend-sam --test tts_synthesis_host
+	@echo "tts-test-host passed: synthesis verification complete"
+
+# Layer 2: Streaming pipeline verification (DESIGNS.md §12)
+# Tests producer/consumer loop without actual GBA hardware
+tts-test-streaming: toolchain-check
+	@mkdir -p $(GATE_NEUTRAL_CWD)
+	cd $(GATE_NEUTRAL_CWD) && \
+	  $(CARGO) test --manifest-path $(TTS_BENCH_MANIFEST) --target $(HOST_TRIPLE) \
+	    --features backend-sam --test tts_streaming_host
+	@echo "tts-test-streaming passed: streaming pipeline verification complete"
 
 uli-test: toolchain-check
 	cd crates/uli-lite && \

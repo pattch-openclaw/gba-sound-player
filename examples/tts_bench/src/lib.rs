@@ -300,10 +300,19 @@ pub const fn dma_words() -> u32 {
 // per-declaration checks every backend's does (#304).
 const _: () = rate::check::<SelectedClock>();
 
+pub mod generic_backend;
+pub mod incremental;
 pub mod pool;
 pub mod probe;
+pub mod ring_buffer;
 pub mod split;
 pub mod stats;
+
+/// Voice configuration for TTS synthesis parameters.
+///
+/// Provides bake-time defaults and a structure for dynamic updates via a settings UI.
+#[cfg(feature = "backend-sam")]
+pub mod voice_config;
 
 // The generated corpus module (ladder step 4): written by
 // scripts/tts_corpus_bake.py from the tracked assets/moby-dick-stub.txt, carrying
@@ -314,6 +323,8 @@ pub mod stats;
 // synthesized the same bytes" is a checked fact rather than a hope.
 #[path = "corpus.rs"]
 pub mod corpus;
+
+pub mod audio_hash;
 
 // The step-5 sentence-length sweep corpus, baked the same way and for the same reason: the
 // random word sets have to be identical on host and target or the two halves measure different
@@ -339,6 +350,8 @@ pub mod sweep;
 pub mod backend_glottis;
 #[cfg(feature = "backend-sam")]
 pub mod backend_sam;
+#[cfg(feature = "backend-sam")]
+pub mod backend_sam_incremental;
 #[cfg(feature = "backend-stub")]
 pub mod backend_stub;
 
