@@ -1220,8 +1220,17 @@ impl SynthesisState {
     }
 }
 
-pub fn process_frames(output: &mut OutputBuffer, speed: u8, prepared_frames: &PreparedFrames) {
-    let mut state = SynthesisState::new(prepared_frames, speed);
+/// Process frames with an external synthesis state (for incremental rendering).
+///
+/// This is the core synthesis loop that can be called repeatedly with preserved state,
+/// enabling resumable streaming synthesis. Unlike `process_frames()`, this function
+/// does not initialize state — it resumes from the provided `SynthesisState`.
+pub fn process_frames_with_state(
+    output: &mut OutputBuffer,
+    speed: u8,
+    prepared_frames: &PreparedFrames,
+    state: &mut SynthesisState,
+) {
     let frames = &prepared_frames.frames;
     
     // Safety limit to prevent infinite loops (very high to allow long texts)
@@ -1355,12 +1364,17 @@ pub fn process_frames(output: &mut OutputBuffer, speed: u8, prepared_frames: &Pr
     }
 }
 
+pub fn process_frames(output: &mut OutputBuffer, speed: u8, prepared_frames: &PreparedFrames) {
+    let mut state = SynthesisState::new(prepared_frames, speed);
+    process_frames_with_state(output, speed, prepared_frames, &mut state);
+}
+
 /// Calculate the buffer size needed for synthesis based on phoneme lengths and speed.
 ///
 /// This is the canonical sizing formula used by both `render()` and `render_limited()`
 /// to ensure identical behavior. The formula matches rustsam's reference implementation:
 /// `176.4 * (sum of phoneme lengths) * speed + 1`.
-fn calculate_buffer_size(phonemes: &[Phoneme], speed: u8) -> usize {
+pub fn calculate_buffer_size(phonemes: &[Phoneme], speed: u8) -> usize {
     let total_phoneme_length: usize = phonemes.iter().map(|p| p.length as usize).sum();
     let calculated_size = (176.4_f32 * total_phoneme_length as f32 * speed as f32) as usize + 1;
     

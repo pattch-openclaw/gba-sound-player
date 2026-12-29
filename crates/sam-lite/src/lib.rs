@@ -7,6 +7,155 @@ pub mod renderer;
 
 use alloc::vec::Vec;
 
+/// Incremental renderer for resumable streaming synthesis.
+///
+/// This API enables synthesizing text in chunks with state preserved between calls,
+/// making it possible to stream audio while maintaining continuity. This is PR 4 of
+/// the resumable synthesis ladder (see TTS_PLAN.md).
+///
+/// # Example
+/// ```ignore
+/// let mut renderer = IncrementalRenderer::new("Call me Ishmael.", 100, 127, 127, 64)?;
+/// let mut chunks = Vec::new();
+/// while !renderer.is_finished() {
+///     chunks.push(renderer.render_chunk(4096)?);
+/// }
+/// let streamed: Vec<i16> = chunks.concat();
+/// let batch = sam_lite::speak("Call me Ishmael.", 100, 127, 127, 64)?;
+/// assert_eq!(streamed, batch); // Streaming matches batch exactly
+/// ```
+pub struct IncrementalRenderer {
+    prepared_frames: renderer::PreparedFrames,
+    state: renderer::SynthesisState,
+    output_buffer: renderer::OutputBuffer,
+    speed: u8,
+    finished: bool,
+    /// Track if we've skipped leading silence (matches render()'s behavior)
+    leading_silence_skipped: bool,
+}
+
+impl IncrementalRenderer {
+    /// Create a new incremental renderer for the given text and parameters.
+    ///
+    /// This prepares the phonemes and initializes synthesis state, but does not
+    /// produce any audio yet. Call `render_chunk()` to generate samples.
+    pub fn new(
+        text: &str,
+        pitch: u8,
+        mouth: u8,
+        throat: u8,
+        speed: u8,
+    ) -> Result<Self, reciter::ReciterError> {
+        if text.trim().is_empty() {
+            return Err(reciter::ReciterError::BadPunctuation);
+        }
+        
+        let phoneme_str = reciter::text_to_phonemes(text)?;
+        let phonemes = parser::parse_phonemes(&phoneme_str)
+            .map_err(|_| reciter::ReciterError::BadPunctuation)?;
+        
+        let prepared_frames = renderer::prepare_frames(&phonemes, pitch, mouth, throat, false);
+        let state = renderer::SynthesisState::new(&prepared_frames, speed);
+        
+        // Size buffer for full synthesis (same as render())
+        let size = renderer::calculate_buffer_size(&phonemes, speed);
+        let output_buffer = renderer::OutputBuffer::new(size);
+        
+        Ok(Self {
+            prepared_frames,
+            state,
+            output_buffer,
+            speed,
+            finished: false,
+            leading_silence_skipped: false,
+        })
+    }
+    
+    /// Render the next chunk of audio, up to `max_samples` samples.
+    ///
+    /// This resumes synthesis from where the previous call left off, preserving all
+    /// state (phases, position, timetable index). Successive calls produce contiguous
+    /// audio with no gaps or repeats.
+    ///
+    /// Returns signed 16-bit mono samples at 22050 Hz. The returned vector may be
+    /// shorter than `max_samples` if synthesis is complete or the buffer is full.
+    pub fn render_chunk(&mut self, max_samples: usize) -> Result<Vec<i16>, reciter::ReciterError> {
+        if self.finished || max_samples == 0 {
+            return Ok(Vec::new());
+        }
+        
+        // Process frames until we have enough samples or synthesis is complete
+        let start_position = self.output_buffer.position;
+        renderer::process_frames_with_state(
+            &mut self.output_buffer,
+            self.speed,
+            &self.prepared_frames,
+            &mut self.state,
+        );
+        
+        // Calculate how many new samples were produced
+        let end_position = self.output_buffer.position;
+        
+        // Handle leading silence: skip until we find first non-128 byte (matching render())
+        if !self.leading_silence_skipped {
+            let mut start = start_position / 50;
+            let end = end_position / 50;
+            while start < end && self.output_buffer.buffer[start] == 128 {
+                start += 1;
+            }
+            
+            if start >= end {
+                // Still in leading silence, no audio yet
+                return Ok(Vec::new());
+            }
+            
+            self.leading_silence_skipped = true;
+            
+            let new_samples_u8 = &self.output_buffer.buffer[start..end];
+            let result: Vec<i16> = new_samples_u8
+                .iter()
+                .map(|&s| ((s as i16) - 128) * 256)
+                .take(max_samples)
+                .collect();
+            
+            // Check if synthesis is complete
+            if self.state.frame_count == 0 || self.state.pos >= self.prepared_frames.frames.len() {
+                self.finished = true;
+            }
+            
+            return Ok(result);
+        }
+        
+        let new_samples_u8 = if end_position > start_position {
+            &self.output_buffer.buffer[start_position / 50..end_position / 50]
+        } else {
+            &[]
+        };
+        
+        // Check if synthesis is complete
+        if self.state.frame_count == 0 || self.state.pos >= self.prepared_frames.frames.len() {
+            self.finished = true;
+        }
+        
+        // Convert u8 to i16 and truncate to max_samples
+        let result: Vec<i16> = new_samples_u8
+            .iter()
+            .map(|&s| ((s as i16) - 128) * 256)
+            .take(max_samples)
+            .collect();
+        
+        Ok(result)
+    }
+    
+    /// Check if synthesis is complete.
+    ///
+    /// Returns `true` when all frames have been processed and no more audio will be
+    /// produced. Once finished, `render_chunk()` returns empty vectors.
+    pub fn is_finished(&self) -> bool {
+        self.finished
+    }
+}
+
 /// Synthesize text to mono i16 samples at 22050 Hz.
 ///
 /// Parameters match the original SAM controls:
