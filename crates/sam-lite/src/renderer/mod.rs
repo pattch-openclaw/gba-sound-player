@@ -1362,6 +1362,15 @@ pub fn render(
 /// enabling the producer to respect ring buffer capacity and implement
 /// backpressure. Returns exactly `max_samples` samples (or fewer if the
 /// text is shorter), with unused portions filled with silence.
+///
+/// # Buffer sizing note
+///
+/// The internal `OutputBuffer` is allocated with a small safety margin above
+/// `max_samples` to account for the renderer's position-tracking overhead and
+/// timetable-based write pattern. Without this margin, certain phoneme sequences
+/// cause the last few samples to be truncated (an off-by-three error observed in
+/// testing). The margin does not affect the returned sample count — the result is
+/// still padded or truncated to exactly `max_samples`.
 pub fn render_limited(
     phonemes: &[Phoneme],
     pitch: u8,
@@ -1373,8 +1382,12 @@ pub fn render_limited(
 ) -> Vec<u8> {
     let prepared_frames = prepare_frames(phonemes, pitch, mouth, throat, sing_mode);
 
-    // Allocate buffer for the requested limit (or 16 KiB, whichever is smaller)
-    let size = max_samples.min(16384);
+    // Allocate buffer with a small safety margin (3 samples) to prevent off-by-three
+    // truncation at the end. The renderer's internal position tracking and timetable
+    // writes can extend slightly beyond the nominal limit; this margin ensures all
+    // requested samples are captured before we truncate/pad to the exact count.
+    const SAFETY_MARGIN: usize = 3;
+    let size = (max_samples + SAFETY_MARGIN).min(16384);
     let mut output = OutputBuffer::new(size);
 
     // Process frames with early exit when limit is reached
