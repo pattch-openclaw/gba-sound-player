@@ -12,49 +12,53 @@ use tts_bench::audio_hash::hash_samples_i16le;
 #[test]
 fn incremental_hello_matches_batch_pin() {
     let text = "Hello";
-    
+
     // Batch synthesis (reference)
     let batch = sam_lite::speak(text, 100, 127, 127, 64).unwrap();
     let batch_hash = hash_samples_i16le(&batch);
-    
+
     // Incremental synthesis via the streaming path
     let incremental = synthesize_incrementally(text, 100, 127, 127, 64);
     let incremental_hash = hash_samples_i16le(&incremental);
-    
+
     println!("'{}' synthesis:", text);
     println!("  Batch samples:       {}", batch.len());
     println!("  Incremental samples: {}", incremental.len());
     println!("  Batch hash:       {:#018x}", batch_hash);
     println!("  Incremental hash: {:#018x}", incremental_hash);
-    
+
     // Pinned hash from SAMPLE_LEVEL_STREAMING_SPEC.md
     const EXPECTED_HASH: u64 = 0x405c91519386e5ab;
     const EXPECTED_SAMPLES: usize = 9_242;
-    
+
     assert_eq!(
         batch_hash, EXPECTED_HASH,
         "Batch synthesis hash mismatch! This is a regression in sam-lite.\n  Expected: {:#018x}\n  Got:      {:#018x}",
         EXPECTED_HASH, batch_hash
     );
-    
+
     assert_eq!(
-        batch.len(), EXPECTED_SAMPLES,
+        batch.len(),
+        EXPECTED_SAMPLES,
         "Batch synthesis sample count mismatch!\n  Expected: {}\n  Got:      {}",
-        EXPECTED_SAMPLES, batch.len()
+        EXPECTED_SAMPLES,
+        batch.len()
     );
-    
+
     assert_eq!(
         incremental_hash, batch_hash,
         "Incremental synthesis does not match batch! This is the core bug.\n  Batch:       {:#018x}\n  Incremental: {:#018x}",
         batch_hash, incremental_hash
     );
-    
+
     assert_eq!(
-        incremental.len(), batch.len(),
+        incremental.len(),
+        batch.len(),
         "Incremental synthesis sample count mismatch!\n  Batch:      {}\n  Incremental: {}",
-        batch.len(), incremental.len()
+        batch.len(),
+        incremental.len()
     );
-    
+
     println!("✅ Incremental matches batch (hash and length)");
 }
 
@@ -62,28 +66,28 @@ fn incremental_hello_matches_batch_pin() {
 #[test]
 fn incremental_sentence_matches_batch_pin() {
     let text = "Call me Ishmael.";
-    
+
     let batch = sam_lite::speak(text, 100, 127, 127, 64).unwrap();
     let batch_hash = hash_samples_i16le(&batch);
-    
+
     let incremental = synthesize_incrementally(text, 100, 127, 127, 64);
     let incremental_hash = hash_samples_i16le(&incremental);
-    
+
     println!("'{}' synthesis:", text);
     println!("  Batch samples:       {}", batch.len());
     println!("  Incremental samples: {}", incremental.len());
     println!("  Batch hash:       {:#018x}", batch_hash);
     println!("  Incremental hash: {:#018x}", incremental_hash);
-    
+
     // Pinned hash from SAMPLE_LEVEL_STREAMING_SPEC.md
     const EXPECTED_HASH: u64 = 0xd4c401ab8c3a3d6a;
     const EXPECTED_SAMPLES: usize = 23_715;
-    
+
     assert_eq!(batch_hash, EXPECTED_HASH);
     assert_eq!(batch.len(), EXPECTED_SAMPLES);
     assert_eq!(incremental_hash, batch_hash);
     assert_eq!(incremental.len(), batch.len());
-    
+
     println!("✅ Incremental matches batch (hash and length)");
 }
 
@@ -114,29 +118,29 @@ downtown is the battery, where that noble mole is washed by waves, and
 cooled by breezes, which a few hours previous were out of sight of
 land. Look at the crowds of water-gazers there.
 "#;
-    
+
     let batch = sam_lite::speak(text, 100, 127, 127, 64).unwrap();
     let batch_hash = hash_samples_i16le(&batch);
-    
+
     let incremental = synthesize_incrementally(text, 100, 127, 127, 64);
     let incremental_hash = hash_samples_i16le(&incremental);
-    
+
     println!("Corpus synthesis:");
     println!("  Text length: {} bytes", text.len());
     println!("  Batch samples:       {}", batch.len());
     println!("  Incremental samples: {}", incremental.len());
     println!("  Batch hash:       {:#018x}", batch_hash);
     println!("  Incremental hash: {:#018x}", incremental_hash);
-    
+
     // Pinned hash from SAMPLE_LEVEL_STREAMING_SPEC.md
     const EXPECTED_HASH: u64 = 0xe60c507053ed7f6b;
     const EXPECTED_SAMPLES: usize = 2_174_028;
-    
+
     assert_eq!(batch_hash, EXPECTED_HASH);
     assert_eq!(batch.len(), EXPECTED_SAMPLES);
     assert_eq!(incremental_hash, batch_hash);
     assert_eq!(incremental.len(), batch.len());
-    
+
     println!("✅ Incremental matches batch (hash and length)");
 }
 
@@ -146,20 +150,20 @@ land. Look at the crowds of water-gazers there.
 /// wrapper, to test the core synthesis engine's byte-exactness.
 fn synthesize_incrementally(text: &str, pitch: u8, mouth: u8, throat: u8, speed: u8) -> Vec<i16> {
     use sam_lite::renderer::{IncrementalSamRenderer, OutputBuffer, prepare_frames};
-    
+
     // Convert text to phonemes
     let phoneme_str = sam_lite::reciter::text_to_phonemes(text).unwrap();
     let phonemes = sam_lite::parser::parse_phonemes(&phoneme_str).unwrap();
-    
+
     // Prepare frames
     let prepared_frames = prepare_frames(&phonemes, pitch, mouth, throat, false);
-    
+
     // Create incremental renderer
     let mut renderer = IncrementalSamRenderer::new(prepared_frames, speed);
-    
+
     // Output buffer (sized for the text)
     let mut output = OutputBuffer::new(128 * 1024); // 128 KiB, same as batch path
-    
+
     // Render until complete
     while !renderer.is_finished() {
         if !renderer.render_next(&mut output) {
@@ -167,7 +171,7 @@ fn synthesize_incrementally(text: &str, pitch: u8, mouth: u8, throat: u8, speed:
             break;
         }
     }
-    
+
     // Skip leading silence (first non-128 byte), matching batch `render()` behavior
     let len = output.sample_count();
     let mut start = 0;
@@ -177,7 +181,7 @@ fn synthesize_incrementally(text: &str, pitch: u8, mouth: u8, throat: u8, speed:
             break;
         }
     }
-    
+
     // Convert u8 to i16 (silence at 128 → 0)
     output.buffer[start..start + (len - start)]
         .iter()
@@ -204,7 +208,9 @@ fn diagnostic_find_first_divergence() {
     let mut renderer = IncrementalSamRenderer::new(prepared_frames, speed);
     let mut output = OutputBuffer::new(128 * 1024);
     while !renderer.is_finished() {
-        if !renderer.render_next(&mut output) { break; }
+        if !renderer.render_next(&mut output) {
+            break;
+        }
     }
     let inc_len = output.sample_count();
     let inc_u8 = &output.buffer[..inc_len];
@@ -215,7 +221,11 @@ fn diagnostic_find_first_divergence() {
     let batch_audio = &batch_u8[batch_start..];
     let inc_audio = &inc_u8[inc_start..];
 
-    eprintln!("Batch audio: {} samples, Inc audio: {} samples", batch_audio.len(), inc_audio.len());
+    eprintln!(
+        "Batch audio: {} samples, Inc audio: {} samples",
+        batch_audio.len(),
+        inc_audio.len()
+    );
 
     let min_len = batch_audio.len().min(inc_audio.len());
     let mut first_diff = None;
@@ -228,7 +238,10 @@ fn diagnostic_find_first_divergence() {
 
     match first_diff {
         Some(i) => {
-            eprintln!("First divergence at sample {}: batch={} inc={}", i, batch_audio[i], inc_audio[i]);
+            eprintln!(
+                "First divergence at sample {}: batch={} inc={}",
+                i, batch_audio[i], inc_audio[i]
+            );
             let s = i.saturating_sub(10);
             let e = (i + 10).min(min_len);
             eprintln!("  batch[{}..{}]: {:?}", s, e, &batch_audio[s..e]);
@@ -237,5 +250,9 @@ fn diagnostic_find_first_divergence() {
         None => eprintln!("No divergence in first {} samples!", min_len),
     }
 
-    assert_eq!(batch_audio.len(), inc_audio.len(), "Length mismatch after silence removal");
+    assert_eq!(
+        batch_audio.len(),
+        inc_audio.len(),
+        "Length mismatch after silence removal"
+    );
 }
