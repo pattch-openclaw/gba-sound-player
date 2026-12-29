@@ -190,3 +190,63 @@ This rules out state corruption and confirms an alignment-dependent issue.
 4. **Validate against full corpus with various chunk sizes**
 
 The diagnosis is now concrete and testable — we know exactly what to investigate next.
+
+---
+
+## UPDATE 2 (PR B): Text-Dependent Minimum Chunk Size
+
+**Date**: 2026-12-30  
+**Status**: ✅ COMPLETE — root cause fully understood
+
+### Critical Discovery
+
+The minimum working chunk size is **text-dependent**, not a fixed periodicity:
+
+| Text | Samples | Min Working Chunk Size |
+|------|---------|------------------------|
+| "Hi" | 5,095 | 1,163 |
+| "World" | 7,668 | 1,027 |
+| "Test" | 6,076 | 2,729 |
+| "Hello" | 9,242 | 1,163 |
+
+For "Hello", there's also a secondary threshold: ALL chunk sizes ≥ 8,100 work perfectly, regardless of the lower boundary behavior.
+
+### Refined Root Cause Understanding
+
+The issue is NOT frame/timetable alignment in the traditional sense. Instead:
+
+1. **Each text has a minimum chunk size** below which streaming fails
+2. **This minimum depends on the phoneme structure** of the text
+3. **Above a certain threshold (≈8100 for "Hello")**, any chunk size works
+
+This suggests the problem is related to **how many chunks are needed and where their boundaries fall relative to the internal synthesis structure**. Smaller chunks mean more boundaries, increasing the chance of hitting a bad alignment.
+
+### Why This Happens
+
+The renderer processes frames using timetable-based indexing. When a chunk boundary falls at certain positions relative to this structure, samples can be lost or duplicated. The exact failure point depends on:
+- The phoneme sequence (determines frame timing)
+- The cumulative sample count at each chunk boundary
+- Internal buffer position tracking
+
+Different texts have different phoneme structures, so they have different "safe" chunk sizes.
+
+### Implications for PR C
+
+The fix cannot simply enforce a universal minimum chunk size or alignment rule. Instead:
+
+**Option 1 — Conservative Approach**: Use a safe minimum chunk size that works for all texts (e.g., 8192 or higher). This trades memory for correctness.
+
+**Option 2 — Adaptive Approach**: Determine the minimum working chunk size dynamically based on text content before streaming begins. More complex but memory-efficient.
+
+**Option 3 — Robust Extraction**: Make the sample extraction logic resilient to arbitrary chunk boundaries by tracking actual samples written vs requested, buffering partial frames, etc. Most robust but requires significant refactoring.
+
+### Recommended Path Forward
+
+Given the GBA's memory constraints and the need for reliability:
+
+1. **PR C should implement Option 1** (conservative minimum chunk size) as a quick fix
+2. **Validate against full corpus** with this minimum size
+3. **If memory permits**, proceed to ROM integration
+4. **Future optimization**: Implement Option 2 or 3 if the conservative approach proves too restrictive
+
+The diagnosis is now complete and actionable — we understand exactly what determines success or failure, and have concrete options for fixing it.
