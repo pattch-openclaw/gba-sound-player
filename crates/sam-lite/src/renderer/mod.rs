@@ -891,7 +891,7 @@ pub struct OutputBuffer {
 impl OutputBuffer {
     pub fn new(size: usize) -> Self {
         Self {
-            buffer: vec![128; size],  // Initialize to 128 (silence in u8 format)
+            buffer: vec![128; size], // Initialize to 128 (silence in u8 format)
             position: 0,
             old_timetable_index: 0,
         }
@@ -913,6 +913,23 @@ impl OutputBuffer {
     #[must_use]
     pub fn is_full(&self) -> bool {
         self.free_space() == 0
+    }
+
+    /// Collects all written samples and resets the write position to zero.
+    ///
+    /// This enables a drain-and-retry pattern: when `render_next()` returns
+    /// false because the buffer is full, the caller drains the collected
+    /// samples into an external buffer, then calls this to reset the write
+    /// head so rendering can continue from the beginning of the internal
+    /// buffer. The returned `Vec<u8>` contains exactly `sample_count()` bytes
+    /// (the written portion, in order).
+    #[must_use]
+    pub fn drain(&mut self) -> Vec<u8> {
+        let count = self.sample_count();
+        let samples = self.buffer[..count].to_vec();
+        self.position = 0;
+        self.old_timetable_index = 0;
+        samples
     }
 
     fn ary(&mut self, index: usize, array: [u8; 5]) {
@@ -1195,7 +1212,7 @@ pub fn process_frames(output: &mut OutputBuffer, speed: u8, prepared_frames: &Pr
     let mut phase3 = 0;
     let mut last_sample_offset = 0;
     let mut pos = 0;
-    
+
     // Safety limit to prevent infinite loops (very high to allow long texts)
     // Note: For corpus-sized texts (266+ words), we need millions of iterations.
     // This is a safety net, not a performance constraint.
@@ -1207,15 +1224,15 @@ pub fn process_frames(output: &mut OutputBuffer, speed: u8, prepared_frames: &Pr
     let mut mem38 = (glottal_pulse * 3) / 4;
 
     let mut iteration = 0;
-    
+
     while frame_count > 0 && iteration < MAX_ITERATIONS {
         iteration += 1;
-        
+
         // Early exit if buffer is full (position/50 gives current sample index)
         if output.position / 50 >= output.buffer.len() {
             break;
         }
-        
+
         if pos >= frames.len() {
             break;
         }
@@ -1342,7 +1359,7 @@ pub fn process_frames(output: &mut OutputBuffer, speed: u8, prepared_frames: &Pr
 pub fn calculate_buffer_size(phonemes: &[Phoneme], speed: u8) -> usize {
     let total_phoneme_length: usize = phonemes.iter().map(|p| p.length as usize).sum();
     let calculated_size = (176.4_f32 * total_phoneme_length as f32 * speed as f32) as usize + 1;
-    
+
     // Minimum buffer size, capped at GBA EWRAM limit (256 KB total, but we need room for other data)
     // For long texts, this will truncate - proper solution is streaming synthesis.
     // Cap at 128 KiB to leave room for stack, heap, and other allocations.
@@ -1359,14 +1376,14 @@ pub fn render(
 ) -> Vec<u8> {
     let prepared_frames = prepare_frames(phonemes, pitch, mouth, throat, sing_mode);
     let size = calculate_buffer_size(phonemes, speed);
-    
+
     let mut output = OutputBuffer::new(size);
 
     process_frames(&mut output, speed, &prepared_frames);
 
     // Use position/50 to get the actual number of samples written (matching rustsam)
     let len = (output.position / 50).min(output.buffer.len());
-    
+
     // Skip leading silence: find first non-128 byte and return from there
     let mut start = 0;
     for i in 0..len {
@@ -1375,7 +1392,7 @@ pub fn render(
             break;
         }
     }
-    
+
     output.buffer[start..len].to_vec()
 }
 
@@ -1404,7 +1421,7 @@ pub fn render_limited(
     process_frames(&mut output, speed, &prepared_frames);
 
     let len = (output.position / 50).min(output.buffer.len());
-    
+
     // Skip leading silence: find first non-128 byte and return from there
     let mut start = 0;
     for i in 0..len {
@@ -1413,16 +1430,15 @@ pub fn render_limited(
             break;
         }
     }
-    
+
     // Return only the actual audio data (from first non-silence to end)
     let audio_len = len - start;
     let mut result = output.buffer[start..len].to_vec();
-    
+
     // If we need to fill up to max_samples, pad with silence (128)
     if audio_len < max_samples {
         result.extend(vec![128; max_samples - audio_len]);
     }
-    
+
     result
 }
-
