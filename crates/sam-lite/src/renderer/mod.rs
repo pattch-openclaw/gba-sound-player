@@ -1167,51 +1167,90 @@ fn sinus(x: u8) -> i16 {
     SIN_TABLE[x as usize]
 }
 
-pub fn process_frames(output: &mut OutputBuffer, speed: u8, prepared_frames: &PreparedFrames) {
-    let mut frame_count = prepared_frames.frame_count;
-    let frames = &prepared_frames.frames;
+/// Synthesis state for incremental rendering.
+///
+/// This struct holds all mutable accumulators from the synthesis loop, making them
+/// explicit and portable between calls. This is PR 2 of the resumable synthesis ladder
+/// (see TTS_PLAN.md), enabling future work on streaming synthesis where audio can be
+/// generated in chunks with state preserved between calls.
+#[derive(Debug, Clone)]
+pub struct SynthesisState {
+    /// Current frame position in the prepared frames array
+    pub pos: usize,
+    /// Remaining frames to process
+    pub frame_count: usize,
+    /// Speed counter for frame advancement (counts down from speed parameter)
+    pub speed_counter: u8,
+    /// Formant oscillator phases (fixed-point, 256x scaling)
+    pub phase1: u32,
+    pub phase2: u32,
+    pub phase3: u32,
+    /// Offset into sample table for unvoiced consonants
+    pub last_sample_offset: usize,
+    /// Glottal pulse state (isize to handle potential NaN from reference impl)
+    pub glottal_pulse: isize,
+    /// Memory location 38 equivalent (glottal pulse * 3/4)
+    pub mem38: isize,
+    /// Iteration counter for safety limit
+    pub iteration: usize,
+}
 
-    let mut speed_counter = speed;
-    let mut phase1 = 0;
-    let mut phase2 = 0;
-    let mut phase3 = 0;
-    let mut last_sample_offset = 0;
-    let mut pos = 0;
+impl SynthesisState {
+    /// Create a new synthesis state initialized from prepared frames.
+    ///
+    /// This ensures both `render()` and `render_limited()` use identical initialization logic.
+    pub fn new(prepared_frames: &PreparedFrames, speed: u8) -> Self {
+        // These two variables are not supposed to underflow, however due to a bug in the reference
+        // implementation glottal_pulse can be set to NaN, which will lock it to that value.
+        let glottal_pulse = prepared_frames.frames[0].pitch as isize;
+        let mem38 = (glottal_pulse * 3) / 4;
+
+        Self {
+            pos: 0,
+            frame_count: prepared_frames.frame_count,
+            speed_counter: speed,
+            phase1: 0,
+            phase2: 0,
+            phase3: 0,
+            last_sample_offset: 0,
+            glottal_pulse,
+            mem38,
+            iteration: 0,
+        }
+    }
+}
+
+pub fn process_frames(output: &mut OutputBuffer, speed: u8, prepared_frames: &PreparedFrames) {
+    let mut state = SynthesisState::new(prepared_frames, speed);
+    let frames = &prepared_frames.frames;
     
     // Safety limit to prevent infinite loops (very high to allow long texts)
     // Note: For corpus-sized texts (266+ words), we need millions of iterations.
     // This is a safety net, not a performance constraint.
     const MAX_ITERATIONS: usize = 10_000_000;
-
-    // These two variables are not supposed to underflow, however due to a bug in the reference
-    // implementation glottal_pulse can be set to NaN, which will lock it to that value.
-    let mut glottal_pulse = frames[0].pitch as isize;
-    let mut mem38 = (glottal_pulse * 3) / 4;
-
-    let mut iteration = 0;
     
-    while frame_count > 0 && iteration < MAX_ITERATIONS {
-        iteration += 1;
+    while state.frame_count > 0 && state.iteration < MAX_ITERATIONS {
+        state.iteration += 1;
         
         // Early exit if buffer is full (position/50 gives current sample index)
         if output.position / 50 >= output.buffer.len() {
             break;
         }
         
-        if pos >= frames.len() {
+        if state.pos >= frames.len() {
             break;
         }
-        let flags = frames[pos].sampled_consonant_flag;
+        let flags = frames[state.pos].sampled_consonant_flag;
 
         // unvoiced sampled phoneme?
         if flags & 248 != 0 {
-            last_sample_offset =
-                render_sample(output, last_sample_offset, flags, frames[pos & 0xff].pitch);
+            state.last_sample_offset =
+                render_sample(output, state.last_sample_offset, flags, frames[state.pos & 0xff].pitch);
 
             // skip ahead two in the phoneme buffer
-            pos += 2;
-            frame_count -= 2;
-            speed_counter = speed;
+            state.pos += 2;
+            state.frame_count -= 2;
+            state.speed_counter = speed;
         } else {
             {
                 // Rectangle wave consisting of:
@@ -1222,9 +1261,9 @@ pub fn process_frames(output: &mut OutputBuffer, speed: u8, prepared_frames: &Pr
                 let mut ary = [0_u8; 5];
 
                 // TODO: Check if u16 is sufficient for these values
-                let mut /* unsigned int */ p1: u32 = phase1 * 256; // Fixed point integers because we need to divide later on
-                let mut /* unsigned int */ p2: u32 = phase2 * 256;
-                let mut /* unsigned int */ p3: u32 = phase3 * 256;
+                let mut /* unsigned int */ p1: u32 = state.phase1 * 256; // Fixed point integers because we need to divide later on
+                let mut /* unsigned int */ p2: u32 = state.phase2 * 256;
+                let mut /* unsigned int */ p3: u32 = state.phase3 * 256;
 
                 for sample in ary.iter_mut() {
                     // Sine oscillators
@@ -1238,53 +1277,53 @@ pub fn process_frames(output: &mut OutputBuffer, speed: u8, prepared_frames: &Pr
                         0x70
                     };
 
-                    let /* signed int */ sin1: i32 = sp1 as i32 * (/* (unsigned char) */ frames[pos].a1 & 0x0F) as i32;
-                    let /* signed int */ sin2: i32 = sp2 as i32 * (/* (unsigned char) */ frames[pos].a2 & 0x0F) as i32;
-                    let /* signed int */ rect: i32 = rp3 as i32 * (/* (unsigned char) */ frames[pos].a3 & 0x0F) as i32;
+                    let /* signed int */ sin1: i32 = sp1 as i32 * (/* (unsigned char) */ frames[state.pos].a1 & 0x0F) as i32;
+                    let /* signed int */ sin2: i32 = sp2 as i32 * (/* (unsigned char) */ frames[state.pos].a2 & 0x0F) as i32;
+                    let /* signed int */ rect: i32 = rp3 as i32 * (/* (unsigned char) */ frames[state.pos].a3 & 0x0F) as i32;
 
                     // Sum the oscillators and convert to unsigned 8 bit audio
                     let mix = (sin1 + sin2 + rect + 4096) / 32;
 
                     *sample = mix as u8;
 
-                    p1 += frames[pos].f1 as u32 * 256 / 4; // Compromise, this becomes a shift and works well
-                    p2 += frames[pos].f2 as u32 * 256 / 4;
-                    p3 += frames[pos].f3 as u32 * 256 / 4;
+                    p1 += frames[state.pos].f1 as u32 * 256 / 4; // Compromise, this becomes a shift and works well
+                    p2 += frames[state.pos].f2 as u32 * 256 / 4;
+                    p3 += frames[state.pos].f3 as u32 * 256 / 4;
                 }
 
                 output.ary(0, ary);
             }
 
-            speed_counter -= 1;
+            state.speed_counter -= 1;
 
-            if speed_counter == 0 {
-                pos += 1; //go to next amplitude
+            if state.speed_counter == 0 {
+                state.pos += 1; //go to next amplitude
 
                 // decrement the frame count
-                frame_count -= 1;
+                state.frame_count -= 1;
 
-                if frame_count == 0 {
+                if state.frame_count == 0 {
                     return;
                 }
 
-                speed_counter = speed;
+                state.speed_counter = speed;
             }
 
-            glottal_pulse -= 1;
+            state.glottal_pulse -= 1;
 
-            if glottal_pulse != 0 {
+            if state.glottal_pulse != 0 {
                 // not finished with a glottal pulse
 
-                mem38 -= 1;
+                state.mem38 -= 1;
 
                 // within the first 75% of the glottal pulse?
                 // is the count non-zero and the sampled flag is zero?
-                if mem38 != 0 || flags == 0 {
+                if state.mem38 != 0 || flags == 0 {
                     // update the phase of the formants
                     // TODO: we should have a switch to disable this, it causes a pretty nice voice without the masking!
-                    phase1 += frames[pos].f1 as u32; // & 0xFF;
-                    phase2 += frames[pos].f2 as u32; // & 0xFF;
-                    phase3 += frames[pos].f3 as u32; // & 0xFF;
+                    state.phase1 += frames[state.pos].f1 as u32; // & 0xFF;
+                    state.phase2 += frames[state.pos].f2 as u32; // & 0xFF;
+                    state.phase3 += frames[state.pos].f3 as u32; // & 0xFF;
 
                     continue;
                 }
@@ -1292,27 +1331,27 @@ pub fn process_frames(output: &mut OutputBuffer, speed: u8, prepared_frames: &Pr
                 // voiced sampled phonemes interleave the sample with the
                 // glottal pulse. The sample flag is non-zero, so render
                 // the sample for the phoneme.
-                last_sample_offset =
-                    render_sample(output, last_sample_offset, flags, frames[pos & 0xFF].pitch);
+                state.last_sample_offset =
+                    render_sample(output, state.last_sample_offset, flags, frames[state.pos & 0xFF].pitch);
             }
         }
 
         // The reference implementation has a bug and tries to read beyond the end of the frame
         // list. In JavaScript this returns undefined, but in rust this results in a panic.
-        if frame_count == 0 {
+        if state.frame_count == 0 {
             break;
         }
 
-        glottal_pulse = frames[pos].pitch as isize;
-        if glottal_pulse > 0 {
-            mem38 = (glottal_pulse * 3) / 4;
+        state.glottal_pulse = frames[state.pos].pitch as isize;
+        if state.glottal_pulse > 0 {
+            state.mem38 = (state.glottal_pulse * 3) / 4;
         }
 
         // reset the formant wave generators to keep them in
         // sync with the glottal pulse
-        phase1 = 0;
-        phase2 = 0;
-        phase3 = 0;
+        state.phase1 = 0;
+        state.phase2 = 0;
+        state.phase3 = 0;
     }
 }
 
