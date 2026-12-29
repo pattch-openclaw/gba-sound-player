@@ -1100,3 +1100,91 @@ The `IncrementalRenderer` API is correct; what's missing is the ROM-side produce
 3. **Validation**: Test with novel-length texts once integration is complete
 
 The diagnosis-first ladder successfully identified the root cause and implemented a targeted fix. Full corpus support requires architectural integration work that's beyond the scope of synthesis-level fixes.
+
+---
+
+## Revised PR D Plan: Ring Buffer Integration for TTS Streaming (2026-12-30)
+
+### Original PR D Goal (Outdated)
+"Replace `speak_limited()` calls in ROM with `IncrementalRenderer` for true concurrent playback."
+
+This was based on a misunderstanding that IncrementalRenderer should manage large buffers internally. The correct understanding (from PR C close-out) is that it should work WITH a RingFeed using the producer/consumer pattern.
+
+### Revised PR D Goal
+Integrate `IncrementalRenderer` into the TTS bench ROM's producer loop using the proven `RingFeed` pattern from ULI2/FLAC decode, enabling streaming synthesis of novel-length texts with constant memory footprint.
+
+### Why This Scope Is Appropriate
+- **Demonstrates real integration**: Not just API tests, but actual ROM playback
+- **Uses corpus text**: Long enough to exercise the streaming path meaningfully (~130K samples)
+- **Proves the architecture**: Shows that small buffer + refill works for realistic workloads
+- **Manageable scope**: One ROM target, one producer loop change, validation against host reference
+
+### Implementation Steps
+
+#### 1. Add RingFeed to TTS Bench (if missing)
+Check if `examples/tts_bench/src/main.rs` already has a RingFeed for audio output. If not:
+```rust
+use gba_playback::playback::RingFeed;
+static FEED: Mutex<RefCell<RingFeed<8192>>> = Mutex::new(RefCell::new(RingFeed::new()));
+```
+
+#### 2. Implement Producer Loop
+Replace or augment existing synthesis logic:
+```rust
+loop {
+    // Check free space in ring
+    let free = FEED.borrow().free_samples();
+    if free >= MIN_CHUNK_SIZE {
+        // Synthesize exactly what fits
+        match renderer.render_chunk(free) {
+            Ok(samples) => {
+                // Push to ring (convert i16 -> u8 with silence offset)
+                push_to_ring(&samples);
+            }
+            Err(e) => { /* handle error */ }
+        }
+    }
+    
+    // Wait for consumer to drain some samples
+    wait_for_space();
+}
+```
+
+#### 3. Consumer Side (Already Exists?)
+The DMA feeder should already be draining the ring. Verify it's connected to FEED.
+
+#### 4. Validation Strategy
+- **Host-side**: Synthesize corpus with IncrementalRenderer, compute FNV hash, pin it
+- **ROM-side**: Stream same corpus via producer loop, capture output, compute hash
+- **Assert**: ROM hash == host hash (byte-exact equivalence)
+- **Performance**: Measure synthesis rate vs playback rate (should keep up)
+
+### Success Criteria
+1. ✅ ROM plays full corpus text without underflows or glitches
+2. ✅ Host-side and ROM-side hashes match exactly  
+3. ✅ Memory usage is constant (doesn't grow with text length)
+4. ✅ Synthesis keeps up with playback (no starvation after initial prefill)
+
+### Falsification Criteria
+- ❌ Audio glitches, gaps, or corruption during playback
+- ❌ Hash mismatch between host and ROM
+- ❌ Stack overflow or EWRAM exhaustion
+- ❌ Synthesis can't keep up (ring buffer starves)
+
+### Estimated Effort
+- 1-2 days focused work
+- Most time will be debugging integration issues, not writing new code
+- RingFeed pattern is proven; we're adapting it to TTS
+
+### Dependencies
+- ✅ PR C complete (minimum chunk size enforcement working)
+- ✅ IncrementalRenderer API stable
+- ⚠️ May need minor adjustments to render_chunk() based on integration findings
+
+### Out of Scope (Future Work)
+- Adaptive chunk sizing based on text analysis
+- Multiple concurrent streams
+- Priority-based scheduling for interactive use cases
+- Compression/encoding of synthesized audio
+
+This revised PR D focuses on proving the core architecture works end-to-end with realistic content, which is the critical next step after PR C's synthesis-level fixes.
