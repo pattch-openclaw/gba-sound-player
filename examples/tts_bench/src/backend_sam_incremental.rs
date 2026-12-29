@@ -3,6 +3,9 @@
 //! This module provides an `IncrementalRenderer` implementation for the SAM TTS engine,
 //! enabling concurrent synthesis and playback through the generic backend wrapper.
 
+#[cfg(any(test, target_arch = "arm"))]
+extern crate alloc;
+
 use alloc::vec::Vec;
 
 use crate::incremental::IncrementalRenderer;

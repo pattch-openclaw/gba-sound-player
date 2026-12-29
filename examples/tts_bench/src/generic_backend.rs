@@ -27,6 +27,9 @@
 //! let n = backend.pull_frame(&mut samples)?;
 //! ```
 
+#[cfg(any(test, target_arch = "arm"))]
+extern crate alloc;
+
 use alloc::string::String;
 use alloc::vec::Vec;
 
