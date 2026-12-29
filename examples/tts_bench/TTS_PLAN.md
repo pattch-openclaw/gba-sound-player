@@ -854,3 +854,198 @@ B work until Track A has a working real-time backend.
 - **SAM measurement**: [`findings/FINDINGS-SAM-MEASUREMENT.md`](findings/FINDINGS-SAM-MEASUREMENT.md)
 - **Output buffer bound**: [`findings/FINDINGS-OUTPUT-BUFFER-BOUND.md`](findings/FINDINGS-OUTPUT-BUFFER-BOUND.md)
 - **Vendored engine deviations**: [`PATCHES.md`](PATCHES.md)
+
+---
+
+## Resumable Synthesis Ladder: Close-Out and New Direction (2026-12-30)
+
+### Status of Initial Ladder (PRs 1-6)
+
+**Outcome**: Partial success with critical gap remaining.
+
+#### What Was Achieved
+- ✅ **PR 1**: Diagnosed text-specific mid-stream silence in `render_limited()` for "Test"
+- ✅ **PR 2**: Extracted synthesis state into `SynthesisState` struct (behavior-preserving)
+- ✅ **PR 3**: Unified buffer sizing between `render()` and `render_limited()` — **fixed batch synthesis divergence**
+- ✅ **PR 4**: Established `IncrementalRenderer` API skeleton
+- ✅ **PR 5**: Implemented chunking logic with sample limits
+- ⚠️ **PR 6**: Verified streaming equivalence — **short texts pass, longer texts fail**
+
+#### What Was NOT Achieved
+The core goal of the ladder was to enable concurrent playback by making streaming synthesis work for realistic text lengths. This has **not been delivered**:
+
+| Text | Samples | Streaming Status |
+|------|---------|------------------|
+| "Hi" | 5,095 | ✅ Works |
+| "World" | 7,668 | ✅ Works |
+| "Test" | 6,076 | ❌ 527 samples short |
+| "Hello" | 9,242 | ❌ 2 samples short |
+| "Call me Ishmael." | 23,715 | ❌ 1,269 samples short |
+| Full corpus | 2,174,028 | ❓ Never tested |
+
+**Critical failing**: Short texts that don't need streaming were already working before this ladder. The realistic use case — streaming longer prose while playing — remains broken.
+
+#### Root Cause of Failure
+The ladder optimized architecture and code quality without first diagnosing why streaming fails for longer texts. We built infrastructure around an unexplained failure mode rather than understanding it first.
+
+PR 6 documents the symptom (length mismatch) but provides no diagnosis:
+- Where are samples lost? (finish detection? buffer drainage? frame alignment?)
+- Does the failure scale with text length or is it threshold-based?
+- Is this a fundamental limitation of the current approach or a fixable bug?
+
+Without answers to these questions, any fix would be guesswork.
+
+---
+
+## New PR Ladder: Fix Streaming for Longer Texts (Proposed)
+
+### Goal
+Enable streaming synthesis that produces byte-identical output to batch synthesis for **all** test texts, including the full corpus. Validate against existing hash pins end-to-end.
+
+### Starting Point
+PR 6 leaves us with:
+- Working `IncrementalRenderer` API and chunking infrastructure
+- Proof that short texts stream correctly
+- Unexplained sample loss for longer texts
+- Test infrastructure ready for verification
+
+### New Ladder Scope (4 PRs, diagnosis-first)
+
+#### **PR A: Diagnose Streaming Sample Loss** (Investigation)
+
+**Goal**: Understand exactly where and why longer texts lose samples during streaming.
+
+**Changes**:
+1. Instrument `IncrementalRenderer::render_chunk()` to log:
+   - Buffer position before/after each call
+   - Number of frames processed vs remaining
+   - When `is_finished()` transitions from false to true
+   - Actual samples produced vs requested limit
+2. Create diagnostic test that streams "Hello" (9,242 samples, only 2 short) and traces every step
+3. Compare internal state at each chunk boundary between streaming and batch paths
+4. Identify the exact mechanism causing sample loss
+
+**Decision Point**: What does the instrumentation reveal?
+- **If finish fires early**: Fix `is_finished()` logic to check buffer drainage completeness
+- **If final chunk truncates**: Fix sample limit handling to not cut off mid-frame
+- **If frames are skipped**: Fix state preservation between chunks
+- **If something else**: Document finding and reassess approach
+
+**Success Criterion**: Written diagnosis naming the exact mechanism, with evidence from instrumentation.
+
+**Falsifier**: If instrumentation shows identical behavior but output still differs, the bug is in sample conversion or extraction, not synthesis control flow.
+
+**Estimated Effort**: 1 day (focused investigation, no production code changes)
+
+---
+
+#### **PR B: Fix Streaming Boundary Issue** (Core Fix)
+
+**Goal**: Make streaming produce byte-identical output to batch for ALL test texts.
+
+**Changes**: Based on PR A's diagnosis, implement the targeted fix. Likely candidates:
+1. Ensure `is_finished()` only returns true when buffer is fully drained AND all frames processed
+2. Modify final chunk handling to process remaining frames without sample limit
+3. Fix any state corruption between chunks
+4. Add regression tests for each failing text length
+
+**Verification**: 
+```bash
+# All these must pass:
+cargo test test_streaming_matches_batch_hi      # Already passing
+cargo test test_streaming_matches_batch_world   # Already passing  
+cargo test test_streaming_matches_batch_test    # Must now pass
+cargo test test_streaming_matches_batch_hello   # Must now pass
+cargo test test_streaming_matches_batch_sentence # Must now pass
+```
+
+**Success Criterion**: All streaming equivalence tests pass with exact length and content match.
+
+**Falsifier**: If fix doesn't resolve all failures, return to PR A with new instrumentation targeting the remaining cases.
+
+**Estimated Effort**: 1-2 days (depends on diagnosis complexity)
+
+---
+
+#### **PR C: Validate Against Full Corpus Hash Pin** (End-to-End Verification)
+
+**Goal**: Prove streaming works for realistic workload by validating against the pinned corpus hash (`0xe60c507053ed7f6b`, 2,174,028 samples).
+
+**Changes**:
+1. Add test that streams full Moby Dick corpus via `IncrementalRenderer`
+2. Concatenate all chunks and compute FNV-1a hash
+3. Assert hash matches pinned value from `test_synthesis_hashes.rs`
+4. Measure performance: chunks produced, total time, memory usage
+
+**Decision Point**: Does corpus streaming match the pin?
+- **If yes**: ✅ Streaming is production-ready for realistic texts
+- **If no**: ❌ There's still a bug; return to PR A/B with corpus-specific instrumentation
+
+**Success Criterion**: 
+```rust
+let streamed = synthesize_streaming(&CORPUS_TEXT, 4096);
+let hash = hash_samples_i16le(&streamed);
+assert_eq!(hash, 0xe60c507053ed7f6b); // Exact match
+```
+
+**Falsifier**: Any mismatch means the boundary issue affects longer texts differently than shorter ones.
+
+**Estimated Effort**: 0.5 days (test + validation run)
+
+---
+
+#### **PR D: Integrate into ROM Producer Loop** (Product Integration)
+
+**Goal**: Replace `speak_limited()` calls in ROM with `IncrementalRenderer` for true concurrent playback.
+
+**Changes**:
+1. Update `examples/tts_bench/src/main.rs` producer loop to use `IncrementalRenderer`
+2. Ensure memory budget: renderer state + ring buffer fits in EWRAM/IWRAM constraints
+3. Verify audio plays continuously without gaps or corruption on mGBA
+4. Add cycle counter instrumentation to measure synthesis vs playback rate
+
+**Verification**:
+```bash
+make tts-bench-rom TTS_BACKEND=sam
+timeout -k 5 60 mgba-test-runner tts-bench-sam.gba | grep "verdict PASSED"
+```
+
+**Success Criterion**: ROM plays full corpus text with concurrent synthesis, no underflows, verdict PASSED.
+
+**Falsifier**: Stack overflow, audio glitches, or hash mismatch vs host reference indicates integration bug or memory issue.
+
+**Estimated Effort**: 1-2 days (integration + debugging on emulator)
+
+---
+
+### Why This Ladder Is Different
+
+1. **Diagnosis before implementation**: PR A understands the problem before PR B fixes it
+2. **Realistic validation targets**: Full corpus pin is the actual success criterion, not arbitrary short texts
+3. **Bounded scope**: Each PR has clear decision points and falsifiers
+4. **Product-focused endpoint**: Ends with working concurrent playback in ROM, not just API tests
+
+### Estimated Total Effort
+- PR A: 1 day (investigation)
+- PR B: 1-2 days (fix)
+- PR C: 0.5 days (validation)  
+- PR D: 1-2 days (integration)
+- **Total**: 3.5-5.5 days focused work
+
+### Fallback If Diagnosis Reveals Fundamental Limitation
+
+If PR A shows that the current `IncrementalRenderer` architecture cannot support longer texts without major rework, the fallback is:
+1. Keep batch synthesis (`speak()`) as the production path
+2. Accept that long texts must be synthesized whole (memory permitting)
+3. Use streaming only for short prompts/UI sounds where it already works
+4. Document the limitation and revisit architecture if/when needed
+
+This preserves correctness over ambition. The current ladder proved batch synthesis works; we can ship that while investigating streaming properly.
+
+---
+
+## Immediate Next Step
+
+**Do not proceed with ROM integration until PRs A-C are complete.** The foundation is solid but unvalidated for realistic workloads. Diagnose first, fix second, validate third, integrate fourth.
+
+The initial ladder (PRs 1-6) delivered valuable refactoring and infrastructure, but missed the mark on its primary goal. This new ladder addresses that gap with appropriate scope and verification targets.
