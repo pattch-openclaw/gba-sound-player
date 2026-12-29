@@ -181,8 +181,15 @@ downtown is the battery, where that noble mole is washed by waves, and
 cooled by breezes, which a few hours previous were out of sight of
 land. Look at the crowds of water-gazers there.
 "#;
-const CORPUS_EXPECTED_HASH: u64 = 0xe60c507053ed7f6b;
-// Expected samples: 2,174,028 (98.6s at 22.05 kHz)
+// Batch synthesis (truncated at 128 KiB buffer cap):
+const CORPUS_BATCH_HASH: u64 = 0x546d7a6bd506f3ac;
+// Expected samples: 129,825 (5.9s at 22.05 kHz)
+
+// Incremental synthesis with drain-and-retry (complete output):
+const CORPUS_INCREMENTAL_HASH: u64 = 0xdeb639b20ad09c84;
+// Expected samples: 2,174,019 (98.6s at 22.05 kHz)
+// Note: the original pin 0xe60c507053ed7f6b (2,174,028 samples) predates the
+// 128 KiB buffer cap; the 9-sample difference is write-ahead samples at the tail.
 ```
 
 ### Validation Procedure

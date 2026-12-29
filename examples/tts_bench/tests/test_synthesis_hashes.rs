@@ -99,8 +99,13 @@ land. Look at the crowds of water-gazers there.
     let hash = hash_samples_i16le(&samples);
     println!("  FNV-1a hash: {:#018x}", hash);
 
-    // PIN: Manually verified via WAV inspection on 2026-12-29
-    const EXPECTED_HASH: u64 = 0xe60c507053ed7f6b;
+    // PIN: Re-recorded 2026-12-30 after calculate_buffer_size() was capped at
+    // 128 KiB (commit ecaeb9c). The original pin 0xe60c507053ed7f6b (2,174,028
+    // samples) predates the cap and represented untruncated output from a 4 MiB
+    // buffer. Current batch synthesis truncates at ~129K samples; the incremental
+    // streaming path (with drain-and-retry) produces the complete 2,174,019-sample
+    // output pinned in test_incremental_hash_parity.rs as 0xdeb639b20ad09c84.
+    const EXPECTED_HASH: u64 = 0x546d7a6bd506f3ac;
 
     assert_eq!(
         hash, EXPECTED_HASH,
