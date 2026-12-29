@@ -237,6 +237,128 @@ This implementation is successful when:
 4. ✅ Byte-exact equivalence verified against batch synthesis pins
 5. ✅ Real-time factor ≤ 1.0x confirmed via cycle counting
 
+## Audio Capture and Automated Analysis (Future Enhancement)
+
+### Current Limitation
+
+The current mGBA test runner (`mgba-test-runner`) does not support audio capture. Validation relies on:
+1. **Automated**: FNV-1a hash comparison against pinned reference hashes (byte-exact equivalence)
+2. **Manual**: Human listening on mGBA or cartridge hardware for glitches, gaps, quality
+
+### Desired Capability
+
+Automatic extraction of audio output from ROM execution to WAV file for automated analysis:
+- Detect glitches, clicks, pops via signal analysis
+- Measure silence/gaps between phrases
+- Verify waveform matches expected envelope
+- Enable regression testing without manual listening
+
+### Implementation Options
+
+#### Option 1: mGBA Lua Scripting API
+Use mGBA's built-in Lua scripting to capture audio buffer data:
+```lua
+-- Hypothetical Lua script to capture audio
+local audio_data = {}  -- Collect samples
+function frame_callback()
+    -- Read FIFO_A register or internal audio buffer
+    local samples = memory.readforeach(0x040000A0, 512)
+    table.insert(audio_data, samples)
+end
+-- Write to WAV file at end
+```
+**Pros**: No ROM modification needed, works with standard mGBA  
+**Cons**: Requires mGBA built with Lua support, may need custom build
+
+#### Option 2: ROM Modification for Audio Dump
+Modify TTS bench ROM to write audio samples to a debug output channel:
+```rust
+// In producer loop, after synthesizing each chunk
+for &sample in &samples {
+    // Normal path: push to ring buffer for playback
+    feed.push_sample(sample);
+    
+    // Debug path: accumulate for dump
+    if DEBUG_AUDIO_DUMP {
+        audio_dump_buffer.push(sample);
+    }
+}
+
+// At end of synthesis, write dump via mGBA IO interface
+if DEBUG_AUDIO_DUMP {
+    mgba_io_write_wav(&audio_dump_buffer, "output.wav");
+}
+```
+**Pros**: Full control over what's captured, works with any emulator  
+**Cons**: Requires ROM rebuild for each test, adds debug code to production path
+
+#### Option 3: Debugger-Based Memory Extraction
+Use mGBA debugger or gdb stub to extract audio memory after synthesis:
+```bash
+# Run ROM to completion
+mgba-test-runner tts-bench.gba
+
+# Attach debugger and dump audio buffer region
+gdb -ex "target remote localhost:2345" \
+    -ex "dump binary memory audio_dump.bin 0x02000000 0x02004000" \
+    -ex "detach"
+
+# Convert raw samples to WAV
+python3 scripts/raw_to_wav.py audio_dump.bin output.wav
+```
+**Pros**: No ROM modification, captures exact memory state  
+**Cons**: Requires debugger support, complex setup, platform-specific
+
+#### Option 4: Alternative Emulator with Audio Capture
+Use an emulator that natively supports audio recording:
+- **VisualBoyAdvance-M**: Has audio recording feature
+- **SameBoy**: Supports audio dump on some platforms  
+- **RetroArch cores**: Various cores support audio recording via netplay/record features
+
+**Pros**: Leverages existing emulator features  
+**Cons**: May not match mGBA timing/behavior exactly, requires separate toolchain
+
+### Recommended Approach
+
+**Short-term**: Continue with current approach (hash validation + manual listening)  
+**Medium-term**: Implement Option 2 (ROM modification) for TTS bench specifically  
+**Long-term**: Evaluate Option 1 (Lua API) if standard mGBA gains audio capture support
+
+### Automated Analysis Pipeline (Once Audio Capture Exists)
+
+```python
+# Hypothetical analysis script
+def analyze_audio(wav_path: Path, reference_wav: Path):
+    """Analyze captured audio for quality issues."""
+    
+    test_samples = load_wav(wav_path)
+    ref_samples = load_wav(reference_wav)
+    
+    # Check 1: Length match (within tolerance)
+    assert abs(len(test_samples) - len(ref_samples)) < len(ref_samples) * 0.05
+    
+    # Check 2: No excessive silence gaps
+    silence_regions = detect_silence(test_samples, threshold=-40dB)
+    max_gap = max((end - start) for start, end in silence_regions)
+    assert max_gap < expected_max_gap  # e.g., 100ms between words
+    
+    # Check 3: No clipping/distortion
+    peak_level = np.max(np.abs(test_samples))
+    assert peak_level < 32767 * 0.95  # Allow 5% headroom
+    
+    # Check 4: Waveform correlation with reference
+    correlation = np.corrcoef(test_samples, ref_samples)[0, 1]
+    assert correlation > 0.95  # High similarity expected
+    
+    # Check 5: Spectral analysis (optional)
+    test_spectrum = compute_fft(test_samples)
+    ref_spectrum = compute_fft(ref_samples)
+    spectral_distance = compute_spectral_distance(test_spectrum, ref_spectrum)
+    assert spectral_distance < threshold
+```
+
+This pipeline would enable fully automated regression testing for audio quality, complementing the existing hash-based byte-exact validation.
+
 ## References
 
 - Previous investigation: PRs #344-#354 (all closed as inadequate)
@@ -244,6 +366,7 @@ This implementation is successful when:
 - Renderer implementation: `crates/sam-lite/src/renderer/mod.rs`
 - Hash validation tests: `examples/tts_bench/tests/test_synthesis_hashes.rs`
 - TTS plan of record: `examples/tts_bench/TTS_PLAN.md`
+- Audio capture placeholder: `examples/tts_bench/scripts/validate_rom_audio.py`
 
 ## Next Steps
 
