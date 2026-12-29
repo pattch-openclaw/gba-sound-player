@@ -1,10 +1,198 @@
 # TTS Plan of Record
 
 **Status**: Active  
-**Date**: 2026-12-27 (revised — SAM-first direction)  
+**Date**: 2026-12-30 (revised — resumable synthesis ladder)  
 **Scope**: All TTS work in this repository — engine integration, audio output, benchmarking, optimization
 
 This is the **single plan of record** for TTS work. It consolidates the threads that were previously scattered across multiple documents.
+
+---
+
+## Current Focus: Resumable Synthesis Rearchitecting (PR Ladder)
+
+**Goal**: Enable streaming TTS synthesis where audio can be generated in chunks, suspended, and resumed seamlessly — making concurrent playback (synthesize while playing) possible without audio divergence.
+
+**Why this matters**: The current `speak_limited()` restarts synthesis from scratch on each call. For texts like "Test", this produces **different audio** partway through (593 mismatches starting at sample 5,243), not just truncated audio. This breaks the producer/consumer design: chunking the same text into successive calls doesn't reproduce what batch synthesis produces.
+
+**Verification strategy**: FNV-1a hash pins provide deterministic falsification. Each PR in the ladder must pass existing hash tests before proceeding. No manual audio validation needed until final proof-of-concept.
+
+### The Ladder: Six PRs, Each Verifiable
+
+#### **PR 1: Instrument `process_frames` state tracking** (Investigation)
+
+**Goal**: Identify exactly which state variables diverge between `render()` and `render_limited()` for "Test".
+
+**Changes**:
+- Add debug logging to `process_frames()` that dumps state at frame boundaries:
+  - `position`, `old_timetable_index`, `pos` (frame index)
+  - `phase1`, `phase2`, `phase3` (formant oscillators)
+  - `glottal_pulse`, `mem38`, `speed_counter`
+- Create a test that runs both paths on "Test" and compares state dumps
+- Find the **first frame** where state diverges
+
+**Decision point**: What differs?
+- **If phases differ**: The formant oscillators aren't being initialized identically → fix initialization
+- **If timetable index differs**: The write pattern is out of sync → fix buffer sizing or position tracking  
+- **If frame index (`pos`) differs**: Frame skipping or duplication → fix loop logic
+- **If all state matches but output differs**: Bug in `render_sample()` or downstream
+
+**Success criterion**: A written diagnosis naming the exact variable(s) and why they diverge.
+
+**Falsifier**: If state is identical at every frame but output still differs, the bug is in sample generation, not state management — pivot to investigating `render_sample_inner()`.
+
+---
+
+#### **PR 2: Extract synthesis state into a struct** (Refactor)
+
+**Goal**: Make the incremental renderer's state explicit and portable.
+
+**Changes**:
+- Create `SynthesisState` struct containing all mutable accumulators from `process_frames`:
+  ```rust
+  struct SynthesisState {
+      speed_counter: u8,
+      phase1: i32,
+      phase2: i32,
+      phase3: i32,
+      last_sample_offset: usize,
+      pos: usize,
+      frame_count: usize,
+      old_timetable_index: usize,
+      glottal_pulse: isize,
+      mem38: isize,
+  }
+  ```
+- Refactor `process_frames` to take `&mut SynthesisState` instead of local variables
+- Ensure `render()` and `render_limited()` both use the same state extraction logic
+
+**Decision point**: Does this change any output?
+- **If hashes unchanged**: ✅ Safe refactor, proceed to PR 3
+- **If hashes changed**: ❌ State extraction missed something → revisit PR 1 diagnosis
+
+**Success criterion**: All existing hash pins still pass (`make tts-test-host`).
+
+**Falsifier**: Any hash change means the refactor altered synthesis behavior — reject and debug.
+
+---
+
+#### **PR 3: Make `render_limited` a true prefix of `render`** (Core fix)
+
+**Goal**: Ensure that for any text, `speak_limited(text, ..., n)` produces the first *n* samples of `speak(text, ...)`.
+
+**Changes**:
+- Modify `render_limited()` to call the same synthesis routine as `render()`, but with an early-stop condition based on sample count
+- The only difference: `render()` runs to completion, `render_limited()` stops when `output.position / 50 >= max_samples`
+- Remove the separate buffer sizing logic — both paths use identical allocation strategy
+
+**Decision point**: Do "Test" and other problematic texts now match?
+- **If all test cases pass**: ✅ Core issue solved, proceed to PR 4
+- **If still mismatches**: ❌ State extraction incomplete → return to PR 1/2
+
+**Success criterion**: 
+```rust
+let full = sam_lite::speak("Test", ...).unwrap();
+let limited = sam_lite::speak_limited("Test", ..., full.len()).unwrap();
+assert_eq!(full, limited); // Must pass for ALL test texts
+```
+
+**Falsifier**: Any mismatch means the two paths still aren't equivalent.
+
+---
+
+#### **PR 4: Add incremental synthesis API** (Enable streaming)
+
+**Goal**: Expose a public API for resumable synthesis that preserves state between calls.
+
+**Changes**:
+- Create `IncrementalRenderer` struct that holds `SynthesisState` and prepared frames
+- Add methods:
+  ```rust
+  impl IncrementalRenderer {
+      pub fn new(text: &str, pitch: u8, mouth: u8, throat: u8, speed: u8) -> Self;
+      pub fn render_chunk(&mut self, max_samples: usize) -> Vec<i16>;
+      pub fn is_finished(&self) -> bool;
+  }
+  ```
+- Each `render_chunk()` call resumes from saved state and produces up to `max_samples`
+- Document the contract: successive calls produce contiguous audio with no gaps or repeats
+
+**Decision point**: Does chunked synthesis match batch synthesis?
+- **If yes**: ✅ Streaming works, proceed to PR 5
+- **If no**: ❌ State isn't being preserved correctly → debug state persistence
+
+**Success criterion**:
+```rust
+let mut renderer = IncrementalRenderer::new("Call me Ishmael.", ...);
+let mut chunks = vec![];
+while !renderer.is_finished() {
+    chunks.push(renderer.render_chunk(4096));
+}
+let streamed: Vec<i16> = chunks.concat();
+let batch = sam_lite::speak("Call me Ishmael.", ...).unwrap();
+assert_eq!(streamed, batch);
+```
+
+**Falsifier**: Any difference between streamed and batch output.
+
+---
+
+#### **PR 5: Integrate incremental renderer into ROM producer** (ROM integration)
+
+**Goal**: Replace `speak_limited()` calls in the ROM with `IncrementalRenderer` for true concurrent playback.
+
+**Changes**:
+- Update `examples/tts_bench/src/main.rs` to use `IncrementalRenderer`
+- Producer loop: synthesize chunk → push to ring → drain via DMA → repeat
+- Ensure memory budget: renderer state + ring buffer fits in EWRAM/IWRAM constraints
+
+**Decision point**: Does the ROM now produce correct audio?
+- **If yes**: ✅ Concurrent playback works, proceed to PR 6
+- **If no**: ❌ Integration bug or memory issue → debug with cycle counter and stack probe
+
+**Success criterion**:
+```bash
+make tts-bench-rom TTS_BACKEND=sam
+timeout -k 5 30 mgba-test-runner tts-bench-sam.gba | grep "verdict PASSED"
+```
+
+**Falsifier**: Stack overflow, audio glitches, or hash mismatch vs host reference.
+
+---
+
+#### **PR 6: Extend hash validation to streaming paths** (Final verification)
+
+**Goal**: Prove that streaming synthesis produces identical output to batch synthesis, end-to-end.
+
+**Changes**:
+- Add test that synthesizes corpus text in chunks via `IncrementalRenderer`
+- Concatenate chunks and compute FNV-1a hash
+- Compare against pinned batch hash (`0xe60c507053ed7f6b`)
+- Add ROM-side test that captures synthesized audio and compares hashes
+
+**Decision point**: Are all hashes matching?
+- **If yes**: ✅ Rearchitecting complete, streaming is production-ready
+- **If no**: ❌ Divergence somewhere → trace back through the ladder
+
+**Success criterion**: All three pinned hashes ("Hello", sentence, corpus) match between:
+1. Host batch synthesis (`speak()`)
+2. Host streaming synthesis (`IncrementalRenderer`)
+3. ROM synthesis (via mGBA output capture)
+
+**Falsifier**: Any hash mismatch at any stage.
+
+---
+
+### Risk Assessment
+
+**High-risk steps**:
+- PR 1: If state divergence isn't obvious from logging, may need deeper instrumentation
+- PR 3: If the two paths can't be unified without breaking existing behavior
+
+**Mitigation**: Each PR has a clear falsifier. If a step fails, stop and diagnose before proceeding. The ladder is designed so each PR builds on verified ground.
+
+**Estimated effort**: 2–4 days focused work, assuming no unexpected complications in PR 1.
+
+**Fallback if rearchitecting proves too complex**: Keep `speak()` for batch synthesis (already validated), and accept that long texts must be synthesized whole rather than streamed. This sacrifices concurrent playback but preserves correctness.
 
 ---
 
