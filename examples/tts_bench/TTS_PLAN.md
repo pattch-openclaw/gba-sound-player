@@ -8,6 +8,80 @@ This is the **single plan of record** for TTS work. It consolidates the threads 
 
 ---
 
+## Synthesis Validation Infrastructure (2026-12-29)
+
+**Status**: ✅ Complete - PR #342  
+**Purpose**: Deterministic validation of TTS synthesis output using FNV-1a hashing
+
+### Overview
+
+Following the same pattern used for FLAC and ULI2 decode validation, we now use **FNV-1a 64-bit hashes** to deterministically validate TTS synthesis output. This provides:
+
+1. **Byte-exact verification**: Same input → same hash (or different = bug)
+2. **Fast validation**: Hash computation is instant vs listening to audio
+3. **ROM comparison**: Can compare host-side synthesis to ROM output
+4. **Regression detection**: Any change in synthesis behavior changes the hash
+
+### Pinned Reference Hashes
+
+Manually verified via WAV inspection:
+
+- **"Hello"**: `0x405c91519386e5ab` (9,242 samples, 419ms)
+- **Sentence**: `0xd4c401ab8c3a3d6a` (23,715 samples, 1075ms)  
+- **Corpus**: `0xe60c507053ed7f6b` (2,174,028 samples, 98.6s)
+
+### Validation Results
+
+**Host-side synthesis**: ✅ Validated against pinned hashes  
+**ROM synthesis**: ⚠️ Mismatch detected (different from host)
+
+The mismatch indicates `speak_limited()` produces different output than `speak()`. This is exactly what the validation infrastructure is designed to catch. Future work can investigate whether this is expected behavior or needs fixing.
+
+### Key Fixes Enabled by Validation
+
+1. **Buffer size cap**: Reduced from 4 MiB → 128 KiB (GBA has only 256 KB EWRAM)
+2. **Leading silence removal**: Skip initial ~833 samples of silence
+3. **Sentence-level splitting**: Natural prosody instead of robotic word-by-word
+4. **Dynamic buffer sizing**: Scale with phoneme lengths and speed parameter
+
+### Usage
+
+**Verify host-side synthesis hasn't changed**:
+```bash
+cd /tmp/tts-test
+cargo test --test test_synthesis_hashes
+```
+
+**Check ROM output hash**:
+```bash
+make tts-bench-hello-rom
+timeout -k 5 30 mgba-test-runner tts-bench-hello.gba | grep hash
+```
+
+**Generate reference WAVs for manual inspection**:
+```bash
+python3 scripts/generate_reference_wavs.py
+aplay /tmp/hello_test.wav
+```
+
+### Files
+
+- `examples/tts_bench/src/audio_hash.rs` - FNV-1a hashing module
+- `examples/tts_bench/tests/test_synthesis_hashes.rs` - Hash pinning tests
+- `examples/tts_bench/findings/HASH-VALIDATION-FINDINGS.md` - Complete findings and analysis
+- `scripts/generate_reference_wavs.py` - Reference WAV generation
+- `scripts/validate_rom_audio.py` - ROM validation script (placeholder)
+
+### Future Work
+
+1. **Investigate ROM-host mismatch**: Determine if `speak_limited()` vs `speak()` difference is expected or needs fixing
+2. **Implement audio capture from mGBA**: Enable fully automated ROM validation
+3. **Add to CI pipeline**: Run hash validation automatically on commits once ROM path is stable
+
+See `findings/HASH-VALIDATION-FINDINGS.md` for complete technical details, root cause analyses, and implementation notes.
+
+---
+
 ## Memory Sensitivity: Critical Constraint
 
 **The TTS audiobook player will be based on the album player code and must follow its explicit IWRAM management patterns.**
