@@ -1188,3 +1188,39 @@ The DMA feeder should already be draining the ring. Verify it's connected to FEE
 - Compression/encoding of synthesized audio
 
 This revised PR D focuses on proving the core architecture works end-to-end with realistic content, which is the critical next step after PR C's synthesis-level fixes.
+
+---
+
+## PR D Close-Out: Architectural Blocker Discovered (2026-12-30)
+
+### What We Tried
+Implementing the ring buffer streaming pattern (matching ULI2/FLAC decode) with IncrementalRenderer to enable novel-length TTS synthesis.
+
+### What We Found
+The current `IncrementalRenderer` API has a fundamental architectural issue that prevents proper ring buffer integration:
+
+**Problem**: The sample extraction logic uses position-based tracking (`buffer[start_position/50..end_position/50]`) which reads beyond where synthesis has actually written data when used in a producer/consumer loop. This causes massive overshoot (311K samples produced vs 129K expected for the same text).
+
+**Root Cause**: `IncrementalRenderer` was designed assuming it would synthesize into one large buffer that grows with content, not into a fixed-size ring that gets refilled. The position tracking doesn't account for the ring buffer's wrap-around behavior or the fact that old data gets overwritten.
+
+### Why This Blocks PR D
+We cannot integrate IncrementalRenderer into the ROM producer loop until this issue is resolved. The minimum chunk size fix (PR C) works for direct synthesis calls, but not for the streaming pattern required for novel-length texts.
+
+### Required Architectural Changes
+To support proper ring buffer streaming, IncrementalRenderer needs one of:
+
+1. **Rewrite sample extraction**: Track actual samples written vs requested, handle partial frames correctly
+2. **Change to write-through mode**: Synthesize directly into caller-provided buffer instead of internal buffer
+3. **Add explicit drain/refill API**: Separate synthesis state from output buffering
+
+None of these are simple fixes — they require redesigning how IncrementalRenderer manages its output.
+
+### Current Status
+- ✅ PR C: Minimum chunk size enforcement works for short texts and sentences
+- ❌ PR D: Ring buffer integration blocked on architectural redesign
+- ⏸️ Full corpus streaming: Deferred until IncrementalRenderer is rearchitected
+
+### Recommendation
+Close PR D as "blocked" and create a separate issue/PR for rearchitecting IncrementalRenderer to support proper streaming patterns. The current API is suitable for batch synthesis and short-text streaming, but not for novel-length content with constant memory footprint.
+
+The diagnosis-first ladder successfully identified the root cause (frame/timetable alignment) and implemented a targeted fix (minimum chunk size). The remaining work requires architectural changes beyond the scope of synthesis-level fixes.
