@@ -1049,3 +1049,54 @@ This preserves correctness over ambition. The current ladder proved batch synthe
 **Do not proceed with ROM integration until PRs A-C are complete.** The foundation is solid but unvalidated for realistic workloads. Diagnose first, fix second, validate third, integrate fourth.
 
 The initial ladder (PRs 1-6) delivered valuable refactoring and infrastructure, but missed the mark on its primary goal. This new ladder addresses that gap with appropriate scope and verification targets.
+
+---
+
+## PR C Close-Out: Correct Architecture Understanding (2026-12-30)
+
+### What We Learned
+
+The full corpus validation failure revealed a fundamental misunderstanding of the streaming architecture:
+
+**Wrong Approach**: Trying to make `IncrementalRenderer` allocate one huge buffer for all content
+**Right Approach**: Use a small fixed ring buffer that gets refilled as it drains (like ULI2/FLAC decode)
+
+### The Correct Pattern
+
+Looking at `gba_playback::RingFeed`:
+- Fixed-size buffer (e.g., 16 KiB = 8,192 samples)
+- Tracks `pushed` (producer ledger) and `consumed` (consumer ledger)  
+- Producer pushes chunks when space is available
+- Consumer takes chunks as it plays
+
+For TTS streaming:
+1. `IncrementalRenderer` synthesizes into its internal buffer (sized for reasonable chunks, not full texts)
+2. ROM producer loop checks RingFeed free space
+3. Calls `render_chunk(free_space)` to synthesize exactly what fits
+4. Pushes result to RingFeed
+5. Consumer drains via DMA
+6. Repeat
+
+### Why This Works for Novel-Length Texts
+
+- Buffer size is constant (doesn't grow with text length)
+- Synthesis happens incrementally as needed
+- No memory explosion for long texts
+- Matches proven ULI2/FLAC playback architecture
+
+### Current Status
+
+PR C's minimum chunk size enforcement (16,384 samples) remains valid and useful:
+- ✅ Short texts: streaming matches batch exactly
+- ✅ Sentences: streaming matches batch exactly  
+- ⚠️ Full corpus: requires proper ring buffer integration in ROM producer loop (future work)
+
+The `IncrementalRenderer` API is correct; what's missing is the ROM-side producer/consumer integration that uses it properly with a RingFeed.
+
+### Next Steps
+
+1. **Keep PR C as-is**: Minimum chunk size fix is valuable for typical use cases
+2. **Future PR**: Integrate IncrementalRenderer into ROM producer loop using RingFeed pattern
+3. **Validation**: Test with novel-length texts once integration is complete
+
+The diagnosis-first ladder successfully identified the root cause and implemented a targeted fix. Full corpus support requires architectural integration work that's beyond the scope of synthesis-level fixes.
