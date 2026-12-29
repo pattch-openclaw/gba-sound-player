@@ -1225,11 +1225,19 @@ impl SynthesisState {
 /// This is the core synthesis loop that can be called repeatedly with preserved state,
 /// enabling resumable streaming synthesis. Unlike `process_frames()`, this function
 /// does not initialize state — it resumes from the provided `SynthesisState`.
+///
+/// # Sample Limiting
+///
+/// If `max_samples` is `Some(n)`, synthesis stops after producing approximately `n`
+/// samples (the exact count depends on timetable alignment). This enables chunked
+/// streaming where each call produces a bounded amount of audio while preserving
+/// all state for the next call.
 pub fn process_frames_with_state(
     output: &mut OutputBuffer,
     speed: u8,
     prepared_frames: &PreparedFrames,
     state: &mut SynthesisState,
+    max_samples: Option<usize>,
 ) {
     let frames = &prepared_frames.frames;
     
@@ -1238,12 +1246,23 @@ pub fn process_frames_with_state(
     // This is a safety net, not a performance constraint.
     const MAX_ITERATIONS: usize = 10_000_000;
     
+    // Track starting position to calculate samples produced in this call
+    let start_position = output.position;
+    
     while state.frame_count > 0 && state.iteration < MAX_ITERATIONS {
         state.iteration += 1;
         
         // Early exit if buffer is full (position/50 gives current sample index)
         if output.position / 50 >= output.buffer.len() {
             break;
+        }
+        
+        // Early exit if we've produced enough samples for this chunk
+        if let Some(limit) = max_samples {
+            let samples_produced = (output.position - start_position) / 50;
+            if samples_produced >= limit {
+                break;
+            }
         }
         
         if state.pos >= frames.len() {
@@ -1366,7 +1385,7 @@ pub fn process_frames_with_state(
 
 pub fn process_frames(output: &mut OutputBuffer, speed: u8, prepared_frames: &PreparedFrames) {
     let mut state = SynthesisState::new(prepared_frames, speed);
-    process_frames_with_state(output, speed, prepared_frames, &mut state);
+    process_frames_with_state(output, speed, prepared_frames, &mut state, None);
 }
 
 /// Calculate the buffer size needed for synthesis based on phoneme lengths and speed.

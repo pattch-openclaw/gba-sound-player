@@ -91,6 +91,7 @@ impl IncrementalRenderer {
             self.speed,
             &self.prepared_frames,
             &mut self.state,
+            Some(max_samples),
         );
         
         // Calculate how many new samples were produced
