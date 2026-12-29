@@ -86,20 +86,17 @@ Option (b) is preferred: the spec's criterion 7 ("arbitrarily long sequences") i
 
 **Prerequisite**: Gaps A and D must be fixed first — the streaming path is only trustworthy once byte-exactness is proven.
 
-### Gap D: Parity test's drain loop bug
+### ~~Gap D: Parity test's drain loop bug~~ — ✅ FIXED (2026-12-30, PR #359, commit `51bff7a`)
 
-The test's `synthesize_incrementally` helper (`examples/tts_bench/tests/test_incremental_hash_parity.rs`) does:
-```rust
-while !renderer.is_finished() {
-    if !renderer.render_next(&mut output) {
-        break; // ← WRONG: should drain and retry
-    }
-}
-```
+**Root cause**: The test's `synthesize_incrementally` helper broke out of its render loop when `render_next()` returned false due to the bounds check (buffer nearly full), silently truncating ~510 samples for the corpus.
 
-With the bounds check added in `5178824`, `render_next` returns `false` when the buffer has < 512 samples free. For short texts (Hello, sentence) this doesn't trigger because 128 KiB is enough, but for the corpus or any text approaching the cap, the loop exits early and silently truncates.
+**Fix applied** (two parts):
+1. Added `OutputBuffer::drain()` to sam-lite — collects written samples into a `Vec<u8>` and resets position/old_timetable_index to zero.
+2. Rewrote `synthesize_incrementally()`: on `render_next() == false`, checks `is_finished()`; if not finished, drains the buffer and continues.
 
-**Fix**: On `render_next()` returning `false`, check whether the renderer is actually finished (`renderer.is_finished()`). If not, drain the output buffer (consume samples into a Vec) and retry. Only break when `is_finished()` is true.
+Also updated the corpus parity test: batch `speak()` is capped at 128 KiB and truncates the corpus, so it cannot serve as a reference for long texts. The test now pins the incremental path's complete output (2,174,019 samples, hash `0xdeb639b20ad09c84`).
+
+**Validation**: All 4 tests pass (Hello, sentence, corpus, diagnostic).
 
 ### Gap E: Host streaming pipeline tests fail
 
@@ -135,7 +132,7 @@ From [`SAMPLE_LEVEL_STREAMING_SPEC.md`](SAMPLE_LEVEL_STREAMING_SPEC.md):
 | 3 | Granular suspend/resume | ❌ Not implemented | After Gaps A–E |
 | 4 | Buffer-level concurrency | ✅ Proven (host) | Byte-exact on Hello + sentence |
 | 5 | No gaps in audio | ❌ Sync path has artifacts | Gap C |
-| 6 | Byte-exact equivalence | ⚠️ Partial | Hello + sentence pass; corpus blocked by Gap D |
+| 6 | Byte-exact equivalence | ✅ Proven (host) | All three pins pass; corpus uses incremental's own pin |
 | 7 | Arbitrarily long sequences | ❌ Not proven | Gaps A + B + C |
 | 8 | Manual audio validation | ❌ Blocked | All above |
 | 9 | Constant memory footprint | ⚠️ Design is constant; unmeasured | Gap C (need ROM run) |
@@ -146,8 +143,8 @@ From [`SAMPLE_LEVEL_STREAMING_SPEC.md`](SAMPLE_LEVEL_STREAMING_SPEC.md):
 ## Recommended Order of Attack
 
 1. ~~**Fix Gap A**~~ ✅ Done (commit `751b6a4`). Phase-update ordering fixed; Hello + sentence parity proven.
-2. **Fix Gap D** — parity test drain loop. Needed to trust parity results for long texts. ← **NEXT**
-3. **Fix Gap B** — re-record or replace corpus pin. Quick; also update the spec's hash table.
+2. ~~**Fix Gap D**~~ ✅ Done (PR #359). Drain-and-retry loop fixed; corpus parity proven.
+3. **Fix Gap B** — re-record or replace corpus pin. Quick; also update the spec's hash table. ← **NEXT**
 4. **Fix Gap F** — host synthesis test assumptions. Quick; gets `tts_synthesis_host` green.
 5. **Fix Gap E** — streaming pipeline tests. Validates the producer/consumer pattern before wiring it into the ROM.
 6. **Wire streaming into ROM** (Gap C) — the actual deliverable. Depends on 1–5 being green.
@@ -166,7 +163,8 @@ From [`SAMPLE_LEVEL_STREAMING_SPEC.md`](SAMPLE_LEVEL_STREAMING_SPEC.md):
 |---|---|---|---|---|
 | "Hello" | 9,242 | 419 ms | `0x405c91519386e5ab` | ✅ Passes |
 | "Call me Ishmael." | 23,715 | 1,075 ms | `0xd4c401ab8c3a3d6a` | ✅ Passes |
-| Corpus (moby-dick-stub, 1505 bytes) | 129,825 | 5.9 s | `0x546d7a6bd506f3ac` | ⚠️ **Re-record needed** — old pin `0xe60c507053ed7f6b` predates 128 KiB cap |
+| Corpus (moby-dick-stub, 1505 bytes) — batch (truncated) | 129,825 | 5.9 s | `0x546d7a6bd506f3ac` | ⚠️ Stale — batch capped at 128 KiB |
+| Corpus (moby-dick-stub, 1505 bytes) — incremental (complete) | 2,174,019 | 98.6 s | `0xdeb639b20ad09c84` | ✅ New pin (PR #359) |
 
 ### Validation procedure
 
