@@ -1459,6 +1459,159 @@ mod rom {
             agb::println!("[tts-bench] feeder served {} chunks", served);
         } // end cfg(not(backend-sam))
 
+        // --- SAM streaming playback: GenericTtsBackend ring → FIFO bridge (C2a) ---------------
+        // Polling-only: pull_frame() synthesizes into the generic backend's internal ring,
+        // then we bridge samples into the static FEED ring for DMA. No IRQs, no concurrency
+        // primitives — sequential polling with explicit bridging. C2b will overlap synthesis
+        // and DMA drain; this step just proves the data path works end-to-end.
+        #[cfg(feature = "backend-sam-streaming")]
+        {
+            use tts_bench::probe::{Backend as _, TtsSource as _};
+            use tts_bench::voice_config;
+
+            let config = voice_config::current_voice_config();
+
+            #[cfg(not(feature = "tts-corpus-text"))]
+            const STREAM_TEXT: &str = match option_env!("TTS_SAM_TEXT") {
+                Some(s) => s,
+                None => "Hello",
+            };
+            #[cfg(feature = "tts-corpus-text")]
+            const STREAM_TEXT: &str = tts_bench::corpus::TEXT;
+
+            agb::println!(
+                "[tts-bench] sam-streaming: starting playback for '{}' (speed={} pitch={})",
+                STREAM_TEXT,
+                config.speed,
+                config.pitch
+            );
+
+            // Reset ring state.
+            critical_section::with(|cs| {
+                FEED.borrow_ref_mut(cs).reset();
+                *FINISHED.borrow_ref_mut(cs) = false;
+                *SERVED.borrow_ref_mut(cs) = 0;
+            });
+
+            let mut source = ActiveBackend::new_source();
+            if let Err(e) = source.feed(STREAM_TEXT) {
+                agb::eprintln!("[tts-bench] sam-streaming: feed failed: {:?}", e);
+                gfx.set_background_palette_colour(0, 0, COLOR_FAIL);
+            } else {
+                let mut staging = [0i16; PULL_BATCH];
+                let mut total_pushed = 0usize;
+                let mut pulls = 0u32;
+
+                // Prime the FEED ring with initial samples before arming DMA.
+                // pull_frame() synthesizes into the generic backend's internal ring;
+                // we bridge those samples into FEED until we have enough for one chunk.
+                let mut primed = 0usize;
+                while primed < CHUNK {
+                    let n = match source.pull_frame(&mut staging) {
+                        Ok(0) => break,
+                        Ok(n) => n,
+                        Err(_) => break,
+                    };
+                    for j in 0..n {
+                        let sample_byte = ((staging[j] as i32 >> 8) + 128) as u8;
+                        critical_section::with(|cs| {
+                            let mut feed = FEED.borrow_ref_mut(cs);
+                            let _ = feed.push_bytes(&[sample_byte], &[sample_byte]);
+                        });
+                    }
+                    primed += n;
+                }
+
+                // Register ISR handler for DMA drain.
+                let _handler = unsafe { add_interrupt_handler(Interrupt::Timer1, feeder) };
+
+                // Arm the audio chain.
+                if !prime() {
+                    agb::eprintln!("[tts-bench] sam-streaming: FAIL prime");
+                    gfx.set_background_palette_colour(0, 0, COLOR_FAIL);
+                } else {
+                    enable_sound();
+                    clear_timer1_if();
+                    let mut timers = unsafe { gba.timers.all_timers() };
+                    arm_audio_chain(&mut timers, &CHAIN);
+
+                    // Polling loop: pull from generic backend, bridge to FEED ring.
+                    loop {
+                        if source.is_finished() {
+                            break;
+                        }
+
+                        let n = match source.pull_frame(&mut staging) {
+                            Ok(0) => {
+                                // Nothing ready; yield and retry.
+                                gfx.frame().commit();
+                                continue;
+                            }
+                            Ok(n) => n,
+                            Err(e) => {
+                                agb::eprintln!(
+                                    "[tts-bench] sam-streaming: pull_frame error: {:?}",
+                                    e
+                                );
+                                break;
+                            }
+                        };
+
+                        // Convert i16 → u8 (silence=128) and push to FEED ring.
+                        let mut offset = 0;
+                        while offset < n {
+                            let batch = (n - offset).min(256);
+                            let mut fifo_l = [0u8; 256];
+                            let mut fifo_r = [0u8; 256];
+
+                            for j in 0..batch {
+                                let sample_byte = ((staging[offset + j] as i32 >> 8) + 128) as u8;
+                                fifo_l[j] = sample_byte;
+                                fifo_r[j] = sample_byte;
+                            }
+
+                            // Wait until FEED ring has room.
+                            loop {
+                                let free =
+                                    critical_section::with(|cs| FEED.borrow_ref(cs).free_samples());
+                                if free >= batch {
+                                    critical_section::with(|cs| {
+                                        let mut feed = FEED.borrow_ref_mut(cs);
+                                        let _ = feed.push_bytes(&fifo_l[..batch], &fifo_r[..batch]);
+                                    });
+                                    break;
+                                }
+                                gfx.frame().commit();
+                            }
+
+                            offset += batch;
+                            total_pushed += batch;
+                        }
+
+                        pulls += 1;
+                        gfx.frame().commit();
+                    }
+
+                    agb::println!(
+                        "[tts-bench] sam-streaming: complete — {} samples pushed in {} pulls",
+                        total_pushed,
+                        pulls
+                    );
+
+                    // Wait for DMA to drain.
+                    for _ in 0..14 {
+                        gfx.frame().commit();
+                    }
+                    let served = critical_section::with(|cs| *SERVED.borrow_ref_mut(cs));
+                    agb::println!("[tts-bench] sam-streaming: feeder served {} chunks", served);
+
+                    teardown_audio();
+                    gfx.set_background_palette_colour(0, 0, COLOR_PASS);
+                    agb::eprintln!("[tts-bench] PASS — backend=sam-streaming");
+                }
+            }
+        } // end cfg(backend-sam-streaming)
+
         // --- SAM playback: concurrent synthesis via pre-buffering ------------------------------
         // Synthesizes text chunks ahead of playback using synchronous sam_lite::speak().
         // This creates natural concurrency: while chunk N plays, chunk N+1 synthesizes.

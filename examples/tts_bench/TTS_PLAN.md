@@ -92,11 +92,21 @@ Gap C is broken into four focused PRs, each independently reviewable:
   - Validate on host that wiring compiles and state machine transitions correctly (feed → render → drain → finished)
   - Mostly plumbing — no IRQ changes, no timing concerns yet
 
-- **C2: Integrate with ROM's DMA playback loop**
-  - Connect streaming backend output to existing FIFO/DMA mechanism
-  - Handle ring buffer ↔ FIFO boundary
-  - Validate on mGBA that audio plays continuously without inter-chunk gaps
-  - Where timing/concurrency bugs will surface
+- **C2: Integrate with ROM's DMA playback loop** (broken into three substeps)
+  - **C2a: Bridge generic backend ring → ROM FIFO (polling-only, no IRQs)**
+    - Add a drain function that moves samples from `GenericTtsBackend`'s internal ring into the ROM's existing FIFO buffer
+    - Call this drain in the main loop between `pull_frame()` calls — synthesis produces, then bridge to FIFO, then DMA plays
+    - No new IRQs, no timer changes, no concurrency primitives — sequential polling with explicit bridging
+    - Validate: mGBA runs without crashing, ring occupancy stays bounded, FIFO receives data
+  - **C2b: Overlap synthesis and DMA drain in the main loop**
+    - Restructure the main loop so that while DMA is draining the FIFO (timer-driven), the main loop calls `pull_frame()` to synthesize more samples into the ring
+    - First real behavioral change — audio should become continuous (no gaps between chunks)
+    - Still polling-based; overlap comes from the main loop doing both work between DMA periods
+    - Validate: continuous audio on mGBA, RTF measurable
+  - **C2c: Measure and tune timing**
+    - Add instrumented logging: ring occupancy over time, synthesis cycles per chunk, FIFO fill level at each DMA period
+    - Measure actual RTF on the streaming path; tune ring capacity/batch sizes/drain frequency if gaps appear
+    - Validate: RTF ≤ 1.0x confirmed, no underflows/overflows under load
 
 - **C3: Validate acceptance criteria on mGBA/hardware**
   - Criteria 1 (no glitches), 2 (concurrent synthesis + playback), 5 (no gaps), 7 (long sequences), 9 (constant memory)
@@ -164,12 +174,14 @@ From [`SAMPLE_LEVEL_STREAMING_SPEC.md`](SAMPLE_LEVEL_STREAMING_SPEC.md):
 3. ~~**Fix Gap B**~~ ✅ Done (PR #361). Corpus pin re-recorded; spec updated with batch + incremental hashes.
 4. ~~**Fix Gap E**~~ ✅ Done (PR #362). Streaming host tests fixed (ring buffer + batched push); all 7 pass.
 5. ~~**Fix Gap F**~~ ✅ Done (PR #363). Synthesis host tests fixed; all 10 pass.
-6. **C1: Wire streaming backend into feature-gated ROM path** ← **NEXT**. Host-testable plumbing; no IRQ/timing changes.
-7. **C2: Integrate with DMA playback loop** — connect to FIFO/DMA, validate on mGBA.
-8. **C3: Validate acceptance criteria on hardware** — criteria 1, 2, 5, 7, 8, 9, 10.
-9. **C4: Suspend/resume API** (criterion 3) — after C1–C3 are solid.
+6. ~~**C1: Wire streaming backend into feature-gated ROM path**~~ ✅ Done (PR #364). Feature-gated streaming path builds and runs on mGBA.
+7. **C2a: Bridge generic backend ring → ROM FIFO** ← **NEXT**. Polling-only plumbing; no IRQs.
+8. **C2b: Overlap synthesis and DMA drain** — first behavioral change; continuous audio.
+9. **C2c: Measure and tune timing** — RTF ≤ 1.0x confirmed.
+10. **C3: Validate acceptance criteria on hardware** — criteria 1, 2, 5, 7, 8, 9, 10.
+11. **C4: Suspend/resume API** (criterion 3) — after C1–C3 are solid.
 
-**Sequencing rule**: Each substep is a separate PR. C1 must be green on host before C2 touches hardware. C2 must produce continuous audio on mGBA before C3 validates criteria.
+**Sequencing rule**: Each substep is a separate PR. C2a must run on mGBA before C2b introduces concurrency. C2b must produce continuous audio before C2c tunes timing.
 
 ---
 
