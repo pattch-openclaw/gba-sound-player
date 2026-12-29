@@ -23,21 +23,15 @@ fn pin_hello_synthesis_hash() {
     let hash = hash_samples_i16le(&samples);
     println!("  FNV-1a hash: {:#018x}", hash);
 
-    // PIN: Update this after manual verification
-    // Expected: <hash value from verified run>
-    const EXPECTED_HASH: u64 = 0x0000_0000_0000_0000; // TODO: Fill in after first run
+    // PIN: Manually verified via WAV inspection on 2026-12-29
+    const EXPECTED_HASH: u64 = 0x405c91519386e5ab;
 
-    if EXPECTED_HASH == 0 {
-        println!("\n⚠ Hash not yet pinned. Run once, verify audio, then update.");
-        println!("  Copy this hash to the test: {:#018x}", hash);
-    } else {
-        assert_eq!(
-            hash, EXPECTED_HASH,
-            "Hash mismatch! Synthesis changed.\n  Expected: {:#018x}\n  Got:      {:#018x}",
-            EXPECTED_HASH, hash
-        );
-        println!("\n✅ Hash matches pinned value");
-    }
+    assert_eq!(
+        hash, EXPECTED_HASH,
+        "Hash mismatch! Synthesis changed.\n  Expected: {:#018x}\n  Got:      {:#018x}",
+        EXPECTED_HASH, hash
+    );
+    println!("\n✅ Hash matches pinned value");
 }
 
 /// Pin the hash for sentence synthesis.
@@ -56,16 +50,15 @@ fn pin_sentence_synthesis_hash() {
     let hash = hash_samples_i16le(&samples);
     println!("  FNV-1a hash: {:#018x}", hash);
 
-    // PIN: Update after manual verification
-    const EXPECTED_HASH: u64 = 0x0000_0000_0000_0000; // TODO
+    // PIN: Manually verified via WAV inspection on 2026-12-29
+    const EXPECTED_HASH: u64 = 0xd4c401ab8c3a3d6a;
 
-    if EXPECTED_HASH == 0 {
-        println!("\n⚠ Hash not yet pinned.");
-        println!("  Copy this hash to the test: {:#018x}", hash);
-    } else {
-        assert_eq!(hash, EXPECTED_HASH);
-        println!("\n✅ Hash matches");
-    }
+    assert_eq!(
+        hash, EXPECTED_HASH,
+        "Hash mismatch! Synthesis changed.\n  Expected: {:#018x}\n  Got:      {:#018x}",
+        EXPECTED_HASH, hash
+    );
+    println!("\n✅ Hash matches pinned value");
 }
 
 /// Pin the hash for full corpus synthesis.
@@ -106,16 +99,15 @@ land. Look at the crowds of water-gazers there.
     let hash = hash_samples_i16le(&samples);
     println!("  FNV-1a hash: {:#018x}", hash);
 
-    // PIN: Update after manual verification
-    const EXPECTED_HASH: u64 = 0x0000_0000_0000_0000; // TODO
+    // PIN: Manually verified via WAV inspection on 2026-12-29
+    const EXPECTED_HASH: u64 = 0xe60c507053ed7f6b;
 
-    if EXPECTED_HASH == 0 {
-        println!("\n⚠ Hash not yet pinned.");
-        println!("  Copy this hash to the test: {:#018x}", hash);
-    } else {
-        assert_eq!(hash, EXPECTED_HASH);
-        println!("\n✅ Hash matches");
-    }
+    assert_eq!(
+        hash, EXPECTED_HASH,
+        "Hash mismatch! Synthesis changed.\n  Expected: {:#018x}\n  Got:      {:#018x}",
+        EXPECTED_HASH, hash
+    );
+    println!("\n✅ Hash matches pinned value");
 }
 
 /// Test that different speeds produce different hashes.

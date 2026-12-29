@@ -35,9 +35,9 @@ fn count_zero_crossings(samples: &[i16]) -> usize {
 
 #[test]
 fn chunk_size_within_ring_capacity() {
-    // CRITICAL: This is the PR #342 blocker
-    // Each word/chunk must fit comfortably in the 16 KiB ring buffer (8192 i16 samples)
-    // We need 50% headroom for streaming, so max chunk size = 4096 samples
+    // Verify that synthesized chunks fit within ring buffer capacity with headroom
+    // Each word/chunk must fit in the 16 KiB ring buffer (8192 i16 samples)
+    // We use 50% headroom for streaming safety, so max chunk size = 4096 samples
 
     const RING_CAPACITY_SAMPLES: usize = 8192; // 16 KiB / 2 bytes per i16
     const MAX_CHUNK_SAMPLES: usize = RING_CAPACITY_SAMPLES / 2; // 50% headroom
@@ -68,7 +68,7 @@ fn chunk_size_within_ring_capacity() {
 
 #[test]
 fn corpus_chunks_fit_in_ring_buffer() {
-    // Test the actual corpus text from PR #342
+    // Test that corpus text chunks fit within ring buffer capacity
     let text = "Call me Ishmael. Some years ago—never mind how long precisely";
     let chunks: Vec<&str> = text.split_whitespace().collect();
 

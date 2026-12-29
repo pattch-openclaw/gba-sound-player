@@ -67,7 +67,7 @@ impl MockRingBuffer {
 
 #[test]
 fn streaming_producer_consumer_no_deadlock() {
-    // Simulate the PR #342 scenario: 6 chunks into a 16 KiB ring
+    // Test producer/consumer flow with multiple chunks into a ring buffer
     let ring = Arc::new(Mutex::new(MockRingBuffer::new(8192))); // 16 KiB = 8192 i16 samples
     let text_chunks = vec!["Call", "me", "Ishmael", "Some", "years", "ago"];
 
@@ -145,9 +145,9 @@ fn streaming_producer_consumer_no_deadlock() {
 
 #[test]
 fn chunk_size_vs_ring_capacity() {
-    // THE PR #342 BLOCKER: prove that chunks fit in the ring
+    // Verify that synthesized chunks fit within ring buffer capacity with headroom
     const RING_CAPACITY_SAMPLES: usize = 8192; // 16 KiB
-    const MAX_CHUNK_SAMPLES: usize = RING_CAPACITY_SAMPLES / 2; // 50% headroom
+    const MAX_CHUNK_SAMPLES: usize = RING_CAPACITY_SAMPLES / 2; // 50% headroom for safety
 
     let test_words = ["Hello", "world", "Ishmael", "precisely"];
 
