@@ -1252,13 +1252,14 @@ tts_engine.get_audio_samples(count: usize) -> &[i16];
 
 ### Acceptance Criteria
 
-1. **No glitches in audio**: Continuous playback without artifacts, clicks, or drops
-2. **TTS happens concurrently with audio playback**: Synthesis and DMA drain occur simultaneously
+1. **No glitches in audio**: Continuous playback without artifacts, clicks, or drops (verified by manual listening on mGBA/cartridge)
+2. **TTS happens concurrently with audio playback**: Synthesis and DMA drain occur simultaneously (audible as continuous speech while new content synthesizes)
 3. **Granular suspend/resume synthesis**: Can pause and resume at sample-level granularity
 4. **Buffer-level concurrency**: Synthesis operates on samples/frames, not words or sentences
-5. **No gaps in audio**: Ring buffer never starves during normal operation
-6. **Byte-exact equivalence**: Generated audio matches bulk `speak()` output exactly
+5. **No gaps in audio**: Ring buffer never starves during normal operation (no silence between phrases/sentences)
+6. **Byte-exact equivalence**: Generated audio matches bulk `speak()` output exactly (verified via FNV hash comparison)
 7. **Arbitrarily long sequences**: Can synthesize novel-length texts by filling/draining internal buffer
+8. **Manual audio validation required**: All acceptance criteria must be verified by human listening on target hardware/emulator, not just automated tests
 
 ### Gap Analysis: Current vs Target
 
@@ -1323,10 +1324,39 @@ The chunk-based approach using `speak()` provides concurrent synthesis and playb
 
 The current chunk-based approach enables concurrent synthesis and playback today. Sample-level streaming is an optimization that may not be necessary for audiobook use cases where sentence boundaries are natural pause points.
 
-### ROM Build Status
+### ROM Build Status and Manual Validation
 
-✅ **ROM builds successfully** (`make tts-bench-rom TTS_BACKEND=sam`)
-✅ **ROM runs and passes** on mGBA with current chunk-based implementation
-⚠️ **Not yet validated** for novel-length texts or concurrent synthesis under load
+✅ **ROM builds successfully**: `make tts-bench-rom TTS_BACKEND=sam`  
+✅ **ROM location**: `/home/pi/gba-sound-player/tts-bench.gba`  
+✅ **Automated tests pass**: mGBA headless run shows `[tts-bench] PASS`  
+⚠️ **Manual audio validation required**: Must be verified by human listening on mGBA or cartridge hardware
 
-Next step: Test with corpus text to measure real-world performance and identify any gaps.
+#### Manual Validation Procedure
+
+1. Run ROM on mGBA or flash to cartridge:
+   ```bash
+   timeout -k 5 300 mgba-test-runner /home/pi/gba-sound-player/tts-bench.gba | tee tts-bench.log
+   ```
+   Or load `tts-bench.gba` in your preferred emulator/hardware setup.
+
+2. Listen carefully for:
+   - **Glitches/artifacts**: Clicks, pops, distortion during playback
+   - **Gaps/silence**: Unnatural pauses between words/phrases/sentences
+   - **Concurrent synthesis**: Audio should be continuous while new content synthesizes in background
+   - **Overall quality**: Compare against reference WAV generated from `speak()` batch synthesis
+
+3. For novel-length texts, verify:
+   - No degradation over time (buffer doesn't starve after extended playback)
+   - Consistent quality throughout entire text
+   - No memory-related issues (crashes, corruption) during long sessions
+
+#### Current Limitations (Known Gaps)
+
+The current chunk-based implementation may exhibit:
+- **Sentence-boundary latency**: Brief pause while next sentence synthesizes
+- **No mid-sentence suspend/resume**: Can't interrupt synthesis mid-word/phoneme
+- **First-chunk delay**: Initial silence until first complete sentence finishes synthesizing
+
+These are acceptable trade-offs for audiobook use cases but fall short of the target sample-level streaming architecture documented above.
+
+Next step: Manual audio validation to assess whether current limitations are acceptable or if full sample-level streaming implementation is required.
