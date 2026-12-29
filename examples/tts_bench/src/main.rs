@@ -1459,11 +1459,14 @@ mod rom {
             agb::println!("[tts-bench] feeder served {} chunks", served);
         } // end cfg(not(backend-sam))
 
-        // --- SAM streaming playback: overlapping synthesis and DMA drain (C2b) ----------------
+        // --- SAM streaming playback: overlapping synthesis and DMA drain (C2b/C2c) -------------
         // Synthesis runs while DMA drains the FEED ring. The main loop pulls from the generic
         // backend and bridges to FEED without blocking on ring-full when the ISR is actively
         // consuming — overlap comes from doing both work between DMA periods. Still polling-based;
         // no new IRQs for synthesis completion.
+        //
+        // C2c adds cycle-counting instrumentation around synthesis and bridge phases, plus
+        // RTF computation. All println! calls are OUTSIDE measured windows to avoid skewing.
         #[cfg(feature = "backend-sam-streaming")]
         {
             use tts_bench::probe::{Backend as _, TtsSource as _};
@@ -1503,6 +1506,16 @@ mod rom {
                 let mut pulls = 0u32;
                 let mut underflows = 0u32;
 
+                // C2c instrumentation: cycle counters for synthesis and bridge phases.
+                // arm_audio_chain needs a mutable timer borrow; CycleCounter also needs one.
+                // Solution: arm first (before the counter is started), then start the counter
+                // with a fresh borrow that lives across the loop.
+                let mut cyc_synth: u64 = 0;
+                let mut cyc_bridge: u64 = 0;
+                let mut max_feed_ready: usize = 0;
+                let wall_start;
+                let mut synth_counter;
+
                 // Prime the FEED ring with initial samples before arming DMA.
                 let mut primed = 0usize;
                 while primed < CHUNK {
@@ -1531,26 +1544,37 @@ mod rom {
                 } else {
                     enable_sound();
                     clear_timer1_if();
-                    let mut timers = unsafe { gba.timers.all_timers() };
-                    arm_audio_chain(&mut timers, &CHAIN);
+                    // Arm audio chain with a temporary timer borrow (dropped before counter starts).
+                    {
+                        let mut arm_timers = unsafe { gba.timers.all_timers() };
+                        arm_audio_chain(&mut arm_timers, &CHAIN);
+                    }
+                    // Now start the cycle counter with its own long-lived timer borrow.
+                    let mut timers_for_counter = unsafe { gba.timers.all_timers() };
+                    synth_counter = CycleCounter::start(&mut timers_for_counter);
+                    wall_start = synth_counter.read();
 
                     // Overlapping loop: synthesize and bridge to FEED while ISR drains.
-                    // Unlike C2a's sequential approach, we don't block indefinitely on
-                    // ring-full — instead we yield a frame and retry, letting the ISR
-                    // consume samples in parallel. Underflow is counted when pull_frame
-                    // returns 0 but text is still pending (FEED starved before synthesis
-                    // caught up).
+                    // C2c: cycle counters wrap synthesis (pull_frame) and bridge (convert+push)
+                    // separately. No println! inside any measured window.
                     loop {
                         if source.is_finished() {
                             break;
                         }
 
+                        // --- Synthesis phase (measured) ---
+                        let synth_a = synth_counter.read();
                         let n = match source.pull_frame(&mut staging) {
                             Ok(0) => {
+                                let synth_b = synth_counter.read();
+                                cyc_synth += (synth_b - synth_a) as u64;
                                 // Nothing ready right now. Check if FEED is also empty
                                 // (underflow) vs just needing another synthesis cycle.
                                 let feed_ready =
                                     critical_section::with(|cs| FEED.borrow_ref(cs).ready());
+                                if feed_ready > max_feed_ready {
+                                    max_feed_ready = feed_ready;
+                                }
                                 if feed_ready == 0 && !source.is_finished() {
                                     underflows += 1;
                                 }
@@ -1559,6 +1583,8 @@ mod rom {
                             }
                             Ok(n) => n,
                             Err(e) => {
+                                let synth_b = synth_counter.read();
+                                cyc_synth += (synth_b - synth_a) as u64;
                                 agb::eprintln!(
                                     "[tts-bench] sam-streaming: pull_frame error: {:?}",
                                     e
@@ -1566,8 +1592,11 @@ mod rom {
                                 break;
                             }
                         };
+                        let synth_b = synth_counter.read();
+                        cyc_synth += (synth_b - synth_a) as u64;
 
-                        // Convert i16 → u8 (silence=128) and push to FEED ring.
+                        // --- Bridge phase (measured): convert i16→u8 + push to FEED ---
+                        let bridge_a = synth_counter.read();
                         let mut offset = 0;
                         while offset < n {
                             let batch = (n - offset).min(256);
@@ -1580,9 +1609,6 @@ mod rom {
                                 fifo_r[j] = sample_byte;
                             }
 
-                            // Push to FEED ring. If full, yield and let ISR drain,
-                            // then retry — this is the overlap: synthesis produced data
-                            // while DMA was consuming, so the ring may have room by now.
                             let free =
                                 critical_section::with(|cs| FEED.borrow_ref(cs).free_samples());
                             if free >= batch {
@@ -1591,7 +1617,6 @@ mod rom {
                                     let _ = feed.push_bytes(&fifo_l[..batch], &fifo_r[..batch]);
                                 });
                             } else {
-                                // Ring full: yield one frame to let ISR drain, then retry.
                                 gfx.frame().commit();
                                 let free2 =
                                     critical_section::with(|cs| FEED.borrow_ref(cs).free_samples());
@@ -1601,7 +1626,6 @@ mod rom {
                                         let _ = feed.push_bytes(&fifo_l[..batch], &fifo_r[..batch]);
                                     });
                                 } else {
-                                    // Still full after yield: spin briefly (ISR should drain soon).
                                     let mut spins = 0u32;
                                     loop {
                                         let free3 = critical_section::with(|cs| {
@@ -1628,17 +1652,55 @@ mod rom {
                             offset += batch;
                             total_pushed += batch;
                         }
+                        let bridge_b = synth_counter.read();
+                        cyc_bridge += (bridge_b - bridge_a) as u64;
+
+                        // Track max FEED occupancy during bridge phase.
+                        let feed_ready = critical_section::with(|cs| FEED.borrow_ref(cs).ready());
+                        if feed_ready > max_feed_ready {
+                            max_feed_ready = feed_ready;
+                        }
 
                         pulls += 1;
                         // Yield between pulls to let ISR service DMA periods.
                         gfx.frame().commit();
                     }
 
+                    // Stop the counter and compute RTF. All prints are OUTSIDE measured windows.
+                    let wall_end = synth_counter.read();
+                    synth_counter.stop();
+                    drop(synth_counter);
+                    drop(timers_for_counter);
+
+                    let wall_cycles = (wall_end - wall_start) as u64;
+                    let tps = tts_bench::ticks_per_sample() as u64;
+                    // RTF = synthesis cycles / (samples × ticks_per_sample)
+                    let rtf_numerator = cyc_synth;
+                    let rtf_denominator = (total_pushed as u64).saturating_mul(tps);
+                    let rtf_permille = if rtf_denominator > 0 {
+                        (rtf_numerator.saturating_mul(1000)) / rtf_denominator
+                    } else {
+                        0
+                    };
+
                     agb::println!(
                         "[tts-bench] sam-streaming: complete — {} samples pushed in {} pulls, underflows={}",
                         total_pushed,
                         pulls,
                         underflows
+                    );
+                    agb::println!(
+                        "[tts-bench] sam-streaming RTF: synth={} cyc, bridge={} cyc, wall={} cyc, max_feed_ready={}/{}",
+                        cyc_synth,
+                        cyc_bridge,
+                        wall_cycles,
+                        max_feed_ready,
+                        RING_SAMPLES
+                    );
+                    agb::println!(
+                        "[tts-bench] sam-streaming RTF: {:.1}‰ of real-time (target ≤ 1000‰ = 1.0x), tps={}",
+                        rtf_permille as f32 / 10.0,
+                        tps
                     );
 
                     // Wait for DMA to drain.
