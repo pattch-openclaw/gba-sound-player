@@ -1,10 +1,12 @@
 # TTS Design Notes
 
 **Status**: Reference  
-**Date**: 2026-12-28 (updated with voice configuration and concurrent playback)  
+**Date**: 2026-12-30 (updated with sample-level streaming specification reference)  
 **Purpose**: Consolidated design decisions and research findings for the TTS effort. This document replaces five separate design/research/ladder documents that were scattered across the crate.
 
 Each section below is a focused concept, referenced by [`README.md`](README.md) and [`TTS_PLAN.md`](TTS_PLAN.md). Superseded implementation ladders (the #302 seam ladder, the glottis integration ladder steps 1–4) have been deleted: their work landed, and the code plus `PATCHES.md` is the record of it.
+
+**Note on Current Work**: The current focus is implementing a **sample-level concurrent TTS streaming engine** as specified in [`SAMPLE_LEVEL_STREAMING_SPEC.md`](SAMPLE_LEVEL_STREAMING_SPEC.md). Previous attempts at chunk-based or sentence-level approaches (PRs #344-#354) were closed as inadequate. The specification defines requirements for true sample-level synthesis with internal buffer management, granular suspend/resume, and byte-exact equivalence to batch synthesis.
 
 ## Table of Contents
 
