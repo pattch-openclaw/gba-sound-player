@@ -1188,3 +1188,61 @@ The DMA feeder should already be draining the ring. Verify it's connected to FEE
 - Compression/encoding of synthesized audio
 
 This revised PR D focuses on proving the core architecture works end-to-end with realistic content, which is the critical next step after PR C's synthesis-level fixes.
+
+---
+
+## ConcurrentSynthesizer Investigation Results (2026-12-30)
+
+### What We Built
+A `ConcurrentSynthesizer` that calls `process_frames_with_state()` directly to enable incremental synthesis with state preservation across calls.
+
+### What We Found
+**The output is fundamentally different from `speak()` from the very first sample.** This indicates `ConcurrentSynthesizer` is missing critical initialization or processing steps that `render()` performs.
+
+### Root Cause Analysis
+`speak()` → `render()` does:
+1. Calculate proper buffer size (phoneme-based formula)
+2. Create OutputBuffer with that size  
+3. Call `process_frames()`
+4. **Skip leading silence** (find first non-128 byte)
+5. Return trimmed samples
+
+`ConcurrentSynthesizer::synthesize_next()` does:
+1. Create small temporary OutputBuffer (4096 bytes)
+2. Call `process_frames_with_state()` 
+3. Convert and return immediately
+
+**Missing**: Leading silence skip, proper buffer sizing, possibly other initialization.
+
+### Why This Matters
+Without matching `render()`'s behavior exactly, the incremental synthesizer produces different audio, making it unusable as a drop-in replacement for streaming use cases.
+
+### Path Forward Options
+
+#### Option A: Fix ConcurrentSynthesizer to Match render()
+- Add leading silence detection/skipping on first call
+- Use proper buffer sizing formula
+- Ensure all initialization matches `render()` exactly
+- **Risk**: May uncover more subtle differences; requires careful validation
+
+#### Option B: Make render() Itself Incremental  
+- Refactor `render()` to support incremental mode with state preservation
+- Keep single synthesis code path (no duplication)
+- **Risk**: Larger refactor of proven code; could introduce regressions
+
+#### Option C: Accept Chunk-Based Approach
+- Use existing `speak()` for each text chunk (sentence/phrase)
+- Producer synthesizes complete chunks, distributes to ring
+- Consumer drains ring via DMA concurrently
+- **Trade-off**: Sentence-level granularity, not sample-level
+- **Benefit**: Uses proven code path, no new synthesis logic
+
+### Recommendation
+**Option C is recommended for immediate implementation.** It enables concurrent synthesis and playback (the actual goal) using validated code, while avoiding the complexity of making low-level synthesis incremental.
+
+Sample-level streaming control would require Option A or B, but for TTS audiobook playback, sentence/chunk-level concurrency is sufficient and much simpler to implement correctly.
+
+### Current Status
+- `ConcurrentSynthesizer` exists but produces incorrect output (diverges from sample 0)
+- Needs significant work to match `render()` behavior exactly
+- Chunk-based approach using existing `speak()` is viable alternative for concurrent playback
