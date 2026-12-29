@@ -1355,6 +1355,21 @@ pub fn process_frames(output: &mut OutputBuffer, speed: u8, prepared_frames: &Pr
     }
 }
 
+/// Calculate the buffer size needed for synthesis based on phoneme lengths and speed.
+///
+/// This is the canonical sizing formula used by both `render()` and `render_limited()`
+/// to ensure identical behavior. The formula matches rustsam's reference implementation:
+/// `176.4 * (sum of phoneme lengths) * speed + 1`.
+fn calculate_buffer_size(phonemes: &[Phoneme], speed: u8) -> usize {
+    let total_phoneme_length: usize = phonemes.iter().map(|p| p.length as usize).sum();
+    let calculated_size = (176.4_f32 * total_phoneme_length as f32 * speed as f32) as usize + 1;
+    
+    // Minimum buffer size, capped at GBA EWRAM limit (256 KB total, but we need room for other data)
+    // For long texts, this will truncate - proper solution is streaming synthesis.
+    // Cap at 128 KiB to leave room for stack, heap, and other allocations.
+    calculated_size.max(1024).min(128 * 1024)
+}
+
 pub fn render(
     phonemes: &[Phoneme],
     pitch: u8,
@@ -1364,17 +1379,7 @@ pub fn render(
     sing_mode: bool,
 ) -> Vec<u8> {
     let prepared_frames = prepare_frames(phonemes, pitch, mouth, throat, sing_mode);
-
-    // Calculate buffer size based on phoneme lengths and speed (matching rustsam).
-    // Formula: 176.4 * (sum of phoneme lengths) * speed
-    // This ensures the buffer is large enough for the full synthesis.
-    let total_phoneme_length: usize = phonemes.iter().map(|p| p.length as usize).sum();
-    let calculated_size = (176.4_f32 * total_phoneme_length as f32 * speed as f32) as usize + 1;
-    
-    // Minimum buffer size, capped at GBA EWRAM limit (256 KB total, but we need room for other data)
-    // For long texts, this will truncate - proper solution is streaming synthesis.
-    // Cap at 128 KiB to leave room for stack, heap, and other allocations.
-    let size = calculated_size.max(1024).min(128 * 1024);
+    let size = calculate_buffer_size(phonemes, speed);
     
     let mut output = OutputBuffer::new(size);
 
@@ -1402,14 +1407,12 @@ pub fn render(
 /// backpressure. Returns exactly `max_samples` samples (or fewer if the
 /// text is shorter), with unused portions filled with silence.
 ///
-/// # Buffer sizing note
+/// # Buffer sizing
 ///
-/// The internal `OutputBuffer` is allocated with a small safety margin above
-/// `max_samples` to account for the renderer's position-tracking overhead and
-/// timetable-based write pattern. Without this margin, certain phoneme sequences
-/// cause the last few samples to be truncated (an off-by-three error observed in
-/// testing). The margin does not affect the returned sample count — the result is
-/// still padded or truncated to exactly `max_samples`.
+/// Uses the same phoneme-based buffer sizing formula as `render()` to ensure
+/// identical synthesis behavior. This fixes the mid-stream silence issue observed
+/// in PR 1's investigation for texts like "Test" where certain phoneme sequences
+/// required more buffer than a simple `max_samples` allocation provided.
 pub fn render_limited(
     phonemes: &[Phoneme],
     pitch: u8,
@@ -1420,13 +1423,13 @@ pub fn render_limited(
     max_samples: usize,
 ) -> Vec<u8> {
     let prepared_frames = prepare_frames(phonemes, pitch, mouth, throat, sing_mode);
-
-    // Allocate buffer with a small safety margin (3 samples) to prevent off-by-three
-    // truncation at the end. The renderer's internal position tracking and timetable
-    // writes can extend slightly beyond the nominal limit; this margin ensures all
-    // requested samples are captured before we truncate/pad to the exact count.
-    const SAFETY_MARGIN: usize = 3;
-    let size = (max_samples + SAFETY_MARGIN).min(16384);
+    
+    // Use the same buffer sizing formula as render() to ensure identical synthesis.
+    // The buffer is sized for the full synthesis, but we'll truncate/pad to max_samples
+    // in the output. This ensures position tracking and timetable writes behave identically.
+    let calculated_size = calculate_buffer_size(phonemes, speed);
+    let size = calculated_size.max(max_samples).min(128 * 1024);
+    
     let mut output = OutputBuffer::new(size);
 
     // Process frames with early exit when limit is reached
@@ -1451,6 +1454,9 @@ pub fn render_limited(
     if audio_len < max_samples {
         result.extend(vec![128; max_samples - audio_len]);
     }
+    
+    // Truncate to exactly max_samples if we have more
+    result.truncate(max_samples);
     
     result
 }
