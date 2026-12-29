@@ -1188,3 +1188,76 @@ The DMA feeder should already be draining the ring. Verify it's connected to FEE
 - Compression/encoding of synthesized audio
 
 This revised PR D focuses on proving the core architecture works end-to-end with realistic content, which is the critical next step after PR C's synthesis-level fixes.
+
+---
+
+## Correct Architecture for Ring Buffer TTS Streaming (2026-12-30)
+
+### Key Insight
+
+**We don't need a new synthesizer API for ring buffer streaming.** The existing `speak()` function is sufficient. "Streaming" happens at the chunk level, not the sample level.
+
+### Why IncrementalRenderer Failed
+
+The `IncrementalRenderer` tried to provide sample-level streaming control via `render_chunk(max_samples)`. This failed because:
+1. Frame/timetable alignment issues prevent exact sample limiting (PR A/B findings)
+2. Position-based extraction doesn't work with ring buffer wrap-around
+3. The API conflated synthesis state management with output buffering
+
+### The Correct Pattern
+
+For novel-length TTS with constant memory footprint:
+
+```rust
+// Synthesize complete chunks on demand
+let mut text_offset = 0;
+loop {
+    // Get next chunk of text (e.g., sentence or fixed character count)
+    let (chunk_text, new_offset) = get_next_chunk(&full_text, text_offset);
+    text_offset = new_offset;
+    
+    // Synthesize complete chunk using proven batch path
+    let samples = sam_lite::speak(chunk_text, pitch, mouth, throat, speed)?;
+    
+    // Distribute samples into ring buffer as space allows
+    for sample in samples {
+        wait_for_ring_space();
+        ring.push(sample);
+    }
+    
+    if text_offset >= full_text.len() { break; }
+}
+```
+
+### Why This Works
+
+1. **Uses proven synthesis**: `speak()` is validated, no frame alignment bugs
+2. **Chunk-level streaming**: Each chunk is synthesized completely, then distributed
+3. **Constant memory**: Ring buffer size is fixed regardless of text length
+4. **Simple integration**: No new APIs needed, just caller-side logic
+
+### Trade-offs
+
+- **Latency**: First audio starts after first chunk synthesizes (not instant)
+- **Granularity**: Can't control exact sample boundaries mid-chunk
+- **Memory**: Each chunk requires temporary storage during synthesis
+
+These are acceptable trade-offs for audiobook-style playback where sentence-level granularity is fine.
+
+### When You'd Need Sample-Level Streaming
+
+Only if you need:
+- Sub-sentence latency (word-by-word or phoneme-by-phoneme)
+- Exact sample boundary control for mixing/effects
+- Real-time performance where chunk synthesis takes too long
+
+For TTS audiobook playback, none of these apply. Chunk-based streaming with `speak()` is the right solution.
+
+### Implementation Path
+
+1. **Keep existing `speak()` API** — no changes needed to sam-lite
+2. **Add text chunking utility** — split long texts into sentences/phrases
+3. **ROM producer loop** — synthesize chunk → distribute to ring → repeat
+4. **Validate with corpus** — prove it works for novel-length texts
+
+This approach leverages everything we've learned (PR A-C) while avoiding the architectural complexity that blocked PR D.
