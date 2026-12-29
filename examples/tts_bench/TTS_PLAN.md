@@ -1,10 +1,40 @@
 # TTS Plan of Record
 
 **Status**: Active  
-**Date**: 2026-12-27 (revised — SAM-first direction)  
+**Date**: 2026-12-30 (revised — sample-level streaming specification)  
 **Scope**: All TTS work in this repository — engine integration, audio output, benchmarking, optimization
 
 This is the **single plan of record** for TTS work. It consolidates the threads that were previously scattered across multiple documents.
+
+---
+
+## Current Focus: Sample-Level Concurrent TTS Streaming Engine
+
+**Specification**: [`SAMPLE_LEVEL_STREAMING_SPEC.md`](SAMPLE_LEVEL_STREAMING_SPEC.md)  
+**Status**: Specification complete, implementation pending  
+**Goal**: Implement true sample-level concurrent synthesis where audio is generated incrementally at the sample/frame level, enabling novel-length audiobook playback with constant memory footprint.
+
+### Why This Approach
+
+Previous attempts (PRs #344-#354, all closed as inadequate) tried various approaches:
+- ❌ Chunk-based concurrency using `speak()` per sentence → audible gaps, not sample-level
+- ❌ `IncrementalRenderer` / `ConcurrentSynthesizer` → produced incorrect output due to missing initialization
+- ❌ Various band-aids (minimum chunk sizes, buffer caps) → didn't solve core problem
+
+The specification-first approach defines requirements clearly before implementing, ensuring we build the right thing correctly from the start.
+
+### Key Requirements (From Spec)
+
+The streaming engine must:
+1. Own its internal buffer and synthesize directly into it
+2. Support granular suspend/resume at sample-level granularity  
+3. Enable concurrent synthesis and playback
+4. Produce byte-exact output matching batch `speak()` synthesis
+5. Handle arbitrarily long texts (novel-length) with constant memory footprint
+6. Pass manual audio validation on mGBA/cartridge hardware
+7. Validate against pinned FNV-1a hashes for automated testing
+
+See [`SAMPLE_LEVEL_STREAMING_SPEC.md`](SAMPLE_LEVEL_STREAMING_SPEC.md) for complete requirements, architecture, acceptance criteria, and implementation phases.
 
 ---
 
@@ -33,9 +63,9 @@ Manually verified via WAV inspection:
 ### Validation Results
 
 **Host-side synthesis**: ✅ Validated against pinned hashes  
-**ROM synthesis**: ⚠️ Mismatch detected (different from host)
+**ROM synthesis**: ⚠️ Previous attempts produced incorrect output (PRs #344-#354 closed as inadequate)
 
-The mismatch indicates `speak_limited()` produces different output than `speak()`. This is exactly what the validation infrastructure is designed to catch. Future work can investigate whether this is expected behavior or needs fixing.
+The previous ROM implementations failed to produce byte-exact output matching batch synthesis. The new sample-level streaming engine specification requires passing these hash validations before manual audio validation can proceed.
 
 ### Key Fixes Enabled by Validation
 

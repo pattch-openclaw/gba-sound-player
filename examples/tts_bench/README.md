@@ -58,6 +58,7 @@ examples/tts_bench/
 | Document | What it is |
 |---|---|
 | [`TTS_PLAN.md`](TTS_PLAN.md) | **The plan of record.** Current state, the three tracks of work, decision criteria, immediate next steps. Start here. |
+| [`SAMPLE_LEVEL_STREAMING_SPEC.md`](SAMPLE_LEVEL_STREAMING_SPEC.md) | **Sample-level streaming engine specification.** Requirements, architecture, API design, acceptance criteria, implementation phases for true concurrent TTS synthesis. |
 | [`DESIGNS.md`](DESIGNS.md) | **Design decisions and research findings**, one section per concept: the streaming seam (§1), per-backend clocks (§2), backend selection (§3), front-end memory (§4), IWRAM/EWRAM placement (§5), engine research (§6), measurement discipline (§7), the corpus (§8), voice configuration system (§9), concurrent playback architecture (§10), and what landed where (§11). |
 | [`PATCHES.md`](PATCHES.md) | Every deviation from vendored upstream sources, with the reason. Re-vendoring is a diff against the recorded SHA. |
 | [`findings/`](findings/) | Investigation outcomes, one file per question: the allocator investigation, the FP/memory-profile analysis, the profiling ladder ([`LADDER-PROFILING-MEASUREMENT.md`](findings/LADDER-PROFILING-MEASUREMENT.md)) and its steps 1–2, 4, 5 and 6, plus [`FINDINGS-OUTPUT-BUFFER-BOUND.md`](findings/FINDINGS-OUTPUT-BUFFER-BOUND.md) — the memory bound that caps sentence length at ~8–9 words and is not the declared cap of 60, and [`FINDINGS-SAM-MEASUREMENT.md`](findings/FINDINGS-SAM-MEASUREMENT.md) — SAM's measured performance on GBA hardware. |
