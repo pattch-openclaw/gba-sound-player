@@ -84,6 +84,10 @@ backend-stub = []
 backend-glottis = ["dep:glottis"]
 backend-mbrola = []
 backend-sam = ["dep:sam-lite"]
+# Streaming SAM backend: uses GenericTtsBackend<SamIncrementalRenderer> for
+# concurrent synthesis and playback. Requires backend-sam (depends on sam-lite).
+# Opt-in via feature flag; the sync SamBackend remains the default.
+backend-sam-streaming = ["backend-sam"]
 
 # Use the baked Moby Dick corpus as TTS input instead of "Hello" or smoke text.
 # This enables testing with realistic, longer prose (1,507 bytes, ~90-105 seconds of speech).

@@ -438,6 +438,49 @@ impl Backend for SamBackend {
     }
 }
 
+/// Streaming SAM backend: uses `GenericTtsBackend<SamIncrementalRenderer>` for
+/// concurrent synthesis and playback. Opt-in via the `backend-sam-streaming`
+/// feature flag; the sync `SamBackend` above remains the default.
+#[cfg(feature = "backend-sam-streaming")]
+pub struct SamStreamingBackend;
+
+#[cfg(feature = "backend-sam-streaming")]
+impl Backend for SamStreamingBackend {
+    const NAME: &'static str = "sam-streaming";
+    type Source = crate::generic_backend::GenericTtsBackend<
+        crate::backend_sam_incremental::SamIncrementalRenderer,
+    >;
+
+    fn new_source() -> Self::Source {
+        use crate::voice_config;
+        let config = voice_config::current_voice_config();
+        // The factory signature is fn(&str) -> Result<R, TtsError>, but
+        // SamIncrementalRenderer::new takes (text, pitch, mouth, throat, speed).
+        // We capture the voice config in a closure-like wrapper via a static
+        // helper that reads the bake-time defaults.
+        crate::generic_backend::GenericTtsBackend::new(
+            8192, // ring capacity: 16 KiB = 8192 i16 samples
+            sam_streaming_renderer_factory,
+        )
+    }
+}
+
+/// Renderer factory for the streaming SAM backend. Reads voice config from the
+/// bake-time defaults (same source as the sync SamBackend).
+#[cfg(feature = "backend-sam-streaming")]
+fn sam_streaming_renderer_factory(
+    text: &str,
+) -> Result<crate::backend_sam_incremental::SamIncrementalRenderer, TtsError> {
+    let config = crate::voice_config::current_voice_config();
+    crate::backend_sam_incremental::SamIncrementalRenderer::new(
+        text,
+        config.pitch,
+        config.mouth,
+        config.throat,
+        config.speed,
+    )
+}
+
 // --- The backend-selection guard (#303) -------------------------------------
 //
 // A build with no `backend-*` feature selected used to link the stub anyway and

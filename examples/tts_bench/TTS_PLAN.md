@@ -80,7 +80,31 @@ The deliverable is a **sample-level concurrent TTS streaming engine** running on
 
 **Design reference**: [`DESIGNS.md`](DESIGNS.md) §10 "Concurrent Playback Architecture" — ring buffer sizing, synthesis granularity, synchronization mechanism. Study the album player's producer/consumer shape (`examples/album_player/src/album_play_main.rs`).
 
-**Prerequisite**: Gaps A and D must be fixed first — the streaming path is only trustworthy once byte-exactness is proven.
+**Prerequisites met**: Gaps A (byte-exactness), B (pins), D (drain loop), E (streaming pattern validated), F (synthesis tests green) — all fixed. Host-side proof is complete.
+
+#### Substeps
+
+Gap C is broken into four focused PRs, each independently reviewable:
+
+- **C1: Wire streaming backend into a feature-gated ROM path (host-testable)**
+  - Add a feature-gated alternative main loop using `GenericTtsBackend<SamIncrementalRenderer>` instead of sync `SamBackend`
+  - Keep existing sync path as default; streaming path opt-in via feature flag
+  - Validate on host that wiring compiles and state machine transitions correctly (feed → render → drain → finished)
+  - Mostly plumbing — no IRQ changes, no timing concerns yet
+
+- **C2: Integrate with ROM's DMA playback loop**
+  - Connect streaming backend output to existing FIFO/DMA mechanism
+  - Handle ring buffer ↔ FIFO boundary
+  - Validate on mGBA that audio plays continuously without inter-chunk gaps
+  - Where timing/concurrency bugs will surface
+
+- **C3: Validate acceptance criteria on mGBA/hardware**
+  - Criteria 1 (no glitches), 2 (concurrent synthesis + playback), 5 (no gaps), 7 (long sequences), 9 (constant memory)
+  - Measure RTF on streaming path (criterion 10)
+  - Manual audio validation (criterion 8)
+
+- **C4: Suspend/resume API (criterion 3)**
+  - Only after C1–C3 are solid; separate feature on top of working streaming path
 
 ### ~~Gap D: Parity test's drain loop bug~~ — ✅ FIXED (2026-12-30, PR #359, commit `51bff7a`)
 
@@ -140,11 +164,12 @@ From [`SAMPLE_LEVEL_STREAMING_SPEC.md`](SAMPLE_LEVEL_STREAMING_SPEC.md):
 3. ~~**Fix Gap B**~~ ✅ Done (PR #361). Corpus pin re-recorded; spec updated with batch + incremental hashes.
 4. ~~**Fix Gap E**~~ ✅ Done (PR #362). Streaming host tests fixed (ring buffer + batched push); all 7 pass.
 5. ~~**Fix Gap F**~~ ✅ Done (PR #363). Synthesis host tests fixed; all 10 pass.
-6. **Wire streaming into ROM** (Gap C) — the actual deliverable. ← **NEXT**. Depends on 1–5 being green.
-7. **Implement suspend/resume** (criterion 3) — after the basic streaming path works.
-8. **Manual audio validation** (criteria 1, 5, 8) — listen on mGBA/cartridge.
+6. **C1: Wire streaming backend into feature-gated ROM path** ← **NEXT**. Host-testable plumbing; no IRQ/timing changes.
+7. **C2: Integrate with DMA playback loop** — connect to FIFO/DMA, validate on mGBA.
+8. **C3: Validate acceptance criteria on hardware** — criteria 1, 2, 5, 7, 8, 9, 10.
+9. **C4: Suspend/resume API** (criterion 3) — after C1–C3 are solid.
 
-**Sequencing rule**: Do not wire the streaming path into the ROM (step 6) until byte-exactness is proven on host (steps 1–3). A streaming path that produces wrong bytes is worse than the sync path's known artifacts.
+**Sequencing rule**: Each substep is a separate PR. C1 must be green on host before C2 touches hardware. C2 must produce continuous audio on mGBA before C3 validates criteria.
 
 ---
 
