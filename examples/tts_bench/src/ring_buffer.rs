@@ -25,6 +25,8 @@
 //! let read = ring.read(&mut output);
 //! ```
 
+extern crate alloc;
+
 /// A fixed-capacity ring buffer for TTS audio samples.
 ///
 /// The buffer stores `i16` samples in a contiguous allocation and uses modular

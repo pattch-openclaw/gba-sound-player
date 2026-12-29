@@ -12,6 +12,9 @@
 //! - **SAM-native parameters**: All values map directly to SAM's control range (0-255)
 //! - **Tempo control**: Speed parameter controls speech rate; lower = slower
 
+#[cfg(target_arch = "arm")]
+extern crate agb;
+
 /// Voice synthesis parameters for SAM-style TTS.
 ///
 /// All fields are in SAM's native 0-255 range:
@@ -164,6 +167,7 @@ pub fn set_voice_config(config: VoiceConfig) {
     // });
 
     // Log that we would update (for debugging)
+    #[cfg(target_arch = "arm")]
     agb::println!(
         "[tts-bench] voice: set speed={} pitch={} mouth={} throat={}",
         config.speed,

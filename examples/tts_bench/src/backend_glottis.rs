@@ -55,11 +55,11 @@
 //! in `pool.rs` rather than by running the whole suite inside it. The asymmetry
 //! is honest: the pool's job is to bound the ROM's front-end allocations.
 
+extern crate alloc;
+
 use crate::rate;
 use crate::split;
 
-#[cfg(feature = "backend-glottis")]
-extern crate alloc;
 #[cfg(feature = "backend-glottis")]
 use alloc::{string::String, vec, vec::Vec};
 

@@ -3,6 +3,8 @@
 //! This module provides an `IncrementalRenderer` implementation for the SAM TTS engine,
 //! enabling concurrent synthesis and playback through the generic backend wrapper.
 
+extern crate alloc;
+
 use alloc::vec::Vec;
 
 use crate::incremental::IncrementalRenderer;
@@ -69,11 +71,13 @@ impl IncrementalRenderer for SamIncrementalRenderer {
             return Ok(0);
         }
 
-        // Render one frame into the output buffer
-        let has_more = self.renderer.render_next(&mut self.output_buffer);
+        // Render one frame into the output buffer.
+        // The renderer now checks bounds internally and returns false if full.
+        let _has_more = self.renderer.render_next(&mut self.output_buffer);
 
-        // Convert u8 samples to i16 and copy to output
-        let available = self.output_buffer.position;
+        // Convert u8 samples to i16 and copy to output.
+        // Use sample_count() (position / 50) instead of raw position.
+        let available = self.output_buffer.sample_count();
         let to_copy = out.len().min(available);
 
         for i in 0..to_copy {
@@ -82,16 +86,16 @@ impl IncrementalRenderer for SamIncrementalRenderer {
             out[i] = ((u8_sample as i16) - 128) * 256;
         }
 
-        // Clear the buffer for next render
+        // Shift remaining samples to the front and reset position.
+        // The position field is in "timetable units" (50 per sample), so we need to
+        // convert the sample count back to position units after shifting.
         if to_copy < available {
-            // Shift remaining samples to the front
             for i in 0..(available - to_copy) {
                 self.output_buffer.buffer[i] = self.output_buffer.buffer[i + to_copy];
             }
-            self.output_buffer.position = available - to_copy;
-        } else {
-            self.output_buffer.position = 0;
         }
+        // Reset position to reflect the remaining samples (in timetable units).
+        self.output_buffer.position = (available - to_copy) * 50;
 
         Ok(to_copy)
     }

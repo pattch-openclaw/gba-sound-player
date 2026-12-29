@@ -65,8 +65,24 @@ impl IncrementalSamRenderer {
     /// Render one frame's worth of samples into the output buffer.
     ///
     /// Returns `true` if more frames are available, `false` if rendering is complete.
+    ///
+    /// # Bounds checking
+    ///
+    /// This method checks that the output buffer has sufficient space before writing.
+    /// If the buffer is full, it returns `false` without advancing state, allowing the caller
+    /// to drain the buffer and retry. This prevents the overflow bug where a single call could
+    /// write 57,864 samples into a 16,384-byte buffer.
     pub fn render_next(&mut self, output: &mut OutputBuffer) -> bool {
         if self.frame_count == 0 || self.pos >= self.prepared_frames.frames.len() {
+            return false;
+        }
+
+        // Bounds check: ensure we have space for at least one frame's worth of samples.
+        // A single frame can produce up to ~256 samples (consonant sample table) or 5 samples
+        // (voiced phoneme), plus write-ahead. Use a conservative estimate of 512 samples.
+        let current_sample_pos = output.position / 50;
+        if current_sample_pos + 512 >= output.buffer.len() {
+            // Buffer full: caller must drain before we can continue.
             return false;
         }
 

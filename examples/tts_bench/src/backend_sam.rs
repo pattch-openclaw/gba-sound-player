@@ -20,6 +20,9 @@ use crate::rate;
 use crate::ring_buffer::TtsRingBuffer;
 use crate::split;
 
+#[cfg(target_arch = "arm")]
+extern crate agb;
+
 #[cfg(feature = "backend-sam")]
 extern crate alloc;
 #[cfg(feature = "backend-sam")]
@@ -119,6 +122,7 @@ impl SamSource {
 
             // Log if we couldn't write all samples (shouldn't happen with proper chunking)
             if written < samples.len() {
+                #[cfg(target_arch = "arm")]
                 agb::println!(
                     "[tts-bench] sam: WARNING ring buffer full, wrote {}/{} samples",
                     written,

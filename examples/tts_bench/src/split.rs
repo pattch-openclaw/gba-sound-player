@@ -37,6 +37,7 @@ pub const MAX_WORDS_PER_SENTENCE: usize = 60;
 pub const MAX_WORDS_PER_CHUNK: usize = 4;
 
 extern crate alloc;
+
 use alloc::vec::Vec;
 
 /// Split `text` into sentences no longer than [`MAX_WORDS_PER_SENTENCE`] words.

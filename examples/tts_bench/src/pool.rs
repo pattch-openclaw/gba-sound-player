@@ -19,12 +19,11 @@
 //! region in IWRAM would consume the entire 32 KiB budget several times over and starve the stack,
 //! which is the one place the project's IWRAM-first rule does not apply.
 
+extern crate alloc;
+
 use core::alloc::{GlobalAlloc, Layout};
 use core::cell::UnsafeCell;
 use core::ptr;
-
-#[cfg(test)]
-extern crate alloc;
 
 /// The pool's size in bytes. Sized to [`crate::split::MAX_WORDS_PER_SENTENCE`] (60 words) at the
 /// measured ~1 KB/word slope with headroom: 60 words peak at ~65 KB on host (§1.1), so 96 KiB covers
