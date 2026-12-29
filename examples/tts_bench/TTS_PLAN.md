@@ -1103,15 +1103,20 @@ The diagnosis-first ladder successfully identified the root cause and implemente
 
 ---
 
-## Revised PR D Plan: Ring Buffer Integration for TTS Streaming (2026-12-30)
+## PR D: Concurrent Synthesis and Playback via Ring Buffer (Active)
 
-### Original PR D Goal (Outdated)
-"Replace `speak_limited()` calls in ROM with `IncrementalRenderer` for true concurrent playback."
+### Goal
+Implement concurrent synthesis and playback in the TTS bench ROM using a ring buffer pattern, enabling novel-length texts with constant memory footprint. While the consumer drains audio via DMA, the producer synthesizes next chunks concurrently.
 
-This was based on a misunderstanding that IncrementalRenderer should manage large buffers internally. The correct understanding (from PR C close-out) is that it should work WITH a RingFeed using the producer/consumer pattern.
+### Approach: Chunk-Based Concurrency
 
-### Revised PR D Goal
-Integrate `IncrementalRenderer` into the TTS bench ROM's producer loop using the proven `RingFeed` pattern from ULI2/FLAC decode, enabling streaming synthesis of novel-length texts with constant memory footprint.
+After investigating sample-level incremental synthesis (`ConcurrentSynthesizer`), we determined that **chunk-based concurrency using existing `speak()`** is the recommended approach:
+
+1. **Synthesize complete text chunks** (sentences/phrases) using proven `speak()` path
+2. **Distribute samples into ring buffer** as space allows
+3. **Consumer drains via DMA** concurrently with producer synthesis
+
+This avoids the frame alignment issues that plague sample-level streaming while enabling true concurrent synthesis and playback.
 
 ### Why This Scope Is Appropriate
 - **Demonstrates real integration**: Not just API tests, but actual ROM playback
@@ -1121,41 +1126,50 @@ Integrate `IncrementalRenderer` into the TTS bench ROM's producer loop using the
 
 ### Implementation Steps
 
-#### 1. Add RingFeed to TTS Bench (if missing)
-Check if `examples/tts_bench/src/main.rs` already has a RingFeed for audio output. If not:
+#### 1. Text Chunking Utility
+Add a function to split long texts into synthesizable chunks (sentences or fixed character counts):
 ```rust
-use gba_playback::playback::RingFeed;
-static FEED: Mutex<RefCell<RingFeed<8192>>> = Mutex::new(RefCell::new(RingFeed::new()));
-```
-
-#### 2. Implement Producer Loop
-Replace or augment existing synthesis logic:
-```rust
-loop {
-    // Check free space in ring
-    let free = FEED.borrow().free_samples();
-    if free >= MIN_CHUNK_SIZE {
-        // Synthesize exactly what fits
-        match renderer.render_chunk(free) {
-            Ok(samples) => {
-                // Push to ring (convert i16 -> u8 with silence offset)
-                push_to_ring(&samples);
-            }
-            Err(e) => { /* handle error */ }
-        }
-    }
-    
-    // Wait for consumer to drain some samples
-    wait_for_space();
+fn get_next_chunk(text: &str, offset: usize) -> (&str, usize) {
+    // Return next sentence/phrase and new offset
 }
 ```
 
-#### 3. Consumer Side (Already Exists?)
-The DMA feeder should already be draining the ring. Verify it's connected to FEED.
+#### 2. Producer Loop with Concurrent Synthesis
+Replace existing synthesis logic with chunk-based producer:
+```rust
+let mut text_offset = 0;
+loop {
+    // Get next text chunk
+    let (chunk_text, new_offset) = get_next_chunk(SAM_TEXT, text_offset);
+    text_offset = new_offset;
+    
+    // Synthesize complete chunk using proven speak() path
+    let samples = sam_lite::speak(chunk_text, pitch, mouth, throat, speed)?;
+    
+    // Distribute into ring buffer as space allows (concurrent with DMA drain)
+    for &sample in &samples {
+        // Wait until ring has room
+        loop {
+            let free = FEED.borrow().free_samples();
+            if free >= 1 { break; }
+            gfx.frame().commit(); // Yield to allow ISR/consumer to run
+        }
+        
+        // Push sample to ring (convert i16 -> u8 with silence offset)
+        let byte = ((sample as i32 >> 8) + 128) as u8;
+        FEED.borrow_mut().push_bytes(&[byte], &[byte]);
+    }
+    
+    if text_offset >= SAM_TEXT.len() { break; }
+}
+```
+
+#### 3. Consumer Side (Already Exists)
+The DMA feeder ISR already drains the ring via `take_chunk()`. No changes needed.
 
 #### 4. Validation Strategy
-- **Host-side**: Synthesize corpus with IncrementalRenderer, compute FNV hash, pin it
-- **ROM-side**: Stream same corpus via producer loop, capture output, compute hash
+- **Host-side**: Synthesize corpus with `speak()`, compute FNV hash, pin it
+- **ROM-side**: Stream same corpus via chunk-based producer loop, capture output, compute hash
 - **Assert**: ROM hash == host hash (byte-exact equivalence)
 - **Performance**: Measure synthesis rate vs playback rate (should keep up)
 
@@ -1177,9 +1191,9 @@ The DMA feeder should already be draining the ring. Verify it's connected to FEE
 - RingFeed pattern is proven; we're adapting it to TTS
 
 ### Dependencies
-- ✅ PR C complete (minimum chunk size enforcement working)
-- ✅ IncrementalRenderer API stable
-- ⚠️ May need minor adjustments to render_chunk() based on integration findings
+- ✅ PR A-C complete (diagnosis and minimum chunk size enforcement)
+- ✅ Existing `speak()` API validated and working
+- ✅ RingFeed pattern proven in ULI2/FLAC decode
 
 ### Out of Scope (Future Work)
 - Adaptive chunk sizing based on text analysis
@@ -1191,58 +1205,15 @@ This revised PR D focuses on proving the core architecture works end-to-end with
 
 ---
 
-## ConcurrentSynthesizer Investigation Results (2026-12-30)
+## Why Chunk-Based Approach?
 
-### What We Built
-A `ConcurrentSynthesizer` that calls `process_frames_with_state()` directly to enable incremental synthesis with state preservation across calls.
+During PR D investigation, we explored building a sample-level incremental synthesizer (`ConcurrentSynthesizer`) that calls `process_frames_with_state()` directly. However, this produced **fundamentally different output from `speak()` starting at sample 0**, because it bypassed critical initialization steps in `render()` (leading silence skipping, proper buffer sizing).
 
-### What We Found
-**The output is fundamentally different from `speak()` from the very first sample.** This indicates `ConcurrentSynthesizer` is missing critical initialization or processing steps that `render()` performs.
+Rather than pursue fixing low-level incremental synthesis (which would require matching `render()` exactly and extensive validation), we chose **chunk-based concurrency using existing `speak()`**:
 
-### Root Cause Analysis
-`speak()` → `render()` does:
-1. Calculate proper buffer size (phoneme-based formula)
-2. Create OutputBuffer with that size  
-3. Call `process_frames()`
-4. **Skip leading silence** (find first non-128 byte)
-5. Return trimmed samples
+- ✅ Uses proven, validated synthesis path
+- ✅ Enables true concurrent synthesis and playback
+- ✅ Sentence-level granularity is sufficient for audiobooks
+- ✅ Much simpler to implement correctly
 
-`ConcurrentSynthesizer::synthesize_next()` does:
-1. Create small temporary OutputBuffer (4096 bytes)
-2. Call `process_frames_with_state()` 
-3. Convert and return immediately
-
-**Missing**: Leading silence skip, proper buffer sizing, possibly other initialization.
-
-### Why This Matters
-Without matching `render()`'s behavior exactly, the incremental synthesizer produces different audio, making it unusable as a drop-in replacement for streaming use cases.
-
-### Path Forward Options
-
-#### Option A: Fix ConcurrentSynthesizer to Match render()
-- Add leading silence detection/skipping on first call
-- Use proper buffer sizing formula
-- Ensure all initialization matches `render()` exactly
-- **Risk**: May uncover more subtle differences; requires careful validation
-
-#### Option B: Make render() Itself Incremental  
-- Refactor `render()` to support incremental mode with state preservation
-- Keep single synthesis code path (no duplication)
-- **Risk**: Larger refactor of proven code; could introduce regressions
-
-#### Option C: Accept Chunk-Based Approach
-- Use existing `speak()` for each text chunk (sentence/phrase)
-- Producer synthesizes complete chunks, distributes to ring
-- Consumer drains ring via DMA concurrently
-- **Trade-off**: Sentence-level granularity, not sample-level
-- **Benefit**: Uses proven code path, no new synthesis logic
-
-### Recommendation
-**Option C is recommended for immediate implementation.** It enables concurrent synthesis and playback (the actual goal) using validated code, while avoiding the complexity of making low-level synthesis incremental.
-
-Sample-level streaming control would require Option A or B, but for TTS audiobook playback, sentence/chunk-level concurrency is sufficient and much simpler to implement correctly.
-
-### Current Status
-- `ConcurrentSynthesizer` exists but produces incorrect output (diverges from sample 0)
-- Needs significant work to match `render()` behavior exactly
-- Chunk-based approach using existing `speak()` is viable alternative for concurrent playback
+Sample-level streaming can be added later if needed (by fixing `ConcurrentSynthesizer` or refactoring `render()`), but chunk-based approach gets us working concurrent playback now without blocking on perfecting low-level control.
