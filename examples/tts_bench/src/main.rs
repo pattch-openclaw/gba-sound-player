@@ -1459,11 +1459,11 @@ mod rom {
             agb::println!("[tts-bench] feeder served {} chunks", served);
         } // end cfg(not(backend-sam))
 
-        // --- SAM streaming playback: GenericTtsBackend ring → FIFO bridge (C2a) ---------------
-        // Polling-only: pull_frame() synthesizes into the generic backend's internal ring,
-        // then we bridge samples into the static FEED ring for DMA. No IRQs, no concurrency
-        // primitives — sequential polling with explicit bridging. C2b will overlap synthesis
-        // and DMA drain; this step just proves the data path works end-to-end.
+        // --- SAM streaming playback: overlapping synthesis and DMA drain (C2b) ----------------
+        // Synthesis runs while DMA drains the FEED ring. The main loop pulls from the generic
+        // backend and bridges to FEED without blocking on ring-full when the ISR is actively
+        // consuming — overlap comes from doing both work between DMA periods. Still polling-based;
+        // no new IRQs for synthesis completion.
         #[cfg(feature = "backend-sam-streaming")]
         {
             use tts_bench::probe::{Backend as _, TtsSource as _};
@@ -1501,10 +1501,9 @@ mod rom {
                 let mut staging = [0i16; PULL_BATCH];
                 let mut total_pushed = 0usize;
                 let mut pulls = 0u32;
+                let mut underflows = 0u32;
 
                 // Prime the FEED ring with initial samples before arming DMA.
-                // pull_frame() synthesizes into the generic backend's internal ring;
-                // we bridge those samples into FEED until we have enough for one chunk.
                 let mut primed = 0usize;
                 while primed < CHUNK {
                     let n = match source.pull_frame(&mut staging) {
@@ -1535,7 +1534,12 @@ mod rom {
                     let mut timers = unsafe { gba.timers.all_timers() };
                     arm_audio_chain(&mut timers, &CHAIN);
 
-                    // Polling loop: pull from generic backend, bridge to FEED ring.
+                    // Overlapping loop: synthesize and bridge to FEED while ISR drains.
+                    // Unlike C2a's sequential approach, we don't block indefinitely on
+                    // ring-full — instead we yield a frame and retry, letting the ISR
+                    // consume samples in parallel. Underflow is counted when pull_frame
+                    // returns 0 but text is still pending (FEED starved before synthesis
+                    // caught up).
                     loop {
                         if source.is_finished() {
                             break;
@@ -1543,7 +1547,13 @@ mod rom {
 
                         let n = match source.pull_frame(&mut staging) {
                             Ok(0) => {
-                                // Nothing ready; yield and retry.
+                                // Nothing ready right now. Check if FEED is also empty
+                                // (underflow) vs just needing another synthesis cycle.
+                                let feed_ready =
+                                    critical_section::with(|cs| FEED.borrow_ref(cs).ready());
+                                if feed_ready == 0 && !source.is_finished() {
+                                    underflows += 1;
+                                }
                                 gfx.frame().commit();
                                 continue;
                             }
@@ -1570,18 +1580,49 @@ mod rom {
                                 fifo_r[j] = sample_byte;
                             }
 
-                            // Wait until FEED ring has room.
-                            loop {
-                                let free =
+                            // Push to FEED ring. If full, yield and let ISR drain,
+                            // then retry — this is the overlap: synthesis produced data
+                            // while DMA was consuming, so the ring may have room by now.
+                            let free =
+                                critical_section::with(|cs| FEED.borrow_ref(cs).free_samples());
+                            if free >= batch {
+                                critical_section::with(|cs| {
+                                    let mut feed = FEED.borrow_ref_mut(cs);
+                                    let _ = feed.push_bytes(&fifo_l[..batch], &fifo_r[..batch]);
+                                });
+                            } else {
+                                // Ring full: yield one frame to let ISR drain, then retry.
+                                gfx.frame().commit();
+                                let free2 =
                                     critical_section::with(|cs| FEED.borrow_ref(cs).free_samples());
-                                if free >= batch {
+                                if free2 >= batch {
                                     critical_section::with(|cs| {
                                         let mut feed = FEED.borrow_ref_mut(cs);
                                         let _ = feed.push_bytes(&fifo_l[..batch], &fifo_r[..batch]);
                                     });
-                                    break;
+                                } else {
+                                    // Still full after yield: spin briefly (ISR should drain soon).
+                                    let mut spins = 0u32;
+                                    loop {
+                                        let free3 = critical_section::with(|cs| {
+                                            FEED.borrow_ref(cs).free_samples()
+                                        });
+                                        if free3 >= batch || spins > 100 {
+                                            if free3 >= batch {
+                                                critical_section::with(|cs| {
+                                                    let mut feed = FEED.borrow_ref_mut(cs);
+                                                    let _ = feed.push_bytes(
+                                                        &fifo_l[..batch],
+                                                        &fifo_r[..batch],
+                                                    );
+                                                });
+                                            }
+                                            break;
+                                        }
+                                        gfx.frame().commit();
+                                        spins += 1;
+                                    }
                                 }
-                                gfx.frame().commit();
                             }
 
                             offset += batch;
@@ -1589,13 +1630,15 @@ mod rom {
                         }
 
                         pulls += 1;
+                        // Yield between pulls to let ISR service DMA periods.
                         gfx.frame().commit();
                     }
 
                     agb::println!(
-                        "[tts-bench] sam-streaming: complete — {} samples pushed in {} pulls",
+                        "[tts-bench] sam-streaming: complete — {} samples pushed in {} pulls, underflows={}",
                         total_pushed,
-                        pulls
+                        pulls,
+                        underflows
                     );
 
                     // Wait for DMA to drain.

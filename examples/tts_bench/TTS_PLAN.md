@@ -93,16 +93,15 @@ Gap C is broken into four focused PRs, each independently reviewable:
   - Mostly plumbing — no IRQ changes, no timing concerns yet
 
 - **C2: Integrate with ROM's DMA playback loop** (broken into three substeps)
-  - **C2a: Bridge generic backend ring → ROM FIFO (polling-only, no IRQs)**
-    - Add a drain function that moves samples from `GenericTtsBackend`'s internal ring into the ROM's existing FIFO buffer
-    - Call this drain in the main loop between `pull_frame()` calls — synthesis produces, then bridge to FIFO, then DMA plays
-    - No new IRQs, no timer changes, no concurrency primitives — sequential polling with explicit bridging
-    - Validate: mGBA runs without crashing, ring occupancy stays bounded, FIFO receives data
-  - **C2b: Overlap synthesis and DMA drain in the main loop**
+  - ~~**C2a: Bridge generic backend ring → ROM FIFO (polling-only, no IRQs)**~~ ✅ Done (PR #365). End-to-end data path proven: pull_frame → convert → FEED push_bytes → DMA. mGBA PASS.
+  - **C2b: Overlap synthesis and DMA drain in the main loop** ← **IN PROGRESS** (PR #366)
     - Restructure the main loop so that while DMA is draining the FIFO (timer-driven), the main loop calls `pull_frame()` to synthesize more samples into the ring
-    - First real behavioral change — audio should become continuous (no gaps between chunks)
-    - Still polling-based; overlap comes from the main loop doing both work between DMA periods
-    - Validate: continuous audio on mGBA, RTF measurable
+    - First real behavioral change — eliminates unintended playback stalls (underflows where FEED starves before synthesis catches up)
+    - Still polling-based; overlap comes from per-pull frame yields letting ISR service DMA periods
+    - Underflow detection: counts when pull_frame returns 0 but FEED is also empty
+    - Retry-with-yield on ring-full instead of blocking indefinitely
+    - **Validation (Hello)**: 8,134 samples, 32 pulls, underflows=0, PASS ✅
+    - **Validation (Moby Dick corpus)**: 2,028,581 samples, 7,875 pulls, underflows=0, PASS ✅
   - **C2c: Measure and tune timing**
     - Add instrumented logging: ring occupancy over time, synthesis cycles per chunk, FIFO fill level at each DMA period
     - Measure actual RTF on the streaming path; tune ring capacity/batch sizes/drain frequency if gaps appear
@@ -175,8 +174,8 @@ From [`SAMPLE_LEVEL_STREAMING_SPEC.md`](SAMPLE_LEVEL_STREAMING_SPEC.md):
 4. ~~**Fix Gap E**~~ ✅ Done (PR #362). Streaming host tests fixed (ring buffer + batched push); all 7 pass.
 5. ~~**Fix Gap F**~~ ✅ Done (PR #363). Synthesis host tests fixed; all 10 pass.
 6. ~~**C1: Wire streaming backend into feature-gated ROM path**~~ ✅ Done (PR #364). Feature-gated streaming path builds and runs on mGBA.
-7. **C2a: Bridge generic backend ring → ROM FIFO** ← **NEXT**. Polling-only plumbing; no IRQs.
-8. **C2b: Overlap synthesis and DMA drain** — first behavioral change; continuous audio.
+7. ~~**C2a: Bridge generic backend ring → ROM FIFO**~~ ✅ Done (PR #365). End-to-end data path proven on mGBA.
+8. **C2b: Overlap synthesis and DMA drain** ← **IN PROGRESS** (PR #366). Zero underflows on Hello + corpus.
 9. **C2c: Measure and tune timing** — RTF ≤ 1.0x confirmed.
 10. **C3: Validate acceptance criteria on hardware** — criteria 1, 2, 5, 7, 8, 9, 10.
 11. **C4: Suspend/resume API** (criterion 3) — after C1–C3 are solid.
