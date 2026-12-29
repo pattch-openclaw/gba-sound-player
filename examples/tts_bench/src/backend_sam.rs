@@ -110,7 +110,7 @@ impl SamSource {
             // The ring buffer will write as many as fit; if the chunk is too large,
             // we'll lose some samples, but with 32 Ki capacity this should be rare.
             let written = self.ring.write(&samples);
-            
+
             // Log if we couldn't write all samples (shouldn't happen with proper chunking)
             if written < samples.len() {
                 agb::println!(
