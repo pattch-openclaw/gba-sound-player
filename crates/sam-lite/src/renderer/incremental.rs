@@ -133,11 +133,6 @@ impl IncrementalSamRenderer {
 
             output.ary(0, ary);
 
-            // Update phases for next iteration
-            self.phase1 += self.prepared_frames.frames[self.pos].f1 as u32;
-            self.phase2 += self.prepared_frames.frames[self.pos].f2 as u32;
-            self.phase3 += self.prepared_frames.frames[self.pos].f3 as u32;
-
             self.speed_counter -= 1;
 
             if self.speed_counter == 0 {
@@ -159,7 +154,12 @@ impl IncrementalSamRenderer {
 
                 // within the first 75% of the glottal pulse?
                 if self.mem38 != 0 || flags == 0 {
-                    // Just update phases and continue (already done above)
+                    // Update phases using the current (potentially advanced) pos,
+                    // matching process_frames' ordering: the phase accumulation
+                    // happens AFTER pos may have been incremented by speed_counter.
+                    self.phase1 += self.prepared_frames.frames[self.pos].f1 as u32;
+                    self.phase2 += self.prepared_frames.frames[self.pos].f2 as u32;
+                    self.phase3 += self.prepared_frames.frames[self.pos].f3 as u32;
                     return true;
                 }
 
