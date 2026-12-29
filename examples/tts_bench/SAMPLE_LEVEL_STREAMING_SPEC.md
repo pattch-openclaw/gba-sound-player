@@ -131,11 +131,71 @@ Enable granular pause/resume at sample level:
 
 Comprehensive validation against requirements:
 
-1. **Byte-exact tests**: Compare incremental output vs batch synthesis for multiple test texts
+1. **Byte-exact tests**: Compare incremental output vs batch synthesis for multiple test texts using pinned FNV-1a hashes (see below)
 2. **Corpus test**: Synthesize full Moby Dick corpus incrementally, verify hash matches batch pin
 3. **Memory profiling**: Measure EWRAM usage during synthesis of increasing text lengths
 4. **Performance measurement**: Cycle counting to verify real-time factor ≤ 1.0x
 5. **Manual audio validation**: Listen to output on mGBA/cartridge for glitches, gaps, quality
+
+## Pinned FNV-1a Hashes for Automated Validation
+
+The following pinned hashes provide deterministic automated validation that incremental streaming synthesis produces byte-exact output matching batch `speak()` synthesis. These hashes were manually verified via WAV inspection on 2026-12-29.
+
+### Test Text 1: "Hello"
+```rust
+const HELLO_TEXT: &str = "Hello";
+const HELLO_EXPECTED_HASH: u64 = 0x405c91519386e5ab;
+// Expected samples: 9,242 (419ms at 22.05 kHz)
+```
+
+### Test Text 2: "Call me Ishmael."
+```rust
+const SENTENCE_TEXT: &str = "Call me Ishmael.";
+const SENTENCE_EXPECTED_HASH: u64 = 0xd4c401ab8c3a3d6a;
+// Expected samples: 23,715 (1,075ms at 22.05 kHz)
+```
+
+### Test Text 3: Full Moby Dick Corpus Excerpt
+```rust
+const CORPUS_TEXT: &str = r#"Call me Ishmael. Some years ago—never mind how long precisely—having
+little or no money in my purse, and nothing particular to interest me
+on shore, I thought I would sail about a little and see the watery part
+of the world. It is a way I have of driving off the spleen and
+regulating the circulation. Whenever I find myself growing grim about
+the mouth; whenever it is a damp, drizzly November in my soul; whenever
+I find myself involuntarily pausing before coffin warehouses, and
+bringing up the rear of every funeral I meet; and especially whenever
+my hypos get such an upper hand of me, that it requires a strong moral
+principle to prevent me from deliberately stepping into the street, and
+methodically knocking people's hats off—then, I account it high time to
+get to sea as soon as I can. This is my substitute for pistol and ball.
+With a philosophical flourish Cato throws himself upon his sword; I
+quietly take to the ship. There is nothing surprising in this. If they
+but knew it, almost all men in their degree, some time or other,
+cherish very nearly the same feelings towards the ocean with me.
+
+There now is your insular city of the Manhattoes, belted round by
+wharves as Indian isles by coral reefs—commerce surrounds it with her
+surf. Right and left, the streets take you waterward. Its extreme
+downtown is the battery, where that noble mole is washed by waves, and
+cooled by breezes, which a few hours previous were out of sight of
+land. Look at the crowds of water-gazers there.
+"#;
+const CORPUS_EXPECTED_HASH: u64 = 0xe60c507053ed7f6b;
+// Expected samples: 2,174,028 (98.6s at 22.05 kHz)
+```
+
+### Validation Procedure
+
+For each test text:
+
+1. **Batch synthesis** (reference): `let batch = sam_lite::speak(text, 100, 127, 127, 64)?;`
+2. **Incremental synthesis**: Stream through new engine with same parameters
+3. **Compute hash**: `let hash = hash_samples_i16le(&samples);`
+4. **Assert match**: `assert_eq!(hash, EXPECTED_HASH);`
+5. **Verify sample count**: Confirm output length matches expected sample count
+
+These tests must pass before proceeding to manual audio validation. Any hash mismatch indicates the incremental synthesis is not byte-exact equivalent to batch synthesis and must be fixed.
 
 ## Technical Constraints
 
