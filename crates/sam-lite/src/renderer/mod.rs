@@ -1316,6 +1316,21 @@ pub fn process_frames(output: &mut OutputBuffer, speed: u8, prepared_frames: &Pr
     }
 }
 
+/// Calculate the buffer size needed for synthesis based on phoneme lengths and speed.
+///
+/// This is the canonical sizing formula used by both `render()` and future streaming
+/// synthesizers to ensure identical behavior. The formula matches rustsam's reference
+/// implementation: `176.4 * (sum of phoneme lengths) * speed + 1`.
+pub fn calculate_buffer_size(phonemes: &[Phoneme], speed: u8) -> usize {
+    let total_phoneme_length: usize = phonemes.iter().map(|p| p.length as usize).sum();
+    let calculated_size = (176.4_f32 * total_phoneme_length as f32 * speed as f32) as usize + 1;
+    
+    // Minimum buffer size, capped at GBA EWRAM limit (256 KB total, but we need room for other data)
+    // For long texts, this will truncate - proper solution is streaming synthesis.
+    // Cap at 128 KiB to leave room for stack, heap, and other allocations.
+    calculated_size.max(1024).min(128 * 1024)
+}
+
 pub fn render(
     phonemes: &[Phoneme],
     pitch: u8,
@@ -1325,17 +1340,7 @@ pub fn render(
     sing_mode: bool,
 ) -> Vec<u8> {
     let prepared_frames = prepare_frames(phonemes, pitch, mouth, throat, sing_mode);
-
-    // Calculate buffer size based on phoneme lengths and speed (matching rustsam).
-    // Formula: 176.4 * (sum of phoneme lengths) * speed
-    // This ensures the buffer is large enough for the full synthesis.
-    let total_phoneme_length: usize = phonemes.iter().map(|p| p.length as usize).sum();
-    let calculated_size = (176.4_f32 * total_phoneme_length as f32 * speed as f32) as usize + 1;
-    
-    // Minimum buffer size, capped at GBA EWRAM limit (256 KB total, but we need room for other data)
-    // For long texts, this will truncate - proper solution is streaming synthesis.
-    // Cap at 128 KiB to leave room for stack, heap, and other allocations.
-    let size = calculated_size.max(1024).min(128 * 1024);
+    let size = calculate_buffer_size(phonemes, speed);
     
     let mut output = OutputBuffer::new(size);
 
