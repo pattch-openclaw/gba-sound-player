@@ -4,7 +4,7 @@
         overlay-objdump overlay-kernel-rom overlay-kernel-test overlay-gates \
         test test-rom flac-test flac-test-wide flac-test-crc flac-test-scan \
         flac-test-rice flac-gates flac-portable-check gafp-check gafp-pack-check \
-        product-play-test opus-test opus-rom tts-test tts-bench-rom tts-bench uli-test uli-check uli-fixture \
+        product-play-test opus-test opus-rom tts-test tts-fold-test tts-bench-rom tts-bench uli-test uli-check uli-fixture \
         uli-default-tables uli-mdct-fixture uli-band-rdo-fixture uli-band-rdo-fixture-clean \
         uli-probe uli-plan-diff uli-frame-diff uli-dump-plan uli-train-diff \
         uli-rd-ab uli-accept uli-oracle-check \
@@ -1035,6 +1035,25 @@ tts-test: toolchain-check tts-corpus
 	cd $(GATE_NEUTRAL_CWD) && \
 	  $(CARGO) test --manifest-path $(TTS_BENCH_MANIFEST) --target $(HOST_TRIPLE) $(TTS_TEST_FEATURES)
 	@echo "tts-test passed: TTS bench scaffold pins hold on the host ($(TTS_BACKEND) arm)"
+
+# The R0.4 FIFO fold witness as a per-push host gate (ci-fast; PR #373). This
+# is the PR-level signal for the two sync-path regression classes R0 found —
+# the `+128` FIFO conversion (c52f6ba) and the `speak_limited` ≤4,096-sample
+# truncation (810a8a2) both change the folded byte stream the pins in
+# tests/tts_fifo_fold_host.rs fix. Host-only: no emulator, no corpus bake
+# beyond `tts-corpus` (the lib path-links corpus.rs unconditionally), suite
+# measured 0.5 s cold-run on this host — three small crates dominate.
+# Deliberately `--test`-only, without `--lib`: the lib unit tests include
+# three lib tests that were already red on `main` before any TTS work
+# (`tts-test` reproduces them) and belong to the fix-or-delete item recorded
+# in TTS_PLAN; when that lands, widen this target (the fifo_witness padding
+# unit tests live in --lib and should join the gate then).
+tts-fold-test: tts-corpus
+	@mkdir -p $(GATE_NEUTRAL_CWD)
+	cd $(GATE_NEUTRAL_CWD) && \
+	  $(CARGO) test --manifest-path $(TTS_BENCH_MANIFEST) --target $(HOST_TRIPLE) \
+	    --no-default-features --features backend-sam --test tts_fifo_fold_host
+	@echo "tts-fold-test passed: R0.4 FIFO fold pins hold on the host"
 
 # Layer 1: Host-side synthesis verification (DESIGNS.md §12)
 # Tests sam-lite produces correct audio before building a ROM

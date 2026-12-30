@@ -6,14 +6,22 @@ name: ci-fast
 #
 #   fast      — `CI_FAST_SKIP=uli-enc make ci-fast`: the format gate plus
 #               the host suites of uli-lite and flac-lite (~50–60 s with
-#               checkout + toolchain). The uli-enc suite is NOT here: its
-#               compile alone measured 86 s, 102 s and ~135 s across three
-#               cold runs, so with it in the job the job busts the bar by
-#               itself (2 min 28 s on 2026-12-27) no matter how the rest is
-#               arranged. It is not in CI at all: per the 2026-12-27 ruling
-#               (#238) there is no nightly leg — PRs carry their long runs
-#               manually, as they always have, and `make ci-fast` with no
-#               CI_FAST_SKIP is that manual pass.
+#               checkout + toolchain), plus `make tts-fold-test` — the R0.4
+#               TTS FIFO fold pins (host-only, no emulator; suite measured
+#               0.5 s cold on a dev host, three small crates to compile —
+#               it adds seconds, and it is the PR-level signal for the two
+#               sync regression classes R0 found). It is `--test`-only by
+#               design: the tts `--lib` unit tests carry three tests that
+#               were red on `main` before any of this (fix-or-delete is the
+#               separate TTS_PLAN item; widen the target when that lands).
+#               The uli-enc suite is NOT here: its compile alone measured
+#               86 s, 102 s and ~135 s across three cold runs, so with it in
+#               the job the job busts the bar by itself (2 min 28 s on
+#               2026-12-27) no matter how the rest is arranged. It is not in
+#               CI at all: per the 2026-12-27 ruling (#238) there is no
+#               nightly leg — PRs carry their long runs manually, as they
+#               always have, and `make ci-fast` with no CI_FAST_SKIP is that
+#               manual pass.
 #   geometry  — `make album-geometry-test`: the #224 class (bin breakage,
 #               geometry pins, codec separation), behind the ULI2 encode
 #               cache. 49 s on a cache hit (bake hit + two ROM-triple
@@ -62,6 +70,17 @@ jobs:
       # manual long-run verification carries it (#238 ruling, 2026-12-27).
       - name: ci-fast (fmt + uli-lite / flac-lite host suites; uli-enc manual)
         run: CI_FAST_SKIP=uli-enc make ci-fast
+
+      # R0.4 FIFO fold witness (TTS_PLAN.md; PR #373). The pins in
+      # tests/tts_fifo_fold_host.rs hold the sync audio path to the
+      # host-computed byte stream: re-seating the `+128` conversion or the
+      # `speak_limited` truncation — the two regressions that broke three
+      # days of audio behind `PASS` logs — reddens this leg in seconds.
+      # The gate logic (neutral cwd, host triple, corpus bake) lives in the
+      # Makefile target; this job's default python3 is enough for the bake
+      # (stdlib-only script).
+      - name: tts FIFO fold witness (R0.4 host pins)
+        run: make tts-fold-test
 
   geometry:
     runs-on: ubuntu-latest
