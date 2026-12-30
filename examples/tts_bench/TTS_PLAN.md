@@ -101,9 +101,11 @@ Gap C is broken into four focused PRs, each independently reviewable:
 
   #### Known Bugs
 
-  1. **Log spam in `generic_backend.rs` skews all measurements and makes the ROM unusably slow.**
-     The module has ~38 unguarded `agb::println!` calls (added in crash-investigation commit `7a52e55`) that fire on every render iteration — multiple times per sample. Each println costs an mGBA handshake (two MMIO writes + one read at 0x04FFF780) plus per-byte formatted output. During the "Hello" fixture this produces thousands of log lines, causing a long white-screen hang before any audio plays. The C2c RTF measurement (1286‰) includes this overhead and is not representative of true synthesis cost.
-     *Fix*: Gate all debug printlns behind a feature flag or remove them entirely (they were diagnostic scaffolding from the crash investigation, not production code).
+  1. ~~**Log spam in `generic_backend.rs` skews all measurements and makes the ROM unusably slow.**~~ ✅ FIXED (2026-12-30)
+     The module had ~38 unguarded `agb::println!` calls (added in crash-investigation commit `7a52e55`) that fire on every render iteration — multiple times per sample. Each println costs an mGBA handshake (two MMIO writes + one read at 0x04FFF780) plus per-byte formatted output. During the "Hello" fixture this produces thousands of log lines, causing a long white-screen hang before any audio plays. The C2c RTF measurement (1286‰) includes this overhead and is not representative of true synthesis cost.
+     **Root cause**: These were diagnostic scaffolding from a crash investigation, never intended for production. They fired during the priming loop (before audio arms), causing the ROM to grind through hundreds of tiny 3-sample render iterations with expensive MMIO handshakes on each — turning what should be a quick buffer-fill phase into a multi-second white-screen hang.
+     **Fix applied**: Removed all ~38 diagnostic println statements from `generic_backend.rs` and eliminated the unused `agb` extern crate declaration. The streaming path now runs silently during priming and synthesis, with no per-iteration overhead.
+     **Validation needed**: Re-run RTF measurement after Bug #2 and #3 fixes to get a clean figure unaffected by println overhead.
 
   2. **DMA feeder ISR never fires during the streaming playback section ("feeder served 0 chunks").**
      Samples are pushed to the FEED ring successfully (8,134 samples, underflows=0), but the timer-driven feeder ISR that should drain FEED into DMA buffers never executes during the streaming section. Audio only plays from the *sync* fallback path (`#[cfg(feature = "backend-sam")]`) that runs immediately after. The low rumbling heard before "Hello" is likely stale buffer contents or DC offset from uninitialized DMA slots.
