@@ -49,7 +49,7 @@ mod rom {
         teardown_audio,
     };
     use gba_playback::checksum::Fnv1a64;
-    use gba_playback::playback::{Chunk, RingFeed};
+    use gba_playback::playback::{Chunk, RingFeed, fifo_byte};
     use tts_bench::audio_hash::hash_samples_i16le;
     use tts_bench::probe::{Backend, TtsSource};
     use tts_bench::rate;
@@ -1525,7 +1525,7 @@ mod rom {
                         Err(_) => break,
                     };
                     for j in 0..n {
-                        let sample_byte = ((staging[j] as i32 >> 8) + 128) as u8;
+                        let sample_byte = fifo_byte(staging[j] as i32);
                         critical_section::with(|cs| {
                             let mut feed = FEED.borrow_ref_mut(cs);
                             let _ = feed.push_bytes(&[sample_byte], &[sample_byte]);
@@ -1604,7 +1604,7 @@ mod rom {
                             let mut fifo_r = [0u8; 256];
 
                             for j in 0..batch {
-                                let sample_byte = ((staging[offset + j] as i32 >> 8) + 128) as u8;
+                                let sample_byte = fifo_byte(staging[offset + j] as i32);
                                 fifo_l[j] = sample_byte;
                                 fifo_r[j] = sample_byte;
                             }
@@ -1721,7 +1721,11 @@ mod rom {
         // Synthesizes text chunks ahead of playback using synchronous sam_lite::speak().
         // This creates natural concurrency: while chunk N plays, chunk N+1 synthesizes.
         // Avoids the broken incremental API that overflows buffers (see TTS_PLAN.md).
-        #[cfg(feature = "backend-sam")]
+        //
+        // NOTE: This path is mutually exclusive with backend-sam-streaming. When streaming is
+        // enabled, this section does not compile or run — the streaming path is the sole
+        // playback mechanism. See C2.5 Bug #3 in TTS_PLAN.md.
+        #[cfg(all(feature = "backend-sam", not(feature = "backend-sam-streaming")))]
         {
             use sam_lite;
             use tts_bench::voice_config;
