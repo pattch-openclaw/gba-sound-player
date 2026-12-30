@@ -1,7 +1,7 @@
 # TTS Plan of Record
 
 **Status**: Active  
-**Date**: 2026-12-30 (revised — #369 reviewed and closed; follow-up ladder and test-authoring rules added)  
+**Date**: 2026-12-30 (revised — R0 added: the audible baseline is broken on both backends; restoring it is the current effort)  
 **Scope**: All TTS work in this repository — engine integration, audio output, benchmarking, optimization
 
 This is the **single plan of record** for TTS work. It consolidates the threads that were previously scattered across multiple documents.
@@ -33,7 +33,7 @@ The deliverable is a **sample-level concurrent TTS streaming engine** running on
 | Incremental ≡ batch byte-exactness | ✅ | Hello + sentence match batch pins; corpus complete via drain (Gap A + D fixed) |
 | Host streaming pipeline tests | ✅ | 7/7 pass (Gap E fixed: ring buffer + batched push) |
 | Host synthesis tests | ✅ | 10/10 pass (Gap F fixed: batched-push verification, speed direction) |
-| ROM builds + runs (sync path) | ✅ | `make tts-bench-rom TTS_BACKEND=sam` → mGBA PASS, ~800 c/sample |
+| ROM builds and boots (both paths) | ⚠️ Log-only | Every matrix ROM below builds and logs `PASS`, ~800 c/sample — but the 2026-12-30 listening session contradicts the logs: no intelligible speech on any of them. See R0. |
 | SAM engine (`crates/sam-lite/`) | ✅ | no_std, zero deps, i16 output, reciter+parser+renderer complete |
 | Incremental renderer code exists | ✅ | `IncrementalSamRenderer` in `crates/sam-lite/src/renderer/incremental.rs` |
 | Generic streaming backend code exists | ✅ | `GenericTtsBackend<R>` in `examples/tts_bench/src/generic_backend.rs` |
@@ -44,9 +44,51 @@ The deliverable is a **sample-level concurrent TTS streaming engine** running on
 
 | Component | Status | Root cause |
 |---|---|---|
-| Streaming playback intelligible on mGBA | ❌ | C2.5 bugs #1–#3 fixed; **#4 open**: stream degrades after a word or two and the ring stops draining — the suspect is the consumer seam, see C2.5 follow-ups |
+| Audible intelligibility on mGBA — **both** backends, both fixtures | ❌ | **R0 (current effort)**: regression since #340 (`f05e683`, 2026-12-28). The sync playback section still hand-rolls the `+128` FIFO conversion; the streaming path carries the C2.5 #4 consumer-seam defect. Every ROM in the matrix logs `PASS`. |
+| Streaming ring drains at all | ❌ | C2.5 #4: stream degrades after a word or two and the ring stops draining — suspect the consumer seam (F1–F6). Blocked by R0. |
 | RTF ≤ 1.0x on streaming path | ⚠️ Unmeasured cleanly | Current 1286‰ figure inflated by println overhead; needs re-measurement after C2.5 fixes |
 | Suspend/resume API | ❌ | Not implemented |
+
+---
+
+## R0 (current effort): Restore the audible baseline — all playback is broken (2026-12-30)
+
+A listening session against `main` (`cbb75f5`) found **no path to intelligible speech — neither backend, either fixture**. The four-ROM matrix was built from one tree; the report is verbatim:
+
+| ROM | Backend | Fixture | Listener report (verbatim) |
+|---|---|---|---|
+| `tts-baseline-sam-hello.gba` | `sam` (sync) | "Hello" | "somewhat glitchy 'Hello', possibly cut off at 'Hell' but definitely not correct" |
+| `tts-baseline-sam-corpus.gba` | `sam` (sync) | 2-paragraph corpus | "I hear possibly duplicated audio, 'Call Call me Ishmael', then fully glitchy audio that is unintelligible" |
+| `tts-baseline-stream-hello.gba` | `sam-streaming` | "Hello" | "brief noise only, then silence" |
+| `tts-baseline-stream-corpus.gba` | `sam-streaming` | 2-paragraph corpus | "Noise, with gaps, and then glitchy audio, no intelligible phonemes" |
+
+**This is a regression.** The merged state of PR #340 (merge `f05e683`, 2026-12-28) is recorded here and in `AGENTS.md` as "a working synchronous generate→play loop with word-level splitting and DMA playback on mGBA", under the fixture rule *"'Hello' fixture must remain intelligible after any change"*. No gate enforced that rule: every ROM in the matrix logs `PASS` at HEAD, which is the concrete cost of ROM-side assertions that never reach the verdict (follow-up F1, pulled forward by R0.4). The regression window is `f05e683..cbb75f5`.
+
+### Facts recorded while assembling the matrix (verified against HEAD; no fixes made here)
+
+- **Three coexisting i16→FIFO conversions.** The scaffold walk converts through `gba_playback::playback::convert_frame` (the pinned product path); the streaming section calls its twin, `fifo_byte`, directly (byte-identical); the **sync playback section** hand-rolls `((s >> 8) + 128) as u8` at both sites in `main.rs` (its priming loop and its chunk loop). The pinned conversion is `(s >> 8) as u8`, unit-tested at silence → `0x00` — FIFO mode is signed 8-bit — so the `+128` form diverges by a half-scale DC offset plus sign-mapping distortion at zero crossings. It is the exact expression the #369 review refused for the streaming path.
+- **Where the `+128` came from.** The family was introduced by `c52f6ba` ("Fix SAM sample conversion for GBA FIFO (add silence offset)"). `918f38e` later replaced it with `fifo_byte` in the **streaming** arms only — its own message: *"The old code added DC offset (+128), causing distortion and wrong audio levels"* — and left the sync section holding precisely the expression that commit condemns. The sync distortion therefore has a named, in-repo history; it is not a DMA mystery.
+- **Each observation matches a suspect already on record — none accepted without proof.** Sync distortion ↔ the `+128` conversion. The "Call Call" duplication ↔ the pre-buffered chunk-handoff family (`5546295`, `2677e50`, `db5b640`). Stream-hello "brief noise, then silence" ↔ the C2.5 #4 consumer-seam latch — this very matrix's `stream-hello` run logs 8,134 samples pushed, **feeder served 3 chunks**, `PASS`.
+
+### The matrix, for regeneration at any revision
+
+```
+make tts-bench-rom TTS_BACKEND=sam                          TTS_SAM_TEXT=Hello TTS_BENCH_ROM=tts-baseline-sam-hello.gba
+make tts-bench-rom TTS_BACKEND=sam,tts-corpus-text                              TTS_BENCH_ROM=tts-baseline-sam-corpus.gba
+make tts-bench-rom TTS_BACKEND=sam-streaming                TTS_SAM_TEXT=Hello TTS_BENCH_ROM=tts-baseline-stream-hello.gba
+make tts-bench-rom TTS_BACKEND=sam-streaming,tts-corpus-text                     TTS_BENCH_ROM=tts-baseline-stream-corpus.gba
+```
+
+One audio variable per ROM: the scaffold feed/walk section *runs* in SAM builds (its feed line logs the corpus on every SAM arm — `feed_text`'s sync arm is still `corpus::TEXT`) but its prime/arm/play tail is `cfg(not(feature = "backend-sam"))`-skipped, so the walk's samples never reach the speaker and each ROM plays only its playback section's fixture (the walk is flow-controlled — it stops when the ring fills — so this costs seconds of boot, not minutes; verified by probe build at `cbb75f5`: `feed: … for 1507 bytes`, then `sam: starting pre-buffered playback for 'Hello'`).
+
+### The plan — R0 is the sole active effort; C2.5/F work is blocked until it closes
+
+- **R0.1 — Ear-bisect the matrix, one PR.** Build `tts-baseline-sam-hello.gba` at candidate revisions between `f05e683` and HEAD — **starting with `f05e683` itself as the baseline row** (if the recorded-good state does not speak, that fact redirects the whole effort). The window is short, so walk the commits that touch the bench loop: `5546295` → `2677e50` → `c52f6ba` → `09b4ba3` → `db5b640` → `810a8a2` → `b5a1ef9` → `4d63e77` → `04757ce` → `7cd9c76` → `a03d360` → `31c55f3` → `b33af77` → `918f38e` → `d2458a9` → `cbb75f5`. Criterion per revision, one line of log: *"Hello" intelligible and complete, yes/no*. The ear is the only oracle with signal on this thread today — use it, and record every row so the next person does not re-listen.
+- **R0.2 — Minimal restoration PR.** Reconcile HEAD with whatever revision R0.1 lands on, touching the minimum needed to make sync intelligible. Suspect zero is the conversion, and the fix is deletion, not invention: the two sync sites call `convert_frame`/`fifo_byte` the way every other path in the repo does. The duplication onset gets its own suspect hunt (`5546295`-family chunk handoff) only if it survives the conversion fix. No renderer changes, no streaming changes, no re-litigating `+128` in either direction — `fifo_byte` is pinned by unit test and shared with the shipped playback path.
+- **R0.3 — Re-record the baseline.** Rebuild the matrix on the restored tree. Acceptance is the listener, not the log: **sam-hello intelligible and complete; sam-corpus intelligible with the word-gap pauses** — the #340 user experience, gaps and all. The baseline is the first commit where both rows pass; its shas and the matrix result are recorded in the table above.
+- **R0.4 — Make the baseline unloseable.** The gap the regression slipped through is a gate, not a person. Add the one log line the ear can trust: the sync section folds the bytes it *pushes to the ring* (`fold_fifo8`) and compares against the host witness's fold for the same fixture — F4's mechanism, applied to sync — folded into `PASS`/`FAIL` per F1's rules. That is the first F-ladder item pulled forward, and its justification is on the record: green log gates passed three days of broken audio.
+
+Then **C2.5's follow-up ladder (F1–F6) resumes on a working sync reference**, which it needed regardless; the streaming rows in the matrix above are inputs to that work, not R0's problem.
 
 ---
 
@@ -95,7 +137,7 @@ Gap C is broken into four focused PRs, each independently reviewable:
 
 - ~~**C2: Integrate with ROM's DMA playback loop**~~ ✅ Done (PRs #365, #366, #367). Data path proven end-to-end; overlapping synthesis/DMA implemented; RTF instrumented. However, see **C2.5** below for known bugs discovered during audible validation.
 
-- **C2.5: Fix streaming playback bugs and produce an audible sanity-check ROM** ← **NEXT**
+- **C2.5: Fix streaming playback bugs and produce an audible sanity-check ROM** ← **BLOCKED by R0** (its premise — sync is a working reference — is false today; see R0 above)
 
   C2's structural work is complete (data flows from synthesis through FEED to DMA), but audible testing on mGBA revealed three bugs that must be fixed before C3 validation can proceed:
 
@@ -169,7 +211,7 @@ Gap C is broken into four focused PRs, each independently reviewable:
   2. **Real-time streaming**: After fixing the above, optimize such that synthesis and playback run concurrently at RTF ≤ 1.0x (criterion 10). The current 1286‰ figure is inflated by log spam; true RTF after cleanup may already be closer to target. If still >1.0x, identify whether the bottleneck is synthesis DSP or the bridge phase (i16→u8 conversion + FEED push) and tune accordingly.
   3. **Clean measurement**: Re-run C2c instrumentation after bug fixes to get a trustworthy RTF figure unaffected by println overhead.
 
-  #### C2.5 follow-ups (ordered; each is its own PR) — **NEXT**
+  #### C2.5 follow-ups (ordered; each is its own PR) — blocked by R0
 
   Tests land before or with every fix — a fix PR whose red test is not in the tree first has been
   asserted, not falsified. Sequence:
@@ -280,9 +322,10 @@ From [`SAMPLE_LEVEL_STREAMING_SPEC.md`](SAMPLE_LEVEL_STREAMING_SPEC.md):
 5. ~~**Fix Gap F**~~ ✅ Done (PR #363). Synthesis host tests fixed; all 10 pass.
 6. ~~**C1: Wire streaming backend into feature-gated ROM path**~~ ✅ Done (PR #364). Feature-gated streaming path builds and runs on mGBA.
 7. ~~**C2: Integrate with DMA playback loop**~~ ✅ Done (PRs #365, #366, #367). Data path proven; overlapping synthesis/DMA implemented; RTF instrumented.
-8. **C2.5: Fix streaming playback bugs + audible sanity-check ROM** ← **NEXT**. Bugs #1–#3 fixed; **#4 open** — work the follow-up ladder F1–F6 above, tests first (F2 is written red on `main` before F3 lands).
-9. **C3: Validate acceptance criteria on hardware** — criteria 1, 2, 5, 7, 8, 9, 10.
-10. **C4: Suspend/resume API** (criterion 3) — after C1–C3 are solid.
+8. **R0: Restore the audible baseline** ← **CURRENT EFFORT**. Both backends, both fixtures, no intelligible speech at `cbb75f5`; regression from #340 (`f05e683`). Work R0.1–R0.4 in the R0 section; nothing else plays audio work until R0.3 records the baseline.
+9. **C2.5: Fix streaming playback bugs + audible sanity-check ROM** — blocked by R0. Bugs #1–#3 fixed; **#4 open** — then work the follow-up ladder F1–F6 above, tests first (F2 is written red on `main` before F3 lands).
+10. **C3: Validate acceptance criteria on hardware** — criteria 1, 2, 5, 7, 8, 9, 10.
+11. **C4: Suspend/resume API** (criterion 3) — after C1–C3 are solid.
 
 **Sequencing rule**: Each substep is a separate PR. C2a must run on mGBA before C2b introduces concurrency. C2b must produce continuous audio before C2c tunes timing.
 
