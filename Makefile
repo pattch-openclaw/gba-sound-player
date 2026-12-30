@@ -928,6 +928,32 @@ endif
 # guard refuses none and main.rs refuses two engines together).
 TTS_TEST_FEATURES := $(if $(filter stub,$(TTS_BACKEND)),,--no-default-features --features backend-$(TTS_BACKEND))
 
+# --- R0.4: the FIFO fold witness (TTS_PLAN.md → "R0.4") ----------------------
+# The sync ROM folds the FIFO bytes it accepts and pushes and refuses `PASS`
+# unless that fold equals the host-computed witness for the same fixture at the
+# same baked voice. The witness runs on the host (never linked into any ROM:
+# `required-features` + a host-only module), and its output is injected into
+# the ROM build as TTS_EXPECT_FIFO_FOLD. This is the mechanized answer to the
+# R0 finding — three days of broken audio with every log saying PASS: the
+# `+128` conversion (c52f6ba) and the ≤4,096-sample truncation (810a8a2) both
+# change the pushed bytes and therefore this fold.
+#
+# What the witness synthesizes must be exactly what the ROM will play: the
+# corpus feature selects the baked corpus, else the scalar TTS_SAM_TEXT. The
+# witness only exists for builds that actually run the sync arm — a streaming
+# build compiles that section out, and a stub/glottis build has no SAM loop to
+# witness — hence the explicit sync-arm test. `findstring`, not `filter`:
+# make splits function arguments at the first top-level comma, so a
+# comma-containing filter pattern (`%backend-sam,%`) silently mis-parses — and
+# the feature list for a corpus build IS comma-joined. `backend-sam-streaming`
+# matches `backend-sam` as a substring, so the inner streaming test excludes it.
+TTS_HAS_SYNC := $(if $(findstring backend-sam,$(TTS_FEATURES)),$(if $(findstring streaming,$(TTS_FEATURES)),,yes),)
+ifneq (,$(findstring tts-corpus-text,$(TTS_BACKEND)))
+TTS_WITNESS_ARGS := --corpus
+else
+TTS_WITNESS_ARGS := '$(TTS_SAM_TEXT)'
+endif
+
 TTS_CORPUS_RS := $(TTS_BENCH_DIR)/src/corpus.rs
 # The step-5 sweep corpus, generated the same way by scripts/tts_sweep_bake.py. Both are build
 # artifacts of tracked inputs; both are gitignored; and both have to be named in `check`'s GENERATED
@@ -954,7 +980,15 @@ tts-bench-rom: format tts-corpus tts-sweep
 else
 tts-bench-rom: format tts-corpus
 endif
+ifeq ($(TTS_HAS_SYNC),yes)
+	@mkdir -p $(GATE_NEUTRAL_CWD)
+	fold=$$(cd $(GATE_NEUTRAL_CWD) && $(CARGO) run --quiet --manifest-path $(TTS_BENCH_MANIFEST) --target $(HOST_TRIPLE) --release --bin tts-fifo-witness --features fifo-witness $(TTS_FEATURES) -- $(TTS_WITNESS_ARGS) 2>/dev/null | tail -1); \
+	test -n "$$fold" || { echo "tts-bench-rom: the FIFO fold witness produced nothing (fixture synthesizable?)"; exit 1; }; \
+	echo "  R0.4 FIFO fold witness: $$fold"; \
+	cd $(TTS_BENCH_DIR) && TTS_SAM_TEXT='$(TTS_SAM_TEXT)' TTS_EXPECT_FIFO_FOLD="$$fold" $(CARGO) build --release --target $(TARGET_SPEC) $(TTS_FEATURES)
+else
 	cd $(TTS_BENCH_DIR) && TTS_SAM_TEXT='$(TTS_SAM_TEXT)' $(CARGO) build --release --target $(TARGET_SPEC) $(TTS_FEATURES)
+endif
 	agb-gbafix $(TTS_BENCH_BIN) -o $(TTS_BENCH_ROM)
 	@echo "TTS bench ROM built: $(TTS_BENCH_ROM) (backend: $(TTS_BACKEND), text: $(TTS_SAM_TEXT))"
 	@echo "  run: timeout -k 5 300 $(GBA_TEST_RUNNER) $(TTS_BENCH_ROM) | tee $(TTS_BENCH_LOG)"

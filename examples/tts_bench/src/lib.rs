@@ -48,7 +48,11 @@
 #[cfg(test)]
 extern crate std;
 
-#[cfg(any(test, target_arch = "arm"))]
+// Unconditional (opus_spike's precedent): `cfg(any(test, target_arch = "arm"))`
+// here — the shape this line used to carry — does not fire when the lib is
+// built as a dependency of a host *bin* (no `cfg(test)`, not ARM), which is
+// exactly how `tts-fifo-witness` links it. The 2026-12-30 host-build fix names
+// this trap; the lib's alloc users (`probe.rs`, `fifo_witness.rs`) assume it.
 extern crate alloc;
 
 /// FNV-1a 64-bit output pins — `crates/gba-playback`'s implementation.
@@ -313,6 +317,12 @@ pub mod stats;
 /// Provides bake-time defaults and a structure for dynamic updates via a settings UI.
 #[cfg(feature = "backend-sam")]
 pub mod voice_config;
+
+// The R0.4 FIFO fold witness (module docs explain why it is host-only: the
+// witness must be computed outside the artifact under test; the ROM folds its
+// raw push buffers inline at the `fifo_byte`-converted samples).
+#[cfg(all(feature = "backend-sam", not(target_arch = "arm")))]
+pub mod fifo_witness;
 
 // The generated corpus module (ladder step 4): written by
 // scripts/tts_corpus_bake.py from the tracked assets/moby-dick-stub.txt, carrying

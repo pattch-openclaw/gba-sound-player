@@ -1769,6 +1769,11 @@ mod rom {
 
             let mut total_pushed = 0usize;
             let mut failed = false;
+            // R0.4 content witness state: the FNV-1a fold of every FIFO byte
+            // this run pushes to the ring (left plane; L=R by construction).
+            // Compared against the host-computed `TTS_EXPECT_FIFO_FOLD` in the
+            // verdict below — see `fifo_witness.rs` for the definition.
+            let mut push_fold = Fnv1a64::new();
 
             for (idx, text) in chunks.iter().enumerate() {
                 // --- Generate: the WHOLE word, no limit, no truncation ---
@@ -1822,17 +1827,23 @@ mod rom {
                     }
 
                     // Wait until the ring has room, then push both channels.
-                    loop {
+                    // Credit and fold move together: the fold is over the bytes
+                    // the ring *accepted*, so the ROM's ledger is exactly the
+                    // byte stream the host witness models.
+                    let mut accepted = false;
+                    while !accepted {
                         let free = critical_section::with(|cs| FEED.borrow_ref(cs).free_samples());
                         if free >= batch {
-                            critical_section::with(|cs| {
+                            accepted = critical_section::with(|cs| {
                                 let mut feed = FEED.borrow_ref_mut(cs);
-                                let _ = feed.push_bytes(&fifo_l[..batch], &fifo_r[..batch]);
+                                feed.push_bytes(&fifo_l[..batch], &fifo_r[..batch]).is_ok()
                             });
-                            break;
                         }
-                        gfx.frame().commit();
+                        if !accepted {
+                            gfx.frame().commit();
+                        }
                     }
+                    push_fold.update(&fifo_l[..batch]);
 
                     offset += batch;
                     total_pushed += batch;
@@ -1902,9 +1913,54 @@ mod rom {
 
             teardown_audio();
 
+            // R0.4: the content witness. `push_fold` covers the FIFO bytes
+            // this run actually pushed; `TTS_EXPECT_FIFO_FOLD` is the host
+            // witness (`tts-fifo-witness`: whole words, crate-pinned
+            // `fifo_byte`, period padding) for the same fixture at the same
+            // baked voice. A re-introduced `+128`, a truncation, dropped
+            // padding or a lost batch diverges here — in the artifact's own
+            // verdict, not in prose a nobody reads.
+            let got_fold = push_fold.finish();
+            let fold_ok = match option_env!("TTS_EXPECT_FIFO_FOLD") {
+                Some(raw) => {
+                    let trimmed = raw.trim().trim_start_matches("0x").trim_start_matches("0X");
+                    match u64::from_str_radix(trimmed, 16) {
+                        Ok(expected) => {
+                            let ok = got_fold == expected;
+                            agb::println!(
+                                "[tts-bench] sam: fold pushed={:#018x} expected={:#018x} {}",
+                                got_fold,
+                                expected,
+                                if ok { "MATCH" } else { "MISMATCH" }
+                            );
+                            ok
+                        }
+                        Err(_) => {
+                            agb::eprintln!(
+                                "[tts-bench] sam: fold pushed={:#018x} — expected witness unparsable: '{}'",
+                                got_fold,
+                                raw
+                            );
+                            false
+                        }
+                    }
+                }
+                None => {
+                    agb::println!(
+                        "[tts-bench] sam: fold pushed={:#018x} — no TTS_EXPECT_FIFO_FOLD in this build (make tts-bench-rom always injects one)",
+                        got_fold
+                    );
+                    true
+                }
+            };
+            if !fold_ok {
+                failed = true;
+            }
+
             // The verdict is the log line the harness greps — print FAIL when a
-            // leg failed. (R0.4 pulls the fold witness forward to make this line
-            // mean content, not just control flow.)
+            // leg failed, and the fold now means that line carries *content*,
+            // not just control flow (R0.4: green logs passed three days of
+            // broken audio; this line is the answer to that).
             if failed || total_pushed == 0 {
                 gfx.set_background_palette_colour(0, 0, COLOR_FAIL);
                 agb::eprintln!("[tts-bench] FAIL — backend=sam");

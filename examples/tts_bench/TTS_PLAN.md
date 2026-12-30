@@ -1,7 +1,7 @@
 # TTS Plan of Record
 
 **Status**: Active  
-**Date**: 2026-12-30 (revised 2026-12-30 — R0 opened, then closed out through R0.3: the `f05e683` baseline row recorded, the sync arm restored by porting that loop forward, and the restored baseline re-recorded by ear: **sam-hello and sam-sentence intelligible, correct words, no stereo defects**. R0.4 — the fold witness that makes the baseline unloseable — is the remaining R0 item; streaming stays broken (C2.5 #4).)  
+**Date**: 2026-12-30 (revised 2026-12-30 — R0 opened, then closed out through R0.3: the `f05e683` baseline row recorded, the sync arm restored by porting that loop forward, and the restored baseline re-recorded by ear: **sam-hello and sam-sentence intelligible, correct words, no stereo defects**. R0.4's fold witness landed the same day — the ROM folds the FIFO bytes it pushes and folds mismatch into its own verdict; both R0 regression classes are falsified by it. Remaining R0 item: the three pre-existing red `tts-test` lib tests. Streaming stays broken (C2.5 #4).)  
 **Scope**: All TTS work in this repository — engine integration, audio output, benchmarking, optimization
 
 This is the **single plan of record** for TTS work. It consolidates the threads that were previously scattered across multiple documents.
@@ -52,7 +52,7 @@ The deliverable is a **sample-level concurrent TTS streaming engine** running on
 
 ---
 
-## R0: Restore the audible baseline — R0.1–R0.3 closed 2026-12-30 (sync restored and re-recorded); R0.4 open
+## R0: Restore the audible baseline — R0.1–R0.3 closed and R0.4's fold witness landed 2026-12-30; remaining: three pre-existing `tts-test` reds
 
 A listening session against `main` (`cbb75f5`) found **no path to intelligible speech — neither backend, either fixture**. The four-ROM matrix was built from one tree; the report is verbatim:
 
@@ -132,9 +132,19 @@ Build: `make tts-bench-rom TTS_BACKEND=sam [TTS_SAM_TEXT='…'] TTS_BENCH_ROM=�
 
 Listener verdict, verbatim: *"Both the `hello` and `call me ishmael` ROMs produce intelligible audio with the correct words, with no stereo defects. Both ROMs pass."* Intelligible and complete (sam-hello) ✅; intelligible with the word-gap pauses (sam-sentence: `Call` / `me` / `Ishmael.` as three gap-separated sessions) ✅; both channels carrying the same audio ✅. The baseline is the R0.2 restoration commit; the listened ROMs are `42cf53d4` (hello) / `690390ab` (sentence) above — the committed source additionally carries a rustfmt normalization (line-wrap only) whose rebuild reproduces identical headless witnesses (hash pin `0x405c91519386e5ab`, 19 periods, `PASS`) at artifact sha `a3e6f1eb` for hello.
 
-**Outstanding for R0 close:** **R0.4's fold witness** (fold over pushed FIFO bytes vs the host witness, folded into the verdict — with the period-padding rule included in the witness definition).
+**Outstanding for R0 close:** ~~R0.4's fold witness~~ — **landed 2026-12-30, section below**; what remains is the three pre-existing `tts-test` reds (`incremental::tests::test_reset`, `ring_buffer::tests::test_wrap_around`, `voice_config::tests::test_sam_default`) fixed or deleted per the test-authoring rules.
 
-**Found during R0.2 verification (pre-existing, unrelated to it):** `make tts-test` is red on clean `main` — `incremental::tests::test_reset`, `ring_buffer::tests::test_wrap_around`, `voice_config::tests::test_sam_default` (51 passed / 3 failed, identical set with and without the R0.2 change; `tts-test-streaming` is 7/7). Another gate not guarding the thread it names; these three host tests must be fixed or deleted per the test-authoring rules above, alongside R0.4.
+#### R0.4 as landed — the FIFO fold witness (2026-12-30)
+
+Two artifacts, one byte stream, one verdict:
+
+- **The witness (host).** `src/fifo_witness.rs` defines the fold canonically — per `split_whitespace` word: whole-word `speak()` at the baked `current_voice_config()`, crate-pinned `fifo_byte`, zero-pad each word to whole `chunk_samples()` periods, absorb every byte left-channel into one streaming `Fnv1a64` (all three shared with the ROM by import, not by copy). `src/bin/tts-fifo-witness.rs` (`required-features = ["fifo-witness"]`, host-only module) prints it; `make tts-bench-rom` runs it for the exact fixture the ROM will play (`--corpus` or the scalar `TTS_SAM_TEXT`) and injects the value as `TTS_EXPECT_FIFO_FOLD`. Deliberately *not* shared with the ROM's loop: the witness goes fixture→bytes through the engine and the pinned conversion, so a ROM-side drift cannot agree with itself. `build.rs` adds `rerun-if-env-changed` for `TTS_EXPECT_FIFO_FOLD` **and** `TTS_SAM_TEXT` (the latter was a latent staleness bug: `option_env!` without it never rebuilt on fixture change).
+- **The fold (ROM).** The sync arm folds the **left-plane bytes the ring accepted** — credit and fold move together at the single push site — and compares against the injected expectation before the verdict: `fold pushed=… expected=… MATCH|MISMATCH`, mismatch sets `FAIL`. Built without the env var, it prints the fold and `no TTS_EXPECT_FIFO_FOLD in this build` (a bare `cargo build` stays possible; the gate lives in `make`).
+- **The pins (host).** `tests/tts_fifo_fold_host.rs`: "Hello" = `0x6be2d6f4ff1cb451`, "Call me Ishmael." = `0x0d6917939d329afa` (recorded 2026-12-30; renderer at `751b6a4` parity, speed 64, chunk 512), plus an anti-pin asserting the `c52f6ba` `((s >> 8) + 128)` expression folds to a *different* value. `fifo_witness.rs` unit tests pin the padding rule (padded ≠ unpadded, and the witness equals padded) and the offset-basis-on-empty case. Corpus witness is computed per build (observed `0xc84ff684f7366fbc` 2026-12-30); not pinned — corpus text is a generated artifact.
+- **Falsified, as the rules require.** Re-seating `c52f6ba` (`+128` at the ROM conversion): `fold pushed=0x5f66fbf882706651 expected=0x6be2d6f4ff1cb451 MISMATCH` → `FAIL — backend=sam`. Re-seating `810a8a2` (`speak_limited` ≤4096): `MISMATCH` → `FAIL`. Both reverted; clean rebuilds `MATCH` + `PASS` on hello and sentence. The corpus ROM builds with its witness injected (`--corpus` wiring verified; headless playthrough was cut at a 280 s leash before its closing verdict — the fold code path is the same, proven on hello/sentence; the corpus ROM remains for a listener).
+- **Plumbing notes:** `extern crate alloc` un-gated in `lib.rs` (the `cfg(any(test, target_arch = "arm"))` gate does not fire for a host *bin* linking the lib — the trap the 2026-12-30 host-build fix names); `TTS_HAS_SYNC` uses `findstring`, not `filter`, because make splits function arguments at the first top-level comma and the feature list is comma-joined (a `filter %backend-sam,%` pattern silently matched nothing and skipped the witness for corpus builds — caught by the detection matrix: `sam`/`sam,tts-corpus-text` → yes; both streaming forms, stub, glottis → no).
+
+Gates re-run with this change: `make check` clean; `tts-test` 54 passed / same 3 pre-existing reds; `tts-test-streaming` 7/7; new fold suite 3/3; streaming and stub ROMs still build (else-branch, witness skipped, bin excluded by `required-features`).
 
 #### Follow-up (ruled 2026-12-30, deferred out of R0.2): mono output by construction
 
@@ -381,7 +391,7 @@ From [`SAMPLE_LEVEL_STREAMING_SPEC.md`](SAMPLE_LEVEL_STREAMING_SPEC.md):
 5. ~~**Fix Gap F**~~ ✅ Done (PR #363). Synthesis host tests fixed; all 10 pass.
 6. ~~**C1: Wire streaming backend into feature-gated ROM path**~~ ✅ Done (PR #364). Feature-gated streaming path builds and runs on mGBA.
 7. ~~**C2: Integrate with DMA playback loop**~~ ✅ Done (PRs #365, #366, #367). Data path proven; overlapping synthesis/DMA implemented; RTF instrumented.
-8. **R0: Restore the audible baseline — R0.1–R0.3 CLOSED 2026-12-30; R0.4 open.** `f05e683` baseline row recorded (`tts-baseline-sam-hello-f05e683.gba`, `sha256 4eccdc10…`, left channel correct); R0.2 restored the sync arm by porting that loop forward; R0.3 re-recorded the baseline by ear — **sam-hello and sam-sentence intelligible, correct words, no stereo defects, gaps between words**. R0.4 (fold witness + the three pre-existing `tts-test` reds) is the remaining item.
+8. **R0: Restore the audible baseline — R0.1–R0.3 CLOSED and R0.4's fold witness LANDED 2026-12-30.** Baseline ROMs recorded (`f05e683` at `4eccdc10…`; restored build listener-verified, intelligible, gaps, no stereo defects); the fold witness now ties the ROM's pushed bytes to the host-computed expectation in the verdict, falsified against both regression classes. **Remaining R0 item:** the three pre-existing red `tts-test` lib tests (fix or delete).
 9. **C2.5: Fix streaming playback bugs + audible sanity-check ROM** — **unblocked 2026-12-30** (the working sync reference it needed is restored). Bugs #1–#3 fixed; **#4 open** — then work the follow-up ladder F1–F6 above, tests first (F2 is written red on `main` before F3 lands).
 10. **C3: Validate acceptance criteria on hardware** — criteria 1, 2, 5, 7, 8, 9, 10.
 11. **C4: Suspend/resume API** (criterion 3) — after C1–C3 are solid.
