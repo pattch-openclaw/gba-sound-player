@@ -844,7 +844,23 @@ mod rom {
         // gets its own counter pair: the walk's counter cannot time it, because the walk's window
         // opens after the feed. Both counters borrow the same timer pair, so they are taken and
         // dropped in sequence rather than held at once.
-        #[cfg(feature = "backend-sam")]
+        // Which text to feed the active backend. `backend-sam-streaming` implies `backend-sam`,
+        // so the corpus arm below used to match the streaming build as well: the scaffold's feed
+        // and drain ran over the corpus *before* the streaming section even started, and the
+        // listener heard corpus speech ahead of the fixture. The streaming arms mirror the
+        // playback section's own `STREAM_TEXT` selection exactly — same `TTS_SAM_TEXT` fixture,
+        // same `tts-corpus-text` override — so this section exercises what the listener will hear.
+        #[cfg(all(feature = "backend-sam-streaming", feature = "tts-corpus-text"))]
+        let feed_text = tts_bench::corpus::TEXT;
+        #[cfg(all(
+            feature = "backend-sam-streaming",
+            not(feature = "tts-corpus-text")
+        ))]
+        let feed_text: &str = match option_env!("TTS_SAM_TEXT") {
+            Some(s) => s,
+            None => "Hello",
+        };
+        #[cfg(all(feature = "backend-sam", not(feature = "backend-sam-streaming")))]
         let feed_text = tts_bench::corpus::TEXT;
         #[cfg(not(feature = "backend-sam"))]
         let feed_text = SMOKE_TEXT;

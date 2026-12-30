@@ -1,7 +1,7 @@
 # TTS Plan of Record
 
 **Status**: Active  
-**Date**: 2026-12-30 (revised — streaming implementation state assessment)  
+**Date**: 2026-12-30 (revised — #369 reviewed and closed; follow-up ladder and test-authoring rules added)  
 **Scope**: All TTS work in this repository — engine integration, audio output, benchmarking, optimization
 
 This is the **single plan of record** for TTS work. It consolidates the threads that were previously scattered across multiple documents.
@@ -44,7 +44,7 @@ The deliverable is a **sample-level concurrent TTS streaming engine** running on
 
 | Component | Status | Root cause |
 |---|---|---|
-| Streaming playback audible on mGBA | ❌ | Three bugs in C2.5: log spam, feeder ISR not firing, sync fallback plays instead |
+| Streaming playback intelligible on mGBA | ❌ | C2.5 bugs #1–#3 fixed; **#4 open**: stream degrades after a word or two and the ring stops draining — the suspect is the consumer seam, see C2.5 follow-ups |
 | RTF ≤ 1.0x on streaming path | ⚠️ Unmeasured cleanly | Current 1286‰ figure inflated by println overhead; needs re-measurement after C2.5 fixes |
 | Suspend/resume API | ❌ | Not implemented |
 
@@ -117,34 +117,100 @@ Gap C is broken into four focused PRs, each independently reviewable:
      Since `backend-sam-streaming` depends on `backend-sam`, both cfg-gated playback sections ran in sequence: streaming first (silent due to bug #2), then sync (plays audio). This meant the user heard the sync path's output regardless of whether streaming worked.
      **Fix applied**: Changed cfg gate from `#[cfg(feature = "backend-sam")]` to `#[cfg(all(feature = "backend-sam", not(feature = "backend-sam-streaming")))]`. Streaming is now mutually exclusive with sync path — when its feature is active, it's the sole playback mechanism.
 
-  4. **Streaming path produces noise instead of intelligible speech.** ← **NEW BUG (2026-12-30)**
-     After fixing Bugs #2 and #3, the streaming path now plays audio (ISR fires, feeder serves chunks), but the output is completely noise — no discernible phonemes, and L/R channels aren't synchronized. The sync path (which we know works) produces clear "Hello" speech, so the issue is specific to the incremental rendering pipeline.
-     
-     **Symptoms**:
-     - Audio plays (DMA firing, feeder serving chunks) ✓
-     - But content is noise/garbage, not speech ✗
-     - L/R channels not synchronized ✗
-     - Signal witness shows `0 / 0 non-zero bytes in the first chunk` (suspicious)
-     
-     **Likely causes**:
-     1. **Data format mismatch**: Incremental renderer may be producing samples in wrong format (endianness, scaling, signedness) compared to batch `speak()`
-     2. **Buffer management bug**: Priming loop pushes one sample at a time with critical sections — may cause timing issues or ring buffer corruption
-     3. **Channel mapping error**: Mono-to-stereo conversion may be incorrect (same sample to both channels vs proper duplication)
-     4. **Initialization gap**: Incremental renderer missing some setup step that batch synthesis performs
-     
-     **Investigation needed**:
-     - Compare byte-level output of incremental vs batch synthesis for same text
-     - Verify i16→u8 conversion matches what GBA hardware expects
-     - Check if FEED ring contains valid speech data before DMA reads it
-     - Add diagnostic to dump first N samples from FEED ring to verify content
-     
-     **Impact**: This blocks C3 validation (acceptance criteria 1, 2, 5 require intelligible audio). Must be fixed before proceeding.
+  4. **Streaming path degrades after a word or two; the ring stops draining.** ← **OPEN (re-scoped 2026-12-30 after closing #369)**
+     Original report: after the ISR fix the streaming path plays, but the output is noise and L/R are
+     not synchronized. Later reports refined the symptom: the first word or two carries recognizable
+     speech, quality then degrades, and the FEED ring is never drained to empty.
+
+     **PR #369 ("deterministic ring buffer drain tests") was reviewed and closed.** It claimed three
+     fixes plus tests; review found one fix real, one that did not do what it claimed, one wrong, and
+     tests that broke the existing host gate while testing the wrong component:
+
+     - ✅ **Real, extracted into its own PR**: the scaffold's `feed_text` fed the corpus on streaming
+       builds (`backend-sam-streaming` implies `backend-sam`, so the corpus cfg arm matched both), and
+       the ROM synthesized corpus speech *before* the streaming section ran. The streaming arms now
+       mirror the playback section's own `STREAM_TEXT` selection exactly.
+     - ❌ **Not a fix**: "render 100 frames per call to skip the silent preamble" skips nothing — no
+       silent sample leaves the pipeline; it only re-paces the renderer. The batch path's
+       leading-silence trim (`renderer/mod.rs`, `render`/`render_limited`) is a genuine
+       incremental-vs-batch parity gap, but it is benign for concurrent playback (a few silent
+       samples at word start) and is not the bug.
+     - ❌ **Wrong, must not land**: replacing the pinned FIFO conversion with a hand-rolled
+       `((v >> 8) + 128) as u8`. The product conversion is `gba_playback::playback::fifo_byte` =
+       `(v >> 8) as u8`, unit-pinned at silence → 0x00 and shared by the working sync path (via
+       `convert_frame`) and the album player; GBA FIFO mode is signed 8-bit. An offset-128 stream
+       diverges from sync by half scale for identical input. Whatever the ear test heard, it came
+       from the renderer re-pacing, not from the offset.
+     - **The PR's headline FAIL was a test artifact**: `GenericTtsBackend::pull_frame` may
+       legitimately return `Ok(0)` mid-stream (the stop condition is `n == 0 && is_finished()`, as
+       `synthesize_to_buffer` shows), and the test's drain loop broke on the first `Ok(0)` and then
+       reported "127 samples remained, source never finished" on a healthy source.
+
+     **Where the remaining symptom lives.** Host-side incremental ≡ batch byte-exactness passes on
+     all three pins (Gaps A/B/D), so the renderer's *content* is not the suspect — the *seams* are:
+
+     1. `feeder()`'s `Chunk::Starved` branch latches `FINISHED = true` permanently. `take_chunk`
+        only reports `Starved` while `finished == false` — so a **single transient starvation**
+        (producer mid-word, ring below one chunk: the normal concurrent regime) stops the consumer
+        forever and every sample pushed afterwards sits in the ring undrained. That is exactly the
+        reported symptom. Correct contract: while the producer is alive, zero-fill, re-arm, count an
+        underflow; stop only on producer-done.
+     2. The producer's backpressure fallback (`spins > 100` in the streaming bridge) **drops the
+        batch** but still counts it in `total_pushed` — silent sample loss recorded as success.
+     3. Any re-attempt at the pending/drain rewrite must avoid per-call `Vec` allocation and memmove
+        on the producer path (`OutputBuffer::drain()` → `to_vec()`); see Memory Sensitivity below.
+
+     **Impact**: still blocks C3 (criteria 1, 2, 5). The follow-ups below are ordered so each fix
+     arrives with the test that would have caught it.
 
   #### Requirements for C2.5
 
   1. **Audible sanity-check ROM**: Produce a ROM (`make tts-bench-rom TTS_BACKEND=sam-streaming`) that plays intelligible speech through the streaming path alone — no sync fallback, no log spam, audible within seconds of boot on mGBA GUI.
   2. **Real-time streaming**: After fixing the above, optimize such that synthesis and playback run concurrently at RTF ≤ 1.0x (criterion 10). The current 1286‰ figure is inflated by log spam; true RTF after cleanup may already be closer to target. If still >1.0x, identify whether the bottleneck is synthesis DSP or the bridge phase (i16→u8 conversion + FEED push) and tune accordingly.
   3. **Clean measurement**: Re-run C2c instrumentation after bug fixes to get a trustworthy RTF figure unaffected by println overhead.
+
+  #### C2.5 follow-ups (ordered; each is its own PR) — **NEXT**
+
+  Tests land before or with every fix — a fix PR whose red test is not in the tree first has been
+  asserted, not falsified. Sequence:
+
+  - **F1 — ROM-side verdict honesty.** Fold every streaming assertion into the run's PASS/FAIL:
+    a sample ledger (`pulled == pushed == consumed + tail`), `dropped == 0`, `underflows` bounded,
+    drain completeness. A failing leg must set `COLOR_FAIL` and suppress the `PASS` line the harness
+    greps (`^[tts-bench] PASS`). Today the streaming section prints
+    `PASS — backend=sam-streaming` unconditionally; #369 demonstrated the consequence — its own
+    findings said Test 3 FAIL while the log said PASS and the Make target went green.
+  - **F2 — Host ring-drain contract (`tests/tts_streaming_host.rs`).** The deterministic
+    ring-drain test, kept from #369's concept but host-side, no emulator: drive the real `RingFeed`
+    plus a modelled feeder (`take_chunk`, with the FINISHED-latch behavior spelled as a parameter)
+    plus `GenericTtsBackend` over the corpus text, and make the consumer starve the ring **on
+    purpose** (pause the drain for a synthesis burst). Assertions, all counter arithmetic over one
+    deterministic run: playback ends only on producer-done; every pushed sample is consumed exactly
+    once (`pushed == consumed`); `ready() == 0` when the run ends; a transient starve does not stop
+    the consumer; `dropped == 0`. This test fails against today's code (the `Starved` latch) — write
+    it red on `main`, F3 is the PR that turns it green.
+  - **F3 — Consumer/producer seam fix.** `feeder()`: while the producer is alive, a starved chunk
+    zero-fills and re-arms and counts an underflow; the chain stops only when the producer signals
+    done. Streaming bridge: no silent drops — if the spin fallback cannot fit the batch it reports
+    a loss, and F1's ledger refuses any run with `dropped > 0`. Fixed-size staging only: no `Vec`
+    allocation or O(n) memmove on the producer path.
+  - **F4 — Byte-exact FIFO parity leg.** No hand-rolled i16→u8 expressions anywhere in the streaming
+    bridge; convert through `gba_playback::playback::convert_frame` like the sync path. Then the
+    parity witness: fold the streaming run's FIFO bytes with `fold_fifo8` and compare against the
+    sync path's pinned fold for the same text — both folds and a host witness already exist; this
+    leg is wiring, not new machinery.
+  - **F5 — Leading-silence trim parity (small, decide once).** Either the incremental path applies
+    the batch trim, or this plan records the trim as deliberately absent for streaming. Pin the
+    choice in `test_incremental_hash_parity` (trim-aware equality) so it is a documented fact, not
+    drift.
+  - **F6 — Clean RTF, then C3.** With the seams fixed and the ROM quiet (no printlns inside measured
+    windows), re-run the C2c instrument for a trustworthy RTF figure and proceed to C3 on hardware.
+
+  The ring-drain concept survives as F2 (the deterministic contract, host) plus F1 (the ledger line,
+  ROM). What does not survive is ROM-only drain testing: the emulator leg costs minutes and its log
+  is prose, while the host leg costs milliseconds and asserts counter equality. The ROM leg stays as
+  the *timing* witness — real ISR interplay, real cycle budget — judged by the same counters printed
+  on one `drain:` line.
 
 - **C3: Validate acceptance criteria on mGBA/hardware**
   - Criteria 1 (no glitches), 2 (concurrent synthesis + playback), 5 (no gaps), 7 (long sequences), 9 (constant memory)
@@ -214,7 +280,7 @@ From [`SAMPLE_LEVEL_STREAMING_SPEC.md`](SAMPLE_LEVEL_STREAMING_SPEC.md):
 5. ~~**Fix Gap F**~~ ✅ Done (PR #363). Synthesis host tests fixed; all 10 pass.
 6. ~~**C1: Wire streaming backend into feature-gated ROM path**~~ ✅ Done (PR #364). Feature-gated streaming path builds and runs on mGBA.
 7. ~~**C2: Integrate with DMA playback loop**~~ ✅ Done (PRs #365, #366, #367). Data path proven; overlapping synthesis/DMA implemented; RTF instrumented.
-8. **C2.5: Fix streaming playback bugs + audible sanity-check ROM** ← **NEXT**. Three known bugs documented above; must produce an audible streaming-only ROM before C3.
+8. **C2.5: Fix streaming playback bugs + audible sanity-check ROM** ← **NEXT**. Bugs #1–#3 fixed; **#4 open** — work the follow-up ladder F1–F6 above, tests first (F2 is written red on `main` before F3 lands).
 9. **C3: Validate acceptance criteria on hardware** — criteria 1, 2, 5, 7, 8, 9, 10.
 10. **C4: Suspend/resume API** (criterion 3) — after C1–C3 are solid.
 
@@ -278,6 +344,48 @@ The profiling ladder that established this is complete. See [`findings/LADDER-PR
 
 Three-layer testing architecture (see [`DESIGNS.md`](DESIGNS.md) §12):
 
+### How to author a usable test (read this before writing one)
+
+Distilled from the review that closed #369, stated generally:
+
+1. **Run where the gate runs; ship nothing the gate cannot compile.** A test nothing builds is not a
+   test. This repo's host idiom already exists: integration tests run on the host triple from the
+   neutral cwd (`make tts-test-host` / `make tts-test-streaming` — the neutral cwd is required
+   because the root `.cargo/config.toml` pins the GBA target and cargo merges config upward). A new
+   file in `tests/` that fails `cargo test --manifest-path examples/tts_bench/Cargo.toml --target
+   <host> --no-run` reddens the *whole crate's* gate — `cargo test` builds every test target — so
+   broken-but-documented tests are worse than absent ones. If it cannot run, delete it; do not ship
+   it with a README explaining why it is dead.
+2. **Assert against a pinned reference, not a ratio.** "≥10% non-zero samples" is a mood, not an
+   oracle. Truth already exists in this repo: the pinned FNV-1a hashes and batch `speak()`. A render
+   test should read *incremental equals batch, byte for byte (or hash for hash), fixed text, fixed
+   voice params* — pass/fail, no thresholds, no noise floors.
+3. **Honour the API contract inside the test loop.** In a streaming seam a zero return is transient
+   by design: `pull_frame` → `Ok(0)` means *nothing this instant*, not *finished*. The stop
+   condition is `n == 0 && is_finished()`. A drain loop that breaks on the first `Ok(0)` will
+   confidently report "never drained" about a perfectly healthy pipeline — which is exactly how
+   #369's headline finding was manufactured.
+4. **Test the component that failed.** Name the seam first — source/render, ring/bridge, or
+   consumer/ISR — and exercise that component. A test titled "ring buffer drain" that never touches
+   the ring tests something else. Where the failing component is entangled with hardware, model the
+   hardware on the host (a feeder loop over `take_chunk` is a dozen lines of pure logic) and keep
+   the ROM leg for what only the ROM can show: real timing, real DMA, real interrupts.
+5. **Reconcile counters and feed them to the verdict.** The strongest deterministic signal in a
+   streaming pipeline is arithmetic: every sample pushed is consumed exactly once, the ring returns
+   to empty, `dropped == 0`. Print the ledger as one line and gate PASS/FAIL on it. A ROM-side
+   assertion that cannot change the verdict is instrumentation, not a test, and it rots.
+6. **Fail the old code.** A regression test that passes before the fix detects nothing. Write it red
+   on `main` first; the fix PR is the one that turns it green. (Same falsification rule the repo
+   applies to fixes in `AGENTS.md`/`HARDWARE-CRASH.md`.)
+7. **Determinism has inputs, not vibes.** Fixed text, fixed voice config, fixed iteration caps — and
+   hitting a cap must fail the test, not print a warning. No wall-clock assertions. Log-parsing
+   scripts are diagnostics for humans, never gates for CI.
+8. **Do not measure inside what you measure.** printlns within a timed window inflate the figure you
+   came to collect (this burned the 1286‰ RTF number once and #369 re-added the spam). Instrument
+   outside, print once, keep the log line count flat in the fixture length.
+9. **One claim per test.** A loop checking content *and* drain *and* finishedness reports one
+   failure as three mysteries. Split the legs; name each leg in its output line.
+
 ### Layer 1: Host-Side Synthesis Verification (`tests/tts_synthesis_host.rs`)
 
 Verifies sam-lite produces correct audio **before** building a ROM:
@@ -286,7 +394,7 @@ Verifies sam-lite produces correct audio **before** building a ROM:
 - Speed parameter effects, audio quality metrics, edge cases
 
 **Run**: `make tts-test-host TTS_BACKEND=sam`  
-**Current status**: 7/10 pass; 3 fail on stale assumptions (Gap F)
+**Current status**: 10/10 pass (Gap F fixed, PR #363)
 
 ### Layer 2: Streaming Pipeline Verification (`tests/tts_streaming_host.rs`)
 
@@ -297,7 +405,7 @@ Verifies the producer/consumer loop without actual GBA hardware:
 - Backpressure, sample conversion correctness
 
 **Run**: `make tts-test-streaming TTS_BACKEND=sam`  
-**Current status**: 3/7 pass; 4 fail (Gap E)
+**Current status**: 7/7 pass (Gap E fixed, PR #362). F2 above adds the ring-drain contract here.
 
 ### Layer 2b: Incremental Hash Parity (`tests/test_incremental_hash_parity.rs`)
 
@@ -306,11 +414,15 @@ Verifies byte-exact equivalence between incremental and batch synthesis:
 - Against pinned reference hashes
 
 **Run**: `cargo test --test test_incremental_hash_parity`  
-**Current status**: 0/3 pass (Gap A — phase bug); diagnostic test added to locate divergence
+**Current status**: 3/3 pass (Gap A fixed, commit `751b6a4`); pins listed under Pinned FNV-1a Hashes
 
 ### Layer 3: ROM-Level Audio Verification (planned)
 
 Verifies actual GBA ROM output using instrumented logging and manual listening.
+
+**Rule (F1)**: every ROM-side assertion folds into the run's PASS/FAIL verdict — a log line that
+never changes the verdict is a diagnostic, not a test. The ROM leg is the *timing* witness; content
+and drain correctness belong in the host legs (Layers 1–2).
 
 ---
 
