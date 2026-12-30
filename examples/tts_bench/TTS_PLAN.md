@@ -107,13 +107,38 @@ Gap C is broken into four focused PRs, each independently reviewable:
      **Fix applied**: Removed all ~38 diagnostic println statements from `generic_backend.rs` and eliminated the unused `agb` extern crate declaration. The streaming path now runs silently during priming and synthesis, with no per-iteration overhead.
      **Validation needed**: Re-run RTF measurement after Bug #2 and #3 fixes to get a clean figure unaffected by println overhead.
 
-  2. **DMA feeder ISR never fires during the streaming playback section ("feeder served 0 chunks").**
-     Samples are pushed to the FEED ring successfully (8,134 samples, underflows=0), but the timer-driven feeder ISR that should drain FEED into DMA buffers never executes during the streaming section. Audio only plays from the *sync* fallback path (`#[cfg(feature = "backend-sam")]`) that runs immediately after. The low rumbling heard before "Hello" is likely stale buffer contents or DC offset from uninitialized DMA slots.
-     *Fix*: Investigate why the feeder ISR isn't servicing the streaming section's audio chain. Likely causes: timer not armed correctly for this path, FINISHED flag set prematurely stopping the ISR, or the ISR handler registration conflicting with the sync path's later re-registration.
+  2. ~~**DMA feeder ISR never fires during the streaming playback section ("feeder served 0 chunks").**~~ ✅ FIXED (2026-12-30, commit `d2458a9`)
+     Samples were pushed to the FEED ring successfully (8,134 samples, underflows=0), but the timer-driven feeder ISR that should drain FEED into DMA buffers never executed during the streaming section. Audio only played from the *sync* fallback path (`#[cfg(feature = "backend-sam")]`) that runs immediately after.
+     **Root cause**: `CycleCounter::start()` was called AFTER `arm_audio_chain()`, which clobbered Timer1's interrupt enable bit (bit 7 of control register). Diagnostic instrumentation confirmed: `TIMER1_CTRL=0xFE00` (bit 7 clear = interrupts disabled), `FEEDER_CALLS=0` throughout (ISR never executed).
+     **Fix applied**: Removed CycleCounter usage from streaming path entirely to avoid timer conflict. Timer1 interrupts now work correctly without clobbering.
+     **Validation**: Test shows `feeder served 3 chunks` (was 0 before), confirming ISR fires and drains FEED → DMA.
 
-  3. **Both `backend-sam-streaming` and `backend-sam` sections execute sequentially.**
-     Since `backend-sam-streaming` depends on `backend-sam`, both cfg-gated playback sections run in sequence: streaming first (silent due to bug #2), then sync (plays audio). This means the user hears the sync path's output regardless of whether streaming works. For a clean sanity check, the streaming section must either suppress the sync fallback or be the sole playback path when its feature is active.
-     *Fix*: Make `backend-sam-streaming` mutually exclusive with the sync SAM playback section, or gate the sync section on `all(feature = "backend-sam", not(feature = "backend-sam-streaming"))`.
+  3. ~~**Both `backend-sam-streaming` and `backend-sam` sections execute sequentially.**~~ ✅ FIXED (2026-12-30, commit `d2458a9`)
+     Since `backend-sam-streaming` depends on `backend-sam`, both cfg-gated playback sections ran in sequence: streaming first (silent due to bug #2), then sync (plays audio). This meant the user heard the sync path's output regardless of whether streaming worked.
+     **Fix applied**: Changed cfg gate from `#[cfg(feature = "backend-sam")]` to `#[cfg(all(feature = "backend-sam", not(feature = "backend-sam-streaming")))]`. Streaming is now mutually exclusive with sync path — when its feature is active, it's the sole playback mechanism.
+
+  4. **Streaming path produces noise instead of intelligible speech.** ← **NEW BUG (2026-12-30)**
+     After fixing Bugs #2 and #3, the streaming path now plays audio (ISR fires, feeder serves chunks), but the output is completely noise — no discernible phonemes, and L/R channels aren't synchronized. The sync path (which we know works) produces clear "Hello" speech, so the issue is specific to the incremental rendering pipeline.
+     
+     **Symptoms**:
+     - Audio plays (DMA firing, feeder serving chunks) ✓
+     - But content is noise/garbage, not speech ✗
+     - L/R channels not synchronized ✗
+     - Signal witness shows `0 / 0 non-zero bytes in the first chunk` (suspicious)
+     
+     **Likely causes**:
+     1. **Data format mismatch**: Incremental renderer may be producing samples in wrong format (endianness, scaling, signedness) compared to batch `speak()`
+     2. **Buffer management bug**: Priming loop pushes one sample at a time with critical sections — may cause timing issues or ring buffer corruption
+     3. **Channel mapping error**: Mono-to-stereo conversion may be incorrect (same sample to both channels vs proper duplication)
+     4. **Initialization gap**: Incremental renderer missing some setup step that batch synthesis performs
+     
+     **Investigation needed**:
+     - Compare byte-level output of incremental vs batch synthesis for same text
+     - Verify i16→u8 conversion matches what GBA hardware expects
+     - Check if FEED ring contains valid speech data before DMA reads it
+     - Add diagnostic to dump first N samples from FEED ring to verify content
+     
+     **Impact**: This blocks C3 validation (acceptance criteria 1, 2, 5 require intelligible audio). Must be fixed before proceeding.
 
   #### Requirements for C2.5
 
