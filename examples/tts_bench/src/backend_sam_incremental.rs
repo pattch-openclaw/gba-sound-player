@@ -71,12 +71,12 @@ impl IncrementalRenderer for SamIncrementalRenderer {
             return Ok(0);
         }
 
-        // Render MANY frames into the output buffer to get past any leading silence.
-        // The batch path skips leading silence; we need to render enough frames to reach actual audio.
+        // Render frames until we have enough samples OR the buffer is getting full.
+        // We render in batches to get past leading silence and fill the output buffer.
         let mut frames_rendered = 0;
-        const MAX_FRAMES_PER_CALL: usize = 100;
+        const TARGET_SAMPLES: usize = 256;  // Render at least this many before draining
         
-        while frames_rendered < MAX_FRAMES_PER_CALL {
+        while frames_rendered < 1000 {  // Safety limit
             if self.renderer.is_finished() {
                 break;
             }
@@ -84,36 +84,24 @@ impl IncrementalRenderer for SamIncrementalRenderer {
             let _has_more = self.renderer.render_next(&mut self.output_buffer);
             frames_rendered += 1;
             
-            // Check if we have enough samples
-            if self.output_buffer.sample_count() >= out.len() {
+            // Stop when we have enough samples for this call
+            if self.output_buffer.sample_count() >= TARGET_SAMPLES {
                 break;
             }
         }
 
-        // Check how many samples are available
-        let available = self.output_buffer.sample_count();
-        
-        if available == 0 {
-            return Ok(0);
-        }
-        
-        // Copy as many as we can fit in out
-        let to_copy = out.len().min(available);
+        // Drain ALL available samples from the buffer.
+        // This is necessary because the renderer writes at positions determined by
+        // its internal position counter. Using drain() ensures we get all written
+        // samples and reset for the next render cycle.
+        let samples_u8 = self.output_buffer.drain();
+        let to_copy = out.len().min(samples_u8.len());
 
         for i in 0..to_copy {
             // Convert from unsigned 8-bit (silence at 128) to signed 16-bit
-            let u8_sample = self.output_buffer.buffer[i];
+            let u8_sample = samples_u8[i];
             out[i] = ((u8_sample as i16) - 128) * 256;
         }
-
-        // Shift remaining samples to the front and reset position.
-        if to_copy < available {
-            for i in 0..(available - to_copy) {
-                self.output_buffer.buffer[i] = self.output_buffer.buffer[i + to_copy];
-            }
-        }
-        // Reset position to reflect the remaining samples (in timetable units).
-        self.output_buffer.position = (available - to_copy) * 50;
 
         Ok(to_copy)
     }
