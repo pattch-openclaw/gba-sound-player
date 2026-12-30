@@ -108,6 +108,16 @@ impl IncrementalSamRenderer {
             let mut p1: u32 = self.phase1 * 256;
             let mut p2: u32 = self.phase2 * 256;
             let mut p3: u32 = self.phase3 * 256;
+            
+            // DEBUG: Show frame values for first few calls
+            #[cfg(feature = "debug-rendering")]
+            {
+                use core::fmt;
+                if self.pos < 5 {
+                    // Can't use println! in no_std, but we can at least check the values
+                    let _ = fmt::Debug;
+                }
+            }
 
             for sample in ary.iter_mut() {
                 // Sine oscillators

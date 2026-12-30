@@ -71,13 +71,33 @@ impl IncrementalRenderer for SamIncrementalRenderer {
             return Ok(0);
         }
 
-        // Render one frame into the output buffer.
-        // The renderer now checks bounds internally and returns false if full.
-        let _has_more = self.renderer.render_next(&mut self.output_buffer);
+        // Render MANY frames into the output buffer to get past any leading silence.
+        // The batch path skips leading silence; we need to render enough frames to reach actual audio.
+        let mut frames_rendered = 0;
+        const MAX_FRAMES_PER_CALL: usize = 100;
+        
+        while frames_rendered < MAX_FRAMES_PER_CALL {
+            if self.renderer.is_finished() {
+                break;
+            }
+            
+            let _has_more = self.renderer.render_next(&mut self.output_buffer);
+            frames_rendered += 1;
+            
+            // Check if we have enough samples
+            if self.output_buffer.sample_count() >= out.len() {
+                break;
+            }
+        }
 
-        // Convert u8 samples to i16 and copy to output.
-        // Use sample_count() (position / 50) instead of raw position.
+        // Check how many samples are available
         let available = self.output_buffer.sample_count();
+        
+        if available == 0 {
+            return Ok(0);
+        }
+        
+        // Copy as many as we can fit in out
         let to_copy = out.len().min(available);
 
         for i in 0..to_copy {
@@ -87,8 +107,6 @@ impl IncrementalRenderer for SamIncrementalRenderer {
         }
 
         // Shift remaining samples to the front and reset position.
-        // The position field is in "timetable units" (50 per sample), so we need to
-        // convert the sample count back to position units after shifting.
         if to_copy < available {
             for i in 0..(available - to_copy) {
                 self.output_buffer.buffer[i] = self.output_buffer.buffer[i + to_copy];

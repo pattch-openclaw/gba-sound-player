@@ -844,7 +844,18 @@ mod rom {
         // gets its own counter pair: the walk's counter cannot time it, because the walk's window
         // opens after the feed. Both counters borrow the same timer pair, so they are taken and
         // dropped in sequence rather than held at once.
-        #[cfg(feature = "backend-sam")]
+        //
+        // For the streaming backend, use the same text as the streaming section (STREAM_TEXT).
+        // For the sync backend, use the corpus. For other backends, use the smoke text.
+        #[cfg(feature = "backend-sam-streaming")]
+        let feed_text = {
+            const STREAM_TEXT: &str = match option_env!("TTS_SAM_TEXT") {
+                Some(s) => s,
+                None => "Hello",
+            };
+            STREAM_TEXT
+        };
+        #[cfg(all(feature = "backend-sam", not(feature = "backend-sam-streaming")))]
         let feed_text = tts_bench::corpus::TEXT;
         #[cfg(not(feature = "backend-sam"))]
         let feed_text = SMOKE_TEXT;
@@ -1521,7 +1532,11 @@ mod rom {
                         Err(_) => break,
                     };
                     for j in 0..n {
-                        let sample_byte = fifo_byte(staging[j] as i32);
+                        // sam-lite outputs i16 where silence=0 (converted from u8 via ((s-128)*256))
+                        // GBA FIFO expects u8 where silence=128
+                        // So we need: (i16 >> 8) + 128 to convert back
+                        let sample_byte =
+                            ((staging[j] as i32 >> 8) + 128) as u8;
                         critical_section::with(|cs| {
                             let mut feed = FEED.borrow_ref_mut(cs);
                             let _ = feed.push_bytes(&[sample_byte], &[sample_byte]);
@@ -1574,7 +1589,22 @@ mod rom {
                                 gfx.frame().commit();
                                 continue;
                             }
-                            Ok(n) => n,
+                            Ok(n) => {
+                                // DEBUG: Show what we got from pull_frame
+                                if pulls < 3 {
+                                    agb::println!(
+                                        "[tts-bench] sam-streaming: DEBUG pull #{} returned {} samples",
+                                        pulls, n
+                                    );
+                                    for i in 0..n.min(10) {
+                                        agb::println!(
+                                            "[tts-bench]   staging[{}] = {} (i16)",
+                                            i, staging[i]
+                                        );
+                                    }
+                                }
+                                n
+                            }
                             Err(e) => {
                                 agb::eprintln!(
                                     "[tts-bench] sam-streaming: pull_frame error: {:?}",
@@ -1592,7 +1622,11 @@ mod rom {
                             let mut fifo_r = [0u8; 256];
 
                             for j in 0..batch {
-                                let sample_byte = fifo_byte(staging[offset + j] as i32);
+                                // sam-lite outputs i16 where silence=0 (converted from u8 via ((s-128)*256))
+                                // GBA FIFO expects u8 where silence=128
+                                // So we need: (i16 >> 8) + 128 to convert back
+                                let sample_byte =
+                                    ((staging[offset + j] as i32 >> 8) + 128) as u8;
                                 fifo_l[j] = sample_byte;
                                 fifo_r[j] = sample_byte;
                             }
