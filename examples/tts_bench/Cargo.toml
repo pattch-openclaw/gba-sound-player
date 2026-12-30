@@ -56,6 +56,17 @@ path = "src/main.rs"
 test = false
 bench = false
 
+# The R0.4 host FIFO fold witness (TTS_PLAN.md). `required-features` keeps it
+# out of every ROM build: a GBA `cargo build` without `fifo-witness` skips this
+# target entirely, and the witness module itself is `cfg`-gated host-only, so an
+# accidental ARM build of the feature fails to link rather than shipping one.
+[[bin]]
+name = "tts-fifo-witness"
+path = "src/bin/tts-fifo-witness.rs"
+required-features = ["fifo-witness"]
+test = false
+bench = false
+
 # Standalone workspace: this crate plus the vendored engine (step 1 of
 # LADDER-GLOTTIS-INTEGRATION.md). Config is INHERITED from the repo root — do
 # NOT add a local .cargo/config.toml (see the header comment).
@@ -88,6 +99,11 @@ backend-sam = ["dep:sam-lite"]
 # concurrent synthesis and playback. Requires backend-sam (depends on sam-lite).
 # Opt-in via feature flag; the sync SamBackend remains the default.
 backend-sam-streaming = ["backend-sam"]
+
+# The R0.4 host fold witness binary (src/bin/tts-fifo-witness.rs). Never a ROM
+# feature: it names no ARM code path, only the host-only witness module and
+# bin. `make tts-bench-rom` enables it for its one host `cargo run` per build.
+fifo-witness = ["backend-sam"]
 
 # Use the baked Moby Dick corpus as TTS input instead of "Hello" or smoke text.
 # This enables testing with realistic, longer prose (1,507 bytes, ~90-105 seconds of speech).
