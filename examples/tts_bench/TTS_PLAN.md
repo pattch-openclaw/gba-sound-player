@@ -44,7 +44,8 @@ The deliverable is a **sample-level concurrent TTS streaming engine** running on
 
 | Component | Status | Root cause |
 |---|---|---|
-| Streaming path wired into ROM | ❌ | `main.rs` uses sync `SamBackend`; never touches `GenericTtsBackend` (Gap C) |
+| Streaming playback audible on mGBA | ❌ | Three bugs in C2.5: log spam, feeder ISR not firing, sync fallback plays instead |
+| RTF ≤ 1.0x on streaming path | ⚠️ Unmeasured cleanly | Current 1286‰ figure inflated by println overhead; needs re-measurement after C2.5 fixes |
 | Suspend/resume API | ❌ | Not implemented |
 
 ---
@@ -92,20 +93,31 @@ Gap C is broken into four focused PRs, each independently reviewable:
   - Validate on host that wiring compiles and state machine transitions correctly (feed → render → drain → finished)
   - Mostly plumbing — no IRQ changes, no timing concerns yet
 
-- **C2: Integrate with ROM's DMA playback loop** (broken into three substeps)
-  - ~~**C2a: Bridge generic backend ring → ROM FIFO (polling-only, no IRQs)**~~ ✅ Done (PR #365). End-to-end data path proven: pull_frame → convert → FEED push_bytes → DMA. mGBA PASS.
-  - **C2b: Overlap synthesis and DMA drain in the main loop** ← **IN PROGRESS** (PR #366)
-    - Restructure the main loop so that while DMA is draining the FIFO (timer-driven), the main loop calls `pull_frame()` to synthesize more samples into the ring
-    - First real behavioral change — eliminates unintended playback stalls (underflows where FEED starves before synthesis catches up)
-    - Still polling-based; overlap comes from per-pull frame yields letting ISR service DMA periods
-    - Underflow detection: counts when pull_frame returns 0 but FEED is also empty
-    - Retry-with-yield on ring-full instead of blocking indefinitely
-    - **Validation (Hello)**: 8,134 samples, 32 pulls, underflows=0, PASS ✅
-    - **Validation (Moby Dick corpus)**: 2,028,581 samples, 7,875 pulls, underflows=0, PASS ✅
-  - **C2c: Measure and tune timing**
-    - Add instrumented logging: ring occupancy over time, synthesis cycles per chunk, FIFO fill level at each DMA period
-    - Measure actual RTF on the streaming path; tune ring capacity/batch sizes/drain frequency if gaps appear
-    - Validate: RTF ≤ 1.0x confirmed, no underflows/overflows under load
+- ~~**C2: Integrate with ROM's DMA playback loop**~~ ✅ Done (PRs #365, #366, #367). Data path proven end-to-end; overlapping synthesis/DMA implemented; RTF instrumented. However, see **C2.5** below for known bugs discovered during audible validation.
+
+- **C2.5: Fix streaming playback bugs and produce an audible sanity-check ROM** ← **NEXT**
+
+  C2's structural work is complete (data flows from synthesis through FEED to DMA), but audible testing on mGBA revealed three bugs that must be fixed before C3 validation can proceed:
+
+  #### Known Bugs
+
+  1. **Log spam in `generic_backend.rs` skews all measurements and makes the ROM unusably slow.**
+     The module has ~38 unguarded `agb::println!` calls (added in crash-investigation commit `7a52e55`) that fire on every render iteration — multiple times per sample. Each println costs an mGBA handshake (two MMIO writes + one read at 0x04FFF780) plus per-byte formatted output. During the "Hello" fixture this produces thousands of log lines, causing a long white-screen hang before any audio plays. The C2c RTF measurement (1286‰) includes this overhead and is not representative of true synthesis cost.
+     *Fix*: Gate all debug printlns behind a feature flag or remove them entirely (they were diagnostic scaffolding from the crash investigation, not production code).
+
+  2. **DMA feeder ISR never fires during the streaming playback section ("feeder served 0 chunks").**
+     Samples are pushed to the FEED ring successfully (8,134 samples, underflows=0), but the timer-driven feeder ISR that should drain FEED into DMA buffers never executes during the streaming section. Audio only plays from the *sync* fallback path (`#[cfg(feature = "backend-sam")]`) that runs immediately after. The low rumbling heard before "Hello" is likely stale buffer contents or DC offset from uninitialized DMA slots.
+     *Fix*: Investigate why the feeder ISR isn't servicing the streaming section's audio chain. Likely causes: timer not armed correctly for this path, FINISHED flag set prematurely stopping the ISR, or the ISR handler registration conflicting with the sync path's later re-registration.
+
+  3. **Both `backend-sam-streaming` and `backend-sam` sections execute sequentially.**
+     Since `backend-sam-streaming` depends on `backend-sam`, both cfg-gated playback sections run in sequence: streaming first (silent due to bug #2), then sync (plays audio). This means the user hears the sync path's output regardless of whether streaming works. For a clean sanity check, the streaming section must either suppress the sync fallback or be the sole playback path when its feature is active.
+     *Fix*: Make `backend-sam-streaming` mutually exclusive with the sync SAM playback section, or gate the sync section on `all(feature = "backend-sam", not(feature = "backend-sam-streaming"))`.
+
+  #### Requirements for C2.5
+
+  1. **Audible sanity-check ROM**: Produce a ROM (`make tts-bench-rom TTS_BACKEND=sam-streaming`) that plays intelligible speech through the streaming path alone — no sync fallback, no log spam, audible within seconds of boot on mGBA GUI.
+  2. **Real-time streaming**: After fixing the above, optimize such that synthesis and playback run concurrently at RTF ≤ 1.0x (criterion 10). The current 1286‰ figure is inflated by log spam; true RTF after cleanup may already be closer to target. If still >1.0x, identify whether the bottleneck is synthesis DSP or the bridge phase (i16→u8 conversion + FEED push) and tune accordingly.
+  3. **Clean measurement**: Re-run C2c instrumentation after bug fixes to get a trustworthy RTF figure unaffected by println overhead.
 
 - **C3: Validate acceptance criteria on mGBA/hardware**
   - Criteria 1 (no glitches), 2 (concurrent synthesis + playback), 5 (no gaps), 7 (long sequences), 9 (constant memory)
@@ -174,11 +186,10 @@ From [`SAMPLE_LEVEL_STREAMING_SPEC.md`](SAMPLE_LEVEL_STREAMING_SPEC.md):
 4. ~~**Fix Gap E**~~ ✅ Done (PR #362). Streaming host tests fixed (ring buffer + batched push); all 7 pass.
 5. ~~**Fix Gap F**~~ ✅ Done (PR #363). Synthesis host tests fixed; all 10 pass.
 6. ~~**C1: Wire streaming backend into feature-gated ROM path**~~ ✅ Done (PR #364). Feature-gated streaming path builds and runs on mGBA.
-7. ~~**C2a: Bridge generic backend ring → ROM FIFO**~~ ✅ Done (PR #365). End-to-end data path proven on mGBA.
-8. **C2b: Overlap synthesis and DMA drain** ← **IN PROGRESS** (PR #366). Zero underflows on Hello + corpus.
-9. **C2c: Measure and tune timing** — RTF ≤ 1.0x confirmed.
-10. **C3: Validate acceptance criteria on hardware** — criteria 1, 2, 5, 7, 8, 9, 10.
-11. **C4: Suspend/resume API** (criterion 3) — after C1–C3 are solid.
+7. ~~**C2: Integrate with DMA playback loop**~~ ✅ Done (PRs #365, #366, #367). Data path proven; overlapping synthesis/DMA implemented; RTF instrumented.
+8. **C2.5: Fix streaming playback bugs + audible sanity-check ROM** ← **NEXT**. Three known bugs documented above; must produce an audible streaming-only ROM before C3.
+9. **C3: Validate acceptance criteria on hardware** — criteria 1, 2, 5, 7, 8, 9, 10.
+10. **C4: Suspend/resume API** (criterion 3) — after C1–C3 are solid.
 
 **Sequencing rule**: Each substep is a separate PR. C2a must run on mGBA before C2b introduces concurrency. C2b must produce continuous audio before C2c tunes timing.
 
