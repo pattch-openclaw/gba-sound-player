@@ -852,10 +852,7 @@ mod rom {
         // same `tts-corpus-text` override — so this section exercises what the listener will hear.
         #[cfg(all(feature = "backend-sam-streaming", feature = "tts-corpus-text"))]
         let feed_text = tts_bench::corpus::TEXT;
-        #[cfg(all(
-            feature = "backend-sam-streaming",
-            not(feature = "tts-corpus-text")
-        ))]
+        #[cfg(all(feature = "backend-sam-streaming", not(feature = "tts-corpus-text")))]
         let feed_text: &str = match option_env!("TTS_SAM_TEXT") {
             Some(s) => s,
             None => "Hello",
@@ -1559,7 +1556,7 @@ mod rom {
                 } else {
                     enable_sound();
                     clear_timer1_if();
-                    
+
                     // Arm audio chain (Timer0/1 configured for playback with interrupts enabled).
                     {
                         let mut arm_timers = unsafe { gba.timers.all_timers() };
@@ -1657,7 +1654,6 @@ mod rom {
                             total_pushed += batch;
                         }
 
-
                         // Track max FEED occupancy during bridge phase.
                         let feed_ready = critical_section::with(|cs| FEED.borrow_ref(cs).ready());
                         if feed_ready > max_feed_ready {
@@ -1708,13 +1704,24 @@ mod rom {
             }
         } // end cfg(backend-sam-streaming)
 
-        // --- SAM playback: concurrent synthesis via pre-buffering ------------------------------
-        // Synthesizes text chunks ahead of playback using synchronous sam_lite::speak().
-        // This creates natural concurrency: while chunk N plays, chunk N+1 synthesizes.
-        // Avoids the broken incremental API that overflows buffers (see TTS_PLAN.md).
+        // --- SAM playback: synchronous generate→play loop --------------------------------
+        // The R0.2 restoration (TTS_PLAN.md): the `f05e683` loop shape, ported forward.
+        // One whole word synthesized with `sam_lite::speak()` — never `speak_limited`,
+        // whose `max_samples` truncates mid-word and drops the tail (the 810a8a2 defect:
+        // "Hello" is 9,242 samples and was being synthesized to ≤4,096) — pushed whole,
+        // primed, armed, played until the feeder starves, then torn down and reset for
+        // the next word. The inter-chunk gap is the known PR #340 shape, and part of its
+        // recorded experience. Conversion goes through the pinned `fifo_byte` (`>> 8`,
+        // signed FIFO, silence = 0x00 — never a `+128` offset), and each byte is pushed
+        // to both channels (the `a3b0afb` stereo fix: a mono push leaves the ring's right
+        // plane stale, and the ring deliberately never zeroes its bytes).
         //
-        // NOTE: This path is mutually exclusive with backend-sam-streaming. When streaming is
-        // enabled, this section does not compile or run — the streaming path is the sole
+        // Per-chunk prime/arm/teardown is also what makes the feeder's `Starved →
+        // FINISHED` latch the correct stop mechanism rather than a permanent consumer
+        // death: each word starts a fresh play session with a fresh ledger.
+        //
+        // NOTE: This path is mutually exclusive with backend-sam-streaming. When streaming
+        // is enabled, this section does not compile or run — the streaming path is the sole
         // playback mechanism. See C2.5 Bug #3 in TTS_PLAN.md.
         #[cfg(all(feature = "backend-sam", not(feature = "backend-sam-streaming")))]
         {
@@ -1737,7 +1744,7 @@ mod rom {
             let config = voice_config::current_voice_config();
 
             agb::println!(
-                "[tts-bench] sam: starting pre-buffered playback for '{}' (speed={} pitch={})",
+                "[tts-bench] sam: starting synchronous generate→play for '{}' (speed={} pitch={})",
                 SAM_TEXT,
                 config.speed,
                 config.pitch
@@ -1750,272 +1757,158 @@ mod rom {
                 *SERVED.borrow_ref_mut(cs) = 0;
             });
 
-            // Split text into synthesizable chunks using proper sentence splitting.
-            // This produces phrases/sentences rather than individual words, giving better prosody.
-            let chunks = tts_bench::split::split_for_synthesis(SAM_TEXT);
-            agb::println!("[tts-bench] sam: {} chunks (sentence-split)", chunks.len());
+            // Word-level chunks: the shape that respects the 8 KiB renderer cap and the
+            // shape `f05e683` shipped. `split_for_synthesis`'s multi-word chunks are what
+            // re-crossed that cap (and what the 4,096-target truncation ate); they are
+            // not used on this path.
+            let chunks: alloc::vec::Vec<&str> = SAM_TEXT.split_whitespace().collect();
+            agb::println!("[tts-bench] sam: {} word chunks", chunks.len());
 
             // Register the ISR handler once for the entire playback session.
             let _handler = unsafe { add_interrupt_handler(Interrupt::Timer1, feeder) };
 
-            // FLOW-CONTROLLED STREAMING STRATEGY (Option D):
-            // Synthesize only as much audio as the ring can hold right now, then stop and wait.
-            // This implements natural backpressure: producer pauses when ring is full,
-            // resumes after consumer drains. No deadlocks, no overflow, optimal memory use.
-
-            const MIN_HEADROOM: usize = 1024; // Minimum free space before stopping synthesis
-            const MAX_CHUNK_SAMPLES: usize = 4096; // Safety limit per synthesis call
-
-            let mut chunk_idx = 0usize;
             let mut total_pushed = 0usize;
-            let mut synthesis_paused = false;
+            let mut failed = false;
 
-            // Prime the ring with first chunk (required for prime() to succeed)
-            if chunks.is_empty() {
-                agb::eprintln!("[tts-bench] sam: no chunks to synthesize");
-                gfx.set_background_palette_colour(0, 0, COLOR_FAIL);
-            } else {
-                agb::println!(
-                    "[tts-bench] sam: [FLOW-CONTROL] Starting flow-controlled synthesis..."
-                );
-
-                // Synthesize first chunk with flow control
-                let text = chunks[0];
-                chunk_idx = 1;
-
-                // Check available space before synthesizing
-                let free_space = critical_section::with(|cs| FEED.borrow_ref(cs).free_samples());
-
-                if free_space < MIN_HEADROOM {
-                    agb::eprintln!(
-                        "[tts-bench] sam: [FLOW-CONTROL] Ring too full at start ({} free < {} headroom)",
-                        free_space,
-                        MIN_HEADROOM
-                    );
-                    gfx.set_background_palette_colour(0, 0, COLOR_FAIL);
-                } else {
-                    // Synthesize only what fits (with safety margin)
-                    let target = (free_space / 2).min(MAX_CHUNK_SAMPLES);
-
-                    agb::println!(
-                        "[tts-bench] sam: [PRIME] Synthesizing first chunk (target={} samples)...",
-                        target
-                    );
-
-                    match sam_lite::speak_limited(
-                        text,
-                        config.pitch,
-                        config.mouth,
-                        config.throat,
-                        config.speed,
-                        target,
-                    ) {
-                        Ok(samples) => {
-                            let n = samples.len();
-
-                            // Convert and push to DMA ring
-                            let mut offset = 0;
-                            while offset < n {
-                                let batch = (n - offset).min(256);
-                                let mut fifo_l = [0u8; 256];
-                                let mut fifo_r = [0u8; 256];
-
-                                for j in 0..batch {
-                                    let sample_byte =
-                                        ((samples[offset + j] as i32 >> 8) + 128) as u8;
-                                    fifo_l[j] = sample_byte;
-                                    fifo_r[j] = sample_byte;
-                                }
-
-                                // Wait until ring has room
-                                loop {
-                                    let free = critical_section::with(|cs| {
-                                        FEED.borrow_ref_mut(cs).free_samples()
-                                    });
-                                    if free >= batch {
-                                        critical_section::with(|cs| {
-                                            let mut feed = FEED.borrow_ref_mut(cs);
-                                            let _ =
-                                                feed.push_bytes(&fifo_l[..batch], &fifo_r[..batch]);
-                                        });
-                                        break;
-                                    }
-                                    gfx.frame().commit();
-                                }
-
-                                offset += batch;
-                                total_pushed += batch;
-                            }
-
-                            // Compute FNV-1a hash for validation against host-side reference
-                            let hash = hash_samples_i16le(&samples);
-                            agb::println!(
-                                "[tts-bench] sam: [PRIME] First chunk done ({} samples, hash={:#018x})",
-                                n,
-                                hash
-                            );
-                        }
-                        Err(e) => {
-                            agb::eprintln!("[tts-bench] sam: first chunk failed: {:?}", e);
-                            gfx.set_background_palette_colour(0, 0, COLOR_FAIL);
-                        }
+            for (idx, text) in chunks.iter().enumerate() {
+                // --- Generate: the WHOLE word, no limit, no truncation ---
+                let samples = match sam_lite::speak(
+                    text,
+                    config.pitch,
+                    config.mouth,
+                    config.throat,
+                    config.speed,
+                ) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        agb::eprintln!("[tts-bench] sam: chunk {} '{}' failed: {:?}", idx, text, e);
+                        failed = true;
+                        continue;
                     }
+                };
+                let n = samples.len();
+                if idx == 0 {
+                    // Content witness for the first chunk. At the baked voice config
+                    // (speed=64) "Hello" must hash to the host pin 0x405c91519386e5ab.
+                    let hash = hash_samples_i16le(&samples);
+                    agb::println!(
+                        "[tts-bench] sam: first chunk '{}' ({} samples, hash={:#018x})",
+                        text,
+                        n,
+                        hash
+                    );
                 }
-            }
 
-            // Phase 2: Start playback and continue synthesizing in background
-            agb::println!("[tts-bench] sam: [PHASE-2] About to call prime()...");
-            if !prime() {
-                agb::eprintln!("[tts-bench] sam: FAIL prime");
-                gfx.set_background_palette_colour(0, 0, COLOR_FAIL);
-            } else {
-                agb::println!("[tts-bench] sam: [PHASE-2] prime() succeeded, arming audio...");
+                // --- Push: pinned `fifo_byte`, duplicated to both channels. Pad the word
+                // out to a whole number of DMA periods with zero bytes — silence in the
+                // signed FIFO, i.e. the tail of the word gap — so `prime` never faces a
+                // sub-period remainder: `take_chunk(..., false)` reports a short word
+                // (e.g. "a") Starved, and `prime` refuses it.
+                let padded = n.div_ceil(CHUNK) * CHUNK;
+                let mut offset = 0;
+                while offset < padded {
+                    let batch = (padded - offset).min(CHUNK);
+                    let mut fifo_l = [0u8; CHUNK];
+                    let mut fifo_r = [0u8; CHUNK];
+                    for j in 0..batch {
+                        let i = offset + j;
+                        let b = if i < n {
+                            fifo_byte(samples[i] as i32)
+                        } else {
+                            0
+                        };
+                        fifo_l[j] = b;
+                        fifo_r[j] = b;
+                    }
+
+                    // Wait until the ring has room, then push both channels.
+                    loop {
+                        let free = critical_section::with(|cs| FEED.borrow_ref(cs).free_samples());
+                        if free >= batch {
+                            critical_section::with(|cs| {
+                                let mut feed = FEED.borrow_ref_mut(cs);
+                                let _ = feed.push_bytes(&fifo_l[..batch], &fifo_r[..batch]);
+                            });
+                            break;
+                        }
+                        gfx.frame().commit();
+                    }
+
+                    offset += batch;
+                    total_pushed += batch;
+                }
+
+                // --- Play: prime, arm, run until the feeder starves ---
+                if n == 0 || !prime() {
+                    agb::eprintln!("[tts-bench] sam: FAIL prime chunk {}", idx);
+                    failed = true;
+                    break;
+                }
+                critical_section::with(|cs| *FINISHED.borrow_ref_mut(cs) = false);
                 enable_sound();
                 clear_timer1_if();
                 let mut timers = unsafe { gba.timers.all_timers() };
                 arm_audio_chain(&mut timers, &CHAIN);
 
-                // Main loop: flow-controlled synthesis with backpressure
-                while chunk_idx < chunks.len() {
-                    gfx.frame().commit();
-
-                    // Check available space before synthesizing
-                    let free_space =
-                        critical_section::with(|cs| FEED.borrow_ref(cs).free_samples());
-
-                    if free_space < MIN_HEADROOM {
-                        // Ring is full, pause synthesis and wait for drain
-                        if !synthesis_paused {
-                            agb::println!(
-                                "[tts-bench] sam: [FLOW-CONTROL] Ring full ({} free < {} headroom), pausing synthesis...",
-                                free_space,
-                                MIN_HEADROOM
-                            );
-                            synthesis_paused = true;
-                        }
-
-                        // Wait for consumer to drain (ISR will signal via FINISHED flag or we poll)
-                        // For now, just yield and check again
-                        gfx.frame().commit();
-                        continue;
-                    } else if synthesis_paused {
-                        agb::println!(
-                            "[tts-bench] sam: [FLOW-CONTROL] Ring drained ({} free), resuming synthesis...",
-                            free_space
-                        );
-                        synthesis_paused = false;
-                    }
-
-                    let text = chunks[chunk_idx];
-                    chunk_idx += 1;
-
-                    // Synthesize only what fits (with safety margin)
-                    let target = (free_space / 2).min(MAX_CHUNK_SAMPLES);
-
-                    match sam_lite::speak_limited(
-                        text,
-                        config.pitch,
-                        config.mouth,
-                        config.throat,
-                        config.speed,
-                        target,
-                    ) {
-                        Ok(samples) => {
-                            let n = samples.len();
-
-                            // Convert and push to DMA ring
-                            let mut offset = 0;
-                            while offset < n {
-                                let batch = (n - offset).min(256);
-                                let mut fifo_l = [0u8; 256];
-                                let mut fifo_r = [0u8; 256];
-
-                                for j in 0..batch {
-                                    // sam-lite outputs i16 where silence=0 (converted from u8 via ((s-128)*256))
-                                    // GBA FIFO expects u8 where silence=128
-                                    // So we need: (i16 >> 8) + 128 to convert back
-                                    let sample_byte =
-                                        ((samples[offset + j] as i32 >> 8) + 128) as u8;
-                                    fifo_l[j] = sample_byte;
-                                    fifo_r[j] = sample_byte;
-                                }
-
-                                // Wait until ring has room
-                                loop {
-                                    let free = critical_section::with(|cs| {
-                                        FEED.borrow_ref_mut(cs).free_samples()
-                                    });
-                                    if free >= batch {
-                                        critical_section::with(|cs| {
-                                            let mut feed = FEED.borrow_ref_mut(cs);
-                                            let _ =
-                                                feed.push_bytes(&fifo_l[..batch], &fifo_r[..batch]);
-                                        });
-                                        break;
-                                    }
-                                    gfx.frame().commit();
-                                }
-
-                                offset += batch;
-                                total_pushed += batch;
-                            }
-
-                            agb::println!(
-                                "[tts-bench] sam: chunk {} done ({} samples, target={})",
-                                chunk_idx - 1,
-                                n,
-                                target
-                            );
-
-                            // Log ring state after each chunk
-                            let (ready, free) = critical_section::with(|cs| {
-                                let feed = FEED.borrow_ref(cs);
-                                (feed.ready(), feed.free_samples())
-                            });
-                            agb::println!(
-                                "[tts-bench] sam: [RING-STATE] after chunk {}: ready={}, free={}",
-                                chunk_idx - 1,
-                                ready,
-                                free
-                            );
-                        }
-                        Err(e) => {
-                            agb::eprintln!(
-                                "[tts-bench] sam: chunk {} failed: {:?}",
-                                chunk_idx - 1,
-                                e
-                            );
-                        }
-                    }
-                }
-
-                // Wait for ring to fully drain
-                let mut drain_waited = 0u32;
+                let mut waited = 0u32;
                 loop {
                     gfx.frame().commit();
-                    drain_waited += 1;
+                    waited += 1;
 
                     let finished = critical_section::with(|cs| *FINISHED.borrow_ref_mut(cs));
                     if finished {
                         break;
                     }
 
-                    if drain_waited > 300 {
-                        // ~5 seconds
-                        agb::println!("[tts-bench] sam: drain timeout");
+                    // Timeout safety (~10 seconds per chunk).
+                    if waited > 600 {
+                        agb::println!("[tts-bench] sam: chunk {} timeout", idx);
+                        failed = true;
                         break;
                     }
                 }
 
                 let served = critical_section::with(|cs| *SERVED.borrow_ref_mut(cs));
                 agb::println!(
-                    "[tts-bench] sam: complete — {} samples pushed, {} chunks served",
-                    total_pushed,
-                    served
+                    "[tts-bench] sam: chunk {} '{}' played ({} samples, {} served, {} frames)",
+                    idx,
+                    text,
+                    n,
+                    served,
+                    waited
                 );
+                if failed {
+                    break;
+                }
 
-                teardown_audio();
+                // Tear down and reset for the next chunk. Without teardown,
+                // stale DMA state or pending interrupts can cause audio artifacts
+                // (e.g. repeating the tail of the previous chunk). The PR #340
+                // inter-word gap lives here: it is the shape of this loop.
+                if idx + 1 < chunks.len() {
+                    teardown_audio();
+                    critical_section::with(|cs| {
+                        FEED.borrow_ref_mut(cs).reset();
+                        *FINISHED.borrow_ref_mut(cs) = false;
+                        *SERVED.borrow_ref_mut(cs) = 0;
+                    });
+                }
+            }
 
+            agb::println!(
+                "[tts-bench] sam: complete — {} samples pushed",
+                total_pushed
+            );
+
+            teardown_audio();
+
+            // The verdict is the log line the harness greps — print FAIL when a
+            // leg failed. (R0.4 pulls the fold witness forward to make this line
+            // mean content, not just control flow.)
+            if failed || total_pushed == 0 {
+                gfx.set_background_palette_colour(0, 0, COLOR_FAIL);
+                agb::eprintln!("[tts-bench] FAIL — backend=sam");
+            } else {
                 gfx.set_background_palette_colour(0, 0, COLOR_PASS);
                 agb::eprintln!("[tts-bench] PASS — backend=sam");
             }
