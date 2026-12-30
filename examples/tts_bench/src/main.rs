@@ -1483,6 +1483,97 @@ mod rom {
             use tts_bench::probe::{Backend as _, TtsSource as _};
             use tts_bench::voice_config;
 
+            // RING BUFFER DRAIN TESTS
+            agb::println!("\n[tts-bench] === RING BUFFER DRAIN TESTS ===");
+            
+            // Helper function for testing synthesis and drain
+            fn test_text_synthesis_and_drain(text: &str) {
+                use tts_bench::probe::{Backend, TtsSource};
+                
+                let mut source = <tts_bench::probe::SamStreamingBackend as Backend>::new_source();
+                source.feed(text).unwrap();
+                
+                // Phase 1: Synthesize and verify non-zero content exists
+                let mut staging = [0i16; 256];
+                let mut phase1_samples = 0;
+                let mut phase1_nonzero = 0;
+                
+                for _ in 0..200 {
+                    match source.pull_frame(&mut staging) {
+                        Ok(0) => {
+                            if source.is_finished() || phase1_samples > 1000 { break; }
+                            continue;
+                        }
+                        Ok(n) => {
+                            phase1_samples += n;
+                            let nonzero = staging[..n].iter().filter(|&&s| s != 0).count();
+                            phase1_nonzero += nonzero;
+                            if phase1_samples > 2000 { break; }
+                        }
+                        Err(_) => break,
+                    }
+                }
+                
+                agb::println!("[tts-bench]   Phase 1: {} samples, {} non-zero ({:.1}%)",
+                             phase1_samples, phase1_nonzero,
+                             100.0 * phase1_nonzero as f32 / phase1_samples.max(1) as f32);
+                
+                if phase1_nonzero == 0 {
+                    agb::eprintln!("[tts-bench]   ❌ FAILED: All zeros during synthesis!");
+                } else if phase1_nonzero < phase1_samples / 10 {
+                    agb::eprintln!("[tts-bench]   ⚠ WARNING: Very low audio content (<10%)");
+                } else {
+                    agb::println!("[tts-bench]   ✓ PASSED: Audio content detected");
+                }
+                
+                // Phase 2: Drain completely and verify empty
+                let mut phase2_samples = 0;
+                for _ in 0..1000 {
+                    match source.pull_frame(&mut staging) {
+                        Ok(0) => break,
+                        Ok(n) => phase2_samples += n,
+                        Err(_) => break,
+                    }
+                }
+                
+                agb::println!("[tts-bench]   Phase 2: Drained {} additional samples", phase2_samples);
+                
+                // Final verification
+                match source.pull_frame(&mut staging) {
+                    Ok(0) => agb::println!("[tts-bench]   ✓ Final pull: empty"),
+                    Ok(n) => {
+                        let nonzero = staging[..n].iter().filter(|&&s| s.abs() > 10).count();
+                        if nonzero == 0 {
+                            agb::println!("[tts-bench]   ✓ Final pull: {} silent samples", n);
+                        } else {
+                            agb::eprintln!("[tts-bench]   ❌ FAILED: {} non-zero after drain!", nonzero);
+                        }
+                    }
+                    Err(_) => agb::println!("[tts-bench]   ✓ Final pull: error (expected)"),
+                }
+                
+                if source.is_finished() {
+                    agb::println!("[tts-bench]   ✓ Source finished properly");
+                } else {
+                    agb::eprintln!("[tts-bench]   ❌ FAILED: Source not finished!");
+                }
+            }
+            
+            // Test case 1: "Hello"
+            agb::println!("\n[tts-bench] Test 1: 'Hello'");
+            test_text_synthesis_and_drain("Hello");
+            
+            // Test case 2: "Call me Ishmael."
+            agb::println!("\n[tts-bench] Test 2: 'Call me Ishmael.'");
+            test_text_synthesis_and_drain("Call me Ishmael.");
+            
+            // Test case 3: Full 2-paragraph corpus
+            agb::println!("\n[tts-bench] Test 3: Moby Dick corpus (first 2 paragraphs)");
+            const CORPUS_TEST: &str = "Call me Ishmael. Some years ago—never mind how long precisely—having little or no money in my purse, and nothing particular to interest me on shore, I thought I would sail about a little and see the watery part of the world. It is a way I have of driving off the spleen and regulating the circulation.";
+            test_text_synthesis_and_drain(CORPUS_TEST);
+            
+            agb::println!("\n[tts-bench] === ALL TESTS COMPLETE ===\n");
+
             let config = voice_config::current_voice_config();
 
             #[cfg(not(feature = "tts-corpus-text"))]
