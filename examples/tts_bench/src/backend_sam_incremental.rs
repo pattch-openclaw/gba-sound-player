@@ -20,6 +20,8 @@ pub struct SamIncrementalRenderer {
     renderer: IncrementalSamRenderer,
     /// Output buffer for collecting rendered samples
     output_buffer: OutputBuffer,
+    /// Pending samples that have been drained but not yet consumed
+    pending_samples: Vec<u8>,
     /// Voice parameters
     pitch: u8,
     mouth: u8,
@@ -57,6 +59,7 @@ impl SamIncrementalRenderer {
         Ok(Self {
             renderer,
             output_buffer,
+            pending_samples: Vec::new(),
             pitch,
             mouth,
             throat,
@@ -67,14 +70,27 @@ impl SamIncrementalRenderer {
 
 impl IncrementalRenderer for SamIncrementalRenderer {
     fn render_next(&mut self, out: &mut [i16]) -> Result<usize, TtsError> {
+        // If we have pending samples from a previous drain, use those first
+        if !self.pending_samples.is_empty() {
+            let to_copy = out.len().min(self.pending_samples.len());
+            
+            for i in 0..to_copy {
+                let u8_sample = self.pending_samples[i];
+                out[i] = ((u8_sample as i16) - 128) * 256;
+            }
+            
+            // Remove consumed samples from pending
+            self.pending_samples.drain(..to_copy);
+            return Ok(to_copy);
+        }
+        
         if self.renderer.is_finished() {
             return Ok(0);
         }
 
         // Render frames until we have enough samples OR the buffer is getting full.
-        // We render in batches to get past leading silence and fill the output buffer.
         let mut frames_rendered = 0;
-        const TARGET_SAMPLES: usize = 256;  // Render at least this many before draining
+        const TARGET_SAMPLES: usize = 512;  // Render at least this many before draining
         
         while frames_rendered < 1000 {  // Safety limit
             if self.renderer.is_finished() {
@@ -84,24 +100,32 @@ impl IncrementalRenderer for SamIncrementalRenderer {
             let _has_more = self.renderer.render_next(&mut self.output_buffer);
             frames_rendered += 1;
             
-            // Stop when we have enough samples for this call
+            // Stop when we have enough samples
             if self.output_buffer.sample_count() >= TARGET_SAMPLES {
                 break;
             }
         }
 
         // Drain ALL available samples from the buffer.
-        // This is necessary because the renderer writes at positions determined by
-        // its internal position counter. Using drain() ensures we get all written
-        // samples and reset for the next render cycle.
-        let samples_u8 = self.output_buffer.drain();
-        let to_copy = out.len().min(samples_u8.len());
-
+        let drained = self.output_buffer.drain();
+        
+        if drained.is_empty() {
+            return Ok(0);
+        }
+        
+        // Store drained samples as pending (they'll be consumed by future calls)
+        self.pending_samples = drained;
+        
+        // Now consume as many as we can fit in out
+        let to_copy = out.len().min(self.pending_samples.len());
+        
         for i in 0..to_copy {
-            // Convert from unsigned 8-bit (silence at 128) to signed 16-bit
-            let u8_sample = samples_u8[i];
+            let u8_sample = self.pending_samples[i];
             out[i] = ((u8_sample as i16) - 128) * 256;
         }
+        
+        // Remove consumed samples from pending
+        self.pending_samples.drain(..to_copy);
 
         Ok(to_copy)
     }
@@ -113,6 +137,7 @@ impl IncrementalRenderer for SamIncrementalRenderer {
     fn reset(&mut self) {
         self.renderer.reset(self.speed);
         self.output_buffer.position = 0;
+        self.pending_samples.clear();
     }
 }
 
