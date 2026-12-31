@@ -10,11 +10,15 @@ phases disagree with what was built, what was built wins and the plan narrates i
 sections marked below (Consumer API, Implementation Approach) are historical and carry notes.
 
 State on 2026-12-31: the incremental core is byte-exact against the batch pins (criteria 4 and 6
-proven host-side; corpus via its own incremental pin); the ROM seam exists and is structurally
-sound but carries its open defects (C2.5 #4 — the consumer's `Starved` latch kills a run on the
-first transient starve, and the producer's backpressure can silently drop batches); criterion 10
-is structurally tight at `SamClock` (~800 c/sample measured against 761 available) and is F0's
-problem statement, whose leg 0 prices a slower-clock fallback; criteria 1, 2, 5, 7 (on ROM), 8
+proven host-side; corpus via its own incremental pin); the ROM seam's C2.5 #4 defects — the
+consumer's `Starved` latch killing a run on the first transient starve, and the producer's
+backpressure silently dropping batches — are **closed by F3a (2026-12-31)**: starve ⇒ zero-fill,
+re-arm, count; full ring ⇒ suspend/resume the producer, never drop; loss reported by name, never
+booked — pinned by `tts_streaming_host`'s contract legs and an honest ROM `drain:` line (drain to
+producer-done, `dropped=0`, underflows counted). What streaming still owes is the cycle margin,
+the seam's numbers (F3b), and the listener's ear: criterion 10 is structurally tight at `SamClock`
+(~800 c/sample measured against 761 available) and is F0's problem statement, whose leg 0 prices a
+slower-clock fallback; criteria 1, 2, 5, 7 (on ROM), 8
 and 9 belong to C3, criterion 3 to C4. The sync baseline (R0, closed 2026-12-31) is the
 listener-verified audible reference this spec is judged against — it is not the goal, and it can
 never speak over-ring words.

@@ -4,7 +4,7 @@
         overlay-objdump overlay-kernel-rom overlay-kernel-test overlay-gates \
         test test-rom flac-test flac-test-wide flac-test-crc flac-test-scan \
         flac-test-rice flac-gates flac-portable-check gafp-check gafp-pack-check \
-        product-play-test opus-test opus-rom tts-test tts-fold-test tts-bench-rom tts-bench uli-test uli-check uli-fixture \
+        product-play-test opus-test opus-rom tts-test tts-fold-test tts-bench-rom tts-bench tts-listen-matrix uli-test uli-check uli-fixture \
         uli-default-tables uli-mdct-fixture uli-band-rdo-fixture uli-band-rdo-fixture-clean \
         uli-probe uli-plan-diff uli-frame-diff uli-dump-plan uli-train-diff \
         uli-rd-ab uli-accept uli-oracle-check \
@@ -1009,6 +1009,36 @@ tts-bench-smoke-rom:
 tts-bench-corpus-rom:
 	@$(MAKE) tts-bench-rom TTS_BACKEND=sam,tts-corpus-text TTS_BENCH_ROM=tts-bench-corpus.gba TTS_BENCH_LOG=tts-bench-corpus.log
 
+# --- Listening Matrix --------------------------------------------------------
+# The periodic ear check for the TTS threads: four ROMs, one audio variable
+# each — two fixtures ("Hello", the smoke sentence) x two arms (sync, the
+# concurrent streaming seam). R0's acceptance rule is that a green log never
+# clears an audio path (three days of broken audio once passed green gates),
+# so as the F-ladder lands (TTS_PLAN.md) these are the ROMs that get
+# listened to. Build-only by design — the ear is the gate; `tts-bench`
+# remains the headless ledger. Artifacts land untracked beside the Makefile,
+# named arm-fixture; the sync pair carries its R0.4 fold pin in-build, so a
+# content drift fails the ROM's own verdict, not just the ear.
+#
+# What to expect while the ladder is open (state 2026-12-31, F3a landed):
+# - sam (sync): the listener-verified R0 baseline — every word whole, word
+#   gaps, both channels identical. Anything else is a regression.
+# - sam-streaming: drains to its end and reaches the PASS colour; NOT yet
+#   intelligible (that is F0's margin and the C3 listener). Occasional
+#   dropout dips are the counted underflow regime; a mid-text dead ring or
+#   audio that never finishes is the C2.5 #4 class coming back — a regression.
+TTS_LISTEN_SMOKE := Hello, world! This is a test.
+tts-listen-matrix:
+	@$(MAKE) -s tts-bench-rom TTS_BACKEND=sam TTS_SAM_TEXT=Hello \
+	  TTS_BENCH_ROM=tts-listen-sam-hello.gba
+	@$(MAKE) -s tts-bench-rom TTS_BACKEND=sam-streaming TTS_SAM_TEXT=Hello \
+	  TTS_BENCH_ROM=tts-listen-sam-streaming-hello.gba
+	@$(MAKE) -s tts-bench-rom TTS_BACKEND=sam TTS_SAM_TEXT='$(TTS_LISTEN_SMOKE)' \
+	  TTS_BENCH_ROM=tts-listen-sam-smoke.gba
+	@$(MAKE) -s tts-bench-rom TTS_BACKEND=sam-streaming TTS_SAM_TEXT='$(TTS_LISTEN_SMOKE)' \
+	  TTS_BENCH_ROM=tts-listen-sam-streaming-smoke.gba
+	@echo "Listening Matrix: 4 ROMs at the repo root — sam / sam-streaming x Hello / smoke. Judge by ear; the log is the ledger, the ear is the verdict."
+
 tts-bench-hello: tts-bench-hello-rom
 	timeout -k 5 300 $(GBA_TEST_RUNNER) tts-bench-hello.gba 2>&1 | tee tts-bench-hello.log || true
 	@grep -q '^\[tts-bench\] PASS' tts-bench-hello.log || { echo "tts-bench-hello: harness/pin failure — see tts-bench-hello.log"; exit 1; }
@@ -1066,17 +1096,19 @@ tts-test-host: toolchain-check
 # Layer 2: Streaming pipeline verification (DESIGNS.md §12)
 # Tests producer/consumer loop without actual GBA hardware
 #
-# **EXPECTED RED until F3a (TTS_PLAN.md F2, landed 2026-12-31):** two of the
-# seam-contract legs in `tests/tts_streaming_host.rs` are deliberately red on
-# `main` — `starved_drains_faster_than_fill` (the `Starved → finished` latch)
-# and `full_ring_dead_consumer_reports_loss_never_books_it` (the paced push
-# drops a batch and books it: C2.5 #4 verbatim). They fail in production code
-# (`src/seam.rs`), naming the mechanism in the panic; **F3a is the PR that
-# turns them green.** Do not "fix" the tests or make them `#[ignore]` — a red
-# contract test fixed by editing the test is the exact failure mode R0 was
-# written against. This target is not a per-push CI leg (`ci-fast` runs
-# `tts-fold-test` only); `make tts-test` rolls up the same file and is red
-# until F3a for the same reason.
+# **Green since F3a (TTS_PLAN.md — this is the PR that turned them green).**
+# The four seam-contract legs in `tests/tts_streaming_host.rs` drive the
+# production seam (`src/seam.rs`); two of them —
+# `starved_drains_faster_than_fill` (the `Starved → finished` latch) and
+# `full_ring_dead_consumer_reports_loss_never_books_it` (the paced push
+# dropped a batch and booked it) — landed deliberately red at F2 (2026-12-31)
+# and F3a turned them green by changing the seam's semantics (starve ⇒
+# zero-fill, re-arm, count; full ring ⇒ suspend/resume, never drop; loss
+# reported by name, never booked). Keep falsification working in both
+# directions: a contract leg that goes red now says *production drifted* —
+# fix the seam, never the leg. This target is not a per-push CI leg
+# (`ci-fast` runs `tts-fold-test` only); `make tts-test` rolls up the same
+# file.
 tts-test-streaming: toolchain-check
 	@mkdir -p $(GATE_NEUTRAL_CWD)
 	cd $(GATE_NEUTRAL_CWD) && \
