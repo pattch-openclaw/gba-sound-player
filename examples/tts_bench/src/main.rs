@@ -53,6 +53,7 @@ mod rom {
     use tts_bench::audio_hash::hash_samples_i16le;
     use tts_bench::probe::{Backend, TtsSource};
     use tts_bench::rate;
+    use tts_bench::seam::{self, FeederAction, FeederState, SeamLedger};
     use tts_bench::split;
     use tts_bench::stats::{SynthCost, cycles_between};
     use tts_bench::{RING_SAMPLES, word_offered};
@@ -184,15 +185,23 @@ mod rom {
     }
     static BUFS: Mutex<RefCell<SndBufs>> = Mutex::new(RefCell::new(SndBufs::new()));
 
-    /// Whether the producer has finished feeding: the ISR zero-fills a starved chunk
-    /// and stops re-arming once this is set, so playback ends instead of looping on
-    /// silence forever.
-    static FINISHED: Mutex<RefCell<bool>> = Mutex::new(RefCell::new(false));
+    /// The feeder's cross-period state (`finished` latch, `served` witness) —
+    /// the decision the ISR makes every period, held in one `FeederState` so
+    /// the seam (`tts_bench::seam::feeder_period`) owns it. `finished` is the
+    /// stop latch: once set the ISR stops re-arming, so playback ends instead
+    /// of looping on silence; the F3a ruling retargets what may set it.
+    static FEEDER_STATE: Mutex<RefCell<FeederState>> = Mutex::new(RefCell::new(FeederState::new()));
 
-    /// Chunks the feeder has served — a playback-progress witness. The log prints it
-    /// once at the end, so "did the chain actually play the ring's worth?" is answerable
-    /// from the log alone rather than by ear alone.
-    static SERVED: Mutex<RefCell<u32>> = Mutex::new(RefCell::new(0));
+    /// The ROM's [`seam::FeedAccess`]: one `critical_section` per ring access,
+    /// never across a yield (the crate's push-window discipline — the seam's
+    /// frame commits must run with interrupts live).
+    struct CsFeed;
+
+    impl seam::FeedAccess<RING_SAMPLES> for CsFeed {
+        fn with<T>(&mut self, f: impl FnOnce(&mut RingFeed<RING_SAMPLES>) -> T) -> T {
+            critical_section::with(|cs| f(&mut FEED.borrow_ref_mut(cs)))
+        }
+    }
 
     /// The smoke-test string: enough text to prove the seam runs end to end.
     ///
@@ -244,21 +253,14 @@ mod rom {
     ///
     /// The album player's feeder, reduced to what this scaffold needs: no transport
     /// gain, no audit reads, no viz — just "copy a chunk out of the ring, hand the
-    /// slot to the DMA, flip the ping-pong". A starved chunk zero-fills and counts as
-    /// an underflow only while the producer is still running; once `FINISHED` is set
-    /// the ISR stops re-arming, so playback ends instead of looping on silence.
+    /// slot to the DMA, flip the ping-pong". The *decision* itself — take_chunk's
+    /// verdict, the serve count, the stop latch — is the shared seam
+    /// ([`tts_bench::seam::feeder_period`]); what stays here is only the GBA
+    /// plumbing: which ping-pong slot, and handing it to `rearm_dma`.
     fn feeder(cs: critical_section::CriticalSection<'_>) {
         let mut bufs = BUFS.borrow_ref_mut(cs);
         let mut feed = FEED.borrow_ref_mut(cs);
-        let finished = *FINISHED.borrow_ref_mut(cs);
-
-        // Playback has ended: do nothing. Without this early return the ISR keeps serving
-        // (and re-arming) every period forever, which is what made `served` climb past the
-        // ring's chunks in the first diagnostic run — a starved re-arm plays the zero-filled
-        // slot, so the chain never actually stops.
-        if finished {
-            return;
-        }
+        let mut state = FEEDER_STATE.borrow_ref_mut(cs);
 
         // The slot the DMA is about to be given, read before the fill (the album
         // player's take_into_slot shape: pointers first, then the mutable fill, so
@@ -277,7 +279,7 @@ mod rom {
                 (l1.as_ptr(), r1.as_ptr())
             }
         };
-        let taken = {
+        let action = {
             let SndBufs {
                 l0,
                 r0,
@@ -290,32 +292,31 @@ mod rom {
             } else {
                 (&mut l1[..], &mut r1[..])
             };
-            let taken = feed.take_chunk(dl, dr, CHUNK, finished);
-            *next = 1 - *next;
-            taken
+            let (_taken, action) = seam::feeder_period(&mut feed, &mut state, dl, dr, CHUNK);
+            // Flip the ping-pong only for a period that actually took a chunk:
+            // the seam's `Dead` arm (the consumer already stopped) touched no
+            // slot, and the pre-extraction early return did not flip either.
+            if action != FeederAction::Dead {
+                *next = 1 - *next;
+            }
+            action
         };
-        *SERVED.borrow_ref_mut(cs) += 1;
-
-        match taken {
-            Chunk::Full => {
-                // Real samples: hand the slot to the DMA and let the next period ask again.
-                // SAFETY: aligned pointers into the static ping-pong; the other slot was handed
-                // to the DMA a whole period ago, and the FIFO's 4-word pulls are long finished
-                // by the next period. Same reasoning as the album player's feeder.
+        match action {
+            FeederAction::Rearm | FeederAction::RearmThenStop => {
+                // Real samples (or the final zero-padded tail): hand the slot to
+                // the DMA. For RearmThenStop this is the last hand-over — the
+                // latch is set, so the next period is Dead and the chain ends
+                // rather than looping on the zero tail forever.
+                // SAFETY: aligned pointers into the static ping-pong; the other slot was
+                // handed to the DMA a whole period ago, and the FIFO's 4-word pulls are
+                // long finished by the next period. Same reasoning as the album player.
                 unsafe { rearm_dma(lp, rp, &CHAIN) };
             }
-            Chunk::Tail { .. } => {
-                // The last partial chunk played; hand it over once, then stop so the chain
-                // ends rather than looping on the zero tail forever.
-                unsafe { rearm_dma(lp, rp, &CHAIN) };
-                *FINISHED.borrow_ref_mut(cs) = true;
-            }
-            Chunk::Starved => {
-                // Nothing ready and nothing queued: playback ends. Do NOT re-arm — a starved
-                // re-arm would play the zero-filled slot forever, which is what made served
-                // climb past the ring's 8 chunks in the first diagnostic run.
-                let _ = finished;
-                *FINISHED.borrow_ref_mut(cs) = true;
+            FeederAction::Stop | FeederAction::Dead => {
+                // Nothing to hand over: today's `Starved` arm deliberately does
+                // not re-arm — a starved re-arm would play the zero-filled slot
+                // forever, which is what made `served` climb past the ring's 8
+                // chunks in the first diagnostic run.
             }
         }
     }
@@ -827,7 +828,7 @@ mod rom {
         // a re-run starts clean.
         critical_section::with(|cs| {
             FEED.borrow_ref_mut(cs).reset();
-            *FINISHED.borrow_ref_mut(cs) = false;
+            FEEDER_STATE.borrow_ref_mut(cs).finished = false;
         });
         let mut hl = Fnv1a64::new();
         let mut total_samples: usize = 0;
@@ -1409,7 +1410,7 @@ mod rom {
             agb::println!("[tts-bench] audio chain armed — playback running");
 
             // The producer is done feeding, but playback is NOT: the ring still holds
-            // 4096 samples (8 periods at this rate). FINISHED stays false so the ISR keeps
+            // 4096 samples (8 periods at this rate). The stop latch stays clear so the ISR keeps
             // serving them; it ends playback on its own once the ring drains (a Starved
             // chunk with nothing queued), rather than being told to stop before the audio
             // has played. Setting it here was the bug: the ISR's first read saw finished
@@ -1462,7 +1463,7 @@ mod rom {
             for _ in 0..14 {
                 gfx.frame().commit();
             }
-            let served = critical_section::with(|cs| *SERVED.borrow_ref_mut(cs));
+            let served = critical_section::with(|cs| FEEDER_STATE.borrow_ref(cs).served);
             agb::println!("[tts-bench] feeder served {} chunks", served);
         } // end cfg(not(backend-sam))
 
@@ -1499,8 +1500,8 @@ mod rom {
             // Reset ring state.
             critical_section::with(|cs| {
                 FEED.borrow_ref_mut(cs).reset();
-                *FINISHED.borrow_ref_mut(cs) = false;
-                *SERVED.borrow_ref_mut(cs) = 0;
+                FEEDER_STATE.borrow_ref_mut(cs).finished = false;
+                FEEDER_STATE.borrow_ref_mut(cs).served = 0;
             });
 
             let mut source = ActiveBackend::new_source();
@@ -1509,7 +1510,11 @@ mod rom {
                 gfx.set_background_palette_colour(0, 0, COLOR_FAIL);
             } else {
                 let mut staging = [0i16; PULL_BATCH];
-                let mut total_pushed = 0usize;
+                // The bridge's sample ledger lives in the seam (F2 extraction);
+                // `ledger.pushed` is the figure today's `total_pushed` was —
+                // booking included, give-up drops accounted exactly as before
+                // (the module docs in `tts_bench::seam` keep the fidelity notes).
+                let mut bridge = SeamLedger::default();
                 let mut pulls = 0u32;
                 let mut underflows = 0u32;
 
@@ -1604,48 +1609,22 @@ mod rom {
                                 fifo_r[j] = sample_byte;
                             }
 
-                            let free =
-                                critical_section::with(|cs| FEED.borrow_ref(cs).free_samples());
-                            if free >= batch {
-                                critical_section::with(|cs| {
-                                    let mut feed = FEED.borrow_ref_mut(cs);
-                                    let _ = feed.push_bytes(&fifo_l[..batch], &fifo_r[..batch]);
-                                });
-                            } else {
-                                gfx.frame().commit();
-                                let free2 =
-                                    critical_section::with(|cs| FEED.borrow_ref(cs).free_samples());
-                                if free2 >= batch {
-                                    critical_section::with(|cs| {
-                                        let mut feed = FEED.borrow_ref_mut(cs);
-                                        let _ = feed.push_bytes(&fifo_l[..batch], &fifo_r[..batch]);
-                                    });
-                                } else {
-                                    let mut spins = 0u32;
-                                    loop {
-                                        let free3 = critical_section::with(|cs| {
-                                            FEED.borrow_ref(cs).free_samples()
-                                        });
-                                        if free3 >= batch || spins > 100 {
-                                            if free3 >= batch {
-                                                critical_section::with(|cs| {
-                                                    let mut feed = FEED.borrow_ref_mut(cs);
-                                                    let _ = feed.push_bytes(
-                                                        &fifo_l[..batch],
-                                                        &fifo_r[..batch],
-                                                    );
-                                                });
-                                            }
-                                            break;
-                                        }
-                                        gfx.frame().commit();
-                                        spins += 1;
-                                    }
-                                }
-                            }
+                            // The paced push is the shared seam (`tts_bench::seam::
+                            // push_batch_paced`): free-check, one frame commit, spin
+                            // with frame commits up to SPIN_LIMIT, ledger booking —
+                            // verbatim the pre-extraction block, now reachable by the
+                            // F2 host legs. The yield is the frame commit it was.
+                            seam::push_batch_paced(
+                                &mut CsFeed,
+                                &fifo_l[..batch],
+                                &fifo_r[..batch],
+                                &mut bridge,
+                                |_access| {
+                                    gfx.frame().commit();
+                                },
+                            );
 
                             offset += batch;
-                            total_pushed += batch;
                         }
 
                         // Track max FEED occupancy during bridge phase.
@@ -1665,7 +1644,7 @@ mod rom {
                     let tps = tts_bench::ticks_per_sample() as u64;
                     // RTF = synthesis cycles / (samples × ticks_per_sample)
                     let rtf_numerator = cyc_synth;
-                    let rtf_denominator = (total_pushed as u64).saturating_mul(tps);
+                    let rtf_denominator = (bridge.pushed as u64).saturating_mul(tps);
                     let rtf_permille = if rtf_denominator > 0 {
                         (rtf_numerator.saturating_mul(1000)) / rtf_denominator
                     } else {
@@ -1674,7 +1653,7 @@ mod rom {
 
                     agb::println!(
                         "[tts-bench] sam-streaming: complete — {} samples pushed in {} pulls, underflows={}",
-                        total_pushed,
+                        bridge.pushed,
                         pulls,
                         underflows
                     );
@@ -1688,7 +1667,7 @@ mod rom {
                     for _ in 0..14 {
                         gfx.frame().commit();
                     }
-                    let served = critical_section::with(|cs| *SERVED.borrow_ref_mut(cs));
+                    let served = critical_section::with(|cs| FEEDER_STATE.borrow_ref(cs).served);
                     agb::println!("[tts-bench] sam-streaming: feeder served {} chunks", served);
 
                     teardown_audio();
@@ -1711,8 +1690,9 @@ mod rom {
         // plane stale, and the ring deliberately never zeroes its bytes).
         //
         // Per-chunk prime/arm/teardown is also what makes the feeder's `Starved →
-        // FINISHED` latch the correct stop mechanism rather than a permanent consumer
-        // death: each word starts a fresh play session with a fresh ledger.
+        // stop-latch` (`FeederState::finished`) the correct stop mechanism rather
+        // than a permanent consumer death: each word starts a fresh play session
+        // with a fresh ledger.
         //
         // NOTE: This path is mutually exclusive with backend-sam-streaming. When streaming
         // is enabled, this section does not compile or run — the streaming path is the sole
@@ -1747,8 +1727,8 @@ mod rom {
             // Reset ring state.
             critical_section::with(|cs| {
                 FEED.borrow_ref_mut(cs).reset();
-                *FINISHED.borrow_ref_mut(cs) = false;
-                *SERVED.borrow_ref_mut(cs) = 0;
+                FEEDER_STATE.borrow_ref_mut(cs).finished = false;
+                FEEDER_STATE.borrow_ref_mut(cs).served = 0;
             });
 
             // Word-level chunks: the shape that respects the 8 KiB renderer cap and the
@@ -1891,7 +1871,7 @@ mod rom {
                     failed = true;
                     break;
                 }
-                critical_section::with(|cs| *FINISHED.borrow_ref_mut(cs) = false);
+                critical_section::with(|cs| FEEDER_STATE.borrow_ref_mut(cs).finished = false);
                 enable_sound();
                 clear_timer1_if();
                 let mut timers = unsafe { gba.timers.all_timers() };
@@ -1902,7 +1882,8 @@ mod rom {
                     gfx.frame().commit();
                     waited += 1;
 
-                    let finished = critical_section::with(|cs| *FINISHED.borrow_ref_mut(cs));
+                    let finished =
+                        critical_section::with(|cs| FEEDER_STATE.borrow_ref(cs).finished);
                     if finished {
                         break;
                     }
@@ -1915,7 +1896,7 @@ mod rom {
                     }
                 }
 
-                let served = critical_section::with(|cs| *SERVED.borrow_ref_mut(cs));
+                let served = critical_section::with(|cs| FEEDER_STATE.borrow_ref(cs).served);
                 agb::println!(
                     "[tts-bench] sam: chunk {} '{}' played ({} samples, {} served, {} frames)",
                     idx,
@@ -1936,8 +1917,8 @@ mod rom {
                     teardown_audio();
                     critical_section::with(|cs| {
                         FEED.borrow_ref_mut(cs).reset();
-                        *FINISHED.borrow_ref_mut(cs) = false;
-                        *SERVED.borrow_ref_mut(cs) = 0;
+                        FEEDER_STATE.borrow_ref_mut(cs).finished = false;
+                        FEEDER_STATE.borrow_ref_mut(cs).served = 0;
                     });
                 }
             }
@@ -2012,7 +1993,7 @@ mod rom {
         let mut torn_down = false;
         loop {
             if !torn_down {
-                let finished = critical_section::with(|cs| *FINISHED.borrow_ref_mut(cs));
+                let finished = critical_section::with(|cs| FEEDER_STATE.borrow_ref(cs).finished);
                 if finished {
                     teardown_audio();
                     torn_down = true;

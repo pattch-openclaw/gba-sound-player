@@ -342,6 +342,10 @@ pub mod incremental;
 pub mod pool;
 pub mod probe;
 pub mod ring_buffer;
+/// The streaming seam (feeder decision + paced push), extracted from the ROM
+/// verbatim so the F2 host contract legs can falsify production behaviour —
+/// module docs carry the F2/F3a story and the fidelity notes.
+pub mod seam;
 pub mod split;
 pub mod stats;
 
