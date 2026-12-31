@@ -20,7 +20,7 @@
 //! the fixture text verbatim, matching the ROM's `TTS_SAM_TEXT` semantics.
 
 use tts_bench::corpus;
-use tts_bench::fifo_witness::fifo_fold;
+use tts_bench::fifo_witness::fifo_fold_witnessed;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -29,5 +29,16 @@ fn main() {
         Some(other) => other.to_string(),
         None => "Hello".to_string(),
     };
-    println!("{:#018x}", fifo_fold(&text));
+    let folded = fifo_fold_witnessed(&text);
+    // stdout is machine-read by the Makefile: exactly one line, the hex fold.
+    // Refusals (the over-ring rule, see `tts_bench::word_offered`) go to the
+    // build log so a corpus build shows which words the sync shape skips.
+    if !folded.skipped.is_empty() {
+        eprintln!(
+            "tts-fifo-witness: over-ring refused {} words: {:?}",
+            folded.skipped.len(),
+            folded.skipped
+        );
+    }
+    println!("{:#018x}", folded.fold);
 }

@@ -55,6 +55,7 @@ mod rom {
     use tts_bench::rate;
     use tts_bench::split;
     use tts_bench::stats::{SynthCost, cycles_between};
+    use tts_bench::{RING_SAMPLES, word_offered};
 
     // --- Backend selection (#303) ---------------------------------------------
     //
@@ -95,16 +96,9 @@ mod rom {
         "tts_bench: backend-glottis and backend-sam are mutually exclusive; select exactly one backend"
     );
 
-    /// Ring buffer size in samples per channel. glottis opens its first utterance with a
-    /// lead-in silence (~9,500 samples at 22,050 Hz for the smoke text — measured, see the
-    /// engine-output witness), so a 4,096-sample ring filled entirely with that silence and
-    /// the walk stopped before any speech reached the FIFO: the chain was armed and DMA ran,
-    /// but what played was silence. 16,384 holds the lead-in plus ~0.3 s of audible speech,
-    /// which is enough to hear the smoke text; it costs 2 × 16,384 = 32 KiB of `.bss`, well
-    /// within the EWRAM budget a measurement scaffold has (the product image's 129 KiB is not
-    /// this image's constraint). A flowing producer/consumer (the album player's shape) would
-    /// remove the lead-in waste entirely, but that is a restructure, not a constant change.
-    const RING_SAMPLES: usize = 16_384;
+    /// Ring capacity and the offer rule live in the lib (`tts_bench::
+    /// RING_SAMPLES`, `word_offered`) so the host witness applies the exact
+    /// same refusal; the history of the value is on the lib constant.
 
     /// Batch size for pull_frame calls. Small enough to exercise incremental draining,
     /// large enough to amortize overhead. Matches the host witness's drain buffer.
@@ -1774,6 +1768,7 @@ mod rom {
             // Compared against the host-computed `TTS_EXPECT_FIFO_FOLD` in the
             // verdict below — see `fifo_witness.rs` for the definition.
             let mut push_fold = Fnv1a64::new();
+            let mut over_ring = 0usize;
 
             for (idx, text) in chunks.iter().enumerate() {
                 // --- Generate: the WHOLE word, no limit, no truncation ---
@@ -1810,6 +1805,26 @@ mod rom {
                 // sub-period remainder: `take_chunk(..., false)` reports a short word
                 // (e.g. "a") Starved, and `prime` refuses it.
                 let padded = n.div_ceil(CHUNK) * CHUNK;
+                // Over-ring guard (TTS_PLAN.md → "over-ring"): the offer below
+                // has no consumer yet, so a word wider than the ring can never
+                // be fully pushed — the retry loop would spin with no log and
+                // no verdict, which is exactly the corpus hang of 2026-12-31.
+                // Refuse by name instead: the word is skipped, counted, and the
+                // witness folds the same refusal (both sides call the same
+                // `word_offered`), so the fold still means "the bytes the ring
+                // could accept". Playing over-ring words is the streaming
+                // seam's work (C2.5/F), not this loop's.
+                if !word_offered(padded) {
+                    agb::println!(
+                        "[tts-bench] sam: chunk {} '{}' over-ring ({} bytes > ring {}), skipped",
+                        idx,
+                        text,
+                        padded,
+                        RING_SAMPLES
+                    );
+                    over_ring += 1;
+                    continue;
+                }
                 let mut offset = 0;
                 while offset < padded {
                     let batch = (padded - offset).min(CHUNK);
@@ -1830,7 +1845,13 @@ mod rom {
                     // Credit and fold move together: the fold is over the bytes
                     // the ring *accepted*, so the ROM's ledger is exactly the
                     // byte stream the host witness models.
+                    //
+                    // The retry is bounded: with the over-ring guard above, a
+                    // refusal that outlives ~10 s of frames is a broken ring,
+                    // not a full one — name it and FAIL rather than spin (R0's
+                    // rule: a loop that can only hang is not an assertion).
                     let mut accepted = false;
+                    let mut offer_frames = 0u32;
                     while !accepted {
                         let free = critical_section::with(|cs| FEED.borrow_ref(cs).free_samples());
                         if free >= batch {
@@ -1840,8 +1861,23 @@ mod rom {
                             });
                         }
                         if !accepted {
+                            offer_frames += 1;
+                            if offer_frames > 600 {
+                                agb::eprintln!(
+                                    "[tts-bench] sam: FAIL offer-stuck chunk {} off {} free {} batch {}",
+                                    idx,
+                                    offset,
+                                    free,
+                                    batch
+                                );
+                                failed = true;
+                                break;
+                            }
                             gfx.frame().commit();
                         }
+                    }
+                    if !accepted {
+                        break;
                     }
                     push_fold.update(&fifo_l[..batch]);
 
@@ -1907,8 +1943,9 @@ mod rom {
             }
 
             agb::println!(
-                "[tts-bench] sam: complete — {} samples pushed",
-                total_pushed
+                "[tts-bench] sam: complete — {} samples pushed, over-ring skipped={}",
+                total_pushed,
+                over_ring
             );
 
             teardown_audio();

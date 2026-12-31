@@ -18,6 +18,14 @@
 //! word after word, in order, left channel — into one streaming
 //! [`Fnv1a64`](gba_playback::checksum::Fnv1a64).
 //!
+//! **The over-ring refusal is part of the definition** (2026-12-31, after a
+//! listener watched a corpus ROM hang): a word whose padded stream exceeds
+//! [`RING_SAMPLES`](crate::RING_SAMPLES) is not offered at all — the sync ROM
+//! refuses it by name and the witness skips it, both through the same
+//! [`word_offered`](crate::word_offered), so the fold remains exactly "the
+//! bytes the ring could accept" on both sides. Playing such words is the
+//! streaming seam's job (C2.5/F), not this loop's.
+//!
 //! Deliberately *not* shared with the ROM: this function goes fixture → bytes
 //! through the engine and the crate-pinned conversion; the ROM goes samples →
 //! bytes through its own loop and folds what the ring accepted. If the ROM's
@@ -39,17 +47,38 @@ use gba_playback::checksum::Fnv1a64;
 use gba_playback::playback::fifo_byte;
 // The lib is `no_std` outside `cfg(test)`, and the witness bin links it that way
 // (host target, no test cfg) — the macro import is the crate pattern here.
+use alloc::string::String;
 use alloc::vec;
+use alloc::vec::Vec;
+
+/// What a witness run produced: the fold, plus every word the offer rule
+/// refused (`(word index, word)`, in fixture order). The sync ROM prints the
+/// same refusals by name; `skipped.len()` is the `over-ring skipped=` count in
+/// its log.
+#[derive(Debug)]
+pub struct Folded {
+    pub fold: u64,
+    pub skipped: Vec<(usize, String)>,
+}
 
 /// The canonical FIFO fold of `text` under the baked voice config — see the
-/// module docs for the exact definition. A text with no words folds to nothing
-/// and returns the FNV-1a offset basis.
+/// module docs for the exact definition, including the over-ring refusal.
+/// A text with no offered words folds to nothing and returns the FNV-1a offset
+/// basis.
 #[must_use]
 pub fn fifo_fold(text: &str) -> u64 {
+    fifo_fold_witnessed(text).fold
+}
+
+/// [`fifo_fold`] with the refusal ledger attached, for hosts (the witness bin,
+/// the pin suite) that want to see *which* words the sync shape cannot play.
+#[must_use]
+pub fn fifo_fold_witnessed(text: &str) -> Folded {
     let config = crate::voice_config::current_voice_config();
     let chunk = crate::chunk_samples() as usize;
     let mut fold = Fnv1a64::new();
-    for word in text.split_whitespace() {
+    let mut skipped = Vec::new();
+    for (wi, word) in text.split_whitespace().enumerate() {
         let samples = sam_lite::speak(
             word,
             config.pitch,
@@ -60,13 +89,23 @@ pub fn fifo_fold(text: &str) -> u64 {
         .unwrap_or_else(|e| panic!("fifo_fold: speak({word:?}) failed: {e:?}"));
         let n = samples.len();
         let padded = n.div_ceil(chunk) * chunk;
+        if !crate::word_offered(padded) {
+            // The same rule the ROM applies at its offer site — the fold is
+            // the bytes the ring could accept, and an over-ring word is never
+            // offered, hence never folded, on either side.
+            skipped.push((wi, String::from(word)));
+            continue;
+        }
         let mut bytes = vec![0u8; padded];
         for (i, &sample) in samples.iter().enumerate() {
             bytes[i] = fifo_byte(i32::from(sample));
         }
         fold.update(&bytes);
     }
-    fold.finish()
+    Folded {
+        fold: fold.finish(),
+        skipped,
+    }
 }
 
 #[cfg(test)]

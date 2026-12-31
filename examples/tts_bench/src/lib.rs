@@ -288,6 +288,39 @@ pub const fn chunk_samples() -> u32 {
     <SelectedClock as rate::Clock>::CHUNK_SAMPLES
 }
 
+/// Ring capacity for the bench's `RingFeed`, **samples per channel == bytes
+/// per channel** at the FIFO's 1 byte/sample.
+///
+/// History: glottis opened its first utterance with a lead-in silence (~9,500
+/// samples at 22,050 Hz for the smoke text — measured, see the engine-output
+/// witness), so a 4,096-sample ring filled entirely with that silence and the
+/// walk stopped before any speech reached the FIFO: the chain was armed and DMA
+/// ran, but what played was silence. 16,384 holds the lead-in plus ~0.3 s of
+/// audible speech; it costs 2 × 16,384 = 32 KiB of `.bss`, well within the
+/// EWRAM budget a measurement scaffold has (the product image's 129 KiB is not
+/// this image's constraint).
+///
+/// It is defined here, not in the ROM's main, because the offer rule below is
+/// **one rule both sides of the fold must apply**: the sync loop pre-arms
+/// nothing while it offers, so a word whose padded stream exceeds the ring can
+/// never be fully pushed and the offer loop spins forever (the 2026-12-31
+/// corpus hang: `ago—never`, 17,408 padded bytes into a 16,384-byte ring —
+/// `Ishmael.` had fitted by 1.2 KiB; 19 of 266 corpus tokens exceed the ring,
+/// TTS_PLAN.md → "over-ring"). Playing over-ring words is the streaming seam's
+/// job (C2.5/F); until then both the ROM and the host witness refuse them
+/// identically, by [`word_offered`].
+pub const RING_SAMPLES: usize = 16_384;
+
+/// The one offer rule shared by the sync ROM's guard and the host witness's
+/// fold definition: a word whose padded FIFO stream (`n.div_ceil(chunk) *
+/// chunk` bytes) fits the ring is offered; a larger word is refused **by
+/// name** by the ROM and skipped by the witness — identically, so the fold
+/// stays exactly "the bytes the ring could accept" on both sides.
+#[must_use]
+pub const fn word_offered(padded_bytes: usize) -> bool {
+    padded_bytes <= RING_SAMPLES
+}
+
 /// Cycles one period of audio costs, for the selected backend's clock.
 #[must_use]
 pub const fn period_cycles() -> u32 {
