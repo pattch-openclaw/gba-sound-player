@@ -545,6 +545,19 @@ sync sentence — three sessions of 5,388 / 3,106 / 15,213 samples (the R0
 figures) across the teardown/reset boundary, fold `0x0d6917939d329afa MATCH`,
 `PASS`; stub walk — `PASS`, chain ends settled.
 
+**By ear (2026-12-31, the first listener pass on this tree).** The two sync
+ROMs (Hello, smoke) "still sound fine" — R0's baseline holds on the F3a
+build. Neither concurrent ROM is intelligible yet, but both now **drain to
+the end and settle on the blue `PASS`** — the listener's contrast is the
+tell: pre-F3a the audio "kept playing but was buggy and never really
+finished" for longer texts; that behaviour is gone. Intelligibility is F0's
+margin and the C3 listener's verdict, so this is the ladder's expected state,
+recorded so a later ear can tell "unchanged" from "regressed". The four-ROM
+set is a named target from this PR: **`make tts-listen-matrix`** (the
+Listening Matrix — build-only by design, sync is the control, streaming is
+the patient; its Makefile comment pins what counts as regression while the
+ladder is open).
+
 **What F3a is not** (and the diff shows): no `gba-playback` change (`take_chunk`
 already zero-filled, consumed nothing on `Starved`, and refused partial
 writes — the ring always had the contract's primitives; the latch was the

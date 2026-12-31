@@ -4,7 +4,7 @@
         overlay-objdump overlay-kernel-rom overlay-kernel-test overlay-gates \
         test test-rom flac-test flac-test-wide flac-test-crc flac-test-scan \
         flac-test-rice flac-gates flac-portable-check gafp-check gafp-pack-check \
-        product-play-test opus-test opus-rom tts-test tts-fold-test tts-bench-rom tts-bench uli-test uli-check uli-fixture \
+        product-play-test opus-test opus-rom tts-test tts-fold-test tts-bench-rom tts-bench tts-listen-matrix uli-test uli-check uli-fixture \
         uli-default-tables uli-mdct-fixture uli-band-rdo-fixture uli-band-rdo-fixture-clean \
         uli-probe uli-plan-diff uli-frame-diff uli-dump-plan uli-train-diff \
         uli-rd-ab uli-accept uli-oracle-check \
@@ -1008,6 +1008,36 @@ tts-bench-smoke-rom:
 # This tests concurrent playback with realistic, longer prose rather than short fixtures.
 tts-bench-corpus-rom:
 	@$(MAKE) tts-bench-rom TTS_BACKEND=sam,tts-corpus-text TTS_BENCH_ROM=tts-bench-corpus.gba TTS_BENCH_LOG=tts-bench-corpus.log
+
+# --- Listening Matrix --------------------------------------------------------
+# The periodic ear check for the TTS threads: four ROMs, one audio variable
+# each — two fixtures ("Hello", the smoke sentence) x two arms (sync, the
+# concurrent streaming seam). R0's acceptance rule is that a green log never
+# clears an audio path (three days of broken audio once passed green gates),
+# so as the F-ladder lands (TTS_PLAN.md) these are the ROMs that get
+# listened to. Build-only by design — the ear is the gate; `tts-bench`
+# remains the headless ledger. Artifacts land untracked beside the Makefile,
+# named arm-fixture; the sync pair carries its R0.4 fold pin in-build, so a
+# content drift fails the ROM's own verdict, not just the ear.
+#
+# What to expect while the ladder is open (state 2026-12-31, F3a landed):
+# - sam (sync): the listener-verified R0 baseline — every word whole, word
+#   gaps, both channels identical. Anything else is a regression.
+# - sam-streaming: drains to its end and reaches the PASS colour; NOT yet
+#   intelligible (that is F0's margin and the C3 listener). Occasional
+#   dropout dips are the counted underflow regime; a mid-text dead ring or
+#   audio that never finishes is the C2.5 #4 class coming back — a regression.
+TTS_LISTEN_SMOKE := Hello, world! This is a test.
+tts-listen-matrix:
+	@$(MAKE) -s tts-bench-rom TTS_BACKEND=sam TTS_SAM_TEXT=Hello \
+	  TTS_BENCH_ROM=tts-listen-sam-hello.gba
+	@$(MAKE) -s tts-bench-rom TTS_BACKEND=sam-streaming TTS_SAM_TEXT=Hello \
+	  TTS_BENCH_ROM=tts-listen-sam-streaming-hello.gba
+	@$(MAKE) -s tts-bench-rom TTS_BACKEND=sam TTS_SAM_TEXT='$(TTS_LISTEN_SMOKE)' \
+	  TTS_BENCH_ROM=tts-listen-sam-smoke.gba
+	@$(MAKE) -s tts-bench-rom TTS_BACKEND=sam-streaming TTS_SAM_TEXT='$(TTS_LISTEN_SMOKE)' \
+	  TTS_BENCH_ROM=tts-listen-sam-streaming-smoke.gba
+	@echo "Listening Matrix: 4 ROMs at the repo root — sam / sam-streaming x Hello / smoke. Judge by ear; the log is the ledger, the ear is the verdict."
 
 tts-bench-hello: tts-bench-hello-rom
 	timeout -k 5 300 $(GBA_TEST_RUNNER) tts-bench-hello.gba 2>&1 | tee tts-bench-hello.log || true
