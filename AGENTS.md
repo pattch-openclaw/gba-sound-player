@@ -358,8 +358,15 @@ See `examples/tts_bench/findings/FINDINGS-IWRAM-PLACEMENT.md` for measured resul
   `tts-test` lib tests were fixed-or-deleted (sam arm 56/0: the wrap assertions
   were wrong, the test mock violated its own reset contract, and `sam_default()`
   was dead + misleading), and the fold gate covers `--lib` per-push.
-  **Next steps**: C2.5/F1–F6 — the streaming seam (its
-  `Starved` latch and backpressure drop are open defects). Key constraint: 8 KiB
+  **Next steps**: C2.5/F — the streaming seam (its
+  `Starved` latch and backpressure drop are open defects), with **F0 (SAM performance) concluded
+  before F3's seam design**: at `SamClock` the consumer is structurally faster than the producer
+  (~800 c/sample measured against 761 available), so F0 either buys the margin — measured on
+  target, per leg: placement of the hot tables/code out of cartridge wait states, the
+  16-calls-per-sample `OutputBuffer::write` path, allocator churn, the i16 round-trip (~60
+  c/sample) — or it proves the margin cannot be bought, which makes the clock-profile decision
+  precede F6. Hash-mapping the reciter's rule scan is recorded as *not* an RTF lever (per-word
+  work, not per-sample). Key constraint: 8 KiB
   renderer cap fits single words; multi-word chunks truncate. FIFO conversion is
   `(i16 >> 8) as u8` from `speak()` output — the pinned `gba_playback::playback::fifo_byte`,
   never a hand-rolled variant. "Hello" fixture must remain intelligible after any
