@@ -33,7 +33,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::incremental::IncrementalRenderer;
-use crate::probe::{TtsError, TtsSource};
+use crate::probe::{PullPhase, PullReport, TtsError, TtsSource};
 use crate::ring_buffer::TtsRingBuffer;
 use crate::split;
 
@@ -58,6 +58,20 @@ pub struct GenericTtsBackend<R: IncrementalRenderer> {
     /// Factory function to create renderers from text.
     /// This is needed because we need to create new renderer instances for each chunk.
     renderer_factory: fn(&str) -> Result<R, TtsError>,
+
+    /// F0 leg 1 (TTS_PLAN.md): what the **last** `pull_frame` call did, so a
+    /// cycle window can be built from the synthesis phase alone. This was
+    /// never wired on this backend — the trait's `None` default meant every
+    /// "phase-classified" instrument on the SAM streaming arm silently read
+    /// its `_` fallback arm, and the F0 probe's first on-target run printed
+    /// `synth=0 idle=35` for exactly that. The stub arm has carried a report
+    /// since the withdrawn-RTF lesson; now the generic one does too.
+    last_pull: Option<PullReport>,
+
+    /// Total samples `render_next` has produced across all chunks — the
+    /// denominator a synthesis rate must use (synthesized, not pushed; the
+    /// 42×-becomes-123× lesson in `TtsSource::samples_synthesized`).
+    synthesized_samples: u64,
 }
 
 impl<R: IncrementalRenderer> GenericTtsBackend<R> {
@@ -74,6 +88,8 @@ impl<R: IncrementalRenderer> GenericTtsBackend<R> {
             current_renderer: None,
             finished: false,
             renderer_factory,
+            last_pull: None,
+            synthesized_samples: 0,
         }
     }
 
@@ -147,6 +163,14 @@ impl<R: IncrementalRenderer> TtsSource for GenericTtsBackend<R> {
         // If ring has data, drain it first
         if !self.ring.is_empty() {
             let n = self.ring.read(out);
+            self.last_pull = Some(PullReport {
+                phase: if n > 0 {
+                    PullPhase::Drained
+                } else {
+                    PullPhase::Idle
+                },
+                samples: n,
+            });
             return Ok(n);
         }
 
@@ -154,6 +178,10 @@ impl<R: IncrementalRenderer> TtsSource for GenericTtsBackend<R> {
         self.ensure_active_renderer()?;
 
         if self.finished {
+            self.last_pull = Some(PullReport {
+                phase: PullPhase::Idle,
+                samples: 0,
+            });
             return Ok(0);
         }
 
@@ -166,6 +194,7 @@ impl<R: IncrementalRenderer> TtsSource for GenericTtsBackend<R> {
                 break;
             }
             total_rendered += rendered;
+            self.synthesized_samples += rendered as u64;
 
             // If we've rendered enough, stop early to reduce latency
             if total_rendered >= out.len() / 2 {
@@ -176,11 +205,34 @@ impl<R: IncrementalRenderer> TtsSource for GenericTtsBackend<R> {
         // Drain from ring to output
         let n = self.ring.read(out);
 
+        // A pull that produced new audio is the Synthesized phase — that is
+        // what a measured window around it priced. A pull that only moved
+        // bytes an earlier call already synthesized is a memory move, and is
+        // reported as such (the withdrawn-RTF taxonomy).
+        self.last_pull = Some(PullReport {
+            phase: if total_rendered > 0 {
+                PullPhase::Synthesized
+            } else if n > 0 {
+                PullPhase::Drained
+            } else {
+                PullPhase::Idle
+            },
+            samples: n,
+        });
+
         Ok(n)
     }
 
     fn is_finished(&self) -> bool {
         self.finished && self.ring.is_empty() && self.pending_text.is_empty()
+    }
+
+    fn last_pull(&self) -> Option<PullReport> {
+        self.last_pull
+    }
+
+    fn samples_synthesized(&self) -> Option<u64> {
+        Some(self.synthesized_samples)
     }
 
     fn reset(&mut self) {

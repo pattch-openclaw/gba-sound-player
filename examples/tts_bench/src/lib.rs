@@ -367,6 +367,14 @@ pub mod fifo_witness;
 #[cfg(all(feature = "clock-fallback-experiment", not(target_arch = "arm")))]
 pub mod clock_fallback;
 
+// F0 leg 1, the on-target synthesis phase probes (TTS_PLAN.md). Feature-gated
+// diagnostics only — no shipped or gated artifact enables `synth-probe`, the
+// same discipline as the album player's `stack-probe`. Compiles on host so the
+// accumulator legs are unit-testable; the timer instrument inside is ARM-only
+// and host reads return 0 (unmeasured, never fake).
+#[cfg(feature = "synth-probe")]
+pub mod synth_probe;
+
 // The generated corpus module (ladder step 4): written by
 // scripts/tts_corpus_bake.py from the tracked assets/moby-dick-stub.txt, carrying
 // the text plus its FNV-1a 64 pin. Gitignored — a function of a tracked input —

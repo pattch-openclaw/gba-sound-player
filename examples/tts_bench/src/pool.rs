@@ -95,6 +95,12 @@ impl<'a> PoolAllocator<'a> {
 
 unsafe impl GlobalAlloc for PoolAllocator<'_> {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        // F0 leg 1 (TTS_PLAN.md): allocation churn accounting — one fetch_add
+        // pair per allocation, feature-gated diagnostics only. The per-render
+        // `Vec`/`OutputBuffer` churn is a named F0 optimization target (leg
+        // 4), and "churn" becomes a number here, not an assertion.
+        #[cfg(feature = "synth-probe")]
+        crate::synth_probe::note_alloc(layout.size());
         let cursor = *self.pool.cursor.get();
         let align = layout.align().max(1);
         // Bump with the requested alignment; overflow-safe.

@@ -4,7 +4,7 @@
         overlay-objdump overlay-kernel-rom overlay-kernel-test overlay-gates \
         test test-rom flac-test flac-test-wide flac-test-crc flac-test-scan \
         flac-test-rice flac-gates flac-portable-check gafp-check gafp-pack-check \
-        product-play-test opus-test opus-rom tts-test tts-fold-test tts-fallback-preview tts-bench-rom tts-bench tts-listen-matrix uli-test uli-check uli-fixture \
+        product-play-test opus-test opus-rom tts-test tts-fold-test tts-fallback-preview tts-probe tts-probe-rom tts-bench-rom tts-bench tts-listen-matrix uli-test uli-check uli-fixture \
         uli-default-tables uli-mdct-fixture uli-band-rdo-fixture uli-band-rdo-fixture-clean \
         uli-probe uli-plan-diff uli-frame-diff uli-dump-plan uli-train-diff \
         uli-rd-ab uli-accept uli-oracle-check \
@@ -914,14 +914,24 @@ TTS_IWRAM_feat := ,iwram-hot
 else
 TTS_IWRAM_feat :=
 endif
+# TTS_PROBE=1 appends ,synth-probe — the F0 leg-1 diagnostic arm
+# (TTS_PLAN.md): a phase-accounting ROM that measures with the audio chain
+# unarmed. Reach it through `tts-probe`, not by hand — the feature replaces
+# the streaming section's subject of measurement, and no gate or shipped
+# artifact ever builds with it.
+ifeq ($(TTS_PROBE),1)
+TTS_PROBE_feat := ,synth-probe
+else
+TTS_PROBE_feat :=
+endif
 ifeq ($(TTS_BACKEND),stub)
 TTS_FEATURES :=
 else ifeq ($(TTS_DSP_COUNTERS),1)
 # Ladder step 6: the vendored engine's measurement-only cycle counters. Adds a sentence-length sweep
 # and a per-sample/per-frame cost split to the log. Changes no audio — the pinned hash holds either way.
-TTS_FEATURES := --features backend-$(TTS_BACKEND),dsp-counters$(TTS_IWRAM_feat)
+TTS_FEATURES := --features backend-$(TTS_BACKEND),dsp-counters$(TTS_IWRAM_feat)$(TTS_PROBE_feat)
 else
-TTS_FEATURES := --features backend-$(TTS_BACKEND)$(TTS_IWRAM_feat)
+TTS_FEATURES := --features backend-$(TTS_BACKEND)$(TTS_IWRAM_feat)$(TTS_PROBE_feat)
 endif
 # The host witness takes the same arm selection as the ROM build, but spelled
 # with --no-default-features so exactly one backend is on (the crate's #303
@@ -1049,10 +1059,84 @@ tts-bench-smoke: tts-bench-smoke-rom
 	@grep -q '^\[tts-bench\] PASS' tts-bench-smoke.log || { echo "tts-bench-smoke: harness/pin failure — see tts-bench-smoke.log"; exit 1; }
 	@echo "tts-bench-smoke done: tts-bench-smoke.log"
 
+# The runner is stopped **at the verdict**, not by its timeout — the
+# tts-probe reasoning applies verbatim (this repo's ROMs end in
+# `loop { commit }`; the runner never exits by itself, so the old fixed
+# `timeout 300` meant every PASSing tts-bench run paid five full minutes of
+# emulating nothing). `TTS_BENCH_LEASH` is the dead-run backstop only.
+TTS_BENCH_LEASH ?= 300
 tts-bench: tts-bench-rom
-	timeout -k 5 300 $(GBA_TEST_RUNNER) $(TTS_BENCH_ROM) 2>&1 | tee $(TTS_BENCH_LOG) || true
-	@grep -q '^\[tts-bench\] PASS' $(TTS_BENCH_LOG) || { echo "tts-bench: harness/pin failure — see $(TTS_BENCH_LOG)"; exit 1; }
-	@echo "tts-bench done: $(TTS_BENCH_LOG)"
+	@rm -f $(TTS_BENCH_LOG); \
+	timeout -k 5 $(TTS_BENCH_LEASH) $(GBA_TEST_RUNNER) $(TTS_BENCH_ROM) > $(TTS_BENCH_LOG) 2>&1 & \
+	runner=$$!; verdict=no; \
+	while kill -0 $$runner 2>/dev/null; do \
+	  if grep -qE '^\[tts-bench\] (PASS|FAIL)' $(TTS_BENCH_LOG) 2>/dev/null; then verdict=yes; break; fi; \
+	  sleep 0.25; \
+	done; \
+	kill $$runner 2>/dev/null; sleep 0.2; kill -9 $$runner 2>/dev/null; wait $$runner 2>/dev/null; \
+	if [ "$$verdict" = yes ]; then \
+	  grep -q '^\[tts-bench\] PASS' $(TTS_BENCH_LOG) \
+	    || { echo "tts-bench: FAIL verdict — see $(TTS_BENCH_LOG)"; exit 1; }; \
+	else \
+	  echo "tts-bench: run ended with no verdict line — see $(TTS_BENCH_LOG)"; exit 1; \
+	fi; \
+	echo "tts-bench done: $(TTS_BENCH_LOG) (runner stopped at the verdict)"
+
+# --- F0 leg 1: on-target synthesis phase probes (TTS_PLAN.md) -------------------
+# The diagnostic ROM walks the production producer seam with a modelled
+# consumer (`seam::feeder_period`) and the audio chain **unarmed** — the
+# probe's counter is timer2/timer3, so the chain's timer0/1 collision that
+# made C2c skip its concurrent measurement cannot happen here by
+# construction. Splits cost into feed / synth / drain / conv / push /
+# consumer, and decomposes synth into front end + calibrated per-sample
+# constituents + the renderer core (CALIB / WALK / PHASES / STATS / RATES /
+# DERIVED / BUDGET lines). The PASS line requires the phase windows to
+# account for ≥ 90 % of the walk's own total — a probe that cannot explain
+# its own sum FAILs by name rather than printing an unexplained figure.
+# Diagnostic only: `synth-probe` never enters a gate or a shipped artifact,
+# the same discipline as the album player's `stack-probe`.
+#
+# The runner is stopped **at the verdict**, not by its timeout: this repo's
+# ROMs end in `loop { commit }` and `mgba-test-runner` never exits on its own
+# (the tts-bench pattern "kills on timeout" means a PASSing run burns the
+# full leash — 300 s there, and a first tts-probe draft paid 900 s of
+# emulating nothing after the log was already complete). So the runner goes
+# to the background, the recipe polls the log, and the first PASS/FAIL line
+# kills it — wall time = walk time + one poll. `TTS_PROBE_LEASH` is the
+# dead-run backstop only: "no verdict at all", never "slow verdict".
+TTS_PROBE_LEASH ?= 240
+# `TTS_PROBE_CORPUS=1` walks the baked corpus instead of the scalar fixture —
+# the arm that amortizes the per-text front end over real words. The counter
+# composite wraps at 2^32 ≈ 257 s of CPU: the corpus walk fits (~1.6e9
+# cycles observed), a longer one would print `whole` wrapped, which is why
+# the per-span figures, not `whole`, carry any wrap-prone arm.
+ifeq ($(TTS_PROBE_CORPUS),1)
+TTS_PROBE_BACKEND := sam-streaming,tts-corpus-text
+else
+TTS_PROBE_BACKEND := sam-streaming
+endif
+tts-probe-rom:
+	@$(MAKE) tts-bench-rom TTS_BACKEND=$(TTS_PROBE_BACKEND) TTS_PROBE=1 \
+	  TTS_BENCH_ROM=tts-probe$(if $(filter 1,$(TTS_PROBE_CORPUS)),-corpus).gba \
+	  TTS_BENCH_LOG=tts-probe$(if $(filter 1,$(TTS_PROBE_CORPUS)),-corpus).log
+
+tts-probe: tts-probe-rom
+	@rm -f tts-probe$(if $(filter 1,$(TTS_PROBE_CORPUS)),-corpus).log; \
+	timeout -k 5 $(TTS_PROBE_LEASH) $(GBA_TEST_RUNNER) tts-probe$(if $(filter 1,$(TTS_PROBE_CORPUS)),-corpus).gba > tts-probe$(if $(filter 1,$(TTS_PROBE_CORPUS)),-corpus).log 2>&1 & \
+	runner=$$!; verdict=no; \
+	while kill -0 $$runner 2>/dev/null; do \
+	  if grep -qE '^\[tts-bench\] (PASS|FAIL)' tts-probe$(if $(filter 1,$(TTS_PROBE_CORPUS)),-corpus).log 2>/dev/null; then verdict=yes; break; fi; \
+	  sleep 0.25; \
+	done; \
+	kill $$runner 2>/dev/null; sleep 0.2; kill -9 $$runner 2>/dev/null; wait $$runner 2>/dev/null; \
+	grep -E '^\[tts-bench\] (synth-probe|PASS|FAIL)' tts-probe$(if $(filter 1,$(TTS_PROBE_CORPUS)),-corpus).log || true; \
+	if [ "$$verdict" = yes ]; then \
+	  grep -q '^\[tts-bench\] PASS' tts-probe$(if $(filter 1,$(TTS_PROBE_CORPUS)),-corpus).log \
+	    || { echo "tts-probe: FAIL verdict — see tts-probe$(if $(filter 1,$(TTS_PROBE_CORPUS)),-corpus).log"; exit 1; }; \
+	else \
+	  echo "tts-probe: run ended with no verdict line — see tts-probe$(if $(filter 1,$(TTS_PROBE_CORPUS)),-corpus).log"; exit 1; \
+	fi; \
+	echo "tts-probe done: tts-probe$(if $(filter 1,$(TTS_PROBE_CORPUS)),-corpus).log (runner stopped at the verdict)"
 
 # TTS_BACKEND selects the arm this target tests (stub by default, like
 # tts-bench-rom): `make tts-test TTS_BACKEND=glottis` runs the host witness
