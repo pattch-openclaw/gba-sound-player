@@ -349,7 +349,12 @@ See `examples/tts_bench/findings/FINDINGS-IWRAM-PLACEMENT.md` for measured resul
   2026-12-30**: `make tts-bench-rom` computes a host FIFO fold (`tts-fifo-witness`)
   for the exact fixture, the sync ROM folds the bytes it pushes to the ring, and a
   mismatch sets `FAIL` — both R0 regression classes (`+128`, ≤4096 truncation) were
-  falsified by exactly this gate. **Next steps**: the three pre-existing red
+  falsified by exactly this gate, and the fold suite is a per-push ci-fast leg
+  (`make tts-fold-test`). The sync loop **refuses over-ring words by name** (whole-word
+  offer into a 16,384-byte ring; the 2026-12-31 corpus hang was a 17,408-byte word that
+  could never be offered — shared `word_offered` rule on ROM and witness; corpus ROM
+  completes with `skipped=19` + fold `MATCH` + `PASS`). Playing over-ring words is the
+  streaming seam's job. **Next steps**: the three pre-existing red
   `tts-test` lib tests (fix or delete), then C2.5/F1–F6 — the streaming seam (its
   `Starved` latch and backpressure drop are open defects). Key constraint: 8 KiB
   renderer cap fits single words; multi-word chunks truncate. FIFO conversion is
