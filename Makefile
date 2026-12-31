@@ -4,7 +4,7 @@
         overlay-objdump overlay-kernel-rom overlay-kernel-test overlay-gates \
         test test-rom flac-test flac-test-wide flac-test-crc flac-test-scan \
         flac-test-rice flac-gates flac-portable-check gafp-check gafp-pack-check \
-        product-play-test opus-test opus-rom tts-test tts-fold-test tts-bench-rom tts-bench tts-listen-matrix uli-test uli-check uli-fixture \
+        product-play-test opus-test opus-rom tts-test tts-fold-test tts-fallback-preview tts-bench-rom tts-bench tts-listen-matrix uli-test uli-check uli-fixture \
         uli-default-tables uli-mdct-fixture uli-band-rdo-fixture uli-band-rdo-fixture-clean \
         uli-probe uli-plan-diff uli-frame-diff uli-dump-plan uli-train-diff \
         uli-rd-ab uli-accept uli-oracle-check \
@@ -1083,6 +1083,32 @@ tts-fold-test: tts-corpus
 	  $(CARGO) test --manifest-path $(TTS_BENCH_MANIFEST) --target $(HOST_TRIPLE) \
 	    --no-default-features --features backend-sam --lib --test tts_fifo_fold_host
 	@echo "tts-fold-test passed: R0.4 FIFO fold pins hold on the host"
+
+# F0 leg 0 — price the slower-clock fallback (TTS_PLAN.md, 2026-12-31).
+# Runs the retune-arithmetic unit tests, then builds the listener's artifact
+# set per fixture: control (22,046 Hz, today's sound), naive (same bytes at a
+# 16,384 Hz header — what a clock move sounds like unretuned), and retuned
+# (re-rendered at the 1024/761 clock ratio: formant steps x1024/761, pulse
+# period and speed x761/1024). The mechanical witnesses (stretch = clock ratio,
+# retuned seconds within a named 12 % band — sized by the unvoiced-path
+# mechanism, fails an un-retuned render's +34.6 %) print with the artifacts
+# and fail
+# the run when busted; they do NOT gate the verdict that matters — the
+# fallback is accepted or rejected by the LISTENER, whose ruling lands in
+# TTS_PLAN.md's leg 0 row before leg 1's probes are built. Artifacts are
+# listening material, not pins: untracked under examples/tts_bench/target/
+# (kept by `make clean`, dropped by `clean-deep`). Decimation is deliberately
+# absent (TTS_PLAN.md leg 0: zero RTF gain, do not re-raise).
+tts-fallback-preview: toolchain-check tts-corpus
+	@mkdir -p $(GATE_NEUTRAL_CWD)
+	cd $(GATE_NEUTRAL_CWD) && \
+	  $(CARGO) test --manifest-path $(TTS_BENCH_MANIFEST) --target $(HOST_TRIPLE) \
+	    --no-default-features --features clock-fallback-experiment --lib clock_fallback
+	cd $(GATE_NEUTRAL_CWD) && \
+	  $(CARGO) run --release --manifest-path $(TTS_BENCH_MANIFEST) --target $(HOST_TRIPLE) \
+	    --no-default-features --features clock-fallback-experiment \
+	    --bin tts-fallback-experiment -- --out $(abspath examples/tts_bench/target/fallback-preview)
+	@echo "tts-fallback-preview: WAVs + mechanical witnesses written; the ear verdict goes to TTS_PLAN.md (leg 0)"
 
 # Layer 1: Host-side synthesis verification (DESIGNS.md §12)
 # Tests sam-lite produces correct audio before building a ROM

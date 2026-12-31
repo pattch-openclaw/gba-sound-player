@@ -361,6 +361,12 @@ pub mod voice_config;
 #[cfg(all(feature = "backend-sam", not(target_arch = "arm")))]
 pub mod fifo_witness;
 
+// F0 leg 0, the slower-clock fallback experiment (TTS_PLAN.md): host-only for
+// the same reason as fifo_witness — it renders listening artifacts beside the
+// engine, never inside the artifact under test.
+#[cfg(all(feature = "clock-fallback-experiment", not(target_arch = "arm")))]
+pub mod clock_fallback;
+
 // The generated corpus module (ladder step 4): written by
 // scripts/tts_corpus_bake.py from the tracked assets/moby-dick-stub.txt, carrying
 // the text plus its FNV-1a 64 pin. Gitignored — a function of a tracked input —

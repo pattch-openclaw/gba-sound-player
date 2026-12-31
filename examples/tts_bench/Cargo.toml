@@ -67,6 +67,16 @@ required-features = ["fifo-witness"]
 test = false
 bench = false
 
+# F0 leg 0 (TTS_PLAN.md): fallback-clock listening artifacts. Same discipline
+# as the fold witness bin — host-only, `required-features` keeps it out of ROM
+# builds, and `make tts-fallback-preview` is its only caller.
+[[bin]]
+name = "tts-fallback-experiment"
+path = "src/bin/tts-fallback-experiment.rs"
+required-features = ["clock-fallback-experiment"]
+test = false
+bench = false
+
 # Standalone workspace: this crate plus the vendored engine (step 1 of
 # LADDER-GLOTTIS-INTEGRATION.md). Config is INHERITED from the repo root — do
 # NOT add a local .cargo/config.toml (see the header comment).
@@ -104,6 +114,12 @@ backend-sam-streaming = ["backend-sam"]
 # feature: it names no ARM code path, only the host-only witness module and
 # bin. `make tts-bench-rom` enables it for its one host `cargo run` per build.
 fifo-witness = ["backend-sam"]
+
+# F0 leg 0 (TTS_PLAN.md): the slower-clock fallback experiment. Host-only like
+# fifo-witness — module and bin are `cfg(not(target_arch = "arm"))`-gated, and
+# `required-features` keeps the bin out of every ROM build. It moves no clock
+# and re-pins nothing; it makes listening material.
+clock-fallback-experiment = ["backend-sam"]
 
 # Use the baked Moby Dick corpus as TTS input instead of "Hello" or smoke text.
 # This enables testing with realistic, longer prose (1,507 bytes, ~90-105 seconds of speech).

@@ -1,7 +1,7 @@
 # TTS Plan of Record
 
 **Status**: Active  
-**Date**: 2026-12-31 (R0 opened, closed out through R0.3, and made unloseable by R0.4's fold witness + per-push CI leg; a listener's corpus playthrough then found the **over-ring** hang — a whole-word offer wider than the ring spinning the sync loop forever — now refused by name on both sides of the fold, corpus ROM completes with `skipped=19` + `MATCH` + `PASS` and the listener confirms every non-refused word is intelligible on hardware; playing over-ring words is the streaming seam's job (an F6 requirement). **R0 CLOSED 2026-12-31** — the last item, the three pre-existing red `tts-test` lib tests, was fixed-or-deleted and the fold gate's `--lib` exclusion lifted. Same day, **F3a landed**: the ruled seam contract turned F2's two red legs green and the streaming ROM now drains to producer-done on an honest `drain:` line — the deadlock and the booked loss are gone; what remains of streaming is F0's margin, F3b's numbers, and the listener's word at C3.)  
+**Date**: 2026-12-31 (R0 opened, closed out through R0.3, and made unloseable by R0.4's fold witness + per-push CI leg; a listener's corpus playthrough then found the **over-ring** hang — a whole-word offer wider than the ring spinning the sync loop forever — now refused by name on both sides of the fold, corpus ROM completes with `skipped=19` + `MATCH` + `PASS` and the listener confirms every non-refused word is intelligible on hardware; playing over-ring words is the streaming seam's job (an F6 requirement). **R0 CLOSED 2026-12-31** — the last item, the three pre-existing red `tts-test` lib tests, was fixed-or-deleted and the fold gate's `--lib` exclusion lifted. Same day, **F3a landed**: the ruled seam contract turned F2's two red legs green and the streaming ROM now drains to producer-done on an honest `drain:` line — the deadlock and the booked loss are gone; what remains of streaming is F0's margin, F3b's numbers, and the listener's word at C3. F0 leg 0 landed AND ruled 2026-12-31: the priced-fallback harness (`make tts-fallback-preview`) and the listener's verdict — naive rejected, **retuned accepted as insurance, `SamClock` preferred** — so the ≥ ~700 clock branch is now a named, pre-listened profile and F0's measurement leg (1) is unblocked.)  
 **Scope**: All TTS work in this repository — engine integration, audio output, benchmarking, optimization
 
 This is the **single plan of record** for TTS work. It consolidates the threads that were previously scattered across multiple documents.
@@ -327,6 +327,11 @@ Gap C is broken into four focused PRs, each independently reviewable:
        - **Decimation is NOT a fallback.** Interpolating a 22,046 Hz stream down to 16,384 Hz
          playback still produces 22,046 input samples per second — zero RTF gain, only quality
          loss. Do not re-raise it.
+       - **Voice provenance (user-ruled 2026-12-31, so no future observer misreads this
+         thread):** the pinned voice (speed 64 / pitch 100 / mouth·throat 127) is an ad-hoc
+         development fixture, not a tuned shipping sound — the end product intends to hand
+         listeners pitch/prosody knobs. Clock work and its compensating retune therefore tune
+         a placeholder; nothing in F0 claims the shipped product may only sound like this.
        Experiment (host, minutes): render the fixtures and listen — (i) naive 16,384 Hz playback
        (the timbre/pitch story) and (ii) a re-tuned render for the fallback clock (the retune
        changes prosody, so it needs its own ear pass). Record the verdict in this file.
@@ -379,6 +384,61 @@ Gap C is broken into four focused PRs, each independently reviewable:
     numbers are tuned**, because which world we live in changes what the seam is sized for. Within
     F0, leg 0 runs first (minutes; de-risks the judgment band), and its ear verdict — accepted or
     rejected — is recorded in this file before leg 1's probes are built.
+
+#### F0 leg 0 as landed — the priced-fallback harness, ruled by ear (2026-12-31)
+
+**Landed:** `examples/tts_bench/src/clock_fallback.rs` (retune arithmetic, retuned render, WAV
+writer, six unit tests) + `src/bin/tts-fallback-experiment.rs` (host-only,
+`required-features = ["clock-fallback-experiment"]`, mirroring the `tts-fifo-witness` shape) +
+`make tts-fallback-preview`. Per fixture — "Hello", "Call me Ishmael.", and one mid-length corpus
+word ("regulating") — it writes three WAVs into `examples/tts_bench/target/fallback-preview/`
+(untracked; listening material, never a pin): **control** (`speak()` at the baked voice, 22,046 Hz
+— today's sound), **naive** (the same bytes under a 16,384 Hz header — exactly what a clock move
+under the current engine sounds like: the plan's (i)), and **retuned** (prepared-frame formant
+steps ×1024/761, glottal-pulse period and speed ×761/1024 — the clock ratio itself, 64→48 — the
+plan's (ii)). Decimation is deliberately absent; the Makefile comment names why.
+
+- **The renderer core is untouched** — the retune lands between `prepare_frames` and
+  `process_frames`. That restraint priced two things, recorded as part of the fallback's cost:
+  the sampled-consonant branch consumes two frames per iteration **speed-independently** and its
+  ROM step is fixed, so unvoiced segments are unretunable in pitch *and* seconds from outside the
+  renderer — the retuned render's whole-word seconds bias is ≈ 0.35 × (unvoiced share), measured
+  at **+5.1 %** (hello), **+4.0 %** (sentence), **+0.9 %** (regulating), which is where the 12 %
+  witness band's width comes from (an un-retuned render busts it at +34.6 %); and
+  `RISING_INFLECTION` (255) folds to 190 under the pitch scale, so a shipping fallback wants a
+  sentinel-aware, engine-side variant — the harness's uniform scale is the honest placeholder.
+- **Mechanical witnesses** assert per fixture and fail the run when busted: naive stretch = the
+  clock ratio to 5 decimals (1.34558), retuned seconds inside the named band, WAV sizes on disk.
+  They do **not** gate the verdict — the fallback is accepted or rejected **by the ear**.
+- **Fidelity of what moved nothing:** `make tts-fold-test` 6/6; `make tts-test TTS_BACKEND=sam`
+  109/109 (the figures F3a recorded); `make check` clean; the sam-hello ROM rebuilt headless —
+  pin `0x405c91519386e5ab`, fold `MATCH`, `PASS`. No clock moved, no pin re-pinned: `SamClock`
+  ships at 761 tps and no ROM or gate path changed.
+- **Ear verdict — control ACCEPTED, naive REJECTED, retuned ACCEPTED (listener,
+  2026-12-31).** Verbatim: *"Across all the input text the outcome is the same: control,
+  accepted; naive, rejected; retuned, accepted. The 16k is acceptable but noticeably softer /
+  less clear than the control. If we can support the control sample rate we should, but if
+  it's not feasible the retuned audio is fine."* The softer / less-clear note is part of the
+  recorded price; the harness already names the two engine-side debts behind the character
+  (the unvoiced path is unretuned outside the renderer; a shipping variant would retune it
+  and the inflection sentinel in-engine), and 16,384 Hz caps output at 8,192 Hz Nyquist
+  against ≈ 11,023 Hz at `SamClock` — recorded as facts, not as the listener's diagnosis.
+  The ruling is a **conditional accept: the fallback is insurance, not replacement.**
+  - **Named fallback (accepted):** `tps 1024` (16,384 Hz) + this recipe (formant steps
+    ×1024/761, pulse period and speed ×761/1024, uniform u8 scale). The judgment rule's
+    ≥ ~700 branch now points at a named, pre-listened profile instead of an unpriced
+    decision — exactly what leg 0 existed to buy.
+  - **Preference order:** the listener's "if we can support the control sample rate we
+    should" binds the ladder — `SamClock` remains the target F0 legs 1–5 serve, and their
+    ≤ ~600 c/sample bar is now the bar between the *preferred* sound and an
+    ear-approved fallback, not the bar between speech and silence.
+  - **Re-record ledger (spent only if a later F0 answer elects the fallback, and then in
+    that same PR):** the three i16 hash pins, the two fold pins (hello / sentence), the
+    host witness with its corpus fold, and the ROM's injected expectation are all defined
+    at ≈ 22,046 Hz / speed 64 — a clock move re-pins them jointly (leg 5's
+    no-silent-re-baseline rule, applied to pins). **Nothing is re-pinned by this verdict.**
+- **Leg 1's on-target probes are unblocked** — the ordering rule's condition is met (the
+  row says accepted), and its judgment band is now priced at both ends.
 
   - **F1 — ROM-side verdict honesty.** Fold every streaming assertion into the run's PASS/FAIL:
     a sample ledger (`pulled == pushed == consumed + tail`), `dropped == 0`, `underflows` bounded,
@@ -701,7 +761,7 @@ From [`SAMPLE_LEVEL_STREAMING_SPEC.md`](SAMPLE_LEVEL_STREAMING_SPEC.md):
 6. ~~**C1: Wire streaming backend into feature-gated ROM path**~~ ✅ Done (PR #364). Feature-gated streaming path builds and runs on mGBA.
 7. ~~**C2: Integrate with DMA playback loop**~~ ✅ Done (PRs #365, #366, #367). Data path proven; overlapping synthesis/DMA implemented; RTF instrumented.
 8. **R0: Restore the audible baseline — CLOSED 2026-12-31.** Baseline ROMs recorded (`f05e683` at `4eccdc10…`; restored build listener-verified, intelligible, gaps, no stereo defects); the fold witness ties the ROM's pushed bytes to the host expectation in the verdict, falsified against both regression classes; the over-ring hang is refused by name and the corpus is listener-verified through every non-refused word; the three pre-existing `tts-test` reds are fixed-or-deleted (sam arm 56/0) and the fold gate covers `--lib` per-push.
-9. **C2.5: Fix streaming playback bugs + audible sanity-check ROM** — **unblocked 2026-12-30** (the working sync reference it needed is restored; R0 itself CLOSED 2026-12-31). Bugs #1–#3 fixed; **#4's seam half closed by F3a 2026-12-31** — ladder state, tests-first throughout: **F2 LANDED 2026-12-31** (seam extracted to `src/seam.rs`; contract legs landed red, then turned green); **F3a LANDED 2026-12-31** (the ruled contract in `seam::feeder_period` / `seam::push_batch_paced`, `producer_done` wired in all three ROM producer loops, the `drain:` witness — see "F3a as landed"); **F1 any time; F0 next** (leg 0 first: price the slower-clock fallback); then F3b, F4–F6.
+9. **C2.5: Fix streaming playback bugs + audible sanity-check ROM** — **unblocked 2026-12-30** (the working sync reference it needed is restored; R0 itself CLOSED 2026-12-31). Bugs #1–#3 fixed; **#4's seam half closed by F3a 2026-12-31** — ladder state, tests-first throughout: **F2 LANDED 2026-12-31** (seam extracted to `src/seam.rs`; contract legs landed red, then turned green); **F3a LANDED 2026-12-31** (the ruled contract in `seam::feeder_period` / `seam::push_batch_paced`, `producer_done` wired in all three ROM producer loops, the `drain:` witness — see "F3a as landed"); **F1 any time; F0 next** (leg 0 first: price the slower-clock fallback — **landed AND ruled 2026-12-31: harness green, ear verdict retuned-ACCEPTED-as-insurance / naive-REJECTED, `SamClock` preferred; F0 leg 1 (on-target c/sample probes) is the next F0 move**); then F3b, F4–F6.
 10. **C3: Validate acceptance criteria on hardware** — criteria 1, 2, 5, 7, 8, 9, 10.
 11. **C4: Suspend/resume API** (criterion 3) — after C1–C3 are solid.
 
@@ -710,6 +770,11 @@ From [`SAMPLE_LEVEL_STREAMING_SPEC.md`](SAMPLE_LEVEL_STREAMING_SPEC.md):
 ---
 
 ## Pinned FNV-1a Hashes
+
+These pins validate the pipeline against *a* voice, not *the* voice: the speed-64/pitch-100
+defaults are development fixtures and the product intends to expose pitch/prosody as user knobs —
+see the provenance note in F0's leg 0 before reading any tuning or clock decision as a claim about
+how the shipped product must sound.
 
 ### Current valid pins (batch `speak()`, speed=64, pitch=100, mouth=127, throat=127)
 
