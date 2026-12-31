@@ -165,7 +165,7 @@ A listener brought up `tts-r04-sam-corpus.gba`: words through `'years'` were cle
 - **`test_reset` — the mock was wrong; the contract is real.** Everything under test was `#[cfg(test)]`: the mock's `reset()` hardcoded a fresh 100-sample utterance while the trait contract — *re-render this utterance from the beginning*, the promise the streaming seam will lean on — is what the test verifies. Fix: the mock remembers its initial state and restores it; assertions unchanged. Production code untouched.
 - **`test_sam_default` — deleted, together with `sam_default()` itself.** The function had no callers except its own test, returned speed 64 under a "Standard SAM speed" comment (SAM's standard is 80; the product ships 64), and duplicated `slow_default()`. Coverage exists where it matters: `test_slow_default` and `test_default_config` pin the declared product default (64/100), and every fold/hash pin is recorded at that voice. `slow_default`'s doc now says it is the only declared default and why the trap was removed.
 
-With the arm green (`tts-test` sam: **56 passed / 0 failed**, streaming 7/7, fold suite 6/6, `make check` clean), `make tts-fold-test` was widened to `--lib --test tts_fifo_fold_host` exactly as the exclusion notes directed, and both notes (Makefile target, `ci-fast.yml` header) were retired. **R0 is closed.** What remains in this file's threads is streaming (C2.5/F1–F6, with the sharpened F6 requirement: all 266 corpus tokens audible, over-ring words included), the deferred mono-by-construction ruling, and the RTF/clock decision.
+With the arm green (`tts-test` sam: **56 passed / 0 failed**, streaming 7/7, fold suite 6/6, `make check` clean), `make tts-fold-test` was widened to `--lib --test tts_fifo_fold_host` exactly as the exclusion notes directed, and both notes (Makefile target, `ci-fast.yml` header) were retired. **R0 is closed.** What remains in this file's threads is streaming (C2.5/F: F1–F6 with the sharpened F6 requirement — all 266 corpus tokens audible, over-ring words included — plus the new **F0 performance thread, opened 2026-12-31, not started by ruling**), the deferred mono-by-construction ruling, and the RTF/clock decision F0 exists to answer.
 
 #### Follow-up (ruled 2026-12-30, deferred out of R0.2): mono output by construction
 
@@ -292,10 +292,57 @@ Gap C is broken into four focused PRs, each independently reviewable:
   2. **Real-time streaming**: After fixing the above, optimize such that synthesis and playback run concurrently at RTF ≤ 1.0x (criterion 10). The current 1286‰ figure is inflated by log spam; true RTF after cleanup may already be closer to target. If still >1.0x, identify whether the bottleneck is synthesis DSP or the bridge phase (i16→u8 conversion + FEED push) and tune accordingly.
   3. **Clean measurement**: Re-run C2c instrumentation after bug fixes to get a trustworthy RTF figure unaffected by println overhead.
 
-  #### C2.5 follow-ups (ordered; each is its own PR) — blocked by R0
+  #### C2.5 follow-ups (ordered; each is its own PR) — R0 closed 2026-12-31; F0 opened the same day, **not started, by ruling**
 
   Tests land before or with every fix — a fix PR whose red test is not in the tree first has been
   asserted, not falsified. Sequence:
+
+  - **F0 — SAM performance, so the seam is designed in the right world** *(opened 2026-12-31,
+    not started — the user ruled it a thread, not a task, pending a start)*. The RTF premise
+    (~800 c/s measured vs 761 available at `SamClock`) says 22,050 Hz streaming is structurally
+    short *before* seam overhead; F0 buys the margin or proves it cannot be bought, and its
+    measured answer is what either dissolves the clock decision or forces it. Evidence for where
+    the cost lives (host release, stage-split 2026-12-31, `"circulation."`, 27,893 samples:
+    reciter 47.6 %, render 51.8 %, parser 0.6 % of wall) **with the units caveat**: host µs ≠
+    GBA cycles/sample — the reciter is per *character* (single-digit ms per word on target, next
+    to render's ~22 M cycles for this word), so the renderer's per-sample shape is the RTF
+    problem. Candidate levers, each its own A/B:
+    1. **Measure before optimizing** (the F0 gate itself): finer on-target phase probes than the
+       one `synth=` total — render core vs reciter vs the i16 conversion vs allocator, printed as
+       c/sample in the ROM log. Every leg below is judged by re-measured **synth c/sample on
+       target**, never by host timing.
+    2. **Placement (the memory bet).** `SAMPLE_TABLE` (~1.3 KB) is `.rodata` — on GBA that is
+       cartridge wait states in the hottest loop in the product — and the renderer's code runs
+       from ROM too. Pin the hot tables and `render`/`render_sample(_inner)` per the gotcha-13
+       discipline: stated reason, A/B, memory/stack-gate re-run (IWRAM is the stack budget; the
+       `FINDINGS-IWRAM-PLACEMENT` lesson cuts both ways — arithmetic-bound loops do *not* benefit,
+       which is exactly why leg 1 measures first).
+    3. **Write path.** The bit-expansion calls `OutputBuffer::write` 16× per sample (2× per bit,
+       bounds-checked). Classic SAM trick: expand a byte's 8 bits via a 256-entry LUT of
+       two-word values — 16 calls → 2 32-bit stores, per-bit branch gone.
+    4. **Allocation shape.** Per-render `Vec`/`OutputBuffer` churn through agb's allocator, and
+       `vec![128; size]` prefills bytes then overwrites every one of them (double-touch).
+       Reused slab / no-`Vec` core, per the album player's static-scratch pattern.
+    5. **Kill the i16 round-trip.** Render produces u8; `speak()` widens to an i16 `Vec` (34 KB
+       per word) and the push narrows back through `fifo_byte`. The scaffold measured
+       `convert ≈ 60 c/sample` — ~8 % of the budget is format churn. A u8-native path, with the
+       fold definition updated *in the same PR* — byte-identical streams or the fold pins
+       re-record jointly, no silent re-baseline.
+    6. **The incremental renderer inherits every win**: the streaming producer is the
+       `speak_limited`/incremental path, so F0 legs land on the shared core loop or the F6 number
+       lies.
+    **What is NOT an F0 lever, recorded so it is not re-raised**: hash-mapping the reciter's rule
+    scan (per-character, per-word work; a hash on an in-order core can lose to short scans — if
+    the reciter is ever touched, the win is killing its per-call `Vec<char>`/`String` churn, not
+    adding a map); parser micro-work (0.6 %); compiler knobs (`opt-level=3` + fat LTO already on).
+    **Judgment rule**: F0 closes when a measured on-target synth figure, *after* budgeting seam +
+    IRQ headroom (use ~15–20 % of the period — the album player's IRQ-amplification precedent),
+    fits under 761 c/sample with real margin — call it **≤ ~600 c/sample**. Under it, the
+    clock decision dissolves and F6 runs at `SamClock`; at ≥ ~700, the clock-profile decision
+    (`SAMPLE-RATE.md` admission discipline) precedes F6 and F6 names it — never after the fact.
+    **Ordering**: F1 and F2 (honesty, host contract) are RTF-independent and may land first; F0
+    must conclude **before F3's seam is designed**, because which world we live in changes what
+    the seam is for.
 
   - **F1 — ROM-side verdict honesty.** Fold every streaming assertion into the run's PASS/FAIL:
     a sample ledger (`pulled == pushed == consumed + tail`), `dropped == 0`, `underflows` bounded,
@@ -329,14 +376,15 @@ Gap C is broken into four focused PRs, each independently reviewable:
   - **F6 — Clean RTF, then C3.** With the seams fixed and the ROM quiet (no printlns inside measured
     windows), re-run the C2c instrument for a trustworthy RTF figure and proceed to C3 on hardware.
 
-  **Arithmetic F6 must not rediscover** (pinned in the R0 survey, 2026-12-30): `SamClock` declares
+  **Arithmetic F6 must not rediscover** (pinned in the R0 survey, 2026-12-30; **now F0's problem
+  statement**): `SamClock` declares
   761 ticks/sample (≈22,050 Hz at 16.78 MHz — byte-identical at `f05e683`, so no clock drift inside
   the R0 window), while SAM's measured cost is ~800 c/sample (findings: 724–1,500). At this clock the
   consumer is *structurally faster* than the producer before any bridge cost: on continuous speech a
   concurrent run nets a few percent short every second, and F3's zero-fill-and-re-arm converts the
   latch deadlock into periodic underflow dips — that is the ceiling of seam work alone. RTF ≤ 1.0
   needs the renderer + bridge under 761 c/sample, or a clock-profile decision. Name the choice
-  before booking F6, not after its measurement.
+  before booking F6, not after its measurement. F0 is that naming made measurable.
 
   The ring-drain concept survives as F2 (the deterministic contract, host) plus F1 (the ledger line,
   ROM). What does not survive is ROM-only drain testing: the emulator leg costs minutes and its log
@@ -413,7 +461,7 @@ From [`SAMPLE_LEVEL_STREAMING_SPEC.md`](SAMPLE_LEVEL_STREAMING_SPEC.md):
 6. ~~**C1: Wire streaming backend into feature-gated ROM path**~~ ✅ Done (PR #364). Feature-gated streaming path builds and runs on mGBA.
 7. ~~**C2: Integrate with DMA playback loop**~~ ✅ Done (PRs #365, #366, #367). Data path proven; overlapping synthesis/DMA implemented; RTF instrumented.
 8. **R0: Restore the audible baseline — CLOSED 2026-12-31.** Baseline ROMs recorded (`f05e683` at `4eccdc10…`; restored build listener-verified, intelligible, gaps, no stereo defects); the fold witness ties the ROM's pushed bytes to the host expectation in the verdict, falsified against both regression classes; the over-ring hang is refused by name and the corpus is listener-verified through every non-refused word; the three pre-existing `tts-test` reds are fixed-or-deleted (sam arm 56/0) and the fold gate covers `--lib` per-push.
-9. **C2.5: Fix streaming playback bugs + audible sanity-check ROM** — **unblocked 2026-12-30** (the working sync reference it needed is restored). Bugs #1–#3 fixed; **#4 open** — then work the follow-up ladder F1–F6 above, tests first (F2 is written red on `main` before F3 lands).
+9. **C2.5: Fix streaming playback bugs + audible sanity-check ROM** — **unblocked 2026-12-30** (the working sync reference it needed is restored; R0 itself CLOSED 2026-12-31). Bugs #1–#3 fixed; **#4 open** — then work the follow-up ladder: F1/F2 any time, **F0 before F3's design**, then F3–F6, tests first (F2 is written red on `main` before F3 lands).
 10. **C3: Validate acceptance criteria on hardware** — criteria 1, 2, 5, 7, 8, 9, 10.
 11. **C4: Suspend/resume API** (criterion 3) — after C1–C3 are solid.
 
