@@ -1043,16 +1043,15 @@ tts-test: toolchain-check tts-corpus
 # tests/tts_fifo_fold_host.rs fix. Host-only: no emulator, no corpus bake
 # beyond `tts-corpus` (the lib path-links corpus.rs unconditionally), suite
 # measured 0.5 s cold-run on this host — three small crates dominate.
-# Deliberately `--test`-only, without `--lib`: the lib unit tests include
-# three lib tests that were already red on `main` before any TTS work
-# (`tts-test` reproduces them) and belong to the fix-or-delete item recorded
-# in TTS_PLAN; when that lands, widen this target (the fifo_witness padding
-# unit tests live in --lib and should join the gate then).
+# Includes `--lib` since 2026-12-31, when the sam arm's three pre-existing
+# reds were fixed-or-deleted (TTS_PLAN "R0 close") — the exclusion this
+# target once carried is lifted, and the lib unit tests (the fifo_witness
+# padding-rule legs among them) are per-push gates now.
 tts-fold-test: tts-corpus
 	@mkdir -p $(GATE_NEUTRAL_CWD)
 	cd $(GATE_NEUTRAL_CWD) && \
 	  $(CARGO) test --manifest-path $(TTS_BENCH_MANIFEST) --target $(HOST_TRIPLE) \
-	    --no-default-features --features backend-sam --test tts_fifo_fold_host
+	    --no-default-features --features backend-sam --lib --test tts_fifo_fold_host
 	@echo "tts-fold-test passed: R0.4 FIFO fold pins hold on the host"
 
 # Layer 1: Host-side synthesis verification (DESIGNS.md §12)

@@ -1,7 +1,7 @@
 # TTS Plan of Record
 
 **Status**: Active  
-**Date**: 2026-12-31 (R0 opened, closed out through R0.3, and made unloseable by R0.4's fold witness + per-push CI leg; a listener's corpus playthrough then found the **over-ring** hang — a whole-word offer wider than the ring spinning the sync loop forever — now refused by name on both sides of the fold, corpus ROM completes with `skipped=19` + `MATCH` + `PASS` and the listener confirms every non-refused word is intelligible on hardware; playing over-ring words is the streaming seam's job (an F6 requirement). Remaining R0 item: the three pre-existing red `tts-test` lib tests. Streaming stays broken (C2.5 #4).)  
+**Date**: 2026-12-31 (R0 opened, closed out through R0.3, and made unloseable by R0.4's fold witness + per-push CI leg; a listener's corpus playthrough then found the **over-ring** hang — a whole-word offer wider than the ring spinning the sync loop forever — now refused by name on both sides of the fold, corpus ROM completes with `skipped=19` + `MATCH` + `PASS` and the listener confirms every non-refused word is intelligible on hardware; playing over-ring words is the streaming seam's job (an F6 requirement). **R0 CLOSED 2026-12-31** — the last item, the three pre-existing red `tts-test` lib tests, was fixed-or-deleted and the fold gate's `--lib` exclusion lifted. Streaming stays broken (C2.5 #4).)  
 **Scope**: All TTS work in this repository — engine integration, audio output, benchmarking, optimization
 
 This is the **single plan of record** for TTS work. It consolidates the threads that were previously scattered across multiple documents.
@@ -52,7 +52,7 @@ The deliverable is a **sample-level concurrent TTS streaming engine** running on
 
 ---
 
-## R0: Restore the audible baseline — R0.1–R0.3 closed and R0.4's fold witness landed 2026-12-30; remaining: three pre-existing `tts-test` reds
+## R0: Restore the audible baseline — CLOSED 2026-12-31 (R0.1–R0.4, the over-ring listener fix, and the three pre-existing reds)
 
 A listening session against `main` (`cbb75f5`) found **no path to intelligible speech — neither backend, either fixture**. The four-ROM matrix was built from one tree; the report is verbatim:
 
@@ -132,7 +132,7 @@ Build: `make tts-bench-rom TTS_BACKEND=sam [TTS_SAM_TEXT='…'] TTS_BENCH_ROM=�
 
 Listener verdict, verbatim: *"Both the `hello` and `call me ishmael` ROMs produce intelligible audio with the correct words, with no stereo defects. Both ROMs pass."* Intelligible and complete (sam-hello) ✅; intelligible with the word-gap pauses (sam-sentence: `Call` / `me` / `Ishmael.` as three gap-separated sessions) ✅; both channels carrying the same audio ✅. The baseline is the R0.2 restoration commit; the listened ROMs are `42cf53d4` (hello) / `690390ab` (sentence) above — the committed source additionally carries a rustfmt normalization (line-wrap only) whose rebuild reproduces identical headless witnesses (hash pin `0x405c91519386e5ab`, 19 periods, `PASS`) at artifact sha `a3e6f1eb` for hello.
 
-**Outstanding for R0 close:** ~~R0.4's fold witness~~ — **landed 2026-12-30, section below**; what remains is the three pre-existing `tts-test` reds (`incremental::tests::test_reset`, `ring_buffer::tests::test_wrap_around`, `voice_config::tests::test_sam_default`) fixed or deleted per the test-authoring rules.
+**Outstanding for R0 close:** ~~R0.4's fold witness~~ — landed 2026-12-30; ~~the three pre-existing reds~~ — **fixed-or-deleted 2026-12-31 (section "R0 close" below). R0 is closed.**
 
 #### R0.4 as landed — the FIFO fold witness (2026-12-30)
 
@@ -144,7 +144,7 @@ Two artifacts, one byte stream, one verdict:
 - **Falsified, as the rules require.** Re-seating `c52f6ba` (`+128` at the ROM conversion): `fold pushed=0x5f66fbf882706651 expected=0x6be2d6f4ff1cb451 MISMATCH` → `FAIL — backend=sam`. Re-seating `810a8a2` (`speak_limited` ≤4096): `MISMATCH` → `FAIL`. Both reverted; clean rebuilds `MATCH` + `PASS` on hello and sentence. The corpus ROM builds with its witness injected (`--corpus` wiring verified); its headless playthrough did not reach its closing verdict until the over-ring fix below — **the corpus ROM had never in fact completed**, and a listener's playthrough a day later found out why.
 - **Plumbing notes:** `extern crate alloc` un-gated in `lib.rs` (the `cfg(any(test, target_arch = "arm"))` gate does not fire for a host *bin* linking the lib — the trap the 2026-12-30 host-build fix names); `TTS_HAS_SYNC` uses `findstring`, not `filter`, because make splits function arguments at the first top-level comma and the feature list is comma-joined (a `filter %backend-sam,%` pattern silently matched nothing and skipped the witness for corpus builds — caught by the detection matrix: `sam`/`sam,tts-corpus-text` → yes; both streaming forms, stub, glottis → no).
 
-Gates re-run with this change: `make check` clean; `tts-test` 54 passed / same 3 pre-existing reds; `tts-test-streaming` 7/7; new fold suite 3/3; streaming and stub ROMs still build (else-branch, witness skipped, bin excluded by `required-features`). **The fold suite joined the per-push CI** (landed in the same PR): `ci-fast`'s `fast` job runs the new `make tts-fold-test` target — `--test tts_fifo_fold_host` only, deliberately excluding `--lib` until the three pre-existing reds are fixed-or-deleted (widen the target then; the padding-rule unit tests live in `--lib` and should join the gate at that time).
+Gates re-run with this change: `make check` clean; `tts-test` 54 passed / same 3 pre-existing reds; `tts-test-streaming` 7/7; new fold suite 3/3; streaming and stub ROMs still build (else-branch, witness skipped, bin excluded by `required-features`). **The fold suite joined the per-push CI** (landed in the same PR): `ci-fast`'s `fast` job runs the new `make tts-fold-test` target; **widened 2026-12-31** to `--lib --test tts_fifo_fold_host` when the reds below were fixed-or-deleted, so the lib unit tests (the padding-rule legs among them) are per-push gates now.
 
 #### over-ring: the corpus hang a listener found (2026-12-31)
 
@@ -156,6 +156,16 @@ A listener brought up `tts-r04-sam-corpus.gba`: words through `'years'` were cle
 - **Falsified, both directions.** Pre-fix (kept artifact `tts-r04-sam-corpus.gba`): dead stop after `chunk 4 'years'`, 80+ s of silence, no verdict. Post-fix: `over-ring skipped=19` — exactly the host-pinned ledger — then `fold pushed=0x8e2f549a7cb6fa7d expected=0x8e2f549a7cb6fa7d MATCH` and `PASS — backend=sam` on a 700 s headless leash. Hello is untouched: `over-ring skipped=0`, pinned fold `MATCH`, `PASS`. The fold suite is now 6/6 (`make tts-fold-test`); `tts-test` 54 passed / same 3 pre-existing reds; streaming arm builds clean (the E0133 lines in its build log are pre-existing `pool.rs` edition-2024 **warnings**).
 - **By ear, listener-verified (2026-12-31).** The listener played the fixed ROM (`tts-r04b-sam-corpus.gba`) on hardware: **audibly correct throughout — every word not refused is spoken and intelligible**, and the silences land exactly where the 19-word ledger names them. Verdict: "audibly correct throughout aside from the intentionally skipped words… a compelling demo; this satisfies this portion of the baseline." The sync baseline's corpus leg is therefore closed as far as this shape can reach; hearing the 19 refused words spoken remains an F6 requirement of the streaming seam.
 - **What this does not change:** the R0.3 recorded baseline (hello + sentence, listener-verified) — those fixtures never contained an over-ring word; and the streaming defects — this guard is the sync shape admitting its ceiling out loud, not a fix for it.
+
+#### R0 close: the three pre-existing reds (2026-12-31) — none a production bug
+
+`make tts-test` had been red on `main` since before the R0 effort (`incremental::tests::test_reset`, `ring_buffer::tests::test_wrap_around`, `voice_config::tests::test_sam_default`). Each got a ruling with the failure read first:
+
+- **`test_wrap_around` — the test was wrong; the ring was right.** Hand-traced: capacity 5, write 3, read 2, write 3 leaves 4 samples (`[3,4,5,6]` with positions straddling the buffer end); `read()` returned 4 and the test asserted 6, next to the author's own `// Note: this test needs adjustment`. Fix: assert the truth. Not deleted — `TtsRingBuffer` is the live feed ring (`backend_sam`, `generic_backend`), and wrap is its reason to exist.
+- **`test_reset` — the mock was wrong; the contract is real.** Everything under test was `#[cfg(test)]`: the mock's `reset()` hardcoded a fresh 100-sample utterance while the trait contract — *re-render this utterance from the beginning*, the promise the streaming seam will lean on — is what the test verifies. Fix: the mock remembers its initial state and restores it; assertions unchanged. Production code untouched.
+- **`test_sam_default` — deleted, together with `sam_default()` itself.** The function had no callers except its own test, returned speed 64 under a "Standard SAM speed" comment (SAM's standard is 80; the product ships 64), and duplicated `slow_default()`. Coverage exists where it matters: `test_slow_default` and `test_default_config` pin the declared product default (64/100), and every fold/hash pin is recorded at that voice. `slow_default`'s doc now says it is the only declared default and why the trap was removed.
+
+With the arm green (`tts-test` sam: **56 passed / 0 failed**, streaming 7/7, fold suite 6/6, `make check` clean), `make tts-fold-test` was widened to `--lib --test tts_fifo_fold_host` exactly as the exclusion notes directed, and both notes (Makefile target, `ci-fast.yml` header) were retired. **R0 is closed.** What remains in this file's threads is streaming (C2.5/F1–F6, with the sharpened F6 requirement: all 266 corpus tokens audible, over-ring words included), the deferred mono-by-construction ruling, and the RTF/clock decision.
 
 #### Follow-up (ruled 2026-12-30, deferred out of R0.2): mono output by construction
 
@@ -402,7 +412,7 @@ From [`SAMPLE_LEVEL_STREAMING_SPEC.md`](SAMPLE_LEVEL_STREAMING_SPEC.md):
 5. ~~**Fix Gap F**~~ ✅ Done (PR #363). Synthesis host tests fixed; all 10 pass.
 6. ~~**C1: Wire streaming backend into feature-gated ROM path**~~ ✅ Done (PR #364). Feature-gated streaming path builds and runs on mGBA.
 7. ~~**C2: Integrate with DMA playback loop**~~ ✅ Done (PRs #365, #366, #367). Data path proven; overlapping synthesis/DMA implemented; RTF instrumented.
-8. **R0: Restore the audible baseline — R0.1–R0.3 CLOSED and R0.4's fold witness LANDED 2026-12-30.** Baseline ROMs recorded (`f05e683` at `4eccdc10…`; restored build listener-verified, intelligible, gaps, no stereo defects); the fold witness now ties the ROM's pushed bytes to the host-computed expectation in the verdict, falsified against both regression classes. **Remaining R0 item:** the three pre-existing red `tts-test` lib tests (fix or delete).
+8. **R0: Restore the audible baseline — CLOSED 2026-12-31.** Baseline ROMs recorded (`f05e683` at `4eccdc10…`; restored build listener-verified, intelligible, gaps, no stereo defects); the fold witness ties the ROM's pushed bytes to the host expectation in the verdict, falsified against both regression classes; the over-ring hang is refused by name and the corpus is listener-verified through every non-refused word; the three pre-existing `tts-test` reds are fixed-or-deleted (sam arm 56/0) and the fold gate covers `--lib` per-push.
 9. **C2.5: Fix streaming playback bugs + audible sanity-check ROM** — **unblocked 2026-12-30** (the working sync reference it needed is restored). Bugs #1–#3 fixed; **#4 open** — then work the follow-up ladder F1–F6 above, tests first (F2 is written red on `main` before F3 lands).
 10. **C3: Validate acceptance criteria on hardware** — criteria 1, 2, 5, 7, 8, 9, 10.
 11. **C4: Suspend/resume API** (criterion 3) — after C1–C3 are solid.

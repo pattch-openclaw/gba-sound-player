@@ -59,19 +59,12 @@ impl VoiceConfig {
         }
     }
 
-    /// Create a configuration with default SAM parameters.
-    #[must_use]
-    pub const fn sam_default() -> Self {
-        Self {
-            speed: 64,  // Standard SAM speed
-            pitch: 100, // Standard male voice
-            mouth: 127, // Neutral formant emphasis
-            throat: 127,
-        }
-    }
-
     /// Create a configuration with slower speech for better intelligibility.
     /// This is the current product default — slower than SAM's standard 80.
+    /// It is also the *only* declared default: the duplicate `sam_default()`
+    /// (same values, "SAM standard" name, no callers but its own stale test)
+    /// was removed 2026-12-31 — SAM's standard speed is 80 and the product
+    /// ships 64, and a default-named function returning neither is a trap.
     #[must_use]
     pub const fn slow_default() -> Self {
         Self {
@@ -188,13 +181,6 @@ mod tests {
         assert_eq!(config.pitch, 100);
         assert_eq!(config.mouth, 127);
         assert_eq!(config.throat, 127);
-    }
-
-    #[test]
-    fn test_sam_default() {
-        let config = VoiceConfig::sam_default();
-        assert_eq!(config.speed, 80);
-        assert_eq!(config.pitch, 100);
     }
 
     #[test]

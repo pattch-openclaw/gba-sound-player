@@ -354,8 +354,11 @@ See `examples/tts_bench/findings/FINDINGS-IWRAM-PLACEMENT.md` for measured resul
   offer into a 16,384-byte ring; the 2026-12-31 corpus hang was a 17,408-byte word that
   could never be offered — shared `word_offered` rule on ROM and witness; corpus ROM
   completes with `skipped=19` + fold `MATCH` + `PASS`). Playing over-ring words is the
-  streaming seam's job. **Next steps**: the three pre-existing red
-  `tts-test` lib tests (fix or delete), then C2.5/F1–F6 — the streaming seam (its
+  streaming seam's job. **R0 closed 2026-12-31** — the three pre-existing red
+  `tts-test` lib tests were fixed-or-deleted (sam arm 56/0: the wrap assertions
+  were wrong, the test mock violated its own reset contract, and `sam_default()`
+  was dead + misleading), and the fold gate covers `--lib` per-push.
+  **Next steps**: C2.5/F1–F6 — the streaming seam (its
   `Starved` latch and backpressure drop are open defects). Key constraint: 8 KiB
   renderer cap fits single words; multi-word chunks truncate. FIFO conversion is
   `(i16 >> 8) as u8` from `speak()` output — the pinned `gba_playback::playback::fifo_byte`,
