@@ -123,18 +123,28 @@ __pycache__/
 /examples/uli_bench/target/
 !/examples/uli_bench/Cargo.lock
 
-# Cycle-harness logs are per-run output; the numbers that matter live in
-# ULI2.md, and `make uli-bench` can regenerate the raw log. PR E adds two runs on
-# the album corpus — the decode wall (`uli-album-bench`, whose log name the rule
-# below already catches) and the gate total (`uli-gate`).
-/uli-bench*.log
-/uli-album-bench*.log
-/uli-gate*.log
-/uli-gate-fixture*.log
-/uli-player*.log
-/uli-playback-test.log
-/uli-cross-gate*.log
-/uli-adv-*.log
+# ---- Per-run logs land at the repository root; none is ever source ---------
+#
+# Every gate, bench and instrument target tees its headless run log beside the
+# ROM it ran (album-test.log, uli-bench.log, tts-bench.log, the F2/F3a/F0
+# instrument logs, ...). The numbers that survive a run live in the plans and
+# measurement docs (ULI2.md, ALBUM-PLAYER.md, TTS_PLAN.md, the AGENTS/skill
+# tables, git log), and the gate that wrote the log re-derives it on the next
+# run — a root-level log is output in both senses. One broad rule, in the shape
+# the `*.gba` block above established: the list this replaces had grown past
+# 35 named patterns (one per target, several surviving renames), and every new
+# gate was one forgotten line away from noise in `git status`. Any *.log at the
+# repository root is build output, under any name; do not re-open the root and
+# do not add a filename here.
+#
+# The rule is ROOT-ANCHORED on purpose. Tracked run-logs exist inside
+# experiment directories (examples/flac_spike/experiments/**/*.log — deliberate
+# per-experiment records, the instrument class ALBUM-PLAYER.md §2.3 keeps), and
+# a bare `*.log` would silently ignore the next one added there. A root log
+# that must be tracked is the moment to name it with a `!` negation next to
+# this rule — the .gba block's escape hatch, not an excuse to un-anchor.
+/*.log
+
 
 # The PR D player crate and its host suite (own workspace, builds for both the
 # GBA target and the host triple). Its lockfile is part of the instrument, like
@@ -142,11 +152,6 @@ __pycache__/
 /examples/uli_player/target/
 !/examples/uli_player/Cargo.lock
 
-# Timing-only by-difference attribution arms (`make uli-attrib`), and the
-# sub-frame entropy arms below the frame level (`make uli-attrib-subframe`).
-/uli-attrib*.log
-/uli-subframe*.log
-/uli-kernel-twin*.log
 
 # The Album Player Phase 0 probe crate (examples/album_probe/ — own workspace,
 # same pattern; builds for the GBA target and for the host triple, so the paths
@@ -160,14 +165,6 @@ __pycache__/
 /examples/album_probe/target/
 !/examples/album_probe/Cargo.lock
 
-# AP-0's per-run gate/ROM logs are output; `make album-probe-*` rewrites them and
-# the numbers that matter live in the probe log.
-/album-probe*.log
-
-# `make playback-test`'s log (crates/gba-playback's host gate) is the same shape:
-# per-run output, rewritten on every run, with the counts recorded per landing in
-# flac-docs/measurements.md rather than here.
-/playback-test.log
 
 # The Album Player's generated paths (ALBUM-PLAYER.md §2.3, §9.0). This is the
 # directory the tracked `album.toml` is the ONLY source member of: everything the
@@ -246,33 +243,6 @@ __pycache__/
 # `at_end = "restart"` and a backdrop. It sits beside the test albums because a bake writes its
 # outputs beside its config, and `make album-clean` removes it.
 /examples/album_player/album-end.toml
-# `make album-glyphs-test`'s log (2a PR-2): the atlas tool's legs and the sources they
-# name, rewritten every run — the per-run rule as above.
-/album-glyphs-test.log
-# `make album-pack-check`'s log: per-run output, rewritten every run, with the
-# counts recorded per landing elsewhere (the playback-test.log/album-probe*.log rule).
-/album-pack-check.log
-# `make album-seam-test`'s log: the same per-run rule as the pack gate's above.
-/album-seam-test.log
-# `make album-geometry-test`'s log (W3.1 geometry arm): per-run output, same rule.
-/album-geometry-test.log
-# `make album-uli2-pack-check`'s and `make album-refusal-test`'s logs (W3.2): the same
-# per-run rule; the counts are recorded per landing in the skill/AGENTS tables, not here.
-/album-uli2-pack-check.log
-# `make album-uli2-seam-test`'s log (W3.3): the same per-run rule.
-/album-uli2-seam-test.log
-# `make album-rom-test`'s headless run, one log per arm (was `album-uli2-rom-test`, W3.4a): the
-# same per-run rule. The old name is kept so a stale log from before the rename stays ignored.
-/album-rom-test-*.log
-/album-uli2-rom-run.log
-# `make album-uli2-test`'s two headless runs (W3.4b step 4): the same per-run rule.
-/album-uli2-test.log
-/album-uli2-card-test.log
-/album-refusal-test.log
-# `make album-layout-test`'s log (2a): the self-test's legs and the sources they name,
-# rewritten every run. The counts that matter are recorded in the commit that changes
-# them, not here.
-/album-layout-test.log
 # `make album-preview`'s pictures (2a PR-3): the surface rendered at 1x and 4x, plus the
 # character grid written beside each. An instrument for a human, regenerated on demand —
 # the same class as the ROMs above, and not a gate artifact.
@@ -284,41 +254,9 @@ __pycache__/
 # ROM is output). A leading `/` keeps these two patterns off it.
 /album-preview-*.png
 /album-preview-*.png.txt
-# `make album-rom`'s headless run log: the same per-run rule again. The run is the
-# record (`[album-rom] verdict`), never a committed artifact.
-/album-rom-run.log
-# `make album-test`'s headless run log (AP-1's gate): the same per-run rule once more,
-# and the one the gate itself reads back, so it is output in both senses.
-/album-test.log
-# `make album-card-test`'s headless run log (2b PR-(3)): the gate script plus one Select
-# edge, read back by the target that wrote it — the same per-run rule.
-/album-card-test.log
-# `make album-paint-test`'s headless run log (UI-5, ACT-3): the gate script plus one `R`
-# immediately after a skip, read back by the target that wrote it — the same per-run rule.
-/album-paint-test.log
-# `make album-list-test`'s headless run log (`LIST`): the list walk + activation, read back by
-# the target that wrote it — the same per-run rule.
-/album-list-test.log
-# `make album-short-test`'s headless run log (ALBUM-UI.md §9.3): the short album played straight
-# through, read back by the target that wrote it for its `bar:` row — the same per-run rule.
-/album-short-test.log
-# `make album-stack-gate`'s headless run log (PV-13, #238): the short fixture played for the
-# decode path's stack high-water, read back by the target that wrote it for its `guarantee=`
-# bound — the same per-run rule.
-/album-stack-gate.log
-# `make album-stack-hog-test`'s headless run log (§14 Fixture B, the hardware hog): the fixture's
-# dead run — the seat line and the last lines before the breach.
-/album-stack-hog.log
-/album-end-test.log
-/album-seek-test.log
-# 2b PR-(4)'s art gate log: the tool self-test, two runs, and the ART1 host legs.
-/album-art-test.log
-# ALVZ1's gate log: the album_viz self-test, the reader's unit tests, two bakes, the host legs.
-/album-viz-test.log
-# `make album-viz-test`'s headless run log (AP-6): the card walk plus one `R` onto the meter.
-/album-viz-rom-test.log
 
-# TTS bench ROM and log (AUDIOBOOK-PLAYER.md §0 scaffold): build output, never source.
+# TTS bench ROM (AUDIOBOOK-PLAYER.md §0 scaffold): build output, never source
+# (the `*.gba` rule covers it too; the name stays for the target it documents).
+# Its headless logs — `/tts-bench.log` and the instrument names `tts-f3a-*.log`,
+# `tts-leg0-*.log` — are covered by the root `/*.log` rule above.
 /tts-bench.gba
-/tts-bench.log
-tts-bench*.log
