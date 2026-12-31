@@ -1,7 +1,7 @@
 # TTS Plan of Record
 
 **Status**: Active  
-**Date**: 2026-12-31 (R0 opened, closed out through R0.3, and made unloseable by R0.4's fold witness + per-push CI leg; a listener's corpus playthrough then found the **over-ring** hang — a whole-word offer wider than the ring spinning the sync loop forever — now refused by name on both sides of the fold, corpus ROM completes with `skipped=19` + `MATCH` + `PASS` and the listener confirms every non-refused word is intelligible on hardware; playing over-ring words is the streaming seam's job (an F6 requirement). **R0 CLOSED 2026-12-31** — the last item, the three pre-existing red `tts-test` lib tests, was fixed-or-deleted and the fold gate's `--lib` exclusion lifted. Same day, **F3a landed**: the ruled seam contract turned F2's two red legs green and the streaming ROM now drains to producer-done on an honest `drain:` line — the deadlock and the booked loss are gone; what remains of streaming is F0's margin, F3b's numbers, and the listener's word at C3. F0 leg 0 landed AND ruled 2026-12-31: the priced-fallback harness (`make tts-fallback-preview`) and the listener's verdict — naive rejected, **retuned accepted as insurance, `SamClock` preferred** — so the ≥ ~700 clock branch is now a named, pre-listened profile and F0's measurement leg (1) is unblocked.)  
+**Date**: 2026-12-31 (R0 opened, closed out through R0.3, and made unloseable by R0.4's fold witness + per-push CI leg; a listener's corpus playthrough then found the **over-ring** hang — a whole-word offer wider than the ring spinning the sync loop forever — now refused by name on both sides of the fold, corpus ROM completes with `skipped=19` + `MATCH` + `PASS` and the listener confirms every non-refused word is intelligible on hardware; playing over-ring words is the streaming seam's job (an F6 requirement). **R0 CLOSED 2026-12-31** — the last item, the three pre-existing red `tts-test` lib tests, was fixed-or-deleted and the fold gate's `--lib` exclusion lifted. Same day, **F3a landed**: the ruled seam contract turned F2's two red legs green and the streaming ROM now drains to producer-done on an honest `drain:` line — the deadlock and the booked loss are gone; what remains of streaming is F0's margin, F3b's numbers, and the listener's word at C3. F0 leg 0 landed AND ruled 2026-12-31: the priced-fallback harness (`make tts-fallback-preview`) and the listener's verdict — naive rejected, **retuned accepted as insurance, `SamClock` preferred** — so the ≥ ~700 clock branch is now a named, pre-listened profile and F0's measurement leg (1) is unblocked. **F0 leg 1 landed 2026-12-31**: on-target phase probes (`make tts-probe`, audio unarmed) attribute the ~800 — render core ≈ 780 c/sample (77 % of the synth span), reciter 172, the u8↔FIFO round-trip ≈ 120, pipeline ≈ 1,134 c/sample = RTF 1.49 — and the runner is now stopped at the verdict line, making ROM iteration seconds where it was minutes; the "reciter is not a lever" ruling is corrected by measurement, and the streaming arm's dead `last_pull` wiring (every C2c phase figure since) is fixed.)  
 **Scope**: All TTS work in this repository — engine integration, audio output, benchmarking, optimization
 
 This is the **single plan of record** for TTS work. It consolidates the threads that were previously scattered across multiple documents.
@@ -368,6 +368,9 @@ Gap C is broken into four focused PRs, each independently reviewable:
     scan (per-character, per-word work; a hash on an in-order core can lose to short scans — if
     the reciter is ever touched, the win is killing its per-call `Vec<char>`/`String` churn, not
     adding a map); parser micro-work (0.6 %); compiler knobs (`opt-level=3` + fat LTO already on).
+    *(The reciter entry was **corrected by F0 leg 1's measurement the same day** — amortized at
+    corpus length it is 172 c/sample, 15 % of the pipeline, and its churn/scan cost re-opens as a
+    sized target; the hash-map caveat survives. See "F0 leg 1 as landed".)*
     **Judgment rule**: F0 closes when a measured on-target synth figure, *after* budgeting seam +
     IRQ headroom (use ~15–20 % of the period — the album player's IRQ-amplification precedent),
     fits under 761 c/sample with real margin — call it **≤ ~600 c/sample**. Under it, the
@@ -439,6 +442,85 @@ plan's (ii)). Decimation is deliberately absent; the Makefile comment names why.
     no-silent-re-baseline rule, applied to pins). **Nothing is re-pinned by this verdict.**
 - **Leg 1's on-target probes are unblocked** — the ordering rule's condition is met (the
   row says accepted), and its judgment band is now priced at both ends.
+
+#### F0 leg 1 as landed — the phase probes measure the ~800 (2026-12-31)
+
+**Landed:** `examples/tts_bench/src/synth_probe.rs` (timer2/timer3 free-running composite —
+deliberately *not* `CycleCounter`'s timer0/1, so the probe arm needs no audio chain and the C2c
+timer collision is structurally impossible; `Counter` cells main-context-only, thumbv4t has no
+atomics) + per-text/per-batch span hooks in `backend_sam_incremental.rs` and `pool.rs` (integer
+increments, flushed on renderer drop — no MMIO per call, rule 8) + the probe ROM section in
+`main.rs` (`synth-probe` feature ⇒ `backend-sam-streaming`; production seam + modelled consumer
+`seam::feeder_period`, audio unarmed) + `make tts-probe [TTS_PROBE_CORPUS=1]`. The section
+prints CALIB (on-target rates for widen / fifo_byte / residual shift / internal-ring move),
+PHASES (feed / synth / drain / idle / conv / push / consumer, windows around production calls
+only), STATS (renderer-path counters), RATES, DERIVED (synth decomposed by named subtraction,
+bound printed) and BUDGET; a PREFLIGHT line refuses to proceed if the composite does not
+advance, and the run **FAILs by name** if the phase windows explain < 90 % of the walk — the
+final build's drift is 0.27 % and the probe's own counter reads are 0.07 % of the total.
+
+**Measured, corpus arm of record** (`Call me Ishmael…`, 2,029,097 samples, 7,877 pulls — every
+non-idle pull synthesized, so `drain=0` is the production shape, not a gap):
+
+| phase | c/sample | note |
+|---|---:|---|
+| **render core** | **≈ 780** | 1.583 G cycles, bound ± 0.8 c/sample — 77 % of the synth span; the target of legs 2–3 |
+| front end | 180 | of which **reciter 172**, parse+prepare ≈ 8 |
+| widen (u8→i16) | ≈ 46 | calibrated rate × counted samples |
+| internal ring (write+read) | 9.3 | `TtsRingBuffer` moves per sample |
+| residual shift | 0.18 | *counted*: 3.69 M samples moved — 6.2 per `render_next` call, every call |
+| bridge conv (`fifo_byte` ×2 ch) | 74.0 | bridge push (paced, 256-B batches) 37.1 |
+| consumer (`feeder_period`) | 5.6 | 2,866 c/period, modelled DMA |
+| **pipeline total** | **≈ 1,134** | vs the 761-c/sample clock — **RTF ≈ 1.49** (synth span alone 1,017 → 1.34) |
+
+Worst single synth span: **9.55 M cycles = 24.5 periods** (a 256-sample pull — the boot-prefill
+shape carrying the first chunk's reciter + renderer construction; an F3b sizing fact). The
+one-chunk "Hello" arm agrees (synth 1,025; render core ≈ 757; front-end share inflated by the
+single reciter pass, as expected).
+
+**Corrections the instrument forced (each is a claim this file or the code carried):**
+1. **The reciter is a lever after all.** The "NOT an F0 lever" ruling reasoned per-word work
+   amortizes away; measured at corpus length it is **172 c/sample — 15 % of the pipeline**
+   (349 M cycles across 70 chunks, ≈ 5 M/chunk). The hash-map caveat stands (in-order core,
+   short scans), but the target re-opens: per-call `Vec<char>`/`String` churn and the rule
+   scan's per-character cost are now the second-largest named item after the render core.
+2. **"~0 per-call memmove" was wrong.** The residual shift runs on every `render_next`
+   (~6 samples moved per call). It is *cheap* (0.18 c/sample) — the claim, not the code, is
+   what gets fixed here.
+3. **The streaming arm's phase reporting was dead, and leg 1 wired it.** `GenericTtsBackend`
+   never implemented `last_pull`/`samples_synthesized`; the trait's `None` default made every
+   phase-classified consumer — including the C2c scaffold walk's own synth/drain split — fall
+   through to its fallback arm. C2c's `synth=` line was therefore *not* a synthesis rate; the
+   leg-1 figures supersede it. (Found because the probe's first corpus run printed `synth=0`
+   beside a 9 M-cycle idle bucket — the instrument caught its own subject lying.)
+
+**Resized for the remaining legs.** SamClock (judgment rule ≤ ~600 after 15–20 % headroom) needs
+≥ ~400 c/sample bought out of the pipeline; the render core (780) must take most of that — legs
+2 (placement of `SAMPLE_TABLE`/hot code) and 3 (the 256-entry bit-expansion LUT, 16 calls → 2
+stores) are aimed at it. Leg 5's round-trip is re-sized from the scaffold's ~60 to **≈ 120**
+(46 widen + 74 both-channel conv) — worth having but not sufficient. The reciter (172) joins the
+menu, sized by leg 4's churn work or its own scan profile. **Allocator churn remains unmeasured**
+on the SAM arm: the `FrontEndPool` is not the global allocator there (agb owns it), so the STATS
+`frontpool` row reads zero by scope, not by absence — leg 4 instruments its own target.
+
+**Harness facts this leg established (kept, because they cost days to rediscover):**
+- `mgba-test-runner` never exits by itself — a PASSing ROM just keeps emulating `loop { commit }`
+  until the leash kills it, so every fixed-timeout run *paid its whole timeout after the log was
+  complete*. `tts-bench` and `tts-probe` now poll the log and **kill the runner at the first
+  PASS/FAIL line** (`TTS_BENCH_LEASH`/`TTS_PROBE_LEASH` are dead-run backstops only): the corpus
+  probe walk runs end-to-end in ~9 s and the sync `tts-bench` gate went 300 s → ~5 s.
+- The probe's first draft read timer data at textbook `0x0400_0088` — agb drives timers at
+  `0x0400_0100 + 4·n` (`gba_audio_hw::regs`); the PREFLIGHT advance-check exists so a wrong map
+  fails by name in one line instead of printing a screen of zeros and a `PASS`.
+- Gating the boot scaffolding out of probe builds behind a `cfg(not(synth-probe))` block was
+  tried and **reverted**: rustfmt re-indents the whole wrapped region (~2,000 diff lines) and the
+  scaffold was never the wall-clock cost — the post-verdict emulation was.
+
+**Gates re-run on the final build:** `tts-probe` + corpus arm `PASS`; `tts-bench`
+`sam-streaming` and `sam` (fold pin `MATCH` in-ROM) `PASS`; `make tts-test TTS_BACKEND=sam`
+(56 lib + suites) and `make tts-fold-test` pass; `make check` clean. (Plain `make tts-test`
+with the stub default remains structurally red on `main` — sam-referencing integration tests,
+unchanged by this PR.)
 
   - **F1 — ROM-side verdict honesty.** Fold every streaming assertion into the run's PASS/FAIL:
     a sample ledger (`pulled == pushed == consumed + tail`), `dropped == 0`, `underflows` bounded,

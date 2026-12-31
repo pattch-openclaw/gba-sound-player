@@ -121,6 +121,12 @@ fifo-witness = ["backend-sam"]
 # and re-pins nothing; it makes listening material.
 clock-fallback-experiment = ["backend-sam"]
 
+# F0 leg 1 (TTS_PLAN.md): the on-target synthesis phase probe. A diagnostic
+# ROM arm — the probe section replaces the streaming *playback* section and
+# measures with the audio chain unarmed (CycleCounter's timer0/1 would collide
+# with it). No shipped or gated artifact enables this feature.
+synth-probe = ["backend-sam-streaming"]
+
 # Use the baked Moby Dick corpus as TTS input instead of "Hello" or smoke text.
 # This enables testing with realistic, longer prose (1,507 bytes, ~90-105 seconds of speech).
 tts-corpus-text = []

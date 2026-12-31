@@ -464,6 +464,15 @@ mod rom {
             }
         }
 
+        // F0 leg 1 note: the probe section below prints its own header and
+        // its own `synth-probe:`-prefixed lines, and its own verdict. The
+        // boot scaffolding (steps 1–6) still runs in a probe build: gating
+        // it behind a `cfg(not(synth-probe))` block was tried and rejected —
+        // rustfmt re-indents the whole wrapped region (a ~2,000-line diff
+        // for a diagnostic build's few seconds of emulated boot), and the
+        // real wall-clock cost turned out to be the runner waiting for a
+        // verdict that had already printed (fixed at the recipe: the runner
+        // is stopped at the verdict line, see `tts-probe` in the Makefile).
         // --- Step 1: is the cycle counter telling the truth? -----------------------
         //
         // Everything below trusts `CycleCounter`. Before trusting it, time a loop whose cost we
@@ -1489,7 +1498,13 @@ mod rom {
         //
         // C2c adds cycle-counting instrumentation around synthesis and bridge phases, plus
         // RTF computation. All println! calls are OUTSIDE measured windows to avoid skewing.
-        #[cfg(feature = "backend-sam-streaming")]
+        //
+        // The F0 leg-1 probe build (`synth-probe`, TTS_PLAN.md) **replaces**
+        // this section: the probe measures with the audio chain unarmed (its
+        // counter lives on timer2/3 precisely so it never touches the chain's
+        // timer0/1 — the collision that made C2c skip its concurrent
+        // measurement), so the two arms must not coexist in one boot.
+        #[cfg(all(feature = "backend-sam-streaming", not(feature = "synth-probe")))]
         {
             use tts_bench::probe::{Backend as _, TtsSource as _};
             use tts_bench::voice_config;
@@ -1755,6 +1770,561 @@ mod rom {
                 }
             }
         } // end cfg(backend-sam-streaming)
+
+        // --- F0 leg 1: on-target synthesis phase probes (TTS_PLAN.md) --------------------
+        //
+        // The judgment rule (≤ ~600 c/sample keeps `SamClock`; ≥ ~700 elects
+        // the leg-0 fallback) needs *where* the ~800 c/sample sits, and one
+        // `synth=` total cannot say. This section walks the production
+        // producer seam (`GenericTtsBackend::pull_frame` → front end →
+        // `render_next` → widen → residual shift → internal ring; then the
+        // same `fifo_byte` + `seam::push_batch_paced` bridge into the same
+        // `FEED` ring) with a **modelled** consumer — `seam::feeder_period`
+        // driven by the producer exactly when space is needed — and the audio
+        // chain unarmed, so no audio IRQ can misattribute its cycles into a
+        // synthesis window. That is C2c's timer collision made structurally
+        // impossible rather than skipped: the probe's counter is
+        // timer2/timer3 (`synth_probe`), timer0/1 are never programmed here.
+        //
+        // Rule 8 (do not measure inside what you measure): counter reads
+        // happen only at per-text, per-pull and per-batch boundaries — never
+        // per sample. The per-sample constituents the plan names (widen, the
+        // residual shift, the internal ring moves, the FIFO conversion) are
+        // *calibrated on target* over their exact production shapes (CALIB),
+        // counted per-path by the renderer hooks (`synth_probe::RendererStats`
+        // — integer increments, flushed on drop), and derived by named
+        // subtraction from the synthesis span. Every derived figure is
+        // labelled `≈` with its bound printed beside it. Nothing prints
+        // inside a window. If the phase windows cannot explain ≥ 90 % of the
+        // walk's own total, the run FAILs by name: a probe that does not add
+        // up is not evidence.
+        #[cfg(feature = "synth-probe")]
+        {
+            use tts_bench::probe::{Backend as _, PullPhase, TtsSource as _};
+            use tts_bench::ring_buffer::TtsRingBuffer;
+            use tts_bench::seam::PushOutcome;
+            use tts_bench::synth_probe;
+
+            // The fixture selection mirrors the streaming section's exactly,
+            // so the probe prices what the listener's ROM will run.
+            #[cfg(not(feature = "tts-corpus-text"))]
+            const PROBE_TEXT: &str = match option_env!("TTS_SAM_TEXT") {
+                Some(t) => t,
+                None => "Hello",
+            };
+            #[cfg(feature = "tts-corpus-text")]
+            const PROBE_TEXT: &str = tts_bench::corpus::TEXT;
+
+            agb::println!(
+                "[tts-bench] synth-probe: F0 leg-1 phase accounting for '{}' (chain unarmed)",
+                PROBE_TEXT
+            );
+
+            // SAFETY: the playback section's argument, strengthened — no agb
+            // mixer exists in this ROM and this section never calls
+            // `arm_audio_chain`, so timers 0–3 are unclaimed.
+            {
+                let mut timers = unsafe { gba.timers.all_timers() };
+                synth_probe::start(&mut timers);
+            }
+
+            // Preflight: an instrument that silently reads zero is the
+            // failure mode this section already lived through once (a wrong
+            // register map printed a screen of zeros and garbage and still
+            // PASSed). The composite must advance across a short spin, or the
+            // run FAILs by name before a single figure is believed.
+            {
+                let t0 = synth_probe::now();
+                let mut spin = 0u32;
+                while spin < 5000 {
+                    spin = spin.wrapping_add(1);
+                }
+                let t1 = synth_probe::now();
+                if t1 == t0 {
+                    agb::eprintln!(
+                        "[tts-bench] FAIL — backend=synth-probe: timer2/3 composite did not advance (reads {})",
+                        t0
+                    );
+                    gfx.set_background_palette_colour(0, 0, COLOR_FAIL);
+                    loop {
+                        gfx.frame().commit();
+                    }
+                }
+                agb::println!(
+                    "[tts-bench] synth-probe: PREFLIGHT composite advanced {} -> {} (spin {})",
+                    t0,
+                    t1,
+                    spin
+                );
+            }
+
+            // ---- CALIB: per-sample rates over the exact production shapes ----
+            //
+            // Three reps each over 512 units (one DMA period's worth), min and
+            // max kept: the min is the rate, the spread feeds the DERIVED
+            // bound. `cal_sink` is printed on the CALIB line so no loop can
+            // be optimized away.
+            const CAL_BATCH: usize = 512;
+            let mut cal_sink: i64 = 0;
+            let mut widen_src = [0i16; CAL_BATCH];
+            {
+                let mut k = 0i16;
+                for s in widen_src.iter_mut() {
+                    k = k.wrapping_add(37);
+                    *s = k;
+                }
+            }
+            let mut widen_dst = [0i16; CAL_BATCH];
+            let mut cal_widen = (u64::MAX, 0u64);
+            for _ in 0..3 {
+                let a = synth_probe::now();
+                for i in 0..CAL_BATCH {
+                    widen_dst[i] = widen_src[i].wrapping_sub(128).wrapping_mul(256);
+                }
+                let c = u64::from(synth_probe::delta(a, synth_probe::now()));
+                cal_widen = (cal_widen.0.min(c), cal_widen.1.max(c));
+                cal_sink += i64::from(widen_dst[CAL_BATCH - 1]);
+            }
+            let mut fifo_dst = [0u8; CAL_BATCH];
+            let mut cal_fifo = (u64::MAX, 0u64);
+            for _ in 0..3 {
+                let a = synth_probe::now();
+                for i in 0..CAL_BATCH {
+                    fifo_dst[i] = gba_playback::playback::fifo_byte(i32::from(widen_src[i]));
+                }
+                let c = u64::from(synth_probe::delta(a, synth_probe::now()));
+                cal_fifo = (cal_fifo.0.min(c), cal_fifo.1.max(c));
+                cal_sink += i64::from(fifo_dst[0]);
+            }
+            // The residual shift, at a mid-buffer residue on purpose: the
+            // renderer shifts ~0 samples on production batch sizes (STATS
+            // counts it) — the *rate* still has to be real when it shifts.
+            let mut sh_src = [0u8; CAL_BATCH];
+            let mut sh_dst = [0u8; CAL_BATCH];
+            {
+                let mut k = 0u8;
+                for s in sh_src.iter_mut() {
+                    k = k.wrapping_add(11);
+                    *s = k;
+                }
+            }
+            const SHIFT_HEAD: usize = 131;
+            let mut cal_shift = (u64::MAX, 0u64);
+            for _ in 0..3 {
+                let a = synth_probe::now();
+                sh_dst[..CAL_BATCH - SHIFT_HEAD].copy_from_slice(&sh_src[SHIFT_HEAD..]);
+                let c = u64::from(synth_probe::delta(a, synth_probe::now()));
+                cal_shift = (cal_shift.0.min(c), cal_shift.1.max(c));
+                cal_sink += i64::from(sh_dst[0]);
+            }
+            // One write+read of the *internal* ring (the same
+            // `TtsRingBuffer` type the backend uses) per sample — the move
+            // the walk's synth phase contains twice (write in render,
+            // read into `staging`).
+            let mut tring = TtsRingBuffer::new(2048);
+            let mut cal_ring = (u64::MAX, 0u64);
+            for _ in 0..3 {
+                let a = synth_probe::now();
+                cal_sink += tring.write(&widen_src) as i64;
+                cal_sink += tring.read(&mut widen_dst) as i64;
+                let c = u64::from(synth_probe::delta(a, synth_probe::now()));
+                cal_ring = (cal_ring.0.min(c), cal_ring.1.max(c));
+            }
+            let cal_read = {
+                let mut acc = 0u32;
+                let a = synth_probe::now();
+                for _ in 0..128 {
+                    acc ^= synth_probe::now();
+                }
+                cal_sink += i64::from(acc);
+                u64::from(synth_probe::delta(a, synth_probe::now())) / 128
+            };
+
+            /// (whole, tenth) of `total / n` for `{w}.{t}` printing.
+            fn tenth(total: u64, n: u64) -> (u64, u64) {
+                if n == 0 {
+                    (0, 0)
+                } else {
+                    let x = total.saturating_mul(10) / n;
+                    (x / 10, x % 10)
+                }
+            }
+            let cw = tenth(cal_widen.0, CAL_BATCH as u64);
+            let cf = tenth(cal_fifo.0, CAL_BATCH as u64);
+            let csh = tenth(cal_shift.0, (CAL_BATCH - SHIFT_HEAD) as u64);
+            let cr = tenth(cal_ring.0, CAL_BATCH as u64);
+            agb::println!(
+                "[tts-bench] synth-probe: CALIB c/read={} c/widen={}.{}..{} c/fifo={}.{}..{} c/shift={}.{}..{} c/ringmove={}.{}..{} sink={}",
+                cal_read,
+                cw.0,
+                cw.1,
+                cal_widen.1 / CAL_BATCH as u64,
+                cf.0,
+                cf.1,
+                cal_fifo.1 / CAL_BATCH as u64,
+                csh.0,
+                csh.1,
+                cal_shift.1 / (CAL_BATCH - SHIFT_HEAD) as u64,
+                cr.0,
+                cr.1,
+                cal_ring.1 / CAL_BATCH as u64,
+                cal_sink
+            );
+
+            // ---- WALK: production seam, modelled DMA, one fixture ----
+            synth_probe::reset();
+            critical_section::with(|cs| FEED.borrow_ref_mut(cs).reset());
+            let mut source = ActiveBackend::new_source();
+
+            let mut staging = [0i16; PULL_BATCH];
+            let mut fifo_l = [0u8; 256];
+            let mut fifo_r = [0u8; 256];
+            let mut slot_l = [0u8; CHUNK];
+            let mut slot_r = [0u8; CHUNK];
+            let mut bridge = SeamLedger::default();
+            // The feeder state lives in the section's static, not a local:
+            // the `drain_period` closure below and the producer's
+            // producer-done assignments both touch it, and a captured local
+            // would make that a borrow-check conflict. The static is the
+            // production site too — only the DMA and the ISR are missing.
+            critical_section::with(|cs| {
+                let mut st = FEEDER_STATE.borrow_ref_mut(cs);
+                *st = FeederState::new();
+            });
+
+            let cyc_feed;
+            let mut cyc_synth = 0u64;
+            let mut cyc_drain = 0u64;
+            let mut cyc_idle = 0u64;
+            let mut cyc_conv = 0u64;
+            let mut cyc_push = 0u64;
+            let mut cyc_consumer = 0u64;
+            let mut pulls = 0u32;
+            let mut synth_pulls = 0u32;
+            let mut drain_pulls = 0u32;
+            let mut idle_pulls = 0u32;
+            let mut batches = 0u32;
+            let mut periods = 0u32;
+            let mut starve_periods = 0u32;
+            let mut pulled_samples = 0u64;
+            let mut synth_samples = 0u64;
+            let mut pushed_bytes = 0u64;
+            let mut synth_worst = 0u64;
+            let mut synth_worst_n = 0usize;
+            let mut synth_cost = SynthCost::new();
+            let mut failed: Option<&str> = None;
+
+            // One modelled DMA period: the production `feeder_period` over
+            // the production `FEED`, minus the DMA and the ISR. The stop bit
+            // distinguishes the chain's end from a starved period.
+            let mut drain_period = || -> (bool, bool) {
+                let a = synth_probe::now();
+                let (took, stop) = critical_section::with(|cs| {
+                    let mut feed = FEED.borrow_ref_mut(cs);
+                    let mut fstate = FEEDER_STATE.borrow_ref_mut(cs);
+                    let (chunk, action) = seam::feeder_period(
+                        &mut *feed,
+                        &mut *fstate,
+                        &mut slot_l,
+                        &mut slot_r,
+                        CHUNK,
+                    );
+                    (
+                        !matches!(chunk, Chunk::Starved),
+                        matches!(action, FeederAction::Stop),
+                    )
+                });
+                cyc_consumer += u64::from(synth_probe::delta(a, synth_probe::now()));
+                periods += 1;
+                if !took {
+                    starve_periods += 1;
+                }
+                (took, stop)
+            };
+
+            let whole_a = synth_probe::now();
+            {
+                let a = synth_probe::now();
+                let r = source.feed(PROBE_TEXT);
+                cyc_feed = u64::from(synth_probe::delta(a, synth_probe::now()));
+                if r.is_err() {
+                    failed = Some("feed refused the probe text");
+                }
+            }
+
+            let mut done = false;
+            let mut iters = 0u32;
+            while !done && failed.is_none() {
+                iters += 1;
+                if iters > 200_000 {
+                    // ~9k iterations carry the whole corpus walk; this leash
+                    // fires only on a livelock, and the WALK line prints the
+                    // progress counters that name where.
+                    failed = Some("walk leash fired (see WALK counters)");
+                    break;
+                }
+
+                let p_a = synth_probe::now();
+                let pulled = source.pull_frame(&mut staging);
+                let p_c = u64::from(synth_probe::delta(p_a, synth_probe::now()));
+                match pulled {
+                    Ok(0) => {
+                        cyc_idle += p_c;
+                        idle_pulls += 1;
+                        if source.is_finished() {
+                            critical_section::with(|cs| {
+                                FEEDER_STATE.borrow_ref_mut(cs).producer_done = true;
+                            });
+                            done = true;
+                        } else {
+                            // The only way to make room for a stalled
+                            // producer is the consumer — the F3a shape.
+                            drain_period();
+                        }
+                    }
+                    Ok(n) => {
+                        pulled_samples += n as u64;
+                        pulls += 1;
+                        // The existing taxonomy, unchanged: a synthesis rate
+                        // is built from the Synthesized phase only.
+                        match source.last_pull().map(|r| r.phase) {
+                            Some(PullPhase::Synthesized) => {
+                                cyc_synth += p_c;
+                                synth_pulls += 1;
+                                synth_samples += n as u64;
+                                synth_cost.record(pulls, p_c.min(u32::MAX as u64) as u32);
+                                if p_c > synth_worst {
+                                    synth_worst = p_c;
+                                    synth_worst_n = n;
+                                }
+                            }
+                            Some(PullPhase::Drained) => {
+                                cyc_drain += p_c;
+                                drain_pulls += 1;
+                            }
+                            _ => {
+                                cyc_idle += p_c;
+                                idle_pulls += 1;
+                            }
+                        }
+                        // The bridge in the production shape: per-sample
+                        // `fifo_byte`, 256-byte batches, the paced push.
+                        // The yield is the modelled DMA — never a frame
+                        // commit, whose vblank wait would dominate the
+                        // window it measures.
+                        let mut off = 0;
+                        while off < n && failed.is_none() {
+                            let b = (n - off).min(256);
+                            let c_a = synth_probe::now();
+                            for j in 0..b {
+                                let sb =
+                                    gba_playback::playback::fifo_byte(i32::from(staging[off + j]));
+                                fifo_l[j] = sb;
+                                fifo_r[j] = sb;
+                            }
+                            cyc_conv += u64::from(synth_probe::delta(c_a, synth_probe::now()));
+                            let s_a = synth_probe::now();
+                            let outcome = seam::push_batch_paced(
+                                &mut CsFeed,
+                                &fifo_l[..b],
+                                &fifo_r[..b],
+                                &mut bridge,
+                                |_access| {
+                                    drain_period();
+                                },
+                            );
+                            cyc_push += u64::from(synth_probe::delta(s_a, synth_probe::now()));
+                            batches += 1;
+                            match outcome {
+                                PushOutcome::Dropped { .. } => {
+                                    // Against a live, draining consumer the
+                                    // give-up arm is a contract violation —
+                                    // the F3a rule, enforced by measurement.
+                                    failed =
+                                        Some("the seam DROPPED a batch against a live consumer");
+                                }
+                                PushOutcome::Pushed | PushOutcome::PushedAfterWait { .. } => {
+                                    pushed_bytes += b as u64;
+                                }
+                            }
+                            off += b;
+                        }
+                        // Stay under capacity the way an armed DMA would.
+                        while failed.is_none()
+                            && critical_section::with(|cs| FEED.borrow_ref(cs).ready()) >= CHUNK
+                        {
+                            drain_period();
+                        }
+                    }
+                    Err(_) => failed = Some("pull_frame failed"),
+                }
+            }
+
+            // Producer done: run the chain out the way the ISR would — the
+            // tail, then the Stop state. Leashed like every other wait here.
+            if failed.is_none() {
+                critical_section::with(|cs| {
+                    FEEDER_STATE.borrow_ref_mut(cs).producer_done = true;
+                });
+                let mut guard = 0u32;
+                loop {
+                    let (_took, stop) = drain_period();
+                    if stop {
+                        break;
+                    }
+                    guard += 1;
+                    if guard > 200_000 {
+                        failed = Some("end-drain leash fired");
+                        break;
+                    }
+                }
+            }
+            let whole = u64::from(synth_probe::delta(whole_a, synth_probe::now()));
+
+            // ---- Report ----
+            let snap = synth_probe::snapshot();
+            let parts = cyc_feed
+                .saturating_add(cyc_synth)
+                .saturating_add(cyc_drain)
+                .saturating_add(cyc_idle)
+                .saturating_add(cyc_conv)
+                .saturating_add(cyc_push)
+                .saturating_add(cyc_consumer);
+            let drift = if whole >= parts {
+                whole - parts
+            } else {
+                parts - whole
+            };
+            if failed.is_none() && whole > 0 && drift > whole / 10 {
+                failed = Some(
+                    "phase windows drifted >10% of the walk — the probe cannot explain its own total",
+                );
+            }
+
+            agb::println!(
+                "[tts-bench] synth-probe: WALK pulls={} synth={} drain={} idle={} batches={} periods={} starves={} pulled={} synth_samples={} pushed={} iters={}",
+                pulls,
+                synth_pulls,
+                drain_pulls,
+                idle_pulls,
+                batches,
+                periods,
+                starve_periods,
+                pulled_samples,
+                synth_samples,
+                pushed_bytes,
+                iters
+            );
+            agb::println!(
+                "[tts-bench] synth-probe: PHASES feed={} synth={} drain={} idle={} conv={} push={} consumer={} whole={} drift={}",
+                cyc_feed,
+                cyc_synth,
+                cyc_drain,
+                cyc_idle,
+                cyc_conv,
+                cyc_push,
+                cyc_consumer,
+                whole,
+                drift
+            );
+            agb::println!(
+                "[tts-bench] synth-probe: STATS renderers={} render_calls={} rendered={} widened={} shifted={} front(recite={} parse={} prepare={}) frontpool(allocs={} bytes={})",
+                snap.renderers_built,
+                snap.render_calls,
+                snap.rendered_samples,
+                snap.widened_samples,
+                snap.shifted_samples,
+                snap.reciter_cyc,
+                snap.parse_cyc,
+                snap.prepare_cyc,
+                snap.pool_allocs,
+                snap.pool_bytes
+            );
+            let rs = tenth(cyc_synth, synth_samples);
+            let rd = tenth(cyc_drain, pulled_samples.saturating_sub(synth_samples));
+            let rc = tenth(cyc_conv, pushed_bytes / 2);
+            let rp = tenth(cyc_push, pushed_bytes / 2);
+            let rcons = tenth(cyc_consumer, periods as u64);
+            agb::println!(
+                "[tts-bench] synth-probe: RATES c/sample synth={}.{} drain={}.{} conv={}.{} push={}.{} | c/period consumer={}.{}",
+                rs.0,
+                rs.1,
+                rd.0,
+                rd.1,
+                rc.0,
+                rc.1,
+                rp.0,
+                rp.1,
+                rcons.0,
+                rcons.1
+            );
+            // The synthesis span decomposed: front end (measured directly),
+            // the per-sample constituents (count × calibrated rate), and
+            // whatever the renderer core actually costs left over.
+            let frontend = u64::from(snap.reciter_cyc)
+                + u64::from(snap.parse_cyc)
+                + u64::from(snap.prepare_cyc);
+            let widen_est = u64::from(snap.widened_samples) * cal_widen.0 / CAL_BATCH as u64;
+            let shift_est = u64::from(snap.shifted_samples) * cal_shift.0 / CAL_BATCH as u64;
+            let ring_est = u64::from(snap.rendered_samples) * cal_ring.0 / CAL_BATCH as u64;
+            let probe_reads = 2 * (u64::from(pulls) + u64::from(batches) + u64::from(periods))
+                + 3 * u64::from(snap.renderers_built);
+            let reads_est = probe_reads * cal_read;
+            let render_est = (cyc_synth as i64
+                - frontend as i64
+                - widen_est as i64
+                - shift_est as i64
+                - ring_est as i64
+                - reads_est as i64)
+                .max(0) as u64;
+            let bound = u64::from(snap.widened_samples) * (cal_widen.1 - cal_widen.0)
+                / CAL_BATCH as u64
+                + u64::from(snap.shifted_samples) * (cal_shift.1 - cal_shift.0) / CAL_BATCH as u64
+                + u64::from(snap.rendered_samples) * (cal_ring.1 - cal_ring.0) / CAL_BATCH as u64
+                + reads_est;
+            agb::println!(
+                "[tts-bench] synth-probe: DERIVED synth={} − frontend={} − widen≈{} − shift≈{} − ring≈{} − reads≈{} → render_core≈{} (bound≈{})",
+                cyc_synth,
+                frontend,
+                widen_est,
+                shift_est,
+                ring_est,
+                reads_est,
+                render_est,
+                bound
+            );
+            let period_c = (CHUNK as u64).saturating_mul(u64::from(tts_bench::ticks_per_sample()));
+            let worst_permille = if period_c > 0 {
+                synth_worst.saturating_mul(1000) / period_c
+            } else {
+                0
+            };
+            let budget_permille = if synth_samples > 0 {
+                rs.0 as u64 * 1000 / u64::from(tts_bench::ticks_per_sample())
+            } else {
+                0
+            };
+            agb::println!(
+                "[tts-bench] synth-probe: BUDGET period={} synth_mean={}‰of-clock synth_worst={}/{} ({}‰, {} samples)",
+                period_c,
+                budget_permille,
+                synth_worst,
+                period_c,
+                worst_permille,
+                synth_worst_n
+            );
+
+            match failed {
+                None => {
+                    gfx.set_background_palette_colour(0, 0, COLOR_PASS);
+                    agb::eprintln!("[tts-bench] PASS — backend=synth-probe");
+                }
+                Some(reason) => {
+                    gfx.set_background_palette_colour(0, 0, COLOR_FAIL);
+                    agb::eprintln!("[tts-bench] FAIL — backend=synth-probe: {}", reason);
+                }
+            }
+        } // end cfg(synth-probe)
 
         // --- SAM playback: synchronous generate→play loop --------------------------------
         // The R0.2 restoration (TTS_PLAN.md): the `f05e683` loop shape, ported forward.

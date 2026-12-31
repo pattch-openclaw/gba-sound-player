@@ -25,6 +25,11 @@ pub struct SamIncrementalRenderer {
     mouth: u8,
     throat: u8,
     speed: u8,
+    /// F0 leg 1 (TTS_PLAN.md): per-instance render-path counters, flushed to
+    /// the `synth_probe` globals on drop. Plain fields — no MMIO, no atomics
+    /// per call, so the probe never measures inside the thing it measures.
+    #[cfg(feature = "synth-probe")]
+    stats: crate::synth_probe::RendererStats,
 }
 
 impl SamIncrementalRenderer {
@@ -38,15 +43,40 @@ impl SamIncrementalRenderer {
     /// * `throat` - Throat parameter (0-255)
     /// * `speed` - Speed parameter (0-255)
     pub fn new(text: &str, pitch: u8, mouth: u8, throat: u8, speed: u8) -> Result<Self, TtsError> {
+        // F0 leg 1: the front end is three separate spans because the walk's
+        // `synth` phase (a whole `pull_frame`) otherwise hides them — the
+        // GenericTtsBackend defers renderer construction into the first pull,
+        // so reciter + parse + prepare all land inside one synthesis window
+        // unless the construction site splits them. Per-text spans: three
+        // counter reads each, at zero per-sample cost (rule 8).
+        #[cfg(feature = "synth-probe")]
+        let fe0 = crate::synth_probe::now();
+
         // Convert text to phonemes
         let phoneme_str = sam_lite::reciter::text_to_phonemes(text)
             .map_err(|_| TtsError::EngineError("Failed to convert text to phonemes"))?;
 
+        #[cfg(feature = "synth-probe")]
+        let fe1 = crate::synth_probe::now();
+
         let phonemes = sam_lite::parser::parse_phonemes(&phoneme_str)
             .map_err(|_| TtsError::EngineError("Failed to parse phonemes"))?;
 
+        #[cfg(feature = "synth-probe")]
+        let fe2 = crate::synth_probe::now();
+
         // Prepare frames for rendering
         let prepared_frames = prepare_frames(&phonemes, pitch, mouth, throat, false);
+
+        #[cfg(feature = "synth-probe")]
+        {
+            let fe3 = crate::synth_probe::now();
+            crate::synth_probe::note_front_end(
+                crate::synth_probe::delta(fe0, fe1),
+                crate::synth_probe::delta(fe1, fe2),
+                crate::synth_probe::delta(fe2, fe3),
+            );
+        }
 
         // Create incremental renderer
         let renderer = IncrementalSamRenderer::new(prepared_frames, speed);
@@ -61,6 +91,8 @@ impl SamIncrementalRenderer {
             mouth,
             throat,
             speed,
+            #[cfg(feature = "synth-probe")]
+            stats: crate::synth_probe::RendererStats::new(),
         })
     }
 }
@@ -97,6 +129,13 @@ impl IncrementalRenderer for SamIncrementalRenderer {
         // Reset position to reflect the remaining samples (in timetable units).
         self.output_buffer.position = (available - to_copy) * 50;
 
+        // F0 leg 1: count, don't clock — integer increments only. The widen
+        // loop's cost is derived from this count times the walk's calibration,
+        // and `shifted` is counted, not assumed (the F3a no-memmove rule's
+        // claim, testable rather than hoped).
+        #[cfg(feature = "synth-probe")]
+        self.stats.note_call(to_copy, available - to_copy);
+
         Ok(to_copy)
     }
 
@@ -107,6 +146,15 @@ impl IncrementalRenderer for SamIncrementalRenderer {
     fn reset(&mut self) {
         self.renderer.reset(self.speed);
         self.output_buffer.position = 0;
+    }
+}
+
+/// F0 leg 1: flush the per-instance counters once, when the chunk's renderer
+/// is dropped — zero counter traffic on the per-call path.
+#[cfg(feature = "synth-probe")]
+impl Drop for SamIncrementalRenderer {
+    fn drop(&mut self) {
+        self.stats.flush();
     }
 }
 
