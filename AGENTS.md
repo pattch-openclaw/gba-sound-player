@@ -359,8 +359,12 @@ See `examples/tts_bench/findings/FINDINGS-IWRAM-PLACEMENT.md` for measured resul
   were wrong, the test mock violated its own reset contract, and `sam_default()`
   was dead + misleading), and the fold gate covers `--lib` per-push.
   **Next steps**: C2.5/F — the streaming seam (its
-  `Starved` latch and backpressure drop are open defects), with **F0 (SAM performance) concluded
-  before F3's seam design**: at `SamClock` the consumer is structurally faster than the producer
+  `Starved` latch and backpressure drop are open defects; the seam *contract* was ruled 2026-12-31
+  — starve ⇒ zero-fill/re-arm/count, full ring ⇒ suspend/resume the producer, never drop — and
+  lands as **F3a**, world-independent, turning the red F2 host contract green), with **F0 (SAM
+  performance) concluded
+  before F3b's seam tuning** (the numbers: priming, sizing, the underflow threshold): at
+  `SamClock` the consumer is structurally faster than the producer
   (~800 c/sample measured against 761 available), so F0 either buys the margin — measured on
   target, per leg: placement of the hot tables/code out of cartridge wait states, the
   16-calls-per-sample `OutputBuffer::write` path, allocator churn, the i16 round-trip (~60

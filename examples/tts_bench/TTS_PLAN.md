@@ -101,7 +101,7 @@ One audio variable per ROM: the scaffold feed/walk section *runs* in SAM builds 
 ### The plan — R0 is the sole active effort; C2.5/F work is blocked until it closes
 
 - **R0.1 — Baseline row: DONE (✅ speaks, left channel — table above). Ear-walk: demoted to contingency (re-scoped 2026-12-30).** The walk was written to *find* where audio broke; the sync half of that discovery is now settled statically: `c52f6ba` introduced `+128`, `810a8a2` introduced the truncation + sentence-split, and both deltas from `f05e683` are quotable in the tree. So R0.2 proceeds directly; the walk runs only if the restored build still fails to speak, in which case something beyond the loop body drifted under it and the ear locates it. **The walk list is corrected:** the window opens at `f05e683` (12-28 08:28), and `git log f05e683..cbb75f5 -- examples/tts_bench/src/main.rs` contains seven commits the original walk list omitted before its first entry `5546295`: `30eadfa` (voice-config — sync speed 80→64), `b2ad32b`, **`a3b0afb`** (mono→stereo L=R push — an audible-path change), `cc55597`, `b72f46e`, `9ac7501` (docs), **`c565a52`** ("Revert to synchronous TTS playback", likely the last tree resembling the good loop). Corrected chronological walk for the sync arm: `30eadfa → b2ad32b → a3b0afb → cc55597 → b72f46e → c565a52 → 5546295 → 2677e50 → 09b4ba3 → c52f6ba → db5b640 → 810a8a2 → b5a1ef9 → 4d63e77 → 04757ce → 7cd9c76 → a03d360 → 31c55f3 → b33af77 → 918f38e → d2458a9 → cbb75f5` (`b33af77` is streaming-only — it never touches `main.rs`'s sync arm). Criterion per revision, one line of log: *"Hello" intelligible and complete, yes/no*; record every row so the next person does not re-listen.
-- **R0.2 — Minimal restoration PR — LANDED in the working tree 2026-12-30, pending R0.3's ear; see "R0.2 as landed" below.** It ports the `f05e683` loop shape forward and does **not** repair the flow-control loop: per-chunk **whole-word `speak()`** (`split_whitespace` — no `speak_limited`, no `split_for_synthesis` on the sync path), conversion through the pinned `fifo_byte` (the `+128` deleted), the `a3b0afb` **stereo L=R duplication kept**, and **per-chunk prime → arm → wait-starved → teardown → reset** — the shape that makes the `Starved→FINISHED` latch correct rather than fatal. Keep HEAD's harness around it: fixture selection, corpus target, log lines. What is *not* restored: the flow-control/concurrent sync form — its truncation, its Starved-latch interaction, and its sub-real-time producer are exactly what F3 exists to redesign; concurrency belongs to streaming, not to a second copy of it in sync. No renderer changes, no streaming changes, no re-litigating `+128` in either direction — `fifo_byte` is pinned by unit test and shared with the shipped playback path. If "Call Call" survives this restoration, *then* it gets its own suspect hunt (`5546295`-family). Recorded decision: **speed stays at the voice-config default (64)** and the run line **prints it** (`speed=64 pitch=100`); at 64 the hello ROM's first-chunk i16 hash equals the host pin — see the landed section — which is the content witness speed-80 could not offer.
+- **R0.2 — Minimal restoration PR — LANDED in the working tree 2026-12-30, pending R0.3's ear; see "R0.2 as landed" below.** It ports the `f05e683` loop shape forward and does **not** repair the flow-control loop: per-chunk **whole-word `speak()`** (`split_whitespace` — no `speak_limited`, no `split_for_synthesis` on the sync path), conversion through the pinned `fifo_byte` (the `+128` deleted), the `a3b0afb` **stereo L=R duplication kept**, and **per-chunk prime → arm → wait-starved → teardown → reset** — the shape that makes the `Starved→FINISHED` latch correct rather than fatal. Keep HEAD's harness around it: fixture selection, corpus target, log lines. What is *not* restored: the flow-control/concurrent sync form — its truncation, its Starved-latch interaction, and its sub-real-time producer are exactly what the streaming seam (F3a's contract, F3b's numbers) exists to redesign; concurrency belongs to streaming, not to a second copy of it in sync. No renderer changes, no streaming changes, no re-litigating `+128` in either direction — `fifo_byte` is pinned by unit test and shared with the shipped playback path. If "Call Call" survives this restoration, *then* it gets its own suspect hunt (`5546295`-family). Recorded decision: **speed stays at the voice-config default (64)** and the run line **prints it** (`speed=64 pitch=100`); at 64 the hello ROM's first-chunk i16 hash equals the host pin — see the landed section — which is the content witness speed-80 could not offer.
 - **R0.3 — Re-record the baseline.** Rebuild the matrix on the restored tree. Acceptance is the listener, not the log: **sam-hello intelligible and complete; sam-corpus intelligible with the word-gap pauses** — the #340 user experience, gaps and all. The baseline is the first commit where both rows pass; its shas and the matrix result are recorded in the table above. The row for sam-hello at `f05e683` (left channel ✅) is already on record above and is not re-listened; the restored build is compared against it. Listening is stereo on mGBA: expect **both** channels carrying the same "Hello" — via the L=R duplicated push until the mono follow-up lands — so right-channel silence or foreign audio in the restored build is a defect.
 - **R0.4 — Make the baseline unloseable.** The gap the regression slipped through is a gate, not a person. Add the one log line the ear can trust: the sync section folds the bytes it *pushes to the ring* (`fold_fifo8`) and compares against the host witness's fold for the same fixture — F4's mechanism, applied to sync — folded into `PASS`/`FAIL` per F1's rules. That is the first F-ladder item pulled forward, and its justification is on the record: green log gates passed three days of broken audio. Note what the fold witnesses, which the current `[PRIME] hash=` line demonstrably did not: the fold is over the bytes **actually pushed to the ring**, so a truncated word (the `810a8a2` defect class — 4,096 of 9,242 samples) and a mis-converted word (`+128`) both diverge from the host witness's fold of the complete fixture. It catches both halves of the R0 sync regression mechanically.
 
@@ -284,7 +284,11 @@ Gap C is broken into four focused PRs, each independently reviewable:
         on the producer path (`OutputBuffer::drain()` → `to_vec()`); see Memory Sensitivity below.
 
      **Impact**: still blocks C3 (criteria 1, 2, 5). The follow-ups below are ordered so each fix
-     arrives with the test that would have caught it.
+     arrives with the test that would have caught it. **Ruled 2026-12-31:** the seam's contract is
+     settled in both directions — starve ⇒ zero-fill, re-arm, count (never stop); full ring ⇒
+     suspend/resume the producer (never drop) — F3a below carries the rulings verbatim and is
+     world-independent; every *number* (priming/ring sizing, pacing, the underflow threshold, the
+     clock at which criterion 5 is judged) is deferred to F3b and waits for F0's measured world.
 
   #### Requirements for C2.5
 
@@ -297,8 +301,8 @@ Gap C is broken into four focused PRs, each independently reviewable:
   Tests land before or with every fix — a fix PR whose red test is not in the tree first has been
   asserted, not falsified. Sequence:
 
-  - **F0 — SAM performance, so the seam is designed in the right world** *(opened 2026-12-31,
-    not started — the user ruled it a thread, not a task, pending a start)*. The RTF premise
+  - **F0 — SAM performance, so the seam's numbers (F3b) are tuned in the right world** *(opened
+    2026-12-31, not started — the user ruled it a thread, not a task, pending a start)*. The RTF premise
     (~800 c/s measured vs 761 available at `SamClock`) says 22,050 Hz streaming is structurally
     short *before* seam overhead; F0 buys the margin or proves it cannot be bought, and its
     measured answer is what either dissolves the clock decision or forces it. Evidence for where
@@ -307,6 +311,30 @@ Gap C is broken into four focused PRs, each independently reviewable:
     GBA cycles/sample — the reciter is per *character* (single-digit ms per word on target, next
     to render's ~22 M cycles for this word), so the renderer's per-sample shape is the RTF
     problem. Candidate levers, each its own A/B:
+    0. **Price the fallback before the climb (slower-clock fallback, ear first).** Added by
+       amendment 2026-12-31; runs first, because it is minutes of host work and it converts the
+       judgment rule's ≥ ~700 branch from an unpriced open-ended decision into a named choice.
+       The engine's ~800 c is per sample **produced**, independent of playback rate, while the
+       budget is per sample **played** — so a slower chain clock buys headroom directly:
+       `SamClock` is `TICKS_PER_SAMPLE = 761` (`examples/tts_bench/src/backend_sam.rs`, a
+       bench-local `rate::Clock`, compile-checked), and tps 1024 is exactly 16,384 Hz — 224
+       c/sample of slack against the ~800 figure as measured, before any optimization leg runs.
+       Two things are recorded now so the branch is not discovered under pressure:
+       - **The fallback is clock + a compensating voice retune, not naive slow playback.** The
+         voice is designed for ≈22,046 Hz; playing its stream at 16,384 Hz stretches tempo and
+         pitch ~1.35×. The fallback profile must scale the formant tables and re-tune the
+         glottal-pulse period / speed parameter by the clock ratio.
+       - **Decimation is NOT a fallback.** Interpolating a 22,046 Hz stream down to 16,384 Hz
+         playback still produces 22,046 input samples per second — zero RTF gain, only quality
+         loss. Do not re-raise it.
+       Experiment (host, minutes): render the fixtures and listen — (i) naive 16,384 Hz playback
+       (the timbre/pitch story) and (ii) a re-tuned render for the fallback clock (the retune
+       changes prosody, so it needs its own ear pass). Record the verdict in this file.
+       Accepted → name the fallback (`tps 1024` + retuned voice) and its re-record ledger: all
+       three i16 hash pins, both fold pins and the witness are defined at ≈22,046 Hz / speed 64,
+       so a clock move re-pins them **in the same PR** — leg 5's no-silent-re-baseline rule,
+       applied to pins. Rejected by ear → the branch is dead and the judgment band hardens
+       accordingly (the ~600 bar becomes the only way).
     1. **Measure before optimizing** (the F0 gate itself): finer on-target phase probes than the
        one `synth=` total — render core vs reciter vs the i16 conversion vs allocator, printed as
        c/sample in the ROM log. Every leg below is judged by re-measured **synth c/sample on
@@ -339,10 +367,18 @@ Gap C is broken into four focused PRs, each independently reviewable:
     IRQ headroom (use ~15–20 % of the period — the album player's IRQ-amplification precedent),
     fits under 761 c/sample with real margin — call it **≤ ~600 c/sample**. Under it, the
     clock decision dissolves and F6 runs at `SamClock`; at ≥ ~700, the clock-profile decision
-    (`SAMPLE-RATE.md` admission discipline) precedes F6 and F6 names it — never after the fact.
-    **Ordering**: F1 and F2 (honesty, host contract) are RTF-independent and may land first; F0
-    must conclude **before F3's seam is designed**, because which world we live in changes what
-    the seam is for.
+    precedes F6 and F6 names it — never after the fact. **Amended 2026-12-31:** that branch
+    names the *priced* fallback of leg 0 — the ear-accepted chain clock + voice retune recorded
+    there — not an unpriced admission exercise. The bench's clock is its own `rate::Clock`
+    profile, so `SAMPLE-RATE.md`'s admission discipline binds unchanged only where a TTS clock
+    enters the **album player's** profile table (the day TTS is hosted in that player); until
+    then the discipline is the fallback's checklist, not its gate.
+    **Ordering**: F1, F2 and F3a (honesty, host contract, seam contract) are RTF-independent and
+    land first — F3a is the PR that turns F2 green, and its contract was ruled 2026-12-31 to hold
+    at every RTF, so it carries no number F0 could change. F0 must conclude **before F3b's seam
+    numbers are tuned**, because which world we live in changes what the seam is sized for. Within
+    F0, leg 0 runs first (minutes; de-risks the judgment band), and its ear verdict — accepted or
+    rejected — is recorded in this file before leg 1's probes are built.
 
   - **F1 — ROM-side verdict honesty.** Fold every streaming assertion into the run's PASS/FAIL:
     a sample ledger (`pulled == pushed == consumed + tail`), `dropped == 0`, `underflows` bounded,
@@ -353,22 +389,87 @@ Gap C is broken into four focused PRs, each independently reviewable:
   - **F2 — Host ring-drain contract (`tests/tts_streaming_host.rs`).** The deterministic
     ring-drain test, kept from #369's concept but host-side, no emulator: drive the real `RingFeed`
     plus a modelled feeder (`take_chunk`, with the FINISHED-latch behavior spelled as a parameter)
-    plus `GenericTtsBackend` over the corpus text, and make the consumer starve the ring **on
-    purpose** (pause the drain for a synthesis burst). Assertions, all counter arithmetic over one
-    deterministic run: playback ends only on producer-done; every pushed sample is consumed exactly
-    once (`pushed == consumed`); `ready() == 0` when the run ends; a transient starve does not stop
-    the consumer; `dropped == 0`. This test fails against today's code (the `Starved` latch) — write
-    it red on `main`, F3 is the PR that turns it green.
-  - **F3 — Consumer/producer seam fix.** `feeder()`: while the producer is alive, a starved chunk
-    zero-fills and re-arms and counts an underflow; the chain stops only when the producer signals
-    done. Streaming bridge: no silent drops — if the spin fallback cannot fit the batch it reports
-    a loss, and F1's ledger refuses any run with `dropped > 0`. Fixed-size staging only: no `Vec`
-    allocation or O(n) memmove on the producer path.
-  - **F4 — Byte-exact FIFO parity leg.** No hand-rolled i16→u8 expressions anywhere in the streaming
-    bridge; convert through `gba_playback::playback::convert_frame` like the sync path. Then the
-    parity witness: fold the streaming run's FIFO bytes with `fold_fifo8` and compare against the
-    sync path's pinned fold for the same text — both folds and a host witness already exist; this
-    leg is wiring, not new machinery.
+    plus `GenericTtsBackend` over the corpus text. **Both seam directions are exercised on
+    purpose**: starve the ring (pause the drain for a synthesis burst) *and* fill it (run the
+    producer over a deliberately slowed drain). Assertions, all counter arithmetic over one
+    deterministic run:
+    - *starve legs* — a transient starve does not stop the consumer; the chain ends only on
+      producer-done (`Tail`, then stop); `pushed == consumed` and `ready() == 0` when the run ends;
+    - *full-ring legs (ruled 2026-12-31 — "we should unit test this thoroughly")* — a producer
+      faster than playback never advances the ring past capacity and nothing is lost: every
+      produced sample is offered exactly once (`produced == pushed` over the run); a suspension
+      re-offers the **identical** batch — fold-equal streams with and without the suspension, so
+      pacing cannot mutate or re-render content; the ring's `pushed` ledger is frozen while
+      suspended (rejection writes nothing — `RingFeed`'s all-or-nothing rule is part of the
+      contract, not an implementation detail);
+    - *loss leg* — with a dead consumer (latch armed), the seam reports the loss by name and the
+      ledger fails the run: `dropped > 0` is a FAIL path that exists and fires, never a silent
+      advance of `total_pushed`.
+    This test fails against today's code (the `Starved` latch; the spin-and-discard that counts
+    what it dropped, `main.rs:1623–1648`) — write it red on `main`, F3a is the PR that turns it
+    green.
+  - **F3a — The seam contract. Ruled 2026-12-31; world-independent; the PR that turns F2 green.**
+    Split out of F3 because no part of this contract reads F0's answer — it is correct at 800
+    c/sample on `SamClock`, at ~600 after the optimization legs, and at 800 on leg 0's fallback
+    clock; what the world changes is only *how often each branch fires*, and that is F3b's
+    business.
+    1. **Empty ring, producer alive:** a starved chunk zero-fills the DMA slot, re-arms, and
+       counts an underflow; the chain stops only on producer-done. Silence dips are survivable;
+       the deadlock (today's `Starved → FINISHED` latch, `main.rs:313`) and stale-byte replay (the
+       ring deliberately never zeroes bytes — the R0 right-channel class) are not. **Ruled:** this
+       is a tolerated failure mode, never a tuned-for target — avoiding it entirely is F0's job
+       ("ideally we would avoid this always, by tuning the synthesis"); making starves comfortable
+       here is out of order.
+    2. **Full ring: never discard synthesized content — suspend and resume the producer.**
+       **Ruled:** the ideal steady state *is* a full ring; the producer pushes until it cannot,
+       suspends, resumes when space frees. In the pull model suspension is structurally free
+       (stop pulling; the incremental renderer's state is what is preserved), but the seam must
+       enforce the semantics: the failed batch is re-offered unchanged, rejection writes nothing,
+       and today's spin-then-discard (`main.rs:1623–1648`, which books `total_pushed += batch`
+       even when the push was skipped) is **deleted, not tuned**. A batch that still cannot be
+       offered after a bounded wait means a dead consumer: report the loss by name and fail the
+       run — F1's ledger (`dropped == 0`, `pushed == consumed + tail`) is the verdict. Loss is a
+       defect caught, never an escape hatch that keeps synthesis running into a dead end.
+    3. **Pacing suspend is pulled forward from C4.** Producer-pacing suspend/resume (the seam's
+       own stop-pulling under a full ring) is seam core from here, pinned byte-preserving by F2's
+       legs. C4 keeps the listener-facing feature: suspending *playback* mid-word (criterion 3).
+    4. Fixed-size staging only: no `Vec` allocation or O(n) memmove on the producer path.
+    Falsification: F2 red on `main` lands before this PR; the ROM leg stays the timing witness —
+    streaming hello/sentence must drain to producer-done with an honest `underflows=` count on one
+    `drain:` line, whatever that count says about RTF.
+
+  - **F3b — The seam's numbers, tuned in the world F0 measures.** Everything here depends on the
+    RTF answer and nothing here is decidable before it: priming depth (today 4,096 samples ≈
+    186 ms — enough to carry a first word's reciter burst?), ring sizing, pacing wait granularity
+    (a frame commit ≈ 0.7 of a period is coarse), the expected-underflow budget, and the
+    **acceptance threshold ruling 1 implies**: at the chosen clock, does the verdict demand
+    `underflows == 0` or tolerate a named bound, and is criterion 5 ("no gaps") reachable at
+    `SamClock` at all or only at leg 0's fallback clock. Declared before F6's measurement, never
+    after.
+  - **F4 — Byte-exact FIFO parity leg, against a *concurrent* witness (corrected 2026-12-31).**
+    No hand-rolled i16→u8 expressions anywhere in the streaming bridge; convert through the pinned
+    `fifo_byte`/`convert_frame` pair (byte-identical twins, unit-pinned, shared with the shipped
+    playback path). **The sync path's pinned fold is NOT the reference and never can be:** it folds
+    a per-word `speak()` stream zero-padded to whole DMA periods (the R0.2/R0.4 witness definition,
+    shared via `word_offered`/`fifo_fold`), while streaming renders the **whole text continuously**
+    — the two byte streams differ on any multi-word fixture by construction, by the padding alone,
+    and even in content (word-sum 23,707 vs the sentence pin's 23,715 — the plan's own recorded
+    prosody fact). The parity F4 actually promises is criterion 6's: **streaming engine output ≡
+    `speak(text)`** — the identity the i16 hash pins already prove host-side for hello and
+    sentence. Shape: a streaming mode of `tts-fifo-witness` — whole-text render through the
+    incremental path, pinned `fifo_byte`, one streaming fold, no word split, no padding — injected
+    as the ROM's expectation exactly like R0.4's `TTS_EXPECT_FIFO_FOLD`; the ROM folds the
+    left-plane bytes the ring accepted, so once F3a's ledger proves `produced == pushed`, the fold
+    is over the entire stream by construction. **Corpus scale, host-cheap but with the named
+    trap:** 2,174,019 samples ≈ 4.3 MB i16 is nothing to a host, but **batch `speak()` is capped
+    at 128 KiB in-crate** (`ecaeb9c`, Gap B — why the corpus batch pin is truncated), so the
+    corpus witness must come from the incremental/drain path, the one whose complete output is
+    already pinned (`0xdeb639b20ad09c84`), folding as it renders (the FNV fold is streaming;
+    nothing need materialize). Lifting the batch cap is not this PR's business. New pins
+    (hello, sentence, corpus — streaming canon) are recorded in the same PR that lands the
+    witness, no silent re-baseline. **What this corrects:** F4's earlier claim that "both folds
+    and a host witness already exist; this leg is wiring, not new machinery" was true only of the
+    sync witness — the concurrent witness is new machinery, one mode.
   - **F5 — Leading-silence trim parity (small, decide once).** Either the incremental path applies
     the batch trim, or this plan records the trim as deliberately absent for streaming. Pin the
     choice in `test_incremental_hash_parity` (trim-aware equality) so it is a documented fact, not
@@ -381,7 +482,7 @@ Gap C is broken into four focused PRs, each independently reviewable:
   761 ticks/sample (≈22,050 Hz at 16.78 MHz — byte-identical at `f05e683`, so no clock drift inside
   the R0 window), while SAM's measured cost is ~800 c/sample (findings: 724–1,500). At this clock the
   consumer is *structurally faster* than the producer before any bridge cost: on continuous speech a
-  concurrent run nets a few percent short every second, and F3's zero-fill-and-re-arm converts the
+  concurrent run nets a few percent short every second, and F3a's zero-fill-and-re-arm converts the
   latch deadlock into periodic underflow dips — that is the ceiling of seam work alone. RTF ≤ 1.0
   needs the renderer + bridge under 761 c/sample, or a clock-profile decision. Name the choice
   before booking F6, not after its measurement. F0 is that naming made measurable.
@@ -399,6 +500,9 @@ Gap C is broken into four focused PRs, each independently reviewable:
 
 - **C4: Suspend/resume API (criterion 3)**
   - Only after C1–C3 are solid; separate feature on top of working streaming path
+  - Narrowed 2026-12-31: producer-pacing suspend/resume (full ring ⇒ stop pulling, resume on
+    space) moved forward into F3a's seam contract; C4 remains the listener-facing feature —
+    suspending *playback* mid-word with state preservation (criterion 3)
 
 ### ~~Gap D: Parity test's drain loop bug~~ — ✅ FIXED (2026-12-30, PR #359, commit `51bff7a`)
 
@@ -447,7 +551,7 @@ From [`SAMPLE_LEVEL_STREAMING_SPEC.md`](SAMPLE_LEVEL_STREAMING_SPEC.md):
 | 7 | Arbitrarily long sequences | ⚠️ Proven (host) | Incremental drain produces complete 2.17M-sample output; ROM wiring pending (Gap C) |
 | 8 | Manual audio validation | ❌ Blocked | All above |
 | 9 | Constant memory footprint | ⚠️ Design is constant; unmeasured | Gap C (need ROM run) |
-| 10 | RTF ≤ 1.0x | ✅ Measured ~800 c/sample (sync path) | Confirm on streaming path |
+| 10 | RTF ≤ 1.0x | ⚠️ Unmeasured cleanly — the ~800 c/sample on record is a sync-path figure, mGBA-range and partly println-inflated (test-authoring rule 8); the RTF of record is F6's clean streaming figure | F0 (then F6) |
 
 ---
 
@@ -461,7 +565,7 @@ From [`SAMPLE_LEVEL_STREAMING_SPEC.md`](SAMPLE_LEVEL_STREAMING_SPEC.md):
 6. ~~**C1: Wire streaming backend into feature-gated ROM path**~~ ✅ Done (PR #364). Feature-gated streaming path builds and runs on mGBA.
 7. ~~**C2: Integrate with DMA playback loop**~~ ✅ Done (PRs #365, #366, #367). Data path proven; overlapping synthesis/DMA implemented; RTF instrumented.
 8. **R0: Restore the audible baseline — CLOSED 2026-12-31.** Baseline ROMs recorded (`f05e683` at `4eccdc10…`; restored build listener-verified, intelligible, gaps, no stereo defects); the fold witness ties the ROM's pushed bytes to the host expectation in the verdict, falsified against both regression classes; the over-ring hang is refused by name and the corpus is listener-verified through every non-refused word; the three pre-existing `tts-test` reds are fixed-or-deleted (sam arm 56/0) and the fold gate covers `--lib` per-push.
-9. **C2.5: Fix streaming playback bugs + audible sanity-check ROM** — **unblocked 2026-12-30** (the working sync reference it needed is restored; R0 itself CLOSED 2026-12-31). Bugs #1–#3 fixed; **#4 open** — then work the follow-up ladder: F1/F2 any time, **F0 before F3's design**, then F3–F6, tests first (F2 is written red on `main` before F3 lands).
+9. **C2.5: Fix streaming playback bugs + audible sanity-check ROM** — **unblocked 2026-12-30** (the working sync reference it needed is restored; R0 itself CLOSED 2026-12-31). Bugs #1–#3 fixed; **#4 open** — then work the follow-up ladder, tests first: **F1/F2 any time; F3a lands with F2** (the ruled seam contract — starve ⇒ zero-fill/re-arm/count, full ring ⇒ suspend/resume the producer, never drop; world-independent; the PR that turns F2's red green); **F0 before F3b's tuning** (leg 0 first: price the slower-clock fallback); then F3b, F4–F6.
 10. **C3: Validate acceptance criteria on hardware** — criteria 1, 2, 5, 7, 8, 9, 10.
 11. **C4: Suspend/resume API** (criterion 3) — after C1–C3 are solid.
 
