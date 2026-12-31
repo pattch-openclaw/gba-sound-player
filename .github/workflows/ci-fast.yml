@@ -10,10 +10,10 @@ name: ci-fast
 #               TTS FIFO fold pins (host-only, no emulator; suite measured
 #               0.5 s cold on a dev host, three small crates to compile —
 #               it adds seconds, and it is the PR-level signal for the two
-#               sync regression classes R0 found). It is `--test`-only by
-#               design: the tts `--lib` unit tests carry three tests that
-#               were red on `main` before any of this (fix-or-delete is the
-#               separate TTS_PLAN item; widen the target when that lands).
+#               sync regression classes R0 found). It runs `--lib` too since
+#               2026-12-31: the three TTS lib tests that were red on `main`
+#               before any of this were fixed-or-deleted with it (TTS_PLAN
+#               "R0 close"), and the recorded exclusion was lifted.
 #               The uli-enc suite is NOT here: its compile alone measured
 #               86 s, 102 s and ~135 s across three cold runs, so with it in
 #               the job the job busts the bar by itself (2 min 28 s on

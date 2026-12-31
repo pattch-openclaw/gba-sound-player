@@ -248,14 +248,18 @@ mod tests {
         ring.read(&mut output);
         assert_eq!(output, [1, 2]);
 
-        // Write more (should wrap around)
+        // Write more (should wrap around): positions straddle the buffer
+        // end — read_pos 2, writes land at 3, 4, then wrap to 0.
         ring.write(&[4, 5, 6]);
 
-        // Read all (should handle wrap-around)
+        // Read all. The ring held 4 samples (one was consumed above): the
+        // earlier assertion of 6 counted bytes the buffer never held. The
+        // implementation is correct — `TtsRingBuffer` is the live feed ring
+        // (`backend_sam`, `generic_backend`), and wrap is its whole purpose.
         let mut output = [0i16; 10];
         let read = ring.read(&mut output);
-        assert_eq!(read, 6);
-        assert_eq!(&output[..6], &[3, 4, 5, 6, 0, 0][..4]); // Note: this test needs adjustment
+        assert_eq!(read, 4);
+        assert_eq!(&output[..4], &[3, 4, 5, 6][..]);
     }
 
     #[test]

@@ -96,6 +96,13 @@ mod tests {
     struct MockRenderer {
         samples_remaining: usize,
         current_sample: i16,
+        /// Initial state, restored by `reset()`. The trait contract is
+        /// *re-render this utterance from the beginning* — the whole reason
+        /// `test_reset` exists — so the mock must honor it (it used to
+        /// hardcode a fresh 100-sample utterance, which pins the mock's
+        /// sloppiness instead of the contract).
+        init_remaining: usize,
+        init_sample: i16,
     }
 
     impl IncrementalRenderer for MockRenderer {
@@ -116,8 +123,8 @@ mod tests {
         }
 
         fn reset(&mut self) {
-            self.samples_remaining = 100;
-            self.current_sample = 0;
+            self.samples_remaining = self.init_remaining;
+            self.current_sample = self.init_sample;
         }
     }
 
@@ -126,6 +133,8 @@ mod tests {
         let mut renderer = MockRenderer {
             samples_remaining: 10,
             current_sample: 0,
+            init_remaining: 10,
+            init_sample: 0,
         };
 
         let mut buffer = [0i16; 5];
@@ -154,6 +163,8 @@ mod tests {
         let mut renderer = MockRenderer {
             samples_remaining: 3,
             current_sample: 100,
+            init_remaining: 3,
+            init_sample: 100,
         };
 
         let mut buffer = [0i16; 5];
