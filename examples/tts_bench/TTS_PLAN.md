@@ -446,11 +446,30 @@ Gap C is broken into four focused PRs, each independently reviewable:
     `underflows == 0` or tolerate a named bound, and is criterion 5 ("no gaps") reachable at
     `SamClock` at all or only at leg 0's fallback clock. Declared before F6's measurement, never
     after.
-  - **F4 — Byte-exact FIFO parity leg.** No hand-rolled i16→u8 expressions anywhere in the streaming
-    bridge; convert through `gba_playback::playback::convert_frame` like the sync path. Then the
-    parity witness: fold the streaming run's FIFO bytes with `fold_fifo8` and compare against the
-    sync path's pinned fold for the same text — both folds and a host witness already exist; this
-    leg is wiring, not new machinery.
+  - **F4 — Byte-exact FIFO parity leg, against a *concurrent* witness (corrected 2026-12-31).**
+    No hand-rolled i16→u8 expressions anywhere in the streaming bridge; convert through the pinned
+    `fifo_byte`/`convert_frame` pair (byte-identical twins, unit-pinned, shared with the shipped
+    playback path). **The sync path's pinned fold is NOT the reference and never can be:** it folds
+    a per-word `speak()` stream zero-padded to whole DMA periods (the R0.2/R0.4 witness definition,
+    shared via `word_offered`/`fifo_fold`), while streaming renders the **whole text continuously**
+    — the two byte streams differ on any multi-word fixture by construction, by the padding alone,
+    and even in content (word-sum 23,707 vs the sentence pin's 23,715 — the plan's own recorded
+    prosody fact). The parity F4 actually promises is criterion 6's: **streaming engine output ≡
+    `speak(text)`** — the identity the i16 hash pins already prove host-side for hello and
+    sentence. Shape: a streaming mode of `tts-fifo-witness` — whole-text render through the
+    incremental path, pinned `fifo_byte`, one streaming fold, no word split, no padding — injected
+    as the ROM's expectation exactly like R0.4's `TTS_EXPECT_FIFO_FOLD`; the ROM folds the
+    left-plane bytes the ring accepted, so once F3a's ledger proves `produced == pushed`, the fold
+    is over the entire stream by construction. **Corpus scale, host-cheap but with the named
+    trap:** 2,174,019 samples ≈ 4.3 MB i16 is nothing to a host, but **batch `speak()` is capped
+    at 128 KiB in-crate** (`ecaeb9c`, Gap B — why the corpus batch pin is truncated), so the
+    corpus witness must come from the incremental/drain path, the one whose complete output is
+    already pinned (`0xdeb639b20ad09c84`), folding as it renders (the FNV fold is streaming;
+    nothing need materialize). Lifting the batch cap is not this PR's business. New pins
+    (hello, sentence, corpus — streaming canon) are recorded in the same PR that lands the
+    witness, no silent re-baseline. **What this corrects:** F4's earlier claim that "both folds
+    and a host witness already exist; this leg is wiring, not new machinery" was true only of the
+    sync witness — the concurrent witness is new machinery, one mode.
   - **F5 — Leading-silence trim parity (small, decide once).** Either the incremental path applies
     the batch trim, or this plan records the trim as deliberately absent for streaming. Pin the
     choice in `test_incremental_hash_parity` (trim-aware equality) so it is a documented fact, not
