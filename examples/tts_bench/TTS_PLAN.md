@@ -1,7 +1,7 @@
 # TTS Plan of Record
 
 **Status**: Active  
-**Date**: 2026-12-31 (R0 opened, closed out through R0.3, and made unloseable by R0.4's fold witness + per-push CI leg; a listener's corpus playthrough then found the **over-ring** hang — a whole-word offer wider than the ring spinning the sync loop forever — now refused by name on both sides of the fold, corpus ROM completes with `skipped=19` + `MATCH` + `PASS` and the listener confirms every non-refused word is intelligible on hardware; playing over-ring words is the streaming seam's job (an F6 requirement). **R0 CLOSED 2026-12-31** — the last item, the three pre-existing red `tts-test` lib tests, was fixed-or-deleted and the fold gate's `--lib` exclusion lifted. Streaming stays broken (C2.5 #4).)  
+**Date**: 2026-12-31 (R0 opened, closed out through R0.3, and made unloseable by R0.4's fold witness + per-push CI leg; a listener's corpus playthrough then found the **over-ring** hang — a whole-word offer wider than the ring spinning the sync loop forever — now refused by name on both sides of the fold, corpus ROM completes with `skipped=19` + `MATCH` + `PASS` and the listener confirms every non-refused word is intelligible on hardware; playing over-ring words is the streaming seam's job (an F6 requirement). **R0 CLOSED 2026-12-31** — the last item, the three pre-existing red `tts-test` lib tests, was fixed-or-deleted and the fold gate's `--lib` exclusion lifted. Same day, **F3a landed**: the ruled seam contract turned F2's two red legs green and the streaming ROM now drains to producer-done on an honest `drain:` line — the deadlock and the booked loss are gone; what remains of streaming is F0's margin, F3b's numbers, and the listener's word at C3.)  
 **Scope**: All TTS work in this repository — engine integration, audio output, benchmarking, optimization
 
 This is the **single plan of record** for TTS work. It consolidates the threads that were previously scattered across multiple documents.
@@ -45,8 +45,8 @@ The deliverable is a **sample-level concurrent TTS streaming engine** running on
 
 | Component | Status | Root cause |
 |---|---|---|
-| Audible intelligibility on mGBA — **streaming** backend, both fixtures | ❌ | C2.5 #4 (consumer-seam latch; see below). **The sync half of this row is closed**: the R0 regression (`c52f6ba` `+128` conversion + `810a8a2` ≤4,096-sample truncation) is fixed by the R0.2 restoration, listener-verified 2026-12-30. Streaming still logs `PASS` while inaudible — F1 remains open. |
-| Streaming ring drains at all | ❌ | C2.5 #4: stream degrades after a word or two and the ring stops draining — suspect the consumer seam (F1–F6). Blocked by R0. |
+| Audible intelligibility on mGBA — **streaming** backend, both fixtures | ❌ (audible pass open) | The seam is closed (F3a, below); the **ear** has not ruled. The streaming `PASS` is still unconditional until F1, and the underflow dips that F0 must buy back are counted, not hidden. C3's verdict is the listener's, on the F6 witness. The sync half of this row was closed by the R0.2 restoration, listener-verified 2026-12-30. |
+| Streaming ring drains at all | ✅ **Fixed by F3a 2026-12-31** | C2.5 #4's consumer seam: the `Starved → finished` latch and the booked drop are gone (F2 legs green, 11/11). Both streaming ROM fixtures drain whole: `drain:` rows read `ready=0 dropped=0 ended=tail drained=yes`, `consumed == ring_pushed`. |
 | RTF ≤ 1.0x on streaming path | ⚠️ Unmeasured cleanly | Current 1286‰ figure inflated by println overhead; needs re-measurement after C2.5 fixes |
 | Suspend/resume API | ❌ | Not implemented |
 
@@ -240,7 +240,7 @@ Gap C is broken into four focused PRs, each independently reviewable:
      Since `backend-sam-streaming` depends on `backend-sam`, both cfg-gated playback sections ran in sequence: streaming first (silent due to bug #2), then sync (plays audio). This meant the user heard the sync path's output regardless of whether streaming worked.
      **Fix applied**: Changed cfg gate from `#[cfg(feature = "backend-sam")]` to `#[cfg(all(feature = "backend-sam", not(feature = "backend-sam-streaming")))]`. Streaming is now mutually exclusive with sync path — when its feature is active, it's the sole playback mechanism.
 
-  4. **Streaming path degrades after a word or two; the ring stops draining.** ← **OPEN (re-scoped 2026-12-30 after closing #369)**
+  4. **Streaming path degrades after a word or two; the ring stops draining.** ← **seam CLOSED by F3a (landed 2026-12-31 — see "F3a as landed")**: the latch and the booked drop are gone in production code, the F2 legs hold them gone, and both streaming ROM fixtures drain to producer-done. The audible criteria (1/2/5) stay open — F0's margin, F3b's numbers, then the listener at C3. (Original history below, kept.)
      Original report: after the ISR fix the streaming path plays, but the output is noise and L/R are
      not synchronized. Later reports refined the symptom: the first word or two carries recognizable
      speech, quality then degrades, and the FEED ring is never drained to empty.
@@ -444,12 +444,13 @@ Gap C is broken into four focused PRs, each independently reviewable:
   | `full_fills_faster_than_drain` | green | full ring ⇒ suspend/resume; "rejection writes nothing" checked per batch at every yield; fold-equal re-offer — today's spin-already-retries happens to satisfy this, F3a must preserve it |
   | `full_ring_dead_consumer_reports_loss_never_books_it` | **red** | loss reported by name, never booked; today the ring holds 16,360 while the ledger books 23,272 — `pushed == produced` is the concealment |
 
-  `make tts-test-streaming` (and `make tts-test`, which rolls up the same file) stay red until
-  F3a — a Makefile comment says so; neither is a per-push CI leg. F3a's scope is fixed by these
+  `make tts-test-streaming` (and `make tts-test`, which rolls up the same file) were red on
+  `main` until F3a (a Makefile comment named them; neither is a per-push CI leg) — **F3a
+  landed the same day and both files are green.** F3a's scope was fixed by these
   two reds: change `seam::feeder_period`'s starve arm and `seam::push_batch_paced`'s give-up and
   booking to the ruled contract, wire `producer_done` from the producer loop, and turn exactly
-  these legs green; the two green legs must stay green.
-  - **F3a — The seam contract. Ruled 2026-12-31; world-independent; the PR that turns F2 green.**
+  these legs green; the two green legs stayed green — see "F3a as landed".
+  - **F3a — The seam contract. Ruled 2026-12-31; world-independent; the PR that turns F2 green. LANDED 2026-12-31 — see "F3a as landed" below.**
     Split out of F3 because no part of this contract reads F0's answer — it is correct at 800
     c/sample on `SamClock`, at ~600 after the optimization legs, and at 800 on leg 0's fallback
     clock; what the world changes is only *how often each branch fires*, and that is F3b's
@@ -478,6 +479,87 @@ Gap C is broken into four focused PRs, each independently reviewable:
     Falsification: F2 red on `main` lands before this PR; the ROM leg stays the timing witness —
     streaming hello/sentence must drain to producer-done with an honest `underflows=` count on one
     `drain:` line, whatever that count says about RTF.
+
+#### F3a as landed — 2026-12-31 (the PR that turned F2's two reds green)
+
+Exactly the scope the two reds fixed. The F2 extraction had made the seam
+production code, so this is a production diff; the red baseline was witnessed
+on `main` first (starve leg: 16,360 samples stranded, 400,498 dead periods;
+loss leg: ring holds 16,360 while the ledger books 23,272).
+
+**Seam (`src/seam.rs`):**
+
+- `feeder_period`'s `Starved` arm split by `producer_done`. **Alive** → the
+  zero-filled slot (the ring's pinned `take_chunk` rule) is handed over as
+  `Rearm` and `underflows += 1` — silence, not stale bytes, and nothing is
+  consumed so the ledger cannot drift. **Done** → latch the end, `Stop`.
+  `Tail` latches the end and records `ended_on_tail` (new field, the `drain:`
+  witness). `finished` is now reachable only on producer-done endings; the
+  early return reports `Stop`, not the F2-era `Dead` — the variant stays so
+  the starve leg keeps pinning `dead_periods == 0`, the latch era witnessed
+  absent.
+- `push_batch_paced`'s give-up books `dropped` only. The `ledger.pushed += n`
+  after a skipped push (the C2b `total_pushed += batch`) is deleted, not
+  tuned; `pushed + dropped == produced` is the loss leg's ledger law. The
+  re-offer stays the identical batch and rejection still writes nothing (the
+  two must-stay-green greens prove it survived). `SPIN_LIMIT` unchanged —
+  F3b's number, not this PR's.
+
+**ROM (`main.rs`) — `producer_done` wired in all three producer loops**, because
+the one `feeder` ISR is shared: the scaffold walk sets it **before arming**
+(its feed completes first — the drained-ring stop its comment always
+documented is now spelled, and an un-wired walk would re-arm silence forever);
+the **sync arm sets it per word** after the push — this matters: R0's baseline
+waits on the session's `finished`, and with padded whole-period words the
+producer-done starved end is exactly the stop the baseline recorded, no
+mid-word latch and no zero slot handed over; the streaming loop sets it after
+the last paced push. The ISR flips the ping-pong only for periods that hand a
+slot over. The streaming drain wait became "until the chain ends **and** the
+ring is empty, leashed at 240 frames" — a full ring is the steady state now,
+so the old fixed 14 frames could tear down with samples still queued, and the
+leash keeps R0's rule (a loop that can only hang is not an assertion). One
+`drain:` line prints the contract's counters; the producer-side idle tally
+renamed `ring_empty_polls` so `underflows` names only the ruled, feeder-side
+term.
+
+**Witnesses (all on this tree).** `make tts-test-streaming` **11/11** — the
+two reds green, `happy_fill_then_drain` and `full_fills_faster_than_drain`
+unchanged; `make tts-test TTS_BACKEND=sam` **109/109** across the seven
+suites (lib 56, parity 4, hash pins 5, fold 6, streaming 11, synthesis 10,
+witness 17); `make tts-fold-test` 6/6; `make check` clean. ROM legs
+(`make tts-bench`, logs kept untracked at the repo root as
+`tts-f3a-*.log`):
+
+| fixture | `drain:` row | verdict |
+|---|---|---|
+| streaming "Hello" | `produced=8134 pushed=8134 dropped=0 ring_pushed=8646 consumed=8646 ready=0 underflows=7 served=23 ended=tail drained=yes` | `PASS` |
+| streaming "Call me Ishmael." | `produced=22756 pushed=22756 dropped=0 ring_pushed=23272 consumed=23272 ready=0 underflows=23 served=68 ended=tail drained=yes` | `PASS` |
+
+The latch-era signature — "feeder served 3 chunks", the ring never emptying —
+is gone on target. The surviving `underflows` are F0's arithmetic stating
+itself (23 over ≈1 s of speech is the net-shortfall-per-second, counted and
+survived); the drain line is the F3b input, exactly as falsification demanded
+— "whatever that count says about RTF". Fidelity of the shapes F3a must not
+change: sync "Hello" — pin `0x405c91519386e5ab`, `19 served`, fold `MATCH`;
+sync sentence — three sessions of 5,388 / 3,106 / 15,213 samples (the R0
+figures) across the teardown/reset boundary, fold `0x0d6917939d329afa MATCH`,
+`PASS`; stub walk — `PASS`, chain ends settled.
+
+**What F3a is not** (and the diff shows): no `gba-playback` change (`take_chunk`
+already zero-filled, consumed nothing on `Starved`, and refused partial
+writes — the ring always had the contract's primitives; the latch was the
+deviation), no renderer or conversion change, no number moved (`SPIN_LIMIT`,
+priming depth, ring size, any underflow bound — all F3b), no verdict honesty
+(the streaming `PASS` is unconditional until F1 folds the ledger in).
+
+**A fact the closed ledger surfaced, for F4:** streamed totals run short of
+the whole-text canon — hello delivers 8,646 of the pinned 9,242 samples,
+sentence 23,272 of 23,715. The gap is upstream of this seam (the `pushed` /
+pulls figures match the latch-era logs exactly; the tail is lost in the
+`GenericTtsBackend` / renderer drive before `is_finished`, predating F2).
+F4's concurrent whole-text witness (`streaming ≡ speak(text)`) catches it
+**by construction** — that is F4's first red waiting; recorded here so F4
+does not rediscover it cold, and out of scope here.
 
   - **F3b — The seam's numbers, tuned in the world F0 measures.** Everything here depends on the
     RTF answer and nothing here is decidable before it: priming depth (today 4,096 samples ≈
@@ -606,7 +688,7 @@ From [`SAMPLE_LEVEL_STREAMING_SPEC.md`](SAMPLE_LEVEL_STREAMING_SPEC.md):
 6. ~~**C1: Wire streaming backend into feature-gated ROM path**~~ ✅ Done (PR #364). Feature-gated streaming path builds and runs on mGBA.
 7. ~~**C2: Integrate with DMA playback loop**~~ ✅ Done (PRs #365, #366, #367). Data path proven; overlapping synthesis/DMA implemented; RTF instrumented.
 8. **R0: Restore the audible baseline — CLOSED 2026-12-31.** Baseline ROMs recorded (`f05e683` at `4eccdc10…`; restored build listener-verified, intelligible, gaps, no stereo defects); the fold witness ties the ROM's pushed bytes to the host expectation in the verdict, falsified against both regression classes; the over-ring hang is refused by name and the corpus is listener-verified through every non-refused word; the three pre-existing `tts-test` reds are fixed-or-deleted (sam arm 56/0) and the fold gate covers `--lib` per-push.
-9. **C2.5: Fix streaming playback bugs + audible sanity-check ROM** — **unblocked 2026-12-30** (the working sync reference it needed is restored; R0 itself CLOSED 2026-12-31). Bugs #1–#3 fixed; **#4 open** — then work the follow-up ladder, tests first: **F2 LANDED 2026-12-31** (seam extracted to `src/seam.rs`; two contract legs red on `main` on purpose, two green — see "F2 as landed"); **F1 any time; F3a next** (the ruled seam contract — starve ⇒ zero-fill/re-arm/count, full ring ⇒ suspend/resume the producer, never drop; world-independent; the PR that turns F2's reds green); **F0 before F3b's tuning** (leg 0 first: price the slower-clock fallback); then F3b, F4–F6.
+9. **C2.5: Fix streaming playback bugs + audible sanity-check ROM** — **unblocked 2026-12-30** (the working sync reference it needed is restored; R0 itself CLOSED 2026-12-31). Bugs #1–#3 fixed; **#4's seam half closed by F3a 2026-12-31** — ladder state, tests-first throughout: **F2 LANDED 2026-12-31** (seam extracted to `src/seam.rs`; contract legs landed red, then turned green); **F3a LANDED 2026-12-31** (the ruled contract in `seam::feeder_period` / `seam::push_batch_paced`, `producer_done` wired in all three ROM producer loops, the `drain:` witness — see "F3a as landed"); **F1 any time; F0 next** (leg 0 first: price the slower-clock fallback); then F3b, F4–F6.
 10. **C3: Validate acceptance criteria on hardware** — criteria 1, 2, 5, 7, 8, 9, 10.
 11. **C4: Suspend/resume API** (criterion 3) — after C1–C3 are solid.
 

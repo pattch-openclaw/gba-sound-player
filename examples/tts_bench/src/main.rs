@@ -185,11 +185,14 @@ mod rom {
     }
     static BUFS: Mutex<RefCell<SndBufs>> = Mutex::new(RefCell::new(SndBufs::new()));
 
-    /// The feeder's cross-period state (`finished` latch, `served` witness) —
-    /// the decision the ISR makes every period, held in one `FeederState` so
-    /// the seam (`tts_bench::seam::feeder_period`) owns it. `finished` is the
-    /// stop latch: once set the ISR stops re-arming, so playback ends instead
-    /// of looping on silence; the F3a ruling retargets what may set it.
+    /// The feeder's cross-period state — the decision the ISR makes every
+    /// period, held in one `FeederState` so the seam
+    /// (`tts_bench::seam::feeder_period`) owns it. Under the F3a contract
+    /// `finished` latches only on producer-done endings (a `Tail`, or an
+    /// emptied ring); a starve with the producer alive re-arms zero-filled
+    /// silence and counts an underflow instead. Every producer loop here
+    /// wires `producer_done` at its own end (the walk before arming, the
+    /// sync arm per word, the streaming loop after the last push).
     static FEEDER_STATE: Mutex<RefCell<FeederState>> = Mutex::new(RefCell::new(FeederState::new()));
 
     /// The ROM's [`seam::FeedAccess`]: one `critical_section` per ring access,
@@ -293,10 +296,11 @@ mod rom {
                 (&mut l1[..], &mut r1[..])
             };
             let (_taken, action) = seam::feeder_period(&mut feed, &mut state, dl, dr, CHUNK);
-            // Flip the ping-pong only for a period that actually took a chunk:
-            // the seam's `Dead` arm (the consumer already stopped) touched no
-            // slot, and the pre-extraction early return did not flip either.
-            if action != FeederAction::Dead {
+            // Flip the ping-pong only for a period that handed a slot over
+            // (`Rearm` — real samples or the ruled contract's starved
+            // zero-fill — or `RearmThenStop`). A `Stop`/`Dead` period took
+            // nothing and touched no slot.
+            if matches!(action, FeederAction::Rearm | FeederAction::RearmThenStop) {
                 *next = 1 - *next;
             }
             action
@@ -313,10 +317,12 @@ mod rom {
                 unsafe { rearm_dma(lp, rp, &CHAIN) };
             }
             FeederAction::Stop | FeederAction::Dead => {
-                // Nothing to hand over: today's `Starved` arm deliberately does
-                // not re-arm — a starved re-arm would play the zero-filled slot
-                // forever, which is what made `served` climb past the ring's 8
-                // chunks in the first diagnostic run.
+                // Nothing to hand over: the chain ended (a Tail was served,
+                // or the ring emptied with the producer done). A starve with
+                // the producer alive no longer lands here — it re-arms
+                // zero-filled silence as `Rearm` and keeps the chain alive
+                // (F3a: silence is survivable, the deadlock and stale bytes
+                // are not).
             }
         }
     }
@@ -1385,6 +1391,12 @@ mod rom {
             // period boundary can ask for one), enable_sound, clear a stale Timer1 IF,
             // register the feeder, arm_audio_chain. A prime that cannot fill a whole chunk
             // is a refusal — arming a chain with no primed buffer starts a starved run.
+            // F3a wiring, walk shape: the boot feed completed above, so the
+            // producer is done **before arming** — the chain's stop condition
+            // is the drained-ring ending (`Starved` with producer-done), the
+            // same stop this section recorded when the blind latch existed.
+            // Without the wiring a drained walk would re-arm silence forever.
+            critical_section::with(|cs| FEEDER_STATE.borrow_ref_mut(cs).producer_done = true);
             if !prime() {
                 agb::eprintln!(
                     "[tts-bench] FAIL prime — the ring could not fill a whole chunk; \
@@ -1409,13 +1421,15 @@ mod rom {
             arm_audio_chain(&mut timers, &CHAIN);
             agb::println!("[tts-bench] audio chain armed — playback running");
 
-            // The producer is done feeding, but playback is NOT: the ring still holds
-            // 4096 samples (8 periods at this rate). The stop latch stays clear so the ISR keeps
-            // serving them; it ends playback on its own once the ring drains (a Starved
-            // chunk with nothing queued), rather than being told to stop before the audio
-            // has played. Setting it here was the bug: the ISR's first read saw finished
-            // and stopped re-arming after one chunk, so the DMA ran (the log shows it) but
-            // only ~512 samples of the 4096 ever reached the FIFO.
+            // The producer is done feeding (wired above, before arming), but
+            // playback is NOT: the ring still holds 4096 samples (8 periods at
+            // this rate). The chain-ended latch stays clear so the ISR keeps
+            // serving them; it ends playback on its own once the ring drains
+            // (a `Starved` with the producer done), rather than being told to
+            // stop before the audio has played. Latching `finished` here was
+            // the historical bug: the ISR's first read saw finished and
+            // stopped re-arming after one chunk, so the DMA ran (the log shows
+            // it) but only ~512 samples of the 4096 ever reached the FIFO.
 
             // Verify against host pin. The pin for "Hello, world!" was established in
             // Step 2's host witness (streaming_deterministic_hash_pin). We synthesize
@@ -1497,11 +1511,11 @@ mod rom {
                 config.pitch
             );
 
-            // Reset ring state.
+            // Reset ring and feeder state — all of it (F3a): the session's
+            // stop condition, underflow count and Tail witness start fresh.
             critical_section::with(|cs| {
                 FEED.borrow_ref_mut(cs).reset();
-                FEEDER_STATE.borrow_ref_mut(cs).finished = false;
-                FEEDER_STATE.borrow_ref_mut(cs).served = 0;
+                *FEEDER_STATE.borrow_ref_mut(cs) = FeederState::new();
             });
 
             let mut source = ActiveBackend::new_source();
@@ -1510,13 +1524,17 @@ mod rom {
                 gfx.set_background_palette_colour(0, 0, COLOR_FAIL);
             } else {
                 let mut staging = [0i16; PULL_BATCH];
-                // The bridge's sample ledger lives in the seam (F2 extraction);
-                // `ledger.pushed` is the figure today's `total_pushed` was —
-                // booking included, give-up drops accounted exactly as before
-                // (the module docs in `tts_bench::seam` keep the fidelity notes).
+                // The bridge's sample ledger lives in the seam. Since F3a
+                // `ledger.pushed` books only bytes the ring actually took and
+                // `ledger.dropped` names a give-up loss — the `drain:` line
+                // below prints both; F1 folds them into the verdict.
                 let mut bridge = SeamLedger::default();
                 let mut pulls = 0u32;
-                let mut underflows = 0u32;
+                // Producer-side observation, not the contract's term: a pull
+                // that found the ring empty while the source still worked.
+                // The ruled underflow count is the feeder's, in
+                // FEEDER_STATE — the `drain:` line prints that one.
+                let mut ring_empty_polls = 0u32;
 
                 // C2c instrumentation: cycle counters for synthesis and bridge phases.
                 // arm_audio_chain needs a mutable timer borrow; CycleCounter also needs one.
@@ -1581,7 +1599,7 @@ mod rom {
                                     max_feed_ready = feed_ready;
                                 }
                                 if feed_ready == 0 && !source.is_finished() {
-                                    underflows += 1;
+                                    ring_empty_polls += 1;
                                 }
                                 gfx.frame().commit();
                                 continue;
@@ -1638,6 +1656,16 @@ mod rom {
                         gfx.frame().commit();
                     }
 
+                    // F3a wiring, streaming shape: the producer is done —
+                    // every byte this run will ever produce has been handed
+                    // to the paced push. From here a starved period may
+                    // legitimately end the chain. While this flag was false
+                    // the same starve was transient: the seam kept the
+                    // consumer alive on zero-filled silence and counted it.
+                    critical_section::with(|cs| {
+                        FEEDER_STATE.borrow_ref_mut(cs).producer_done = true;
+                    });
+
                     // Counter was already stopped/dropped before arming audio (album player pattern).
                     // For now, skip RTF measurement during concurrent playback — we'll measure it separately.
                     // The key fix here is that Timer1 interrupts now work, so audio should play.
@@ -1652,10 +1680,10 @@ mod rom {
                     };
 
                     agb::println!(
-                        "[tts-bench] sam-streaming: complete — {} samples pushed in {} pulls, underflows={}",
+                        "[tts-bench] sam-streaming: complete — {} samples pushed in {} pulls, ring_empty_polls={}",
                         bridge.pushed,
                         pulls,
-                        underflows
+                        ring_empty_polls
                     );
                     agb::println!(
                         "[tts-bench] sam-streaming: max_feed_ready={}/{}",
@@ -1663,12 +1691,63 @@ mod rom {
                         RING_SAMPLES
                     );
 
-                    // Wait for DMA to drain.
-                    for _ in 0..14 {
+                    // Drain to producer-done (F3a). Under the ruled contract
+                    // a full ring is the steady state, so at producer-done the
+                    // ring can hold up to its whole capacity: 16,384 samples
+                    // over 512-byte periods at ~0.7 periods per video frame
+                    // is ≈45 frames. The leash is a named bound, never an
+                    // open-ended wait (R0's rule: a loop that can only hang is
+                    // not an assertion), and `drained=no` names a run that hit
+                    // it.
+                    let mut drain_frames = 0u32;
+                    let drained = loop {
+                        let ended = critical_section::with(|cs| {
+                            FEEDER_STATE.borrow_ref(cs).finished && FEED.borrow_ref(cs).ready() == 0
+                        });
+                        if ended {
+                            break true;
+                        }
+                        if drain_frames >= 240 {
+                            break false;
+                        }
+                        drain_frames += 1;
                         gfx.frame().commit();
-                    }
+                    };
+
                     let served = critical_section::with(|cs| FEEDER_STATE.borrow_ref(cs).served);
                     agb::println!("[tts-bench] sam-streaming: feeder served {} chunks", served);
+
+                    // The F3a drain witness (TTS_PLAN.md F3a falsification):
+                    // the ruled contract's counters on one line, read after
+                    // the chain ended. `underflows` is the feeder's own count
+                    // (the contract's term); `ended=` names which
+                    // producer-done ending fired; `drained=` says the ring
+                    // emptied inside the leash. Whatever these say about RTF
+                    // is F3b/F6's input — the line's job is to be honest.
+                    let (ring_pushed, ring_consumed, ring_ready) = critical_section::with(|cs| {
+                        let feed = FEED.borrow_ref(cs);
+                        (feed.pushed(), feed.consumed(), feed.ready())
+                    });
+                    let fstate = critical_section::with(|cs| *FEEDER_STATE.borrow_ref(cs));
+                    agb::println!(
+                        "[tts-bench] sam-streaming: drain: produced={} pushed={} dropped={} \
+                         ring_pushed={} consumed={} ready={} underflows={} served={} \
+                         ended={} drained={}",
+                        bridge.produced,
+                        bridge.pushed,
+                        bridge.dropped,
+                        ring_pushed,
+                        ring_consumed,
+                        ring_ready,
+                        fstate.underflows,
+                        fstate.served,
+                        if fstate.ended_on_tail {
+                            "tail"
+                        } else {
+                            "empty-stop"
+                        },
+                        if drained { "yes" } else { "no" }
+                    );
 
                     teardown_audio();
                     gfx.set_background_palette_colour(0, 0, COLOR_PASS);
@@ -1724,11 +1803,11 @@ mod rom {
                 config.pitch
             );
 
-            // Reset ring state.
+            // Reset ring and feeder state (all of it, F3a — see the
+            // streaming section's note).
             critical_section::with(|cs| {
                 FEED.borrow_ref_mut(cs).reset();
-                FEEDER_STATE.borrow_ref_mut(cs).finished = false;
-                FEEDER_STATE.borrow_ref_mut(cs).served = 0;
+                *FEEDER_STATE.borrow_ref_mut(cs) = FeederState::new();
             });
 
             // Word-level chunks: the shape that respects the 8 KiB renderer cap and the
@@ -1865,13 +1944,25 @@ mod rom {
                     total_pushed += batch;
                 }
 
-                // --- Play: prime, arm, run until the feeder starves ---
+                // --- Play: prime, arm, run until the feeder's producer-done
+                // stop ---
                 if n == 0 || !prime() {
                     agb::eprintln!("[tts-bench] sam: FAIL prime chunk {}", idx);
                     failed = true;
                     break;
                 }
-                critical_section::with(|cs| FEEDER_STATE.borrow_ref_mut(cs).finished = false);
+                // F3a wiring, sync shape: this word's producer is done — the
+                // ring holds the whole padded word, so the session's stop is
+                // the drained-ring ending the R0 baseline recorded: periods
+                // serve the padded word whole, then a `Starved` with
+                // producer-done latches `finished`, which the wait below
+                // reads. The word is whole periods deep, so the latch never
+                // fires mid-word and no zero slot is ever handed over.
+                critical_section::with(|cs| {
+                    let mut st = FEEDER_STATE.borrow_ref_mut(cs);
+                    st.finished = false;
+                    st.producer_done = true;
+                });
                 enable_sound();
                 clear_timer1_if();
                 let mut timers = unsafe { gba.timers.all_timers() };

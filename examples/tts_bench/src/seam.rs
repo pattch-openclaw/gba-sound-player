@@ -1,36 +1,43 @@
 //! The streaming seam, extracted from the ROM so the host can falsify it.
 //!
-//! **This module is TTS_PLAN.md F2.** It reproduces, verbatim, the two loops
-//! the ROM's streaming section (`main.rs`, `backend-sam-streaming`) ran before
-//! the extraction: the feeder's one-period decision (the `Full`/`Tail`/`Starved`
-//! arms around `RingFeed::take_chunk`, `Starved → FINISHED` latch included) and
-//! the producer's paced push (free-check → one yield → spin-with-frame-commits
-//! → give-up, `total_pushed` booked even when the push was skipped — the
-//! C2.5 #4 silent loss). It is *placement*, not repair: every ROM-visible
-//! behaviour is unchanged, and the ROM stays the caller.
+//! **This module is the streaming seam: the F2 extraction, carrying the F3a
+//! contract (ruled 2026-12-31; this is the F3a PR).** F2 moved the ROM's two
+//! loops here verbatim — the feeder's one-period decision (the
+//! `Full`/`Tail`/`Starved` arms around `RingFeed::take_chunk`) and the
+//! producer's paced push — so what `tests/tts_streaming_host.rs` drives is the
+//! production code, not a copy of it; the ROM stays the caller.
 //!
-//! Why it exists: a fix PR whose red test is not in the tree first has been
-//! asserted, not falsified (TTS_PLAN.md, test-authoring rule 6). The two broken
-//! arms above lived inside the ROM binary, where `tests/tts_streaming_host.rs`
-//! could not reach them — a host test of a *copy* of today's loop would only
-//! ever prove the copy. With the seam here, F2's legs drive the production
-//! functions and fail on today's behaviour:
+//! Why it exists at all: a fix PR whose red test is not in the tree first has
+//! been asserted, not falsified (TTS_PLAN.md, test-authoring rule 6). The two
+//! broken arms lived inside the ROM binary, where the host test could not
+//! reach them, so F2 landed them failing on `main`:
 //!
-//! - `feeder_period`'s latch kills the consumer on the first transient starve
-//!   (the normal concurrent regime) — the starve leg's red;
-//! - `push_batch_paced`'s give-up drops a batch and books it — the loss leg's
-//!   red (`dropped > 0` hidden inside `pushed`).
+//! - `feeder_period`'s `Starved → finished` latch killed the consumer on the
+//!   first transient starve (the normal concurrent regime) — C2.5 #4's
+//!   deadlock, the starve leg's red;
+//! - `push_batch_paced`'s give-up dropped a batch and booked it — C2.5 #4's
+//!   silent loss, the loss leg's red (`dropped > 0` hidden inside `pushed`).
 //!
-//! **F3a** is the PR that changes the semantics of both functions to the ruled
-//! contract (starve ⇒ zero-fill, re-arm, count; full ring ⇒ suspend/resume the
-//! producer, never drop; loss reported by name, never booked) and turns those
-//! legs green. The `FeederState::producer_done` field is the wiring that
-//! contract needs (the chain stops only on producer-done): this PR declares it
-//! and the host model sets it, but **the ROM never sets it yet** — passing it
-//! `false` is byte-for-byte today's `take_chunk(…, finished = false)` call,
-//! because today's `finished` latch value reaching `take_chunk` was always
-//! `false` (the early return ran first). Wiring producer_done to the producer
-//! loop is F3a's job, not this PR's.
+//! F3a — this module's state now — is the ruled contract those legs pin:
+//!
+//! - **starve ⇒ zero-fill, re-arm, count.** A starved period with the
+//!   producer alive hands the zero-filled slot to the DMA (silence is
+//!   survivable, stale bytes are not — the ring deliberately never zeroes
+//!   its own) and counts an underflow; the chain stops only on producer-done
+//!   (a `Tail`, or the ring emptied with the producer done).
+//! - **full ring ⇒ suspend/resume the producer; never drop.** The paced push
+//!   re-offers the identical batch (rejection writes nothing — the ring's
+//!   all-or-nothing rule); the bounded give-up is a dead-consumer detector
+//!   that reports the loss by name and books nothing.
+//!
+//! `FeederState::producer_done` is the wiring the contract needs (the chain
+//! stops only on producer-done): every producer loop in `main.rs` sets it at
+//! its own producer's end — the scaffold walk before arming, the sync arm's
+//! per-word sessions, the streaming overlap loop after the last push. In the
+//! sync shape (R0's baseline) the ring holds the whole padded word at that
+//! point, so its stop remains exactly the drained-ring stop the baseline
+//! recorded; in the streaming shape producer-done is what lets every
+//! transient starve survive.
 //!
 //! Everything here is allocation-free and platform-free: the ROM supplies the
 //! critical-section access through [`FeedAccess`] and its frame commit through
@@ -48,51 +55,66 @@ pub const SPIN_LIMIT: u32 = 100;
 /// What the feeder's one-period decision left the hardware to do.
 ///
 /// The ROM maps these onto the DMA: `Rearm`/`RearmThenStop` hand the filled
-/// slot over (`rearm_dma`), `Stop`/`Dead` do not (today's `Starved` arm
-/// deliberately does not re-arm — a starved re-arm would play the zero-filled
-/// slot forever; whether that stop is *correct* is exactly what F3a settles).
+/// slot over (`rearm_dma`), `Stop`/`Dead` do not. Under the F3a contract a
+/// starved period with the producer alive **does** re-arm — onto the
+/// zero-filled slot, which is silence, not stale bytes — so the only endings
+/// that stop the chain are producer-done ones.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FeederAction {
-    /// A full chunk reached the slot: hand it to the DMA and keep going.
+    /// A chunk reached the slot — real samples (`Full`) or the ruled
+    /// contract's zero-filled silence (a starve with the producer alive):
+    /// hand it to the DMA and keep going.
     Rearm,
     /// The producer is done and a short residue reached the slot, zero-padded:
     /// hand it over once, then stop so the chain ends rather than looping on
     /// the zero tail.
     RearmThenStop,
-    /// Nothing ready and the consumer stopped (today's `Starved → finished`
-    /// latch): the slot was zero-filled but must not be re-armed.
+    /// The chain has ended — producer-done latched (a `Tail` handed over,
+    /// or the ring emptied with the producer done), or a period ran on the
+    /// already-ended chain. Nothing is taken, nothing is re-armed: the chain
+    /// stops instead of looping on the zero tail.
     Stop,
-    /// The consumer was already finished when the period ran: nothing was
-    /// taken, served, or flipped (the pre-extraction early return).
+    /// The F2-era dead-consumer shape: what the latch era's early return
+    /// gave every period after the starve that killed the consumer. The
+    /// ruled contract never returns it — an ended chain reports `Stop`, and
+    /// the starve leg pins `dead_periods == 0` ("a consumer that survived
+    /// its starves must not need dead periods"). The variant stays so that
+    /// leg keeps witnessing its absence.
     Dead,
 }
 
-/// The feeder's cross-period state — the statics today's `feeder()` read and
-/// wrote (`FINISHED`, `SERVED`), in one place.
+/// The feeder's cross-period state — the statics the ROM's `feeder()` reads
+/// and writes, in one place.
 #[derive(Debug, Clone, Copy)]
 pub struct FeederState {
-    /// The consumer's stop latch. Today one `Chunk::Starved` arms it
-    /// permanently and every later period is [`FeederAction::Dead`]; F3a
-    /// retargets it to producer-done (and `Tail`) only.
+    /// The chain-ended latch. The F3a contract sets it **only** on
+    /// producer-done endings — a `Tail`, or a `Starved` the producer can no
+    /// longer rescue — and never on a transient starve. (The latch era's
+    /// one-`Starved` arm was C2.5 #4's deadlock.)
     pub finished: bool,
-    /// Whether the *producer* is done feeding. The ROM never sets this today
-    /// (see the module docs — that is F3a's wiring); the host contract test
-    /// sets it to express when a stop is legitimate.
+    /// Whether the *producer* is done feeding — the contract's stop
+    /// condition. Every ROM producer loop wires it at its own end (see the
+    /// module docs); the host contract test sets it to express when a stop
+    /// is legitimate.
     pub producer_done: bool,
     /// Periods the feeder actually served (today's `SERVED` witness: it counts
     /// a `Starved` period too, because `take_chunk` ran and zero-filled —
     /// verbatim the pre-extraction counting).
     pub served: u32,
-    /// Starved periods that happened *while the producer was alive*. Today's
-    /// ROM counts nothing here (its doc comment promised an underflow count
-    /// the code never made); F3a's contract makes every starve counted, and
-    /// F3b declares the threshold this counter is judged against.
+    /// Starved periods that happened *while the producer was alive* — the
+    /// "count" of the ruled contract (starve ⇒ zero-fill, re-arm, count).
+    /// F3b declares the threshold this counter is judged against; until then
+    /// it is printed honestly and bounded by nothing.
     pub underflows: u32,
+    /// Whether the chain ended on the producer-done `Tail` — the ending that
+    /// hands over every byte. The ROM's `drain:` witness prints it; an ended
+    /// chain without a Tail emptied its ring on an exact-period residue
+    /// (lossless too, but it names itself differently).
+    pub ended_on_tail: bool,
 }
 
 impl FeederState {
-    /// The state a fresh playback section resets to (the pre-extraction
-    /// `FINISHED = false; SERVED = 0` statics reset).
+    /// The state a fresh playback section (or session) resets to.
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -100,19 +122,27 @@ impl FeederState {
             producer_done: false,
             served: 0,
             underflows: 0,
+            ended_on_tail: false,
         }
     }
 }
 
 /// One feeder period: take a chunk from the ring into the DMA slot and decide
-/// what the hardware does next.
+/// what the hardware does next — the ruled F3a contract, pinned by the legs
+/// in `tests/tts_streaming_host.rs`.
 ///
-/// Reproduces the pre-extraction `main.rs::feeder` decision exactly:
-/// already-finished → [`FeederAction::Dead`] with nothing touched; otherwise
-/// `take_chunk(…, finished = producer_done)` (today `producer_done` is always
-/// `false` in the ROM, matching the extraction), the serve count advances, and
-/// the verdict latches the consumer on `Starved` exactly as the
-/// `FINISHED = true` arm did.
+/// * An ended chain (`finished`, set only by producer-done endings) touches
+///   nothing: `(Starved, Stop)`.
+/// * `Full` → re-arm.
+/// * `Tail` (producer done, residue zero-padded) → hand it over once, latch
+///   the end, and record it on [`FeederState::ended_on_tail`].
+/// * `Starved` with the producer **alive** → `take_chunk` already zero-filled
+///   the slot (silence is survivable, stale bytes are not) and consumed
+///   nothing, so the ledger cannot drift: count the underflow and re-arm.
+///   The run continues — this is the normal concurrent regime, not a fault.
+/// * `Starved` with the producer **done** → the ring is empty and no more is
+///   coming (the exact-period-residue case the `Tail` cannot catch): latch
+///   the end and stop.
 ///
 /// Returns the ring's verdict alongside the action so callers (and the host
 /// legs) can witness *why* the chain stopped, not only that it did.
@@ -124,7 +154,10 @@ pub fn feeder_period<const R: usize>(
     chunk: usize,
 ) -> (Chunk, FeederAction) {
     if state.finished {
-        return (Chunk::Starved, FeederAction::Dead);
+        // The chain ended (producer-done latch). Hand over nothing — `Stop`,
+        // not the F2-era `Dead`: a stopped chain is not a killed consumer,
+        // and the starve leg pins that nothing returns `Dead` anymore.
+        return (Chunk::Starved, FeederAction::Stop);
     }
     let taken = feed.take_chunk(dst_l, dst_r, chunk, state.producer_done);
     state.served += 1;
@@ -132,14 +165,21 @@ pub fn feeder_period<const R: usize>(
         Chunk::Full => FeederAction::Rearm,
         Chunk::Tail { .. } => {
             state.finished = true;
+            state.ended_on_tail = true;
             FeederAction::RearmThenStop
         }
         Chunk::Starved => {
-            // Today's latch: one transient starve and the consumer never runs
-            // again — the C2.5 #4 deadlock. The F3a contract replaces this arm
-            // with zero-fill + re-arm + count while the producer is alive.
-            state.finished = true;
-            FeederAction::Stop
+            if state.producer_done {
+                // Empty ring, producer done: the run is over.
+                state.finished = true;
+                FeederAction::Stop
+            } else {
+                // The ruled contract's starve arm: the slot is zero-filled
+                // silence, nothing was consumed, the chain lives. Counting
+                // stays honest — F3b will judge this number, never hide it.
+                state.underflows += 1;
+                FeederAction::Rearm
+            }
         }
     };
     (taken, action)
@@ -177,30 +217,31 @@ pub enum PushOutcome {
         /// Yields spent before the batch was accepted.
         yields: u32,
     },
-    /// The batch still could not be offered after [`SPIN_LIMIT`] yields: it
-    /// was dropped. Today's seam **also books it as pushed** (see
-    /// [`SeamLedger::pushed`]) — the booked loss the F2 loss leg exists to
-    /// catch; F3a makes reporting honest and then makes this arm unreachable
-    /// against a live consumer.
+    /// The batch still could not be offered after [`SPIN_LIMIT`] yields: the
+    /// consumer is dead. The loss is reported here by name and booked
+    /// **nowhere** (F3a; the pre-extraction arm also booked it as pushed —
+    /// the concealment the loss leg exists to catch). Against a live
+    /// consumer this arm is unreachable; reaching it means a defect caught,
+    /// never an escape hatch that keeps synthesis running into a dead end.
     Dropped {
         /// Yields spent before the give-up.
         yields: u32,
     },
 }
 
-/// The producer side's sample ledger.
+/// The producer side's sample ledger — honest booking, F1's ledger law.
 ///
 /// Counting is per channel-plane byte (the ROM pushes `L = R`, so one number
-/// counts the plane). Field meanings are the contract F2 asserts; the
-/// *booking* is today's behaviour, warts verbatim:
+/// counts the plane):
 ///
-/// - [`SeamLedger::pushed`] follows the pre-extraction `total_pushed += batch`
-///   that ran **after every batch, pushed or skipped** — so against a dead
-///   consumer `pushed == produced` while the ring holds less. That equality
-///   hiding a loss is the F2 loss leg's red assertion; F3a re-targets the
-///   booking to actual pushes only.
-/// - [`SeamLedger::dropped`] is new observation, booked truthfully, read by
-///   nothing in the ROM yet (F1 puts it in the verdict).
+/// - [`SeamLedger::pushed`] counts **only bytes the ring actually took**. The
+///   pre-extraction shape (`total_pushed += batch` after every batch, pushed
+///   or skipped) made `pushed == produced` hold while the ring held less —
+///   that very equality was the concealment the loss leg exists to catch;
+///   the F3a booking makes the equality mean what it says.
+/// - [`SeamLedger::dropped`] is the reported loss; `pushed + dropped ==
+///   produced` is the invariant the loss leg pins. The ROM's `drain:` line
+///   prints it; F1 folds it into the verdict.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SeamLedger {
     /// Bytes per plane handed to the seam, ever.
@@ -219,8 +260,11 @@ pub struct SeamLedger {
 /// 2. else yield once and retry;
 /// 3. else spin — free-check, and if there is still no room, yield — until the
 ///    batch fits ([`PushOutcome::PushedAfterWait`]) or [`SPIN_LIMIT`] yields
-///    are spent, at which point the batch is dropped ([`PushOutcome::Dropped`],
-///    and today *also booked as pushed* — see [`SeamLedger::pushed`]).
+///    are spent, at which point the batch is reported lost
+///    ([`PushOutcome::Dropped`]) and **nothing is booked**: the give-up is a
+///    dead-consumer detector, not an escape hatch. (The pre-extraction arm
+///    booked the drop as a push; F3a deleted that and the loss leg keeps it
+///    deleted.)
 ///
 /// The yield closure is the ROM's `gfx.frame().commit()`: one frame of letting
 /// the DMA (and the feeder ISR feeding it) run. The host model passes a
@@ -246,9 +290,11 @@ pub fn push_batch_paced<const R: usize, A: FeedAccess<R>, Y: FnMut(&mut A)>(
         access.with(|feed| {
             // The pre-extraction shape ignored the result: the free check
             // above ran under the same access discipline, so `OutOfSpace`
-            // cannot fire and mono/stereo length is asserted above. F3a's
-            // suspension rules make the rejection observable; today it is
-            // unreachable-by-construction and the `let _` is verbatim.
+            // cannot fire and mono/stereo length is asserted above. A
+            // rejection would be a contract violation, and the legs observe
+            // rejections from outside (the pushed-ledger check at every
+            // yield); here it is unreachable-by-construction and the `let _`
+            // is verbatim.
             let _ = feed.push_bytes(bytes_l, bytes_r);
         });
         ledger.pushed += n;
@@ -280,11 +326,13 @@ pub fn push_batch_paced<const R: usize, A: FeedAccess<R>, Y: FnMut(&mut A)>(
                 ledger.pushed += n;
                 return PushOutcome::PushedAfterWait { yields };
             }
-            // The give-up: today's caller ran `total_pushed += batch` after
-            // this arm regardless, so the drop is booked as a push — the
-            // silent loss recorded in C2.5 #4. `dropped` now sees it honestly;
-            // the booking stays as-is until F3a (and the loss leg's red).
-            ledger.pushed += n;
+            // The give-up (F3a): no consumer came back within the bound, so
+            // this is loss against a dead consumer — reported by name and
+            // booked NOWHERE. The pre-extraction arm ran `ledger.pushed += n`
+            // here (the C2b `total_pushed += batch` after a skipped push),
+            // which is the concealment the loss leg exists to catch.
+            // Against a live consumer this arm is unreachable: the yields
+            // drive the real feeder, and the re-offer is the identical batch.
             ledger.dropped += n;
             return PushOutcome::Dropped { yields };
         }

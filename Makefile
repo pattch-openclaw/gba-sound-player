@@ -1066,17 +1066,19 @@ tts-test-host: toolchain-check
 # Layer 2: Streaming pipeline verification (DESIGNS.md §12)
 # Tests producer/consumer loop without actual GBA hardware
 #
-# **EXPECTED RED until F3a (TTS_PLAN.md F2, landed 2026-12-31):** two of the
-# seam-contract legs in `tests/tts_streaming_host.rs` are deliberately red on
-# `main` — `starved_drains_faster_than_fill` (the `Starved → finished` latch)
-# and `full_ring_dead_consumer_reports_loss_never_books_it` (the paced push
-# drops a batch and books it: C2.5 #4 verbatim). They fail in production code
-# (`src/seam.rs`), naming the mechanism in the panic; **F3a is the PR that
-# turns them green.** Do not "fix" the tests or make them `#[ignore]` — a red
-# contract test fixed by editing the test is the exact failure mode R0 was
-# written against. This target is not a per-push CI leg (`ci-fast` runs
-# `tts-fold-test` only); `make tts-test` rolls up the same file and is red
-# until F3a for the same reason.
+# **Green since F3a (TTS_PLAN.md — this is the PR that turned them green).**
+# The four seam-contract legs in `tests/tts_streaming_host.rs` drive the
+# production seam (`src/seam.rs`); two of them —
+# `starved_drains_faster_than_fill` (the `Starved → finished` latch) and
+# `full_ring_dead_consumer_reports_loss_never_books_it` (the paced push
+# dropped a batch and booked it) — landed deliberately red at F2 (2026-12-31)
+# and F3a turned them green by changing the seam's semantics (starve ⇒
+# zero-fill, re-arm, count; full ring ⇒ suspend/resume, never drop; loss
+# reported by name, never booked). Keep falsification working in both
+# directions: a contract leg that goes red now says *production drifted* —
+# fix the seam, never the leg. This target is not a per-push CI leg
+# (`ci-fast` runs `tts-fold-test` only); `make tts-test` rolls up the same
+# file.
 tts-test-streaming: toolchain-check
 	@mkdir -p $(GATE_NEUTRAL_CWD)
 	cd $(GATE_NEUTRAL_CWD) && \
