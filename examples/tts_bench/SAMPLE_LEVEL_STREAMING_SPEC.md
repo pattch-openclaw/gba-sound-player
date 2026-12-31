@@ -1,5 +1,24 @@
 # Sample-Level TTS Streaming Engine Specification
 
+## Status (2026-12-31)
+
+**This file is the acceptance spec of record: the criteria, pinned hashes and validation rules
+below remain authoritative. It is no longer the sequencing of record.** The single plan of
+record is [`TTS_PLAN.md`](TTS_PLAN.md), and its C2.5 follow-up ladder — **F1/F2 → F3a → F0 →
+F3b–F6 → C3 → C4** — is the order of execution. Where this file's architecture sketch or implementation
+phases disagree with what was built, what was built wins and the plan narrates it; the two
+sections marked below (Consumer API, Implementation Approach) are historical and carry notes.
+
+State on 2026-12-31: the incremental core is byte-exact against the batch pins (criteria 4 and 6
+proven host-side; corpus via its own incremental pin); the ROM seam exists and is structurally
+sound but carries its open defects (C2.5 #4 — the consumer's `Starved` latch kills a run on the
+first transient starve, and the producer's backpressure can silently drop batches); criterion 10
+is structurally tight at `SamClock` (~800 c/sample measured against 761 available) and is F0's
+problem statement, whose leg 0 prices a slower-clock fallback; criteria 1, 2, 5, 7 (on ROM), 8
+and 9 belong to C3, criterion 3 to C4. The sync baseline (R0, closed 2026-12-31) is the
+listener-verified audible reference this spec is judged against — it is not the goal, and it can
+never speak over-ring words.
+
 ## Goal
 
 Implement a **sample-level concurrent TTS synthesis engine** that enables true streaming synthesis where audio is generated incrementally at the sample/frame level, not at word or sentence boundaries. This enables novel-length audiobook playback with constant memory footprint and granular suspend/resume capability.
@@ -23,6 +42,13 @@ Previous attempts at streaming synthesis failed because:
 4. **Keep buffer full during synthesis**: When synthesis is requested, ensure the buffer has data available
 
 ### Consumer API
+
+> **Historical sketch, superseded (2026-12-31).** This trait was the 2026-12-29 design intent.
+> The built seam took a different shape: `GenericTtsBackend<R>` pulls frames from
+> `IncrementalSamRenderer` into a `RingFeed`, and the DMA feeder's `take_chunk` verdict is the
+> consumer contract (see `TTS_PLAN.md` Gap C → C1/C2, and the open C2.5 #4 seam fix, now F3a).
+> Acceptance criterion 4's "code inspection" validation reads the built seam, not this trait.
+> Kept for the requirements it encodes: non-blocking pull, suspend/resume, finishedness as state.
 
 ```rust
 /// Submit next chunk of text to synthesize
@@ -90,7 +116,13 @@ The engine must maintain:
 
 ## Implementation Approach
 
-### Phase 1: Fix Incremental Synthesis Core
+> **Historical sequence, superseded (2026-12-31).** Do not execute these phases; each heading
+> carries its status. The execution order is `TTS_PLAN.md`'s C2.5 follow-up ladder (F1/F2 →
+> **F3a** — the ruled, world-independent seam contract, turning F2's red green → **F0** —
+> concluded before the seam's numbers (F3b) are tuned → F3b–F6, tests first, F2 written red on
+> `main`), then C3 and C4.
+
+### Phase 1: Fix Incremental Synthesis Core — ✅ DONE (Gap A, commit `751b6a4`; leading-silence trim parity deferred as F5's recorded choice)
 
 Make sample-level incremental synthesis work correctly by ensuring it matches `render()` exactly:
 
@@ -99,7 +131,7 @@ Make sample-level incremental synthesis work correctly by ensuring it matches `r
 3. **Match all initialization**: Ensure phoneme preparation, frame setup, oscillator initialization match `render()` exactly
 4. **Validate against pins**: Test that incremental output hash matches batch synthesis hash for test texts
 
-### Phase 2: Add Internal Buffer Management
+### Phase 2: Add Internal Buffer Management — ✅ landed in a different shape (`OutputBuffer` + `RingFeed` + batched push; no blocking `get_audio_samples()` was built)
 
 Implement the consumer-facing API with proper buffer management:
 
@@ -109,7 +141,7 @@ Implement the consumer-facing API with proper buffer management:
 4. **Auto-refill logic**: When synthesis is requested and buffer has space, continue synthesizing
 5. **Flow control**: Handle case where consumer requests more samples than available (block or return error)
 
-### Phase 3: Text Submission Queue
+### Phase 3: Text Submission Queue — ✅ landed in a different shape (the bench feeds its fixture text up front and pushes in ring-fitting batches — Gap E; live multi-chunk `submit_text_chunk()` is unbuilt and unneeded by the current fixtures)
 
 Add support for submitting multiple text chunks while synthesis is ongoing:
 
@@ -118,7 +150,7 @@ Add support for submitting multiple text chunks while synthesis is ongoing:
 3. **Continuous synthesis**: After completing current chunk, automatically start next from queue
 4. **Completion detection**: Engine finished when queue empty AND all samples consumed
 
-### Phase 4: Suspend/Resume Support
+### Phase 4: Suspend/Resume Support — ⏳ this is the plan's C4 (after C1–C3)
 
 Enable granular pause/resume at sample level:
 
@@ -127,7 +159,7 @@ Enable granular pause/resume at sample level:
 3. **Resume API**: `start_synthesis()` clears suspend flag and continues from saved state
 4. **No audio corruption**: Resumed playback matches what would have been produced without suspension
 
-### Phase 5: Validation and Testing
+### Phase 5: Validation and Testing — ⏳ this is the plan's C3; the host legs already exist (Layers 1–2b plus the fold suite, see `TTS_PLAN.md`)
 
 Comprehensive validation against requirements:
 
@@ -377,8 +409,14 @@ This pipeline would enable fully automated regression testing for audio quality,
 
 ## Next Steps
 
-1. Review and approve this specification
-2. Implement Phase 1 (fix incremental synthesis core)
-3. Validate against batch synthesis pins before proceeding to Phase 2
-4. Continue through phases sequentially, validating each before moving to next
-5. Final manual audio validation on target hardware
+This spec carries acceptance criteria, not a sequence. The order of work is
+[`TTS_PLAN.md`](TTS_PLAN.md) → C2.5 follow-ups: **F1** (ROM-verdict honesty ledger) and **F2**
+(host ring-drain contract, written red on `main`) → **F3a** (the ruled seam contract — starve ⇒
+zero-fill, re-arm, count; full ring ⇒ suspend/resume the producer, never drop — world-independent,
+the PR that turns F2 green) → **F0** (SAM performance — concluded before the seam's *numbers* are
+tuned; leg 0 prices the slower-clock fallback first) → **F3b** (priming/ring sizing, pacing and
+the underflow threshold, declared before F6's measurement) → **F4** (byte-exact FIFO parity
+through the existing folds) → **F5** (trim-parity decision) → **F6** (clean RTF and the
+all-266-token corpus witness) → **C3** (criteria 1, 2, 5, 7, 8, 9, 10 on mGBA and hardware —
+criterion 8's final word is the listener, on the F6 witness ROM) → **C4** (criterion 3,
+listener-facing suspend/resume; the pacing form landed with F3a).
