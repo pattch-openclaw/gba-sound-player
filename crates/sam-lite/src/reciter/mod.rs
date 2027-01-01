@@ -1,26 +1,60 @@
-use alloc::vec::Vec;
 use alloc::string::String;
+use alloc::vec::Vec;
 
-/// The vendored rule tables, in upstream's serialized pattern form.
+/// The reciter's typed rule engine (F0 leg 4 PR A′, TTS_PLAN.md →
+/// "F0 leg 4 PR A′ as landed").
 ///
-/// `"(prefix(source)suffix)"` is a wire format, not a data structure: the
-/// tuple is re-parsed wherever it is used, and after F0 leg 4 PR A the
-/// convention is known in three places — the runtime `ReciterRule::new`, its
-/// const twin `first_source_char` (the bucket index), and the format itself.
-/// The `scan_equivalence` tests exist to keep those parsers provably equal.
+/// `rules.rs` stays upstream's serialized string form — `"(prefix(source)suffix)"`
+/// is the *vendoring format*, kept byte-for-byte so re-vendoring stays a clean
+/// diff (its header carries the matching note). What is no longer done is
+/// **parsing that format as part of matching**. Before this PR the convention
+/// was read in three places (the runtime `ReciterRule::new` per candidate, the
+/// const `first_source_char` twin for the bucket index, and the format note
+/// itself), and step 2 of PR A still left every bucket candidate materializing
+/// a rule — two `split_once` parses and three heap `Vec<char>` per candidate,
+/// ~46 allocations for an average input character (bucket mean 15.5, max 59).
+/// Now there is **one const parser** and one typed table:
 ///
-/// Recorded follow-up (2027-01-01, the PR A review): derive a **typed const
-/// table** right here — prefix/source/suffix as byte ranges into the pattern,
-/// parsed once at compile time; `find_matching_rule` returns `&'static Rule`
-/// and parses/allocates nothing at runtime, survivors included; the bucket
-/// index builds from the same single parser. Not an F0 lever: the reciter's
-/// entire remaining cost is 19.0 c/sample of the 699.5 synth span, so this is
-/// a code-quality PR worth ≤ ~1.2 % of the pipeline (best done before PR B,
-/// so PR B's allocator row prices the final shape). `&str` range-slicing is
-/// not const-stable on the pinned toolchain — byte ranges + runtime slicing.
-/// `rules.rs` itself stays upstream's string form (vendored data, zero
-/// re-vendor divergence; its header carries the matching note).
+/// * `TYPED_RULES` / `RULES_BUCKETED` / `CHARACTER_RULES` are built at compile
+///   time from `rules::RULES` / `rules::CHARACTER_RULES`; a malformed pattern
+///   or a prefix/suffix symbol outside the recognized vocabulary is a
+///   **compile error** naming it — the old code panicked at runtime for one
+///   shape and silently skipped another.
+/// * A `Rule` is a 56-byte POD: prefix/source/suffix as inline fixed-window
+///   byte segments (no slice can be const-built from a `&str` argument on the
+///   pinned toolchain — `Index` is not const-stable — but byte *copies* into
+///   an array are, so the rule carries its data instead of a range into the
+///   pattern). The bucket table is the same PODs stable-sorted by source first
+///   character, so a scan is a linear walk of contiguous cache-resident
+///   entries that allocates and parses nothing, survivors included.
+/// * The **text is bytes too**: `Vec<u8>` input, a 256-entry `FLAGS` table
+///   replacing the per-check 128-arm `match`, literal comparisons on bytes.
+///   Ingest maps *one char to one byte* (ASCII upper-cased in place, anything
+///   else to a single space) so the char-based semantics survive exactly: a
+///   non-ASCII char was already a flag-0 position — one output space, never a
+///   literal match, never a flagged context — and one space byte is that same
+///   flag-0 position. A 3-byte em dash stays one space; `Vec<u8>` never
+///   disagrees with `Vec<char>` about positions or lengths.
+/// * Every vendored quirk sits where it sat: the suffix `'.'` test reads
+///   `position`, not `position + 1`; the suffix `'@'` implements "voiced **or**
+///   H"; the `'C'`/`'S'`/`'T'` arm of it stays `unreachable!()`.
+///
+/// The equivalence claim ("only the representation changed") is witnessed, not
+/// asserted: `reciter::scan_equivalence` keeps the pre-leg-4 candidate walk as
+/// an oracle at every fixture position (both engines' inputs side by side),
+/// reproduces every vendored pattern from the typed table's fields, and fuzzes
+/// `text_to_phonemes` against `oracle::text_to_phonemes` — the frozen
+/// pre-refactor engine in `oracle.rs`, which shares no loop with this one.
+/// Downstream, the phoneme pins (`tts_phoneme_pins_host`) and the FIFO/audio
+/// fold pins must not move, and the mutation runs in the PR record show what
+/// reddens them.
+///
+/// `&str` range-slicing is not const-stable on the pinned toolchain; the
+/// window copy above is how the same result is got without it.
 mod rules;
+
+#[cfg(test)]
+mod oracle;
 
 #[derive(Debug)]
 pub enum ReciterError {
@@ -49,8 +83,12 @@ mod flag {
     pub const ALPHA_OR_QUOTE: CharacterFlag = 0x80; // Is alpha or '
 }
 
-// charFlags
-fn flags_for_character(character: char) -> CharacterFlag {
+// charFlags. `const` so the byte-indexed `FLAGS` table below is built from
+// this one table, not a second copy of it: the old engine called this
+// 128-arm `match` once per neighbour test, per candidate rule; the engine
+// now reads `FLAGS[byte]`, and this function survives only as the table's
+// const source.
+const fn flags_for_character(character: char) -> CharacterFlag {
     match character {
         '!' => 0x02,
         '"' => 0x02,
@@ -114,60 +152,116 @@ fn flags_for_character(character: char) -> CharacterFlag {
     }
 }
 
-fn character_rules() -> Vec<ReciterRule<'static>> {
-    // ~44 entries. The single caller builds this **once per utterance** and
-    // reuses it across the loop (F0 leg 4: it used to be rebuilt per
-    // RULESET_2 *character* — digits, punctuation — from inside the scan).
-    // A lazy build (construct on the first RULESET_2 character, so a
-    // letter-only word pays nothing) measured 2.7 c/sample cheaper but
-    // booted the sync bench ROM into a panic — see "F0 leg 4 PR A as
-    // landed", rejected-variant row — so the hoist stays eager.
-    // Avoids static mut refs which are denied in edition 2024.
-    rules::CHARACTER_RULES.iter().map(|(pattern, replacement)|
-        ReciterRule::new(pattern, replacement).unwrap_or_else(|err| {
-            panic!("Could not instantiate reciter rule for {:?} -> {:?} ({:?})", pattern, replacement, err)
-        })
-    ).collect()
+/// Byte-indexed flags. Bytes 128..=255 read 0, exactly as the `match` above
+/// returned 0 for every non-ASCII char; input bytes are < 128 by ingest
+/// (`padded_upper_bytes`), so the tail exists only to make indexing total.
+const FLAGS: [CharacterFlag; 256] = {
+    let mut table = [0u8; 256];
+    let mut byte = 0usize;
+    while byte < 128 {
+        table[byte] = flags_for_character(byte as u8 as char);
+        byte += 1;
+    }
+    table
+};
+
+/// The longest vendored pattern is 11 bytes and the longest source 9 (both
+/// pinned by `scan_equivalence::typed_table_reproduces_every_vendored_pattern`
+/// via reconstruction), so a 12-byte window carries any segment with a byte
+/// to spare. A rule pattern that outgrows it fails the const build by name —
+/// a loud compile error, not a silent truncation.
+const SEG_WINDOW: usize = 12;
+
+/// One prefix/source/suffix segment: inline bytes, length-prefixed. Prefix
+/// and suffix bytes are constrained to the rule symbol vocabulary at parse
+/// time (`is_literal_symbol` ∪ the meta set below); source bytes are literal
+/// text and are not reinterpreted.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Seg {
+    len: u8,
+    bytes: [u8; SEG_WINDOW],
 }
 
-// no_std: rule scan for a given character. 403 rules at HEAD, run once per
-// input character — so the *filter* is the cost, and F0 leg 4 moved it
-// ahead of the allocations, then ahead of the scan entirely.
-//
-// `find_matching_rule` used to loop all 403 entries and call
-// `ReciterRule::new` — two parses plus three heap `Vec<char>` — *before* the
-// first-character rejection that decides the answer for most candidates
-// (≈1,200 allocations per input character). Step 1 gated that rejection on
-// the raw pattern string; step 2 replaces the whole scan with a const-built
-// A–Z bucket index over rule sources, so a character visits only its own
-// letter's declaration-ordered slice (~15 rules on average). The row each
-// step bought is in the PR record (TTS_PLAN.md, "F0 leg 4 PR A as landed").
-//
-// Equivalence, in the two steps' terms:
-// - The old loop's candidate set for `character` was exactly the rules whose
-//   source starts with it, tested in declaration order; malformed patterns
-//   were skipped silently (`if let Ok`). `RULE_ORDER` buckets carry exactly
-//   those indices in exactly that order (`first_source_char` mirrors the
-//   identical first-'(' then first-')' split).
-// - Only A–Z characters can reach this function: RULESET_2 characters
-//   (digits, punctuation, the apostrophe) take the `character_rules` branch,
-//   flag-0 characters become spaces, and non-ALPHA_OR_QUOTE characters are
-//   refused before the scan. Every source in the table starts with a single
-//   ASCII letter A–Z; a hypothetical source outside A–Z could therefore never
-//   match in the old code either, and the index simply excludes it.
-// - Survivors run `matches()` unchanged; `ReciterRule::new` is still the
-//   single parse point (candidate materialization is what step 2 leaves in
-//   the scan — its row is what the index A/B prices).
+impl Seg {
+    fn as_slice(&self) -> &[u8] {
+        &self.bytes[..self.len as usize]
+    }
+}
 
-const N_RULES: usize = rules::RULES.len();
+const EMPTY_SEG: Seg = Seg { len: 0, bytes: [0; SEG_WINDOW] };
 
-/// The first source character of a pattern, as an A–Z bucket index — the
-/// const twin of the old scan gate. `None` means the rule cannot match any
-/// character that reaches the scan: malformed (the old code skipped those
-/// too), empty source, or a first byte outside A–Z (see the equivalence
-/// notes above: such a rule was unreachable even when the scan walked every
-/// entry).
-const fn first_source_char(pattern: &str) -> Option<usize> {
+/// A decoded rule. `source_len` is the caller's index advance — the one
+/// number the old engine took from `Vec<char>::len` per match.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Rule {
+    prefix: Seg,
+    source: Seg,
+    suffix: Seg,
+    source_len: u8,
+    target: &'static str,
+}
+
+const EMPTY_RULE: Rule = Rule {
+    prefix: EMPTY_SEG,
+    source: EMPTY_SEG,
+    suffix: EMPTY_SEG,
+    source_len: 0,
+    target: "",
+};
+
+// The rule symbol vocabulary. The meta alphabet is exactly nine punctuation
+// bytes, disjoint from the literal alphabet (A–Z and the apostrophe — every
+// byte with ALPHA_OR_QUOTE set in `flags_for_character`), so a segment byte
+// dispatches the same way the old code dispatched: flagged ⇒ literal, else
+// meta. `'%'` is a suffix meta only; a `'%'` in a prefix would have panicked
+// at runtime before and fails the const build now.
+const fn is_literal_symbol(symbol: u8) -> bool {
+    FLAGS[symbol as usize] & flag::ALPHA_OR_QUOTE != 0
+}
+
+const fn is_prefix_meta(symbol: u8) -> bool {
+    symbol == b' ' || symbol == b'#' || symbol == b'.' || symbol == b'&'
+        || symbol == b'@' || symbol == b'^' || symbol == b'+' || symbol == b':'
+}
+
+const fn is_suffix_meta(symbol: u8) -> bool {
+    is_prefix_meta(symbol) || symbol == b'%'
+}
+
+/// The single parser, part 1: copy `[lo, hi)` into a window and, for prefix
+/// and suffix segments (`validate` 1 / 2), refuse any byte outside the
+/// vocabulary for that position. `validate` 0 is a source segment: literal
+/// bytes, no reinterpretation.
+const fn seg_build(pattern: &[u8], lo: usize, hi: usize, validate: u8) -> Option<Seg> {
+    let n = hi - lo;
+    if n > SEG_WINDOW {
+        return None;
+    }
+    let mut seg = EMPTY_SEG;
+    seg.len = n as u8;
+    let mut i = 0;
+    while i < n {
+        let symbol = pattern[lo + i];
+        let known = match validate {
+            0 => true,
+            1 => is_literal_symbol(symbol) || is_prefix_meta(symbol),
+            _ => is_literal_symbol(symbol) || is_suffix_meta(symbol),
+        };
+        if !known {
+            return None;
+        }
+        seg.bytes[i] = symbol;
+        i += 1;
+    }
+    Some(seg)
+}
+
+/// The single parser: the first `'('`/first-`')'` split — the only legal
+/// reading of each vendored pattern (the invariant `rules.rs` states and the
+/// reconstruction leg pins) — into a typed `Rule`. `None` means malformed
+/// (empty source, missing parentheses, out-of-vocabulary symbol, oversized
+/// segment); every caller turns that into a compile error naming the table.
+const fn parse_rule(pattern: &'static str, target: &'static str) -> Option<Rule> {
     let bytes = pattern.as_bytes();
     let mut i = 0;
     let open = loop {
@@ -181,19 +275,63 @@ const fn first_source_char(pattern: &str) -> Option<usize> {
         if bytes[j] == b')' { break j; }
         j += 1;
     };
-    if close == open + 1 { return None; } // empty source: skipped by the old gate
-    let first = bytes[open + 1];
-    if first < b'A' || first > b'Z' { return None; }
+    if close == open + 1 { return None; } // empty source
+    let prefix = match seg_build(bytes, 0, open, 1) { Some(s) => s, None => return None };
+    let source = match seg_build(bytes, open + 1, close, 0) { Some(s) => s, None => return None };
+    let suffix = match seg_build(bytes, close + 1, bytes.len(), 2) { Some(s) => s, None => return None };
+    Some(Rule { prefix, source, suffix, source_len: (close - open - 1) as u8, target })
+}
+
+const N_RULES: usize = rules::RULES.len();
+const N_CHARACTER_RULES: usize = rules::CHARACTER_RULES.len();
+
+/// Every `RULES` entry, parsed at compile time. A `None` here is a vendored
+/// pattern this engine cannot represent at all — the old code's silent
+/// `if let Ok(rule)` skip and the old runtime `panic!` both become a compile
+/// failure that names the table and stops the build.
+const TYPED_RULES: [Rule; N_RULES] = {
+    let mut table = [EMPTY_RULE; N_RULES];
+    let mut i = 0;
+    while i < N_RULES {
+        match parse_rule(rules::RULES[i].0, rules::RULES[i].1) {
+            Some(rule) => table[i] = rule,
+            None => panic!("reciter::RULES entry is malformed or outside the rule symbol vocabulary"),
+        }
+        i += 1;
+    }
+    table
+};
+
+/// The rules that the character scan can reach, indexed by source first
+/// character: only A–Z sources are bucketable. The same reachability the
+/// pre-leg-4 walk had — a source starting outside A–Z could never match a
+/// character that reaches the scan (RULESET_2 characters take the
+/// `CHARACTER_RULES` branch, flag-0 characters become spaces, and
+/// non-ALPHA_OR_QUOTE characters are refused before the scan), so excluding
+/// one does not narrow anything that was reachable. Unlike the malformed
+/// shapes above, such a rule is *not* a compile error: it is legal vendored
+/// data that no input can name. `scan_equivalence` pins that the partition is
+/// total on the table as vendored (`RULE_STARTS[26] == N_RULES`), so the day
+/// a non-A–Z source is vendored, that leg fires by name rather than a scan
+/// quietly growing narrower.
+const fn rule_bucket(rule: &Rule) -> Option<usize> {
+    if rule.source_len == 0 {
+        return None;
+    }
+    let first = rule.source.bytes[0];
+    if first < b'A' || first > b'Z' {
+        return None;
+    }
     Some((first - b'A') as usize)
 }
 
-/// Bucket boundaries over `RULE_ORDER` (prefix sums of the bucket counts),
-/// const-built; slot 26 is the end of the last bucket.
+/// Bucket boundaries over `RULES_BUCKETED` (prefix sums of the bucket
+/// counts); slot 26 is the end of the last bucket.
 const fn rule_starts() -> [u16; 27] {
     let mut counts = [0u16; 26];
     let mut i = 0;
     while i < N_RULES {
-        if let Some(bucket) = first_source_char(rules::RULES[i].0) {
+        if let Some(bucket) = rule_bucket(&TYPED_RULES[i]) {
             counts[bucket] += 1;
         }
         i += 1;
@@ -210,77 +348,77 @@ const fn rule_starts() -> [u16; 27] {
     starts
 }
 
-/// Rule indices grouped by source first character, each bucket in declaration
-/// order (the fill walks `RULES` in order, so stability is by construction).
-const fn rule_order() -> [u16; N_RULES] {
-    let starts = rule_starts();
-    let mut next = starts;
-    let mut order = [0u16; N_RULES];
+/// The typed rules grouped by source first character, each bucket in
+/// declaration order. The fill walks `TYPED_RULES` in order and copies PODs,
+/// so stability — the property the pre-leg-4 oracle compares against — is by
+/// construction.
+const fn rules_bucketed(starts: &[u16; 27]) -> [Rule; N_RULES] {
+    let mut next = *starts;
+    let mut out = [TYPED_RULES[0]; N_RULES];
     let mut i = 0;
     while i < N_RULES {
-        if let Some(bucket) = first_source_char(rules::RULES[i].0) {
-            order[next[bucket] as usize] = i as u16;
+        if let Some(bucket) = rule_bucket(&TYPED_RULES[i]) {
+            out[next[bucket] as usize] = TYPED_RULES[i];
             next[bucket] += 1;
         }
         i += 1;
     }
-    order
+    out
 }
 
 const RULE_STARTS: [u16; 27] = rule_starts();
-const RULE_ORDER: [u16; N_RULES] = rule_order();
+const RULES_BUCKETED: [Rule; N_RULES] = rules_bucketed(&RULE_STARTS);
 
-/// The rules whose source starts with `character`, in declaration order.
-/// An empty slice for anything outside A–Z — which, per the notes above,
-/// reproduces the old scan's "no candidate matched" answer for those.
-fn rules_for_character(character: char) -> &'static [u16] {
-    let byte = character as u32;
-    if byte < b'A' as u32 || byte > b'Z' as u32 {
+/// The `RULESET_2` table (digits, punctuation, the apostrophe) as the same
+/// PODs, in declaration order. Before this PR the engine rebuilt these ~41
+/// rules × 3 `Vec`s per utterance (~123 small allocations — paid even by a
+/// letter-only word like the sync bench's "Hello", and the reason the
+/// eager/lazy hoist question was boot-margin-sensitive at all). Now it is
+/// `.rodata`: zero build cost per call, zero allocations, so there is no
+/// eager-vs-lazily question left to be sensitive about.
+const CHARACTER_RULES: [Rule; N_CHARACTER_RULES] = {
+    let mut table = [EMPTY_RULE; N_CHARACTER_RULES];
+    let mut i = 0;
+    while i < N_CHARACTER_RULES {
+        match parse_rule(rules::CHARACTER_RULES[i].0, rules::CHARACTER_RULES[i].1) {
+            Some(rule) => table[i] = rule,
+            None => panic!("reciter::CHARACTER_RULES entry is malformed or outside the rule symbol vocabulary"),
+        }
+        i += 1;
+    }
+    table
+};
+
+/// The rules whose source starts with `character`, in declaration order, as
+/// `&'static` PODs — parsing and allocation are gone from the scan, survivors
+/// included (PR A left those for the survivors; this removes them).
+/// An empty slice for anything outside A–Z, which reproduces the old scan's
+/// "no candidate matched" answer for those (see `rule_bucket` above).
+fn rules_for_character(character: u8) -> &'static [Rule] {
+    if character < b'A' || character > b'Z' {
         return &[];
     }
-    let k = (byte - b'A' as u32) as usize;
-    &RULE_ORDER[RULE_STARTS[k] as usize..RULE_STARTS[k + 1] as usize]
+    let k = (character - b'A') as usize;
+    &RULES_BUCKETED[RULE_STARTS[k] as usize..RULE_STARTS[k + 1] as usize]
 }
 
-fn find_matching_rule(input: &[char], index: usize, character: char) -> Option<ReciterRule<'static>> {
-    for &rule_index in rules_for_character(character) {
-        let (pattern, replacement) = rules::RULES[rule_index as usize];
-        if let Ok(rule) = ReciterRule::new(pattern, replacement) {
-            debug_assert_eq!(rule.source.first(), Some(&character));
-            if rule.matches(input, index) {
-                return Some(rule);
-            }
+fn find_matching_rule(input: &[u8], index: usize, character: u8) -> Option<&'static Rule> {
+    for rule in rules_for_character(character) {
+        debug_assert_eq!(rule.source.as_slice().first(), Some(&character));
+        if rule.matches(input, index) {
+            return Some(rule);
         }
     }
     None
 }
 
-struct ReciterRule<'a> {
-    prefix: Vec<char>,
-    source: Vec<char>,
-    suffix: Vec<char>,
-    target: &'a str
-}
-
-impl<'a> ReciterRule<'a> {
-    fn new(pattern: &'a str, replacement: &'a str) -> Result<Self, ReciterError> {
-        let (prefix, rest) = pattern.split_once('(').ok_or(ReciterError::MissingOpenParenthesis)?;
-        let (source, suffix) = rest.split_once(')').ok_or(ReciterError::MissingCloseParenthesis)?;
-
-        Ok(Self {
-            prefix: prefix.chars().collect(),
-            source: source.chars().collect(),
-            suffix: suffix.chars().collect(),
-            target: replacement
-        })
-    }
-
-    fn check_prefix(&self, text: &[char], position: usize) -> bool {
+impl Rule {
+    fn check_prefix(&self, text: &[u8], position: usize) -> bool {
         let mut position = position;
 
-        for rule_character in self.prefix.iter().rev() {
-            if has_flags(*rule_character, flag::ALPHA_OR_QUOTE) {
-                if position == 0 || text[position - 1] != *rule_character {
+        for &rule_symbol in self.prefix.as_slice().iter().rev() {
+            if is_literal_symbol(rule_symbol) {
+                if position == 0 || text[position - 1] != rule_symbol {
                     // Rule char does not match.
                     return false;
                 }
@@ -289,9 +427,9 @@ impl<'a> ReciterRule<'a> {
                 continue;
             }
 
-            match rule_character {
+            match rule_symbol {
                 // '' - previous char must not be alpha or quotation mark.
-                ' ' => {
+                b' ' => {
                     if position >= 1 && !has_flags_at(text, position - 1, flag::ALPHA_OR_QUOTE) {
                         position -= 1;
                     } else {
@@ -300,7 +438,7 @@ impl<'a> ReciterRule<'a> {
                 },
 
                 // '#' - previous char must be a vowel or Y.
-                '#' => {
+                b'#' => {
                     if position >= 1 && has_flags_at(text, position - 1, flag::VOWEL_OR_Y) {
                         position -= 1;
                     } else {
@@ -309,7 +447,7 @@ impl<'a> ReciterRule<'a> {
                 },
 
                 // '.' - unknown?
-                '.' => {
+                b'.' => {
                     // Contrary to the use of 0x08 in the suffix, this one is actually used in
                     // the test set.
                     if position >= 1 && has_flags_at(text, position - 1, flag::OXO8) {
@@ -321,14 +459,14 @@ impl<'a> ReciterRule<'a> {
 
                 // '&' - previous char must be a dipthong or previous chars must be 'CH' or 'SH'
                 #[allow(clippy::if_same_then_else)]
-                '&' => {
+                b'&' => {
                     if position >= 1 && has_flags_at(text, position - 1, flag::DIPTHONG) {
                         // Dipthong
                         position -= 1;
-                    } else if position >= 2 && text[position - 2] == 'C' && text[position - 1] == 'H' {
+                    } else if position >= 2 && text[position - 2] == b'C' && text[position - 1] == b'H' {
                         // CH
                         position -= 2;
-                    } else if position >= 2 && text[position - 2] == 'S' && text[position - 1] == 'H' {
+                    } else if position >= 2 && text[position - 2] == b'S' && text[position - 1] == b'H' {
                         // SH
                         position -= 2;
                     } else {
@@ -337,7 +475,7 @@ impl<'a> ReciterRule<'a> {
                 },
 
                 // '@' - previous char must be voiced and not 'H'.
-                '@' => {
+                b'@' => {
                     if position >= 1 && has_flags_at(text, position - 1, flag::VOICED) {
                         // Voiced
                         position -= 1;
@@ -350,7 +488,7 @@ impl<'a> ReciterRule<'a> {
                 },
 
                 // '^' - previous char must be a consonant.
-                '^' => {
+                b'^' => {
                     if position >= 1 && has_flags_at(text, position - 1, flag::CONSONANT) {
                         position -= 1;
                     } else {
@@ -359,8 +497,8 @@ impl<'a> ReciterRule<'a> {
                 },
 
                 // '+' - previous char must be either 'E', 'I' or 'Y'.
-                '+' => {
-                    if position >= 1 && (text[position - 1] == 'E' || text[position - 1] == 'I' || text[position - 1] == 'Y') {
+                b'+' => {
+                    if position >= 1 && (text[position - 1] == b'E' || text[position - 1] == b'I' || text[position - 1] == b'Y') {
                         position -= 1;
                     } else {
                         return false;
@@ -368,26 +506,30 @@ impl<'a> ReciterRule<'a> {
                 },
 
                 // ':' - walk left in input position until we hit a non consonant or begin of string.
-                ':' => {
+                b':' => {
                     while position >= 1 && has_flags_at(text, position - 1, flag::CONSONANT) {
                         position -= 1;
                     }
                 },
 
-                _ => panic!("Unrecognized rule prefix character {:?}", rule_character)
+                // Unreachable by construction: `parse_rule` validates every
+                // prefix byte against this vocabulary at compile time, so a
+                // symbol the old code would have panicked on fails the build
+                // instead. The arm stays as the statement of that fact.
+                _ => panic!("Unrecognized rule prefix character {:?}", rule_symbol as char)
             };
         }
 
         true
     }
 
-    fn check_suffix(&self, text: &[char], position: usize) -> bool {
+    fn check_suffix(&self, text: &[u8], position: usize) -> bool {
         let mut position = position;
 
-        for rule_character in &self.suffix {
+        for &rule_symbol in self.suffix.as_slice().iter() {
             // do we have to handle the byte specially?
-            if has_flags(*rule_character, flag::ALPHA_OR_QUOTE) {
-                if position + 1 >= text.len() || text[position + 1] != *rule_character {
+            if is_literal_symbol(rule_symbol) {
+                if position + 1 >= text.len() || text[position + 1] != rule_symbol {
                     return false;
                 }
 
@@ -396,9 +538,9 @@ impl<'a> ReciterRule<'a> {
             }
 
             // pos37226:
-            match rule_character {
+            match rule_symbol {
                 // ' ' - next char must not be alpha or quotation mark.
-                ' ' => {
+                b' ' => {
                     if position + 1 < text.len() && !has_flags_at(text, position + 1, flag::ALPHA_OR_QUOTE) {
                         position += 1;
                     } else {
@@ -407,7 +549,7 @@ impl<'a> ReciterRule<'a> {
                 },
 
                 // '#' - next char must be a vowel or Y.
-                '#' => {
+                b'#' => {
                     if position + 1 < text.len() && has_flags_at(text, position + 1, flag::VOWEL_OR_Y) {
                         position += 1;
                     } else {
@@ -416,9 +558,11 @@ impl<'a> ReciterRule<'a> {
                 },
 
                 // '.' - unknown?
-                '.' => {
+                b'.' => {
                     // Note: this code is never triggered in the test suite. Does it have a
-                    // function?
+                    // function? (The read of `position` rather than
+                    // `position + 1` is the upstream quirk, kept verbatim —
+                    // the equivalence oracle is right there in `oracle.rs`.)
                     if position + 1 < text.len() && has_flags_at(text, position, flag::OXO8) {
                         position += 1;
                     } else {
@@ -428,14 +572,14 @@ impl<'a> ReciterRule<'a> {
 
                 // '&' - next char must be a dipthong or next chars must be 'HC' or 'HS'
                 #[allow(clippy::if_same_then_else)]
-                '&' => {
+                b'&' => {
                     if position + 1 < text.len() && has_flags_at(text, position + 1, flag::DIPTHONG) {
                         // Character is dipthong
                         position += 1;
-                    } else if position + 2 < text.len() && text[position + 1] == 'H' && text[position + 2] == 'C' {
+                    } else if position + 2 < text.len() && text[position + 1] == b'H' && text[position + 2] == b'C' {
                         // HC
                         position += 2;
-                    } else if position + 2 < text.len() && text[position + 1] == 'H' && text[position + 2] == 'S' {
+                    } else if position + 2 < text.len() && text[position + 1] == b'H' && text[position + 2] == b'S' {
                         // HS
                         position += 2;
                     } else {
@@ -445,26 +589,26 @@ impl<'a> ReciterRule<'a> {
 
                 // '@' - next char must be voiced and not 'H'.
                 #[allow(clippy::if_same_then_else)]
-                '@' => {
+                b'@' => {
                     // Note, in the original source, the comment for this character says
                     // "voiced and not H", but the original code implements "voiced or H".
                     if position + 1 < text.len() && has_flags_at(text, position + 1, flag::VOICED) {
                         // Voiced character
                         position += 1;
-                    } else if position + 1 < text.len() && text[position + 1] == 'H' {
+                    } else if position + 1 < text.len() && text[position + 1] == b'H' {
                         // H
                         position += 1;
-                    } else if position + 1 < text.len() && (text[position + 1] == 'C' || text[position + 1] == 'S' || text[position + 1] == 'T') {
+                    } else if position + 1 < text.len() && (text[position + 1] == b'C' || text[position + 1] == b'S' || text[position + 1] == b'T') {
                         // C, S, or T
                         // FIXME: This is illogical and can never be reached. Bug in original code? reciter.c:489 (pos37367)
-                        unreachable!("Should not be reachable for input character {:?}, bug in original code?", text[position + 1]);
+                        unreachable!("Should not be reachable for input character {:?}, bug in original code?", text[position + 1] as char);
                     } else {
                         return false;
                     }
                 },
 
                 // '^' - next char must be a consonant.
-                '^' => {
+                b'^' => {
                     if position + 1 < text.len() && has_flags_at(text, position + 1, flag::CONSONANT) {
                         position += 1;
                     } else {
@@ -473,8 +617,8 @@ impl<'a> ReciterRule<'a> {
                 },
 
                 // '+' - next char must be either 'E', 'I' or 'Y'.
-                '+' => {
-                    if position + 1 < text.len() && (text[position + 1] == 'E' || text[position + 1] == 'I' || text[position + 1] == 'Y') {
+                b'+' => {
+                    if position + 1 < text.len() && (text[position + 1] == b'E' || text[position + 1] == b'I' || text[position + 1] == b'Y') {
                         position += 1;
                     } else {
                         return false;
@@ -482,7 +626,7 @@ impl<'a> ReciterRule<'a> {
                 },
 
                 // ':' - walk right in input position until we hit a non consonant.
-                ':' => {
+                b':' => {
                     while position + 1 < text.len() && has_flags_at(text, position + 1, flag::CONSONANT) {
                         position += 1;
                     }
@@ -495,20 +639,20 @@ impl<'a> ReciterRule<'a> {
                    - 'EFUL'
                    - 'ELY'
                    */
-                '%' => {
-                    if position + 3 < text.len() && text[position + 1] == 'I' && text[position + 2] == 'N' && text[position + 3] == 'G' {
+                b'%' => {
+                    if position + 3 < text.len() && text[position + 1] == b'I' && text[position + 2] == b'N' && text[position + 3] == b'G' {
                         // ING
                         position += 3;
-                    } else if position + 1 < text.len() && text[position + 1] == 'E' && (position + 2 >= text.len() || !has_flags_at(text, position + 2, flag::ALPHA_OR_QUOTE)) {
+                    } else if position + 1 < text.len() && text[position + 1] == b'E' && (position + 2 >= text.len() || !has_flags_at(text, position + 2, flag::ALPHA_OR_QUOTE)) {
                         // E not followed by alpha or quote
                         position += 1;
-                    } else if position + 2 < text.len() && text[position + 1] == 'E' && (text[position + 2] == 'R' || text[position + 2] == 'S' || text[position + 2] == 'D') {
+                    } else if position + 2 < text.len() && text[position + 1] == b'E' && (text[position + 2] == b'R' || text[position + 2] == b'S' || text[position + 2] == b'D') {
                         // ER, ES, or ED
                         position += 2;
-                    } else if position + 3 < text.len() && text[position + 1] == 'E' && text[position + 2] == 'L' && text[position + 3] == 'Y' {
+                    } else if position + 3 < text.len() && text[position + 1] == b'E' && text[position + 2] == b'L' && text[position + 3] == b'Y' {
                         // ELY
                         position += 3;
-                    } else if position + 4 < text.len() && text[position + 1] == 'E' && text[position + 2] == 'F' && text[position + 3] == 'U' && text[position + 4] == 'L' {
+                    } else if position + 4 < text.len() && text[position + 1] == b'E' && text[position + 2] == b'F' && text[position + 3] == b'U' && text[position + 4] == b'L' {
                         // EFUL
                         position += 4;
                     } else {
@@ -516,16 +660,17 @@ impl<'a> ReciterRule<'a> {
                     }
                 },
 
-                _ => panic!("Unrecognized rule suffix character {:?}", rule_character)
+                // Unreachable by construction — see `check_prefix`.
+                _ => panic!("Unrecognized rule suffix character {:?}", rule_symbol as char)
             };
         }
 
         true
     }
 
-    fn matches(&self, text: &[char], position: usize) -> bool {
+    fn matches(&self, text: &[u8], position: usize) -> bool {
         // Check if the source matches
-        if !text[position..].starts_with(&self.source) {
+        if !text[position..].starts_with(self.source.as_slice()) {
             return false;
         }
 
@@ -535,7 +680,7 @@ impl<'a> ReciterRule<'a> {
         }
 
         // Check if the suffix matches
-        if !self.check_suffix(text, position + (self.source.len() - 1)) {
+        if !self.check_suffix(text, position + (self.source_len as usize - 1)) {
             return false;
         }
 
@@ -543,31 +688,38 @@ impl<'a> ReciterRule<'a> {
     }
 }
 
-fn has_flags(character: char, flag: CharacterFlag) -> bool {
-    flags_for_character(character) & flag != 0
+fn has_flags_at(text: &[u8], position: usize, flag: CharacterFlag) -> bool {
+    FLAGS[text[position] as usize] & flag != 0
 }
 
-fn has_flags_at(text: &[char], position: usize, flag: CharacterFlag) -> bool {
-    flags_for_character(text[position]) & flag != 0
+/// Upper-case ASCII ingest: **one element per character**, padded with spaces
+/// so the ends have word boundaries. ASCII chars are upper-cased in place;
+/// every other char becomes a single space byte. That mapping is exactly
+/// behaviour-preserving, not approximately: a non-ASCII char had flags 0 in
+/// the old `Vec<char>` input, which meant one output space, never a literal
+/// match and never a flagged context — and one space byte is the same
+/// flag-0 element. Positions and lengths therefore never disagree with the
+/// char-based engine (a 3-byte em dash contributes one space either way, and
+/// the corpus phoneme pin — which is full of em dashes — is where that is
+/// falsified if it is false). `scan_equivalence::ingest_maps_one_byte_per_character`
+/// pins the shape; the fuzz leg pins the semantics.
+pub(crate) fn padded_upper_bytes(text: &str) -> Vec<u8> {
+    let mut input: Vec<u8> = Vec::with_capacity(text.len() + 2);
+    input.push(b' ');
+    input.extend(text.chars().map(|c| if c.is_ascii() {
+        c.to_ascii_uppercase() as u8
+    } else {
+        b' '
+    }));
+    input.push(b' ');
+    input
 }
 
 /// Convert the input text to a representation using phonemes.
 pub fn text_to_phonemes(text: &str) -> Result<String, ReciterError> {
     let mut output = String::new();
 
-    // Pad the input string with spaces so the ends have word boundaries.
-    // Upper-casing is folded into the char collection: `to_ascii_uppercase()`
-    // first was a full intermediate String per utterance (F0 leg 4 — per-call
-    // churn, same family as the rule-materialization hoist).
-    let mut input: Vec<char> = Vec::with_capacity(text.len() + 2);
-    input.push(' ');
-    input.extend(text.chars().map(|c| c.to_ascii_uppercase()));
-    input.push(' ');
-
-    // Built once per utterance and reused: the rules are pure const data, so
-    // rebuilding them per RULESET_2 character (the old call site, inside the
-    // loop below) was pure allocation churn on digit/punctuation-heavy text.
-    let cr = character_rules();
+    let input = padded_upper_bytes(text);
 
     let mut index = 0;
 
@@ -577,24 +729,24 @@ pub fn text_to_phonemes(text: &str) -> Result<String, ReciterError> {
         let character = input[index];
 
         // Check for "." not followed by a number
-        if character == '.' && (index + 1 >= input.len() || !has_flags_at(&input, index + 1, flag::NUMERIC)) {
-            output += ".";
+        if character == b'.' && (index + 1 >= input.len() || FLAGS[input[index + 1] as usize] & flag::NUMERIC == 0) {
+            output.push('.');
             index += 1;
             continue;
         }
 
         // Replace characters without flags with spaces
-        if flags_for_character(character) == 0 {
-            output += " ";
+        if FLAGS[character as usize] == 0 {
+            output.push(' ');
             index += 1;
             continue;
         }
 
         // Apply character rules if the rule set 2 flag is set
-        if has_flags(character, flag::RULESET_2) {
-            if let Some(rule) = cr.iter().find(|rule| rule.matches(&input, index)) {
-                index += rule.source.len();
-                output += rule.target;
+        if FLAGS[character as usize] & flag::RULESET_2 != 0 {
+            if let Some(rule) = CHARACTER_RULES.iter().find(|rule| rule.matches(&input, index)) {
+                index += rule.source_len as usize;
+                output.push_str(rule.target);
             } else {
                 return Err(ReciterError::NoMatchingCharacterRuleFoundAtIndex(index));
             }
@@ -603,18 +755,20 @@ pub fn text_to_phonemes(text: &str) -> Result<String, ReciterError> {
         }
 
         // Non-alpha or quote characters should be covered by rule set 2
-        if !has_flags(character, flag::ALPHA_OR_QUOTE) {
+        if FLAGS[character as usize] & flag::ALPHA_OR_QUOTE == 0 {
             return Err(ReciterError::BadPunctuation);
         }
 
         // Find and apply the first matching rule that has the character as its starting character
         match find_matching_rule(&input, index, character) {
             Some(rule) => {
-                index += rule.source.len();
-                output += rule.target;
+                index += rule.source_len as usize;
+                output.push_str(rule.target);
             }
             None => {
-                return Err(ReciterError::NoRulesForCharacter(character));
+                // Input is ASCII by ingest, so the byte-to-char round trip is
+                // exact and the error carries the same char it always did.
+                return Err(ReciterError::NoRulesForCharacter(character as char));
             }
         }
     }
@@ -629,102 +783,231 @@ pub fn text_to_phonemes(text: &str) -> Result<String, ReciterError> {
 
 #[cfg(test)]
 mod scan_equivalence {
+    use alloc::format;
+
     use super::*;
+    use super::oracle;
 
-    /// The pre-F0-leg-4 scan, verbatim in its candidate semantics: walk every
-    /// rule in declaration order, materialize first, gate second
-    /// (`!source.is_empty() && source[0] == character`), `matches()` third.
-    /// This is deliberately an *oracle*, not a re-implementation of the new
-    /// bucket scan — the new path is index-based and shares no loop with this
-    /// one (test-authoring rule 4: an oracle that duplicates the loop agrees
-    /// with itself).
-    fn find_matching_rule_pre_leg4(
-        input: &[char],
-        index: usize,
-        character: char,
-    ) -> Option<(&'static str, usize)> {
-        for (pattern, replacement) in rules::RULES {
-            if let Ok(rule) = ReciterRule::new(pattern, replacement) {
-                if !rule.source.is_empty()
-                    && rule.source[0] == character
-                    && rule.matches(input, index)
-                {
-                    // The consumed length travels with the target: two rules
-                    // sharing a target must not mask a source-length
-                    // divergence (a matched rule also advances `index` by
-                    // `source.len()` in the caller).
-                    return Some((rule.target, rule.source.len()));
-                }
-            }
-        }
-        None
-    }
-
-    fn padded_upper(text: &str) -> Vec<char> {
-        let mut input: Vec<char> = Vec::with_capacity(text.len() + 2);
-        input.push(' ');
-        input.extend(text.chars().map(|c| c.to_ascii_uppercase()));
-        input.push(' ');
-        input
-    }
-
-    /// The fixtures are the ones the text→phoneme canon pins bench-side
-    /// (hello / sentence / the arm-picker) plus a letter-completeness probe:
-    /// every A–Z character hits the scan at least once, so the bucket table
-    /// is exercised for all 26 letters.
+    /// The fixtures the PR A record pins bench-side (hello / sentence / the
+    /// arm-picker / the letter-completeness probe) plus the ingest fixture —
+    /// non-ASCII characters, which exist on the old side as chars (flag 0)
+    /// and on the new side as space bytes, so every position tests the
+    /// mapping as well as the scan. Every A–Z character hits the scan at
+    /// least once, so the bucket table is exercised for all 26 letters.
     const FIXTURES: &[&str] = &[
         "Hello",
         "Call me Ishmael.",
         "The CHILDREN sang 3 songs; people's (fine!) - 100TH time?",
         "QI ZJAX WEEK VEX JOG KUFY BOX GAZEMPH",
+        "Naïve—café's \u{201c}quoted\u{201d} \u{1f642} 3 items.",
     ];
 
+    /// The pre-leg-4 walk (from `oracle.rs`: materialize-first over every
+    /// rule) against the typed bucket scan, at every position of every
+    /// fixture, on each side's own input representation. The oracle shares
+    /// no loop with the implementation under test (test-authoring rule 4).
     #[test]
     fn bucket_scan_matches_the_pre_leg4_gate_on_every_position() {
         for fixture in FIXTURES {
-            let input = padded_upper(fixture);
+            let legacy_input = oracle::padded_upper(fixture);
+            let input = padded_upper_bytes(fixture);
+            assert_eq!(legacy_input.len(), input.len(), "position count diverged for {fixture:?}");
             for index in 0..input.len() {
-                let character = input[index];
-                let old = find_matching_rule_pre_leg4(&input, index, character);
-                let new = super::find_matching_rule(&input, index, character)
-                    .map(|r| (r.target, r.source.len()));
+                let old = oracle::find_matching_rule_pre_leg4(&legacy_input, index, legacy_input[index]);
+                let new = find_matching_rule(&input, index, input[index])
+                    .map(|r| (r.target, r.source_len as usize));
                 assert_eq!(
                     old,
                     new,
-                    "divergence at fixture {fixture:?} index {index} character {character:?}"
+                    "divergence at fixture {fixture:?} index {index}"
                 );
             }
         }
     }
 
+    /// Every rule at HEAD is bucketable: the prefix sum ends at the full
+    /// table, each rule lands in exactly one bucket, in declaration order,
+    /// under a letter that its own source starts with. A future rule the
+    /// index cannot represent breaks this leg — the honest place to notice
+    /// is here, not in a silently narrower scan.
     #[test]
     fn buckets_partition_the_table_in_declaration_order() {
-        // Every rule at HEAD is bucketable: the prefix sum ends at the full
-        // table. A future rule with a malformed pattern or a source outside
-        // A–Z breaks this leg — the honest place to notice is here, not in a
-        // silently narrower scan.
+        // Totals: the prefix sum ends at the full table, so nothing is excluded.
         assert_eq!(super::RULE_STARTS[26] as usize, N_RULES);
-        let mut seen = [false; N_RULES];
+        let mut covered = 0usize;
         for k in 0..26 {
-            let letter = (b'A' + k as u8) as char;
-            let bucket = super::rules_for_character(letter);
-            let mut previous = None;
-            for &i in bucket {
-                assert!(!seen[i as usize], "rule {i} in two buckets");
-                seen[i as usize] = true;
+            let letter = b'A' + k as u8;
+            let bucket = rules_for_character(letter);
+            let mut previous: Option<usize> = None;
+            for rule in bucket {
+                // Membership: every rule in a bucket starts with that letter.
+                assert_eq!(rule.source.as_slice().first(), Some(&letter),
+                    "a rule in the {} bucket does not start with {}",
+                    letter as char, letter as char);
+                // Order: declaration index (exact — the duplicate leg below
+                // pins that every rule is its own identity).
+                let at = TYPED_RULES.iter().position(|r| r == rule)
+                    .expect("a bucketed rule must exist in the declaration-ordered table");
                 if let Some(p) = previous {
-                    assert!(p < i, "bucket for {letter} is not declaration-ordered");
+                    assert!(p < at, "bucket for {} is not declaration-ordered", letter as char);
                 }
-                previous = Some(i);
-                // Membership agrees with the old gate, rule by rule.
-                let (pattern, _) = rules::RULES[i as usize];
-                let Ok(rule) = ReciterRule::new(pattern, "") else {
-                    panic!("bucketed rule {i} must parse");
-                };
-                assert_eq!(rule.source.first(), Some(&letter));
+                previous = Some(at);
+                covered += 1;
             }
         }
-        assert!(seen.iter().all(|s| *s), "some rule is in no bucket");
+        // Coverage exactly once: the bucket slices tile `RULES_BUCKETED` by
+        // `RULE_STARTS` construction, the sum says every slot is inside a
+        // bucket, and the const fill places each declaration exactly once.
+        assert_eq!(covered, N_RULES, "buckets do not cover the table exactly once");
+        // The ordering leg's identity claim needs no exact duplicates; the
+        // table as vendored has none. This fires by name if that ever stops
+        // being true, rather than letting the order check go vacuous.
+        for i in 0..N_RULES {
+            for j in (i + 1)..N_RULES {
+                assert_ne!(TYPED_RULES[i], TYPED_RULES[j], "RULES entries {i} and {j} are exact duplicates");
+            }
+        }
+    }
+
+    /// The compile-time conversion, checked per rule: reconstructing
+    /// `prefix + "(" + source + ")" + suffix` from the typed table's fields
+    /// must reproduce the vendored pattern, for **every** entry of both
+    /// tables — and the source lengths must match what the table says. This
+    /// is the leg that answers "arbitrary input *rules* are converted
+    /// correctly": the parse happens at compile time, and this pins that the
+    /// compile-time result is exactly the vendored input, one rule at a time.
+    /// Also pins the window bound (max pattern/source length) indirectly: an
+    /// oversized segment fails the const build before this leg ever runs, and
+    /// a truncated one reddens it.
+    #[test]
+    fn typed_table_reproduces_every_vendored_pattern() {
+        // The size the landing record quotes (13 B segments × 3 + len byte +
+        // a fat `&str` target, align 8 → 56).
+        assert_eq!(core::mem::size_of::<Rule>(), 56, "the POD size the PR record quotes changed");
+        for (i, rule) in TYPED_RULES.iter().enumerate() {
+            let rebuilt = format!(
+                "{}({}){}",
+                core::str::from_utf8(rule.prefix.as_slice()).unwrap(),
+                core::str::from_utf8(rule.source.as_slice()).unwrap(),
+                core::str::from_utf8(rule.suffix.as_slice()).unwrap(),
+            );
+            assert_eq!(rebuilt, rules::RULES[i].0, "typed RULES entry {i} does not reconstruct");
+            assert_eq!(rule.source_len as usize, rule.source.as_slice().len(), "source_len drift at RULES {i}");
+            assert_eq!(rule.target, rules::RULES[i].1, "target drift at RULES {i}");
+        }
+        for (i, rule) in CHARACTER_RULES.iter().enumerate() {
+            let rebuilt = format!(
+                "{}({}){}",
+                core::str::from_utf8(rule.prefix.as_slice()).unwrap(),
+                core::str::from_utf8(rule.source.as_slice()).unwrap(),
+                core::str::from_utf8(rule.suffix.as_slice()).unwrap(),
+            );
+            assert_eq!(rebuilt, rules::CHARACTER_RULES[i].0, "typed CHARACTER_RULES entry {i} does not reconstruct");
+            assert_eq!(rule.source_len as usize, rule.source.as_slice().len(), "source_len drift at CHARACTER_RULES {i}");
+            assert_eq!(rule.target, rules::CHARACTER_RULES[i].1, "target drift at CHARACTER_RULES {i}");
+        }
+        // The vendored shape the parser assumes: first '(' then first ')'.
+        // (Patterns may contain ')' only as the split point and '(' nowhere
+        // else; reconstruction above would fail loudly otherwise — this leg
+        // just names the max sizes the window assumes.)
+        let max_pattern = rules::RULES.iter().chain(rules::CHARACTER_RULES.iter())
+            .map(|(p, _)| p.len()).max().unwrap();
+        assert!(max_pattern <= SEG_WINDOW + 2, "a pattern outgrew the documented window ({max_pattern} > {SEG_WINDOW}+2)");
+    }
+
+    /// The ingest mapping itself: one element per character, ASCII
+    /// upper-cased in place, everything else exactly one space — pads
+    /// included. Written out by hand so the mapping is asserted, not echoed
+    /// from the implementation.
+    #[test]
+    fn ingest_maps_one_byte_per_character() {
+        assert_eq!(padded_upper_bytes("a\u{2014}\u{e9}B "), *b" A  B  ");
+        assert_eq!(padded_upper_bytes(""), *b"  ");
+        assert_eq!(padded_upper_bytes("\u{1f642}"), *b"   ");
+    }
+
+    /// Error identity for the fuzz comparison: variant tag plus payload.
+    /// The payload indices are small (the fuzz texts are short), so the
+    /// `as u32` round trip cannot truncate within this suite.
+    fn err_kind(error: &ReciterError) -> (u8, u32) {
+        match error {
+            ReciterError::BadPunctuation => (1, 0),
+            ReciterError::MissingOpenParenthesis => (2, 0),
+            ReciterError::MissingCloseParenthesis => (3, 0),
+            ReciterError::NoRulesForCharacter(c) => (4, *c as u32),
+            ReciterError::NoMatchingRuleFoundAtIndex(i) => (5, *i as u32),
+            ReciterError::NoMatchingCharacterRuleFoundAtIndex(i) => (6, *i as u32),
+        }
+    }
+
+    fn assert_same_outcome(fixture: &str, old: &str, new: &str) {
+        assert_eq!(old, new, "phoneme divergence on {fixture:?}");
+    }
+
+    /// End-to-end equivalence on the fixtures, errors included: the oracle is
+    /// the frozen `ee0f4c8` engine (`oracle.rs`) with its char input, its
+    /// string-parsing rules, its eager `character_rules()` — nothing shared
+    /// with this module but the vendored data and the error type.
+    #[test]
+    fn text_to_phonemes_matches_the_legacy_engine_on_fixtures() {
+        for fixture in FIXTURES {
+            let old = oracle::text_to_phonemes(fixture);
+            let new = text_to_phonemes(fixture);
+            match (old, new) {
+                (Ok(old), Ok(new)) => assert_same_outcome(fixture, &old, &new),
+                (Err(old), Err(new)) => assert_eq!(
+                    err_kind(&old), err_kind(&new),
+                    "error divergence on {fixture:?}"
+                ),
+                (old, new) => panic!(
+                    "outcome class diverged on {fixture:?}: old {:?} vs new {:?}",
+                    old.map(|s| s.len()), new.map(|s| s.len())
+                ),
+            }
+        }
+        // Degenerate inputs the fixtures do not cover: empty, only-flag-0
+        // (one and many), the backtick (flags = CONSONANT only ⇒ the one
+        // BadPunctuation path the flag table exposes).
+        for fixture in ["", "\u{1f642}\u{1f642}", "`", "a`b", " ", "-", "'", "3.", "3.5", "((", "))"] {
+            let old = oracle::text_to_phonemes(fixture);
+            let new = text_to_phonemes(fixture);
+            match (old, new) {
+                (Ok(old), Ok(new)) => assert_same_outcome(fixture, &old, &new),
+                (Err(old), Err(new)) => assert_eq!(err_kind(&old), err_kind(&new), "error divergence on {fixture:?}"),
+                (old, new) => panic!("outcome class diverged on {fixture:?}: {old:?} vs {new:?}"),
+            }
+        }
+    }
+
+    /// The arbitrary-input leg: deterministic pseudo-random text over a pool
+    /// that covers the whole rule surface — letters (both cases), digits,
+    /// every `RULESET_2` punctuation, the apostrophe, the backtick, parens,
+    /// dashes (ASCII and em), curly quotes, accented letters, and a non-BMP
+    /// char — over 5,000 texts up to 40 chars. Both engines run on every
+    /// text; Ok strings must be equal byte-for-byte and Errs must agree in
+    /// kind and index. This is the leg that a fold pin structurally cannot
+    /// be: it does not record outputs, it compares engines on inputs nobody
+    /// thought to pin. (PR A ran a 30k-string fuzz as review scratch; this is
+    /// that fuzz, landed, against a frozen oracle so it stays runnable.)
+    #[test]
+    fn text_to_phonemes_matches_the_legacy_engine_under_fuzz() {
+        let pool: Vec<char> = "aA bB cC dD eE fF gG hH iI jJ kK lL mM nN oO pP qQ rR sS tT uU vV wW xX yY zZ \
+                                0123456789 .,;:!?()'\"-#%&*+/<=@$^~`_[]{}—“”éü\u{1f642}".chars().collect();
+        let mut state: u64 = 0x243F6A8885A308D3; // deterministic — no rand, no clock
+        for case in 0..5_000usize {
+            let mut text = String::new();
+            for _ in 0..(1 + case % 40) {
+                state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                text.push(pool[((state >> 33) as usize) % pool.len()]);
+            }
+            let old = oracle::text_to_phonemes(&text);
+            let new = text_to_phonemes(&text);
+            match (old, new) {
+                (Ok(old), Ok(new)) => assert_eq!(old, new, "phoneme divergence on fuzz case {case}: {text:?}"),
+                (Err(old), Err(new)) => assert_eq!(err_kind(&old), err_kind(&new), "error divergence on fuzz case {case}: {text:?}"),
+                (old, new) => panic!("outcome class diverged on fuzz case {case}: {text:?} — old {:?} vs new {:?}",
+                    old.map(|s| s.len()), new.map(|s| s.len())),
+            }
+        }
     }
 }
-

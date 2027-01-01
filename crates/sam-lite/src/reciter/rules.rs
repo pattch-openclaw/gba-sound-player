@@ -1,13 +1,14 @@
 // Vendored rule tables from rustsam (deviations: PATCHES.md), in upstream's
 // serialized pattern form: each first tuple element packs three fields into
-// one string — `(prefix(source)suffix)` — and the reciter parses it per use
-// (runtime `ReciterRule::new`, plus the const twin that builds the bucket
-// index, plus the `first_source_char` convention itself). A typed const table
-// derived from these strings at compile time is the known cleanup: zero
-// runtime parsing, zero survivor allocation, one parser instead of three —
-// see the `mod rules;` note in `mod.rs` for the scoping (code-quality, not an
-// F0 lever). Keep THIS file in upstream's form: re-vendoring stays a clean
-// diff.
+// one string — `(prefix(source)suffix)`. That form is the **vendoring
+// format**, not the runtime one: `mod.rs` parses it once at compile time into
+// a typed const table (one parser; malformed entries are compile errors), and
+// nothing at match time reads these strings. Keep THIS file in upstream's
+// string form and change **no data line**: re-vendoring stays a clean diff.
+// (The typed-table migration landed as F0 leg 4 PR A′, TTS_PLAN.md →
+// "F0 leg 4 PR A′ as landed"; equivalence is witnessed by `reciter::
+// scan_equivalence` against `reciter::oracle`, the frozen pre-migration
+// engine.)
 
 pub const CHARACTER_RULES: &[(&str, &str)] = &[
     ("(A)",     ""),

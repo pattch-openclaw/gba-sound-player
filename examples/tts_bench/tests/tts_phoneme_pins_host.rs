@@ -27,7 +27,9 @@
 //! sources (`CHILDREN`→`CHAY5LDREHN`, `100TH`), the `RULESET_2` per-character
 //! path that the hoisted `character_rules()` serves (digits and punctuation),
 //! flag-0 characters (the em dash, the parentheses → spaces), and the
-//! apostrophe inside a word.
+//! apostrophe inside a word — plus the PR A′ ingest fixture below, whose
+//! accented letters, dashes, curly quotes and non-BMP char pin the byte-level
+//! ingest mapping introduced by that PR.
 //!
 //! Where this runs: `make tts-fold-test` — the per-push ci-fast leg —
 //! collects this file beside `tts_fifo_fold_host` (widened with the PR that
@@ -89,6 +91,25 @@ fn mixed_fixture_phonemes_are_pinned() {
     );
 }
 
+/// The PR A′ ingest fixture (recorded at `ee0f4c8`, the PR-A merge, through
+/// the frozen pre-migration engine — `sam_lite::reciter::oracle`, which *is*
+/// that revision's engine). Every non-ASCII char here must contribute
+/// **exactly one** flag-0 space: the em dash, both curly quotes, both
+/// accented letters, and the non-BMP smiley — which under a byte-level
+/// build of the padded input (`text.bytes()`) would each become *multiple*
+/// spaces, one per UTF-8 byte. That is the one mapping a char→byte rewrite
+/// can get wrong without touching a single rule, and the corpus's own
+/// em-dashes already pin part of it; this leg covers what the corpus does
+/// not. Expected string:
+/// `" NAH VIY KAEF S  KWOW5TIXD     THRIY4 AYTEHMZ."`
+#[test]
+fn non_ascii_ingest_phonemes_are_pinned() {
+    assert_eq!(
+        phoneme_fold("Naïve—café's \u{201c}quoted\u{201d} \u{1f642} 3 items."),
+        (46, 0x9613c0df3ee10f28)
+    );
+}
+
 /// Placeholder catcher: the suite is a witness only if the constants are the
 /// recorded ones. A fold equal to the bare FNV-1a offset basis would mean an
 /// empty input was pinned; equal folds across fixtures would mean a copy-paste.
@@ -100,6 +121,7 @@ fn pins_are_distinct_and_not_the_offset_basis() {
         phoneme_fold("Call me Ishmael.").1,
         phoneme_fold(tts_bench::corpus::TEXT).1,
         phoneme_fold("The CHILDREN sang 3 songs; people's (fine!) — 100TH time?").1,
+        phoneme_fold("Naïve—café's \u{201c}quoted\u{201d} \u{1f642} 3 items.").1,
     ];
     for (i, a) in folds.iter().enumerate() {
         assert_ne!(*a, FNV_OFFSET, "pin {i} reads the empty-input basis");
