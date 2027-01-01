@@ -569,7 +569,16 @@ unchanged by this PR.)
 - **synth c/sample barely moved vs the honest leg-1 figure** (1,066–1,092): the conv removal (~83 honest c/sample) is real in the named counters (`conv=0`, `widened=0`), but hello is front-end-dominated and the corpus arm now carries extra probe overhead (the call/fill clock pairs, ≈ 90 c/sample at `c/read`) — F6's quiet-build re-measure is where net wins get booked, per rule 8: the instrument is not the product.
 - sam-lite's probe stays **one body** (`render_next_impl<const P, …>`), hardware-blind, byte-identical to shipping `render_next` (parity test), with exactly one exit clock read per unit (4 voiced / 3 unvoiced reads) and `book_c` proven wired at the exits (`saw_advance_after_book`).
 
-**Gates on this tree:** sam-lite 4+12 (incl. the structural Σ-advance leg); `make tts-test TTS_BACKEND=sam` 8/8 suites (lib 64/64 under `synth-probe`); `make tts-fold-test` green; `tts-probe` both arms `PASS`; `tts-bench` `sam` (fold `MATCH`, pin `0x405c91519386e5ab`) and `sam-streaming` (honest `drain:` ledger: `dropped=0`, `ready=0`, `ended=tail`, `drained=yes`, `underflows=7`) `PASS`; `make check` clean. Out of scope, recorded: sam-lite is in no fmt gate and carries pre-existing unformatted files (lib/parser/reciter) — this PR formats only the file it touches; the `pull_frame` compat shim's `Vec` scratch (host-contract shape) costs the scaffold walk time it need not spend and is a follow-up, not a gate.
+**Gates on this tree:** sam-lite 4+12 (incl. the structural Σ-advance leg); `make tts-test TTS_BACKEND=sam` 8/8 suites (lib 64/64 under `synth-probe`); `make tts-fold-test` green; `tts-probe` both arms `PASS`; `tts-bench` `sam` (fold `MATCH`, pin `0x405c91519386e5ab`) and `sam-streaming` (honest `drain:` ledger: `dropped=0`, `ready=0`, `ended=tail`, `drained=yes`, `underflows=7`) `PASS`; `make check` clean.
+
+**Follow-ups opened by this leg** (each is its own change; every one has an owner row at its own entry, so this list is an index, not the record):
+
+1. **`OutputBuffer` division elimination — leg 3's first item** (F0 lever list item 3; the pre-emption note there is binding: the 256-entry bit LUT is priced only *after* this lands). Buys back ≈ 225 c/output-sample outside the unit spans plus one `__aeabi_uidiv` per bit-write inside them; A/B is this same probe (the `CORE Δ` rows must move, the Σ-advance leg must not flinch), and `x ^ 0x80` equality plus the fold/hash pins guard byte-identity.
+2. **F4 witness over the byte path** — the drive tail gap is measured, not hoped for; F4's entry now names `adv/50` vs `out` as its expected first red.
+3. **`pull_frame` compat shim's per-call `Vec` scratch** — `GenericTtsBackend::pull_frame` allocates an `out.len()` scratch on every call. It exists for the host contract legs (where it is inert), but the ROM scaffold walk drives it too; the fix is a caller-sized staging buffer or moving the walk to `pull_frame_fifo`. A cost note, not a gate loss.
+4. **F6 books the real RTF** — `conv=0`/`widened=0` are counters, not totals: the corpus arm of this leg carries ≈ 90 c/sample of probe-window overhead (call/fill clock pairs) and hello is front-end-dominated, so this leg's synth figures (1,066–1,092) are **not** quotable product numbers — the quiet-build re-measure is where the net win gets booked (rule 8).
+5. **Wrapper tail events → F3b sizing fact** — corpus wrapper reads min 442 / mean 761 / **max ≈ 11 k** c/call: the extreme calls are the buffer-full drain shape at batch boundaries, recorded as an F3b input beside the boot-prefill burst, not something to optimize.
+6. **sam-lite fmt exposure — recorded, deliberately not followed** — the crate is in no fmt gate and `lib`/`parser`/`reciter` carry pre-existing unformatted files on `main`; this PR formatted only `incremental.rs`. Adding sam-lite to `WORKSPACES` is repo hygiene for whoever wants it, not a TTS follow-up.
 
   - **F1 — ROM-side verdict honesty.** Fold every streaming assertion into the run's PASS/FAIL:
     a sample ledger (`pulled == pushed == consumed + tail`), `dropped == 0`, `underflows` bounded,
@@ -794,7 +803,13 @@ does not rediscover it cold, and out of scope here.
     already pinned (`0xdeb639b20ad09c84`), folding as it renders (the FNV fold is streaming;
     nothing need materialize). Lifting the batch cap is not this PR's business. New pins
     (hello, sentence, corpus — streaming canon) are recorded in the same PR that lands the
-    witness, no silent re-baseline. **What this corrects:** F4's earlier claim that "both folds
+    witness, no silent re-baseline. **Leg 5 evidence update (2026-12-31): the tail gap is
+    measured, it just has no name yet.** The probe's `CORE` line prints `adv/50` (renderer
+    appended, ≈ canon + write-ahead — hello 9,245 vs the pinned 9,242) against `out` (streamed —
+    8,646; corpus 2,029,097 vs the 2,174,019 pin) on every run: the renderer emits the complete
+    canonical stream and the tail dies in the `GenericTtsBackend`/renderer **drive** before
+    `is_finished`. F4's witness must run over the **byte path** (`pull_frame_fifo`, one fold site)
+    and that drive gap is its expected first red, named. **What this corrects:** F4's earlier claim that "both folds
     and a host witness already exist; this leg is wiring, not new machinery" was true only of the
     sync witness — the concurrent witness is new machinery, one mode.
   - **F5 — Leading-silence trim parity (small, decide once).** Either the incremental path applies
