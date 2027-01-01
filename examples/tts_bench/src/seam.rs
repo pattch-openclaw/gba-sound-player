@@ -103,8 +103,11 @@ pub struct FeederState {
     pub served: u32,
     /// Starved periods that happened *while the producer was alive* — the
     /// "count" of the ruled contract (starve ⇒ zero-fill, re-arm, count).
-    /// F3b declares the threshold this counter is judged against; until then
-    /// it is printed honestly and bounded by nothing.
+    /// Since F1 the ROM verdict judges this at **zero** (user ruling
+    /// 2027-01-01, option (c)): the streaming gate stays red at the current
+    /// shortfall regime (hello 7, sentence 23) until F0 buys the cycle
+    /// margin and F3b sizes the seam; F3b owns re-ruling the constant, by
+    /// name.
     pub underflows: u32,
     /// Whether the chain ended on the producer-done `Tail` — the ending that
     /// hands over every byte. The ROM's `drain:` witness prints it; an ended
