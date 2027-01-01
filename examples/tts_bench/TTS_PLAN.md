@@ -368,6 +368,27 @@ Gap C is broken into four focused PRs, each independently reviewable:
        discipline: stated reason, A/B, memory/stack-gate re-run (IWRAM is the stack budget; the
        `FINDINGS-IWRAM-PLACEMENT` lesson cuts both ways — arithmetic-bound loops do *not* benefit,
        which is exactly why leg 1 measures first).
+       **Amended 2027-01-04 (PR #385) — the bet is now arm-dependent, because the budget is.**
+       `make album-iwram-pins-test` reads the linked images as bytes and guarantees IWRAM content
+       per arm: the ULI2 music image must *carry* its pins at declared sizes (TW/WIN/PERM/POST/
+       Q3/CLZ6/HOT, the six asm kernels, the decode bodies — they cannot silently fall out, and
+       #321's *PRE-stays-out-of-`.iwram`* rule is one of its terms), while the no-codec link — the
+       shape `--no-default-features --features backend-stub` rehearses and the TTS-hosted album
+       player inherits — is gated to the runtime floor: ≤ 1,024 B placed, **≥ 30 KiB of stack**.
+       Measured: ULI2 arm 24,072 B placed / 8,440 B stack; no-codec image 556 B / 31,956 B. So
+       "IWRAM is the stack budget" is a fact about the *music* image only; in the
+       TTS-replaces-codec product form IWRAM becomes the *abundant* pool and a ~2 KiB pin of the
+       hot tables plus render code is trivially affordable. Consequences for this leg: run the
+       A/B **three arms** — ROM / `.ewram` / `.iwram` — keep EWRAM-first as the default arm (zero
+       stack cost in every image, including a future music+TTS coexistence build), let the IWRAM
+       arm fire on measurement rather than on scarcity, and report the ROM→EWRAM→IWRAM deltas in
+       the landed section — they are what *price* a pin for any image that hosts both. One gate
+       duty comes with this: `album-rom-build`'s memory bound is a **ceiling**, and a ceiling
+       grades a dropped pin as an improvement (landing falsification: un-pinning `CLZ6` alone
+       leaves it green at 24,008 B, and the pin gate reddens exactly that name); so once TTS
+       placement lands inside the album crate, the leg re-runs `album-iwram-pins-test` beside the
+       probe — and its stub ledger, which forbids `uli`/`flac`/`sam_lite` names in `.iwram` of a
+       codec-free image, is the check that a TTS pin stays a *deliberate* act, arm by arm.
     3. **Write path.** The bit-expansion calls `OutputBuffer::write` 16× per sample (2× per bit,
        bounds-checked). Classic SAM trick: expand a byte's 8 bits via a 256-entry LUT of
        two-word values — 16 calls → 2 32-bit stores, per-bit branch gone.
@@ -1039,7 +1060,7 @@ From [`SAMPLE_LEVEL_STREAMING_SPEC.md`](SAMPLE_LEVEL_STREAMING_SPEC.md):
 6. ~~**C1: Wire streaming backend into feature-gated ROM path**~~ ✅ Done (PR #364). Feature-gated streaming path builds and runs on mGBA.
 7. ~~**C2: Integrate with DMA playback loop**~~ ✅ Done (PRs #365, #366, #367). Data path proven; overlapping synthesis/DMA implemented; RTF instrumented.
 8. **R0: Restore the audible baseline — CLOSED 2026-12-31.** Baseline ROMs recorded (`f05e683` at `4eccdc10…`; restored build listener-verified, intelligible, gaps, no stereo defects); the fold witness ties the ROM's pushed bytes to the host expectation in the verdict, falsified against both regression classes; the over-ring hang is refused by name and the corpus is listener-verified through every non-refused word; the three pre-existing `tts-test` reds are fixed-or-deleted (sam arm 56/0) and the fold gate covers `--lib` per-push.
-9. **C2.5: Fix streaming playback bugs + audible sanity-check ROM** — **unblocked 2026-12-30** (the working sync reference it needed is restored; R0 itself CLOSED 2026-12-31). Bugs #1–#3 fixed; **#4's seam half closed by F3a 2026-12-31** — ladder state, tests-first throughout: **F2 LANDED 2026-12-31** (seam extracted to `src/seam.rs`; contract legs landed red, then turned green); **F3a LANDED 2026-12-31** (the ruled contract in `seam::feeder_period` / `seam::push_batch_paced`, `producer_done` wired in all three ROM producer loops, the `drain:` witness — see "F3a as landed"); **F1 LANDED 2027-01-01** (seven-term verdict led by the ruled zero-underflow term — the streaming ROM gate lands red by ruling, falsified ×4; see "F1 as landed"); **F0 next** (leg 0 first: price the slower-clock fallback — **landed AND ruled 2026-12-31: harness green, ear verdict retuned-ACCEPTED-as-insurance / naive-REJECTED, `SamClock` preferred; F0 legs 1 and 5 have also landed — see their sections — and division-elimination in `OutputBuffer` is the next F0 move — **LANDED 2027-01-01, see "F0 leg 3 (first item) as landed"; next F0 moves are leg 2 (placement) and leg 3's bit-LUT**); then F3b, F4–F6.
+9. **C2.5: Fix streaming playback bugs + audible sanity-check ROM** — **unblocked 2026-12-30** (the working sync reference it needed is restored; R0 itself CLOSED 2026-12-31). Bugs #1–#3 fixed; **#4's seam half closed by F3a 2026-12-31** — ladder state, tests-first throughout: **F2 LANDED 2026-12-31** (seam extracted to `src/seam.rs`; contract legs landed red, then turned green); **F3a LANDED 2026-12-31** (the ruled contract in `seam::feeder_period` / `seam::push_batch_paced`, `producer_done` wired in all three ROM producer loops, the `drain:` witness — see "F3a as landed"); **F1 LANDED 2027-01-01** (seven-term verdict led by the ruled zero-underflow term — the streaming ROM gate lands red by ruling, falsified ×4; see "F1 as landed"); **F0 next** (leg 0 first: price the slower-clock fallback — **landed AND ruled 2026-12-31: harness green, ear verdict retuned-ACCEPTED-as-insurance / naive-REJECTED, `SamClock` preferred; F0 legs 1 and 5 have also landed — see their sections — and division-elimination in `OutputBuffer` is the next F0 move — **LANDED 2027-01-01, see "F0 leg 3 (first item) as landed"; **next F0 moves are leg 2 (placement) and leg 3's bit-LUT — leg 2 re-priced 2027-01-04 by the new `album-iwram-pins-test` gate, which makes the no-codec image's ~31 KiB IWRAM headroom a *guaranteed* budget, see F0 item 2's amendment**); then F3b, F4–F6.
 10. **C3: Validate acceptance criteria on hardware** — criteria 1, 2, 5, 7, 8, 9, 10.
 11. **C4: Suspend/resume API** (criterion 3) — after C1–C3 are solid.
 
@@ -1082,13 +1103,16 @@ These tests must pass before proceeding to ROM integration or manual audio valid
 
 The album player deliberately places ~25.5 KiB in IWRAM through `#[link_section = ".iwram"]` attributes, leaving only ~6.2 KiB for the stack. This is carefully budgeted with memory gates that enforce placement constraints at build time.
 
+**Measured 2027-01-04 (PR #385): that number is a property of the *music* image, not of the link.** A codec-free album-player link (`--no-default-features --features backend-stub`) places **556 B** (the agb/compiler runtime floor) and holds **31,956 B of stack**; a TTS backend replacing the codecs inherits that budget. `make album-iwram-pins-test` (AGENTS.md gate table) now guarantees the property in both directions — the ULI2 pins are *required* at declared sizes in the ULI2 arm (and PRE must stay out of `.iwram`, #321), and the no-codec image is held to ≤ 1,024 B placed / ≥ 30 KiB stack — so neither "the TTS flip broke the music image" nor "the music image taxed the TTS image" can happen quietly. (Note the ceiling-only gap that made this gate necessary: `album-rom-build` bounds `.iwram` from above, so a pin falling out reads greener — the pin gate is what sees it.)
+
 **Implications for TTS implementation:**
 
 1. **Never assume implicit IWRAM placement** - Only compiler runtime (~556 bytes) ends up in .iwram by default
 2. **Explicitly declare IWRAM needs** - Use `#[unsafe(link_section = ".iwram")]` for hot paths that benefit from zero-wait-state execution
 3. **Budget stack usage carefully** - With ~6 KiB available, every byte counts; avoid large stack arrays
 4. **Add memory gates** - Enforce IWRAM/EWRAM budgets at build time to catch regressions early
-5. **Measure placement effectiveness** - See `findings/FINDINGS-IWRAM-PLACEMENT.md`: some optimizations show zero benefit from IWRAM placement because they're arithmetic-bound, not memory-bound
+5. **Measure placement effectiveness** - See `findings/LADDER-PROFILING-MEASUREMENT.md` (the old `FINDINGS-IWRAM-PLACEMENT.md` was consolidated there in `e86c001`): some optimizations show zero benefit from IWRAM placement because they're arithmetic-bound, not memory-bound
+6. **Re-derive the stack composite per backend** — `ALBUM_STACK_BUDGET_MIN` (4,608 B) is a *declared composite* whose terms name the ULI2 decode descent (~1,416 B, stack-probe). A TTS album ROM must replace that term with SAM's own **measured** descent before it inherits the gate (SAM's descent is unprobed as of 2027-01-04; port the `stack-probe` SP-minima pattern onto the sam-lite render bodies first), and the pin gate's per-arm bands re-band in the same PR. Never carry ULI2's number into a link that has no ULI2 — in either direction.
 
 See AGENTS.md §"Memory Sensitivity: TTS/Audiobook Player" for full context.
 
