@@ -38,6 +38,14 @@ byte-exact content table would be ≈ 40 KiB — so the plan's "256-entry LUT of
 is falsified. The witness is pinned as sam-lite `renderer::expansion_harvest` assertions; the
 `write` lever (130.3 c/output-sample, placement-invariant) stands, re-scoped to in-loop work —
 visible-span stores, a slack pad, a specialized carry; see "F0 leg 3 (second item) as landed".  
+**F0 leg 3's third item landed 2027-01-01**: the in-loop write-path shrink — `write_expansion`
+stores each bit's value over its visible span only (deferred one advance, final 5-byte window
+flushed whole), the `OutputBuffer` carries a derived `position()` and a `SLACK`-4112 pad so the
+stores are unconditional and check-free, and `ary` loses its position RMW and `TIMETABLE` load.
+Σ-advance byte-identical; fold/hash pins unmoved; **and the probe re-attributes the `write`
+window: it brackets the *voiced mixer* `ary(0, ·)`, not the bit loop — the bit path measured
+≈ 13.5 all along.** CORE 262.0 → **248.0** c/out-smp (`write` 130.3 → 116.7), synth span
+864.5 → **852.8** (1135‰ → 1119‰ of the 761-c clock); see "F0 leg 3 (third item) as landed".  
 **Scope**: All TTS work in this repository — engine integration, audio output, benchmarking, optimization
 
 This is the **single plan of record** for TTS work. It consolidates the threads that were previously scattered across multiple documents.
@@ -435,6 +443,11 @@ Gap C is broken into four focused PRs, each independently reviewable:
        tail-anchored in only 20), so an exact table is a ≈ 40 KiB per-(pattern, class) content map
        — un-piniable in `.iwram` and out of proportion. The lever stands at `write` = 130.3 and is
        bought **in the loop, not by a lookup**. See "F0 leg 3 (second item) as landed".
+       **LANDED (this leg's third item, 2027-01-01): the in-loop shrink landed** — CORE 262.0 →
+       248.0, synth 864.5 → 852.8 — **and re-attributed the window by measurement**: `write`
+       was never the per-bit work (its window brackets the voiced mixer's `ary(0, ·)`; the bit
+       path is `unv` ≈ 13.5 plus an interleaved share of `book`). See "F0 leg 3 (third item) as
+       landed".
     4. **Allocation shape.** Per-render `Vec`/`OutputBuffer` churn through agb's allocator, and
        `vec![128; size]` prefills bytes then overwrites every one of them (double-touch).
        Reused slab / no-`Vec` core, per the album player's static-scratch pattern.
@@ -768,6 +781,101 @@ the "Classic SAM trick … 2 32-bit stores" text of leg 3 item 3 (annotated ther
 forward pointer that named the bit-LUT as the next F0 move. No production behaviour changed by
 this PR — the harvest is `#[cfg(test)]`; gates on this tree: sam-lite host 8 lib + 12
 integration, `make tts-fold-test` 6/6, `renderer/mod.rs` rustfmt-clean.
+
+#### F0 leg 3 (third item) as landed — the in-loop write-path shrink, and the `write` window was the mixer all along (2027-01-01)
+
+**Landed** (sam-lite `renderer/mod.rs` + the drive-side clamp sites in `incremental.rs` and
+the bench's `clock_fallback.rs`):
+
+- **`OutputBuffer::write_expansion` — the eight-window bit expansion in one pass.** Bit *k*'
+  value is visible exactly on `[s_k, s_{k+1})` — the distance the *next* bit advances — and the
+  last bit's 5-byte window is the write-ahead tail nothing overwrites. The loop therefore
+  carries `(value, span-start)` one bit and stores the **visible span only** (1–2 bytes/bit at
+  the family band), flushing the final window whole. The tiling holds for any advance sequence
+  (including zero-advance: the earlier value stores nothing, the later wins — as the overlapping
+  full-window stores did before). The `& 15) * 16` rescale hoists out of the bit loop; the
+  out-of-range guard path (`write(index1, 128)` → the `& 15` turns 128 into 0 — a reference
+  quirk) is preserved verbatim on the generic path.
+- **Register-resident carry, derived `position`.** `samples`/`rem`/`old_timetable_index` live
+  in locals across the eight bits and write back once. The stored `position` field is **gone**:
+  `position()` derives `samples · 50 + rem`, so the per-bit RMW and its `TIMETABLE` load are
+  gone from the render path (only `TIMETABLE_QR` is read, once per bit) and a carry desync is
+  unrepresentable — the Σ-advance identity holds by construction. The generic `ary` (mixer path)
+  keeps the 5-byte window — those five bytes are **distinct** sample values, the window is real
+  content — but lost the position RMW, the `TIMETABLE` load and the per-store bounds checks.
+- **The slack pad.** `OutputBuffer` allocates `capacity + SLACK` (`SLACK = 4112`, derived in
+  code from the worst single unit: ≤ capacity−1 entry + 4105 advance + 5 window — both drives
+  check buffer-not-full at every unit boundary, so the entry bound is contractual) and stores
+  unconditionally; `pad` bytes are write-only — every reader (`drain`, `get`, `free_space`,
+  `render`/`render_limited` clamps, the drive's `+512` check, the bench's `clock_fallback`) now
+  keys an explicit `capacity()`, not `buffer.len()`.
+
+**The attribution correction (the probe corrects the plan again — third time).** The plan and
+the harvest's landed row both priced this lever as "the per-bit work is `write` = 130.3
+c/output-sample". The probe's `write_c` window brackets the **voiced mixer's `ary(0, ·)` call**
+(five distinct sample bytes per unit, ~597 k units per corpus ≈ 443 c/unit windowed); the bit
+expansion measures in `unv` (13.5) and, interleaved into voiced pulses, in `book` (40.9).
+The in-loop shrink was still the right lever — it lands on both write paths — but the sizes
+were not what the plan claimed, and the win landed where the window is:
+
+| row (corpus arm, `iwram` default) | leg-2 tree | now |
+|---|---:|---:|
+| CORE total (spans) | 262.0 | **248.0** |
+| `write` (voiced mixer window) | 130.3 | **116.7** |
+| `mix` (oscillator, arithmetic floor) | 118.2 | 119.1 (layout jitter) |
+| `book` (unit tail) | 40.9 | 40.7 |
+| `unv` (the bit expansion, at last named) | 13.5 | **12.1** |
+| **synth span** | **864.5** (1135‰ of 761) | **852.8** (1119‰) |
+
+Σ-advance row byte-identical to the unit (`units 596864/159/0`, `adv_units 108,945,751`,
+`adv/50 2,178,915`, `out 2,029,097`); probe identity and the ≥ 90 % window rule PASS; hello arm
+PASS. The bite for the ladder: the bit path is **~5 %** of CORE, not 50 % — `mix` (119.1,
+saturated) and the mixer window (116.7, now store-bound + probe-read-bound, not check-bound)
+are the render core's floor; the remaining climb to the ≤ ~600 bar is **leg 4's** menu (reciter
+172 + allocator churn) or the priced fallback clock. The judgment rule is unmoved: 852.8 ≥ 761,
+`SamClock` still ~12 % short.
+
+**Byte-identity, witnessed twice.** `expansion_matches_legacy_write_loop` drives the preserved
+per-bit loop as an oracle over **every `SAMPLE_TABLE` index × six family shapes × entry rows
+{driver rows, mixer row 0 (where q = 2/3, not 1)} × 50 entry rems** — buffer bytes, carry pair,
+position and exit row equal on every state. The harvest re-runs through the new body with its
+pinned assertions unchanged (584 pairs, 0 phase-free, 3–9 classes, `d_samples (8,10)`, span
+≤ 13). Fold pins `0x6be2d6f4ff1cb451`/`0x0d6917939d329afa`, hash pin `0x405c91519386e5ab`,
+corpus incremental pin `0xdeb639b20ad09c84` — unmoved; sync ROM fold `MATCH` + `PASS`;
+streaming `drain:` row shape identical (`produced=8134 … ended=tail drained=yes`) with the
+ruled `underflows0` the **only** busted term (`underflows=8`, F1's counted regime).
+
+**Placement canary re-banded** (the placed image is the evidence, re-derived per arm from fresh
+builds — one ELF path is shared by both bench targets, last build wins): the **sync** link now
+places **5,340 B** of `.iwram` (was 7,456) and the **probe/streaming** link **4,076 B** (was
+6,176). Per-symbol, both deltas are one term: `render_sample_inner` **3,812 → 1,684 B** (the
+dead 8× five-store unroll is gone; `write_expansion` inlines into it, no separate symbol, so the
+pin covers the work). `SAMPLE_TABLE` 1,280 B + `SIN_TABLE` 512 B unchanged; `process_frames`
+**still placed on the sync link** (1,280 → 1,264 B, `0x030008c1`) and still legitimately absent
+from the probe link, which does not call it. Stack below the BIOS SP: sync **27,172 B** (was
+25,056), probe **28,436 B** (was 26,320). The predecessor commit (`41a6588`) re-derives the
+leg-2 record symbol-for-symbol (7,456 B; `process_frames` 1,280 B @ `0x03001111`; 3,812 B
+`render_sample_inner`), so leg 2's placement clauses hold unchanged on this tree.
+*(A first draft of this section recorded "`process_frames` no longer placed" — an audit
+artifact: it read the shared `target/…/release/tts-bench` ELF after the probe build had
+overwritten the sync link. #387's ruling — artifacts are re-derivable, never archived — names
+exactly this trap; the row above is the re-derivation.)*
+
+**Falsified.** Flush-tail mutant (final window clipped 5→4 bytes): harvest **and** the
+differential leg redden by name, everything else green. Pad mutant (`SLACK` 4112→64):
+`expansion_cannot_escape_the_pad` reddens (and the in-body debug asserts fire); every
+equivalence leg stays green — the classes are independent, as designed. Reverted; green.
+
+**What this is not:** no placement attribute added or moved, no drive-pin (leg 2's rule
+stands), no clock/seam/number move, no pin re-recorded, no `gba-playback` or bench-loop change;
+the `vec![128; size + SLACK]` prefill stays (leg 4's allocation item owns it). `renderer/mod.rs`
+/`incremental.rs` carry a rustfmt normalization (attribute wrapping) as at R0.3's precedent.
+
+Gates on this tree: sam-lite host **10 lib + 12 integration** under default and both placement
+features (harvest unchanged; two new legs); `make tts-fold-test` **6/6**; `make tts-test
+TTS_BACKEND=sam` **114/114**; `make tts-probe TTS_PROBE_CORPUS=1` + hello arm PASS; `make
+tts-bench TTS_BACKEND=sam` `PASS`; streaming `underflows0=[FAIL]` alone (the ruled red);
+`make check` clean; `tts-fallback-experiment` builds and tests green.
 
 #### F0 leg 2 as landed — the tables are the win, the drive-pin is not, IWRAM is the default arm by product ruling (2027-01-01)
 
@@ -1286,6 +1394,7 @@ From [`SAMPLE_LEVEL_STREAMING_SPEC.md`](SAMPLE_LEVEL_STREAMING_SPEC.md):
 7. ~~**C2: Integrate with DMA playback loop**~~ ✅ Done (PRs #365, #366, #367). Data path proven; overlapping synthesis/DMA implemented; RTF instrumented.
 8. **R0: Restore the audible baseline — CLOSED 2026-12-31.** Baseline ROMs recorded (`f05e683` at `4eccdc10…`; restored build listener-verified, intelligible, gaps, no stereo defects); the fold witness ties the ROM's pushed bytes to the host expectation in the verdict, falsified against both regression classes; the over-ring hang is refused by name and the corpus is listener-verified through every non-refused word; the three pre-existing `tts-test` reds are fixed-or-deleted (sam arm 56/0) and the fold gate covers `--lib` per-push.
 9. **C2.5: Fix streaming playback bugs + audible sanity-check ROM** — **unblocked 2026-12-30** (the working sync reference it needed is restored; R0 itself CLOSED 2026-12-31). Bugs #1–#3 fixed; **#4's seam half closed by F3a 2026-12-31** — ladder state, tests-first throughout: **F2 LANDED 2026-12-31** (seam extracted to `src/seam.rs`; contract legs landed red, then turned green); **F3a LANDED 2026-12-31** (the ruled contract in `seam::feeder_period` / `seam::push_batch_paced`, `producer_done` wired in all three ROM producer loops, the `drain:` witness — see "F3a as landed"); **F1 LANDED 2027-01-01** (seven-term verdict led by the ruled zero-underflow term — the streaming ROM gate lands red by ruling, falsified ×4; see "F1 as landed"); **F0 next** (leg 0 first: price the slower-clock fallback — **landed AND ruled 2026-12-31: harness green, ear verdict retuned-ACCEPTED-as-insurance / naive-REJECTED, `SamClock` preferred; F0 legs 1 and 5 have also landed — see their sections — and division-elimination in `OutputBuffer` is the next F0 move — **LANDED 2027-01-01, see "F0 leg 3 (first item) as landed"; **F0 leg 2 (placement) LANDED 2027-01-01 — the A/B ran three arms and the same-day product ruling (TTS ⊥ codecs) made IWRAM the default (`TTS_PLACE ?= iwram`, synth 890.2 → 864.5; ewram keeps −20.7 of that at zero stack cost, selectable; the drive-pin is a recorded net loss); see "F0 leg 2 as landed" for the re-pricing the 2027-01-04 `album-iwram-pins-test` amendment asked for and the consequences the ruling recorded; next F0 moves are leg 3's second item — re-scoped by the 2027-01-01 harvest from the bit-expansion LUT (**DEAD**: the expansion is phase-coupled; see "F0 leg 3 (second item) as landed") to the in-loop write-path shrink at the same `write` 130.3 price (placement-invariant) — and leg 4 (allocator/reciter churn — the reciter's 172 c/sample is now the largest named term outside the saturated `mix`)**); then F3b, F4–F6.
+**Leg 3's third item LANDED 2027-01-01** (in-loop write-path shrink; CORE 262.0 → 248.0, synth 864.5 → 852.8; and the `write` window re-attributed by measurement to the voiced mixer — the bit path was ≈ 13.5 all along; see "F0 leg 3 (third item) as landed"). **Next F0 move: leg 4** (allocation shape + reciter churn, the remaining named levers toward ≤ ~600).
 10. **C3: Validate acceptance criteria on hardware** — criteria 1, 2, 5, 7, 8, 9, 10.
 11. **C4: Suspend/resume API** (criterion 3) — after C1–C3 are solid.
 
