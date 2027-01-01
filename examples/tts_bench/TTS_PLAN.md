@@ -845,17 +845,21 @@ corpus incremental pin `0xdeb639b20ad09c84` — unmoved; sync ROM fold `MATCH` +
 streaming `drain:` row shape identical (`produced=8134 … ended=tail drained=yes`) with the
 ruled `underflows0` the **only** busted term (`underflows=8`, F1's counted regime).
 
-**Placement canary re-banded** (the placed image is the evidence): both the probe/streaming and
-the sync link now place **4,076 B** of `.iwram` (was 6,176 / 7,456). Per-symbol: `SAMPLE_TABLE`
-1,280 B + `SIN_TABLE` 512 B unchanged; `render_sample_inner` **1,684 B** (was 3,812 — the dead
-8× five-store unroll is gone; `write_expansion` inlines into it, no separate symbol, so the pin
-covers the work); the out-of-line `write`/`ary` copies are inlined as before. **Recorded drift:
-`process_frames` no longer appears as a placed symbol under the current LTO link** — leg 2's
-sync-arm clause (“also places `process_frames`”) is not realized by this link; the attribute is
-present, the placement is not (leg 2's own failure class, now on the batch loop). No sync cycle
-gate exists, the sync ROM content witnesses pass, and the bench's F0 arm of record never calls
-`process_frames`; re-opening the batch-pin belongs to a sync-cycle effort, not this leg.
-`__iwram_end` 0x03000fec → **28,180 B** of stack below the BIOS SP (was ≥ 25,056).
+**Placement canary re-banded** (the placed image is the evidence, re-derived per arm from fresh
+builds — one ELF path is shared by both bench targets, last build wins): the **sync** link now
+places **5,340 B** of `.iwram` (was 7,456) and the **probe/streaming** link **4,076 B** (was
+6,176). Per-symbol, both deltas are one term: `render_sample_inner` **3,812 → 1,684 B** (the
+dead 8× five-store unroll is gone; `write_expansion` inlines into it, no separate symbol, so the
+pin covers the work). `SAMPLE_TABLE` 1,280 B + `SIN_TABLE` 512 B unchanged; `process_frames`
+**still placed on the sync link** (1,280 → 1,264 B, `0x030008c1`) and still legitimately absent
+from the probe link, which does not call it. Stack below the BIOS SP: sync **27,172 B** (was
+25,056), probe **28,436 B** (was 26,320). The predecessor commit (`41a6588`) re-derives the
+leg-2 record symbol-for-symbol (7,456 B; `process_frames` 1,280 B @ `0x03001111`; 3,812 B
+`render_sample_inner`), so leg 2's placement clauses hold unchanged on this tree.
+*(A first draft of this section recorded "`process_frames` no longer placed" — an audit
+artifact: it read the shared `target/…/release/tts-bench` ELF after the probe build had
+overwritten the sync link. #387's ruling — artifacts are re-derivable, never archived — names
+exactly this trap; the row above is the re-derivation.)*
 
 **Falsified.** Flush-tail mutant (final window clipped 5→4 bytes): harvest **and** the
 differential leg redden by name, everything else green. Pad mutant (`SLACK` 4112→64):
