@@ -1033,10 +1033,15 @@ tts-bench-corpus-rom:
 # What to expect while the ladder is open (state 2026-12-31, F3a landed):
 # - sam (sync): the listener-verified R0 baseline — every word whole, word
 #   gaps, both channels identical. Anything else is a regression.
-# - sam-streaming: drains to its end and reaches the PASS colour; NOT yet
-#   intelligible (that is F0's margin and the C3 listener). Occasional
-#   dropout dips are the counted underflow regime; a mid-text dead ring or
-#   audio that never finishes is the C2.5 #4 class coming back — a regression.
+# - sam-streaming: drains to its end. Since F1 (TTS_PLAN.md) the log verdict
+#   is honest: `FAIL — backend=sam-streaming` with the `terms:` line reading
+#   underflows0=[FAIL] is the RULED red (zero-underflow acceptance, user
+#   ruling 2027-01-01) while the RTF shortfall stands — a counted dropout
+#   regime, not a regression, and the ear still hears those dropout dips.
+#   NOT yet intelligible (that is F0's margin and the C3 listener). A
+#   mid-text dead ring or audio that never finishes is the C2.5 #4 class
+#   coming back — a regression; so is underflows0=[PASS] before F0 closes,
+#   which would mean the ledger is lying, not that RTF was reached.
 TTS_LISTEN_SMOKE := Hello, world! This is a test.
 tts-listen-matrix:
 	@$(MAKE) -s tts-bench-rom TTS_BACKEND=sam TTS_SAM_TEXT=Hello \

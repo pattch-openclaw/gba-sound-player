@@ -1526,6 +1526,14 @@ mod rom {
                 config.pitch
             );
 
+            // F1 — verdict honesty (TTS_PLAN.md). Every streaming leg folds
+            // into `pass`; the section ends in exactly one verdict line.
+            // Mid-run `sam-streaming: FAIL …` prints name the leg for the
+            // human reading the log — only the anchored final line moves the
+            // gate (`tts-run-verdict` greps `^[tts-bench] PASS|FAIL`).
+            let mut pass = true;
+            let mut reason: &'static str = "";
+
             // Reset ring and feeder state — all of it (F3a): the session's
             // stop condition, underflow count and Tail witness start fresh.
             critical_section::with(|cs| {
@@ -1535,8 +1543,9 @@ mod rom {
 
             let mut source = ActiveBackend::new_source();
             if let Err(e) = source.feed(STREAM_TEXT) {
-                agb::eprintln!("[tts-bench] sam-streaming: feed failed: {:?}", e);
-                gfx.set_background_palette_colour(0, 0, COLOR_FAIL);
+                pass = false;
+                reason = "feed failed";
+                agb::eprintln!("[tts-bench] sam-streaming: FAIL feed — {:?}", e);
             } else {
                 // Native FIFO bytes end to end (F0 leg 5, TTS_PLAN.md): the
                 // producer's `pull_frame_fifo` hands over exactly the bytes
@@ -1563,20 +1572,42 @@ mod rom {
                 let mut max_feed_ready: usize = 0;
 
                 // Prime the FEED ring with initial samples before arming DMA.
+                // F1: the push result is booked, not discarded — `primed`
+                // counts only bytes the ring actually took, so the verdict's
+                // cross-law (`primed + bridge.pushed == ring_pushed`) is a
+                // fact and not a hope. A refusal here names a broken ring:
+                // the ring was just reset and no consumer is live, so
+                // capacity cannot legitimately be short — fail the run.
                 let mut primed = 0usize;
                 while primed < CHUNK {
                     let n = match source.pull_frame_fifo(&mut fifo_staging) {
                         Some(0) | None => break,
                         Some(n) => n,
                     };
-                    critical_section::with(|cs| {
+                    let accepted = critical_section::with(|cs| {
                         let mut feed = FEED.borrow_ref_mut(cs);
                         // Mono duplication: the same bytes to both channels,
                         // the identical ring content the old per-sample loop
                         // pushed.
-                        let _ = feed.push_bytes(&fifo_staging[..n], &fifo_staging[..n]);
+                        if feed
+                            .push_bytes(&fifo_staging[..n], &fifo_staging[..n])
+                            .is_ok()
+                        {
+                            n
+                        } else {
+                            0
+                        }
                     });
-                    primed += n;
+                    if accepted == 0 {
+                        pass = false;
+                        reason = "priming push refused on a reset ring";
+                        agb::eprintln!(
+                            "[tts-bench] sam-streaming: FAIL prime-push — {} bytes refused",
+                            n
+                        );
+                        break;
+                    }
+                    primed += accepted;
                 }
 
                 // Register ISR handler for DMA drain.
@@ -1587,8 +1618,11 @@ mod rom {
 
                 // Arm the audio chain.
                 if !prime() {
-                    agb::eprintln!("[tts-bench] sam-streaming: FAIL prime");
-                    gfx.set_background_palette_colour(0, 0, COLOR_FAIL);
+                    pass = false;
+                    reason = "prime refused — the ring could not fill a whole chunk";
+                    agb::eprintln!(
+                        "[tts-bench] sam-streaming: FAIL prime — the ring could not fill a whole chunk"
+                    );
                 } else {
                     enable_sound();
                     clear_timer1_if();
@@ -1628,9 +1662,16 @@ mod rom {
                                 // The SAM streaming backend implements the byte
                                 // path by construction; losing it is a wiring
                                 // failure, named — not a silent i16 fallback.
+                                // F1: naming it was not enough. Pre-F1 this
+                                // `break` fell straight through the drain path
+                                // to `PASS` — the mid-run FAIL line does not
+                                // match the harness regex, so the run read
+                                // green while confessing in prose.
                                 agb::eprintln!(
                                     "[tts-bench] sam-streaming: FAIL — backend lost its native byte path"
                                 );
+                                pass = false;
+                                reason = "backend lost its native byte path";
                                 break;
                             }
                         };
@@ -1759,10 +1800,65 @@ mod rom {
                         if drained { "yes" } else { "no" }
                     );
 
+                    // F1 — the ledger folds into the verdict (TTS_PLAN.md).
+                    // The three laws are F3a's ledger laws read after the
+                    // chain ended: the bridge books every produced byte
+                    // exactly once (`pushed + dropped == produced`), the ring
+                    // returns what it took (`pushed == consumed + ready`),
+                    // and the two ledgers meet at the single push sites
+                    // (`primed + bridge.pushed == ring_pushed`). Loss is
+                    // never booked; the run ends only on producer-done with
+                    // the ring emptied inside the leash. `underflows == 0` is
+                    // the ruled acceptance term (user ruling 2027-01-01,
+                    // option (c) — zero, not a bound): the streaming gate
+                    // stays RED at hello=7 / sentence=23 until F0 buys the
+                    // cycle margin and F3b sizes the seam to keep the ring
+                    // primed. A run that dipped into silence can never read
+                    // PASS. F3b owns re-ruling this constant, by name.
+                    let law_bridge = bridge.pushed + bridge.dropped == bridge.produced;
+                    let law_ring = ring_pushed == ring_consumed + ring_ready;
+                    let law_cross = primed + bridge.pushed == ring_pushed;
+                    let clean_drop = bridge.dropped == 0;
+                    let ended = fstate.finished;
+                    let emptied = drained && ring_ready == 0;
+                    let no_dips = fstate.underflows == 0;
+                    let mark = |b: bool| if b { "[PASS]" } else { "[FAIL]" };
+                    agb::println!(
+                        "[tts-bench] sam-streaming: terms: bridge={} ring={} cross={} \
+                         dropped0={} ended={} drained={} underflows0={}",
+                        mark(law_bridge),
+                        mark(law_ring),
+                        mark(law_cross),
+                        mark(clean_drop),
+                        mark(ended),
+                        mark(emptied),
+                        mark(no_dips)
+                    );
+                    let terms_ok = law_bridge
+                        && law_ring
+                        && law_cross
+                        && clean_drop
+                        && ended
+                        && emptied
+                        && no_dips;
+                    if !terms_ok && reason.is_empty() {
+                        reason = "ledger terms failed — see the terms: line";
+                    }
+                    pass &= terms_ok;
+
                     teardown_audio();
-                    gfx.set_background_palette_colour(0, 0, COLOR_PASS);
-                    agb::eprintln!("[tts-bench] PASS — backend=sam-streaming");
                 }
+            }
+
+            // F1: exactly one verdict line per streaming run, folded from
+            // every leg. A failed feed/prime once fell through with NO
+            // verdict line at all — the harness then paid the whole leash
+            // before failing as "no verdict"; such runs now end by name.
+            gfx.set_background_palette_colour(0, 0, if pass { COLOR_PASS } else { COLOR_FAIL });
+            if pass {
+                agb::eprintln!("[tts-bench] PASS — backend=sam-streaming");
+            } else {
+                agb::eprintln!("[tts-bench] FAIL — backend=sam-streaming: {}", reason);
             }
         } // end cfg(backend-sam-streaming)
 

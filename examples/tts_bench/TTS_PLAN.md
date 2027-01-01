@@ -7,7 +7,13 @@
 attribution closes — render window = spans 54.6 % + wrapper 28.8 % + entry/exit 3.9 % + between
 12.5 % — and names the next lever: `position / 50` compiles to a runtime `__aeabi_uidiv` on
 thumbv4t (no `umulhi`), ≈ 225 c/output-sample outside the unit spans plus a division per
-`render_sample` bit-write inside them — division-elimination is leg 3's first item.)  
+`render_sample` bit-write inside them — division-elimination is leg 3's first item.
+**F1 landed 2027-01-01**: the streaming ROM's verdict is honest — seven ledger terms fold into
+one anchored `PASS`/`FAIL`, led by the **ruled zero-underflow** acceptance term (user ruling
+2027-01-01, option (c): zero, not a bound — the streaming gate lands and stays RED on
+hello/sentence, `underflows0` the only busted term, until F0's margin and F3b's sizing buy the
+dips out). The byte-path-loss arm that printed a mid-run `FAIL` and fell through to `PASS` is
+closed; falsified four ways, incl. the F3a-era never-ends class.)  
 **Scope**: All TTS work in this repository — engine integration, audio output, benchmarking, optimization
 
 This is the **single plan of record** for TTS work. It consolidates the threads that were previously scattered across multiple documents.
@@ -51,7 +57,7 @@ The deliverable is a **sample-level concurrent TTS streaming engine** running on
 
 | Component | Status | Root cause |
 |---|---|---|
-| Audible intelligibility on mGBA — **streaming** backend, both fixtures | ❌ (audible pass open) | The seam is closed (F3a, below); the **ear** has not ruled. The streaming `PASS` is still unconditional until F1, and the underflow dips that F0 must buy back are counted, not hidden. C3's verdict is the listener's, on the F6 witness. The sync half of this row was closed by the R0.2 restoration, listener-verified 2026-12-30. |
+| Audible intelligibility on mGBA — **streaming** backend, both fixtures | ❌ (audible pass open) | The seam is closed (F3a, below); the **ear** has not ruled. The streaming `PASS` is no longer unconditional (F1, 2027-01-01): the ROM reads `FAIL — backend=sam-streaming` with `terms: … underflows0=[FAIL]` by the ruled zero-underflow term, and stays red until F0's margin and F3b's sizing buy the dips out — counted **and gated**, never hidden. C3's verdict is the listener's, on the F6 witness. The sync half of this row was closed by the R0.2 restoration, listener-verified 2026-12-30. |
 | Streaming ring drains at all | ✅ **Fixed by F3a 2026-12-31** | C2.5 #4's consumer seam: the `Starved → finished` latch and the booked drop are gone (F2 legs green, 11/11). Both streaming ROM fixtures drain whole: `drain:` rows read `ready=0 dropped=0 ended=tail drained=yes`, `consumed == ring_pushed`. |
 | RTF ≤ 1.0x on streaming path | ⚠️ Unmeasured cleanly | Current 1286‰ figure inflated by println overhead; needs re-measurement after C2.5 fixes |
 | Suspend/resume API | ❌ | Not implemented |
@@ -302,13 +308,14 @@ Gap C is broken into four focused PRs, each independently reviewable:
   2. **Real-time streaming**: After fixing the above, optimize such that synthesis and playback run concurrently at RTF ≤ 1.0x (criterion 10). The current 1286‰ figure is inflated by log spam; true RTF after cleanup may already be closer to target. If still >1.0x, identify whether the bottleneck is synthesis DSP or the bridge phase (i16→u8 conversion + FEED push) and tune accordingly.
   3. **Clean measurement**: Re-run C2c instrumentation after bug fixes to get a trustworthy RTF figure unaffected by println overhead.
 
-  #### C2.5 follow-ups (ordered; each is its own PR) — R0 closed 2026-12-31; F0 opened the same day, **not started, by ruling**
+  #### C2.5 follow-ups (ordered; each is its own PR) — R0 closed 2026-12-31; F2/F3a landed; F0 legs 0/1/5 landed, legs 2–4 open; F1 landed 2027-01-01
 
   Tests land before or with every fix — a fix PR whose red test is not in the tree first has been
   asserted, not falsified. Sequence:
 
   - **F0 — SAM performance, so the seam's numbers (F3b) are tuned in the right world** *(opened
-    2026-12-31, not started — the user ruled it a thread, not a task, pending a start)*. The RTF premise
+    2026-12-31; legs 0, 1 and 5 landed — see their sections; next is leg 3's division-elimination
+    item, then legs 2/3/4 priced against the post-division numbers)*. The RTF premise
     (~800 c/s measured vs 761 available at `SamClock`) says 22,050 Hz streaming is structurally
     short *before* seam overhead; F0 buys the margin or proves it cannot be bought, and its
     measured answer is what either dissolves the clock decision or forces it. Evidence for where
@@ -580,12 +587,70 @@ unchanged by this PR.)
 5. **Wrapper tail events → F3b sizing fact** — corpus wrapper reads min 442 / mean 761 / **max ≈ 11 k** c/call: the extreme calls are the buffer-full drain shape at batch boundaries, recorded as an F3b input beside the boot-prefill burst, not something to optimize.
 6. **sam-lite fmt exposure — recorded, deliberately not followed** — the crate is in no fmt gate and `lib`/`parser`/`reciter` carry pre-existing unformatted files on `main`; this PR formatted only `incremental.rs`. Adding sam-lite to `WORKSPACES` is repo hygiene for whoever wants it, not a TTS follow-up.
 
-  - **F1 — ROM-side verdict honesty.** Fold every streaming assertion into the run's PASS/FAIL:
+  - ~~**F1 — ROM-side verdict honesty.**~~ ✅ **LANDED 2027-01-01 — see "F1 as landed" below.**
+    Fold every streaming assertion into the run's PASS/FAIL:
     a sample ledger (`pulled == pushed == consumed + tail`), `dropped == 0`, `underflows` bounded,
     drain completeness. A failing leg must set `COLOR_FAIL` and suppress the `PASS` line the harness
-    greps (`^[tts-bench] PASS`). Today the streaming section prints
+    greps (`^[tts-bench] PASS`). Before this PR the streaming section printed
     `PASS — backend=sam-streaming` unconditionally; #369 demonstrated the consequence — its own
     findings said Test 3 FAIL while the log said PASS and the Make target went green.
+
+#### F1 as landed — 2027-01-01 (the ruled zero-underflow; the streaming gate lands red on `main`)
+
+**The ruling (user, 2027-01-01, option (c) of three).** `underflows == 0` is an acceptance term,
+not a bound: *"I am targeting the performance improvements and I am confident we should get to
+zero underflows for these test cases. I am fine with these being red for the time being."* The
+alternatives — print-only, or a provisional bound of ~64 — were rejected the same day: a term
+outside the verdict is the unconditional PASS wearing a hat, and a bound would let a dipping run
+read green when the whole thread exists to say it must not. **F3b owns re-ruling this constant,
+by name.** Until then the streaming gate is red by ruling and by record, exactly as F2 landed its
+red contract legs.
+
+**The folded terms** (one `terms:` line, then one anchored verdict line): three laws — bridge
+(`pushed + dropped == produced`), ring (`pushed == consumed + ready`), cross
+(`primed + bridge.pushed == ring_pushed`, the two ledgers meeting at their push sites) — plus
+`dropped == 0`, chain-ended (`finished`), drained-and-empty inside the 240-frame leash, and the
+ruled `underflows == 0`. Every mid-run `sam-streaming: FAIL …` print folds through a `pass`
+accumulator into the single verdict; feed failure and prime refusal now **emit** a verdict line
+too — pre-F1 they fell through with none, and the harness paid its whole 300 s leash before
+failing as "no verdict line".
+
+**A real dishonesty closed on the way** (live in `main.rs` pre-PR): the "backend lost its native
+byte path" arm printed a mid-run FAIL line that does **not** match `tts-run-verdict`'s anchored
+regex, `break`-ed, and fell through the drain path to print `PASS`. M-D below witnesses that run
+ending `FAIL — backend=sam-streaming: backend lost its native byte path`. The priming loop's
+`let _ = push_bytes(...)` likewise became booked bytes, which is what makes the cross-law a fact.
+
+**The red as landed** (`make tts-bench TTS_BACKEND=sam-streaming`): hello — six terms green,
+`underflows0` busted (`underflows=7/8` across runs — a counted shortfall regime, not a constant);
+sentence — `underflows=23`, its `drain:` row matching the F3a record exactly. Both fixtures are
+red on `underflows0` **alone**. `ci-fast` is unaffected (no ROM legs; per-push `tts-fold-test`
+6/6). What turns it green is F0's margin and F3b's sizing — and F1's promise is that no dipping
+run reads PASS before then.
+
+**Falsified, four ways** (scratch mutations, reverted; logs kept untracked at the repo root):
+
+| mutant | injected | result |
+|---|---|---|
+| M-A | `producer_done` write deleted (the F3a-era never-ends class) | `ended=[FAIL] drained=[FAIL]` — ring holds 454 B after the leash, underflows climb to 181 — verdict FAIL |
+| M-B | `bridge.dropped += 1` (re-seats the C2b booked-loss class) | `bridge=[FAIL] dropped0=[FAIL]`, all else green — verdict FAIL |
+| M-C | `primed -= 512` (desyncs the two ledgers) | `cross=[FAIL]` alone — verdict FAIL |
+| M-D | first overlap pull returns `None` | all seven terms green, yet `FAIL — … lost its native byte path` — **pre-F1 this run printed `PASS`** |
+
+(A first M1 — shortening the drain leash to 0 — did **not** fire on hello: at RTF ≈ 1.44 the
+consumer outruns the producer, so the ring is already empty at producer-done and `drained=yes`
+is true. M-A is the honest falsification of the `ended`/`drained` terms — the states they name
+reached through a real failure mode, not an injected constant.)
+
+**Fidelity of what F1 must not change.** Sync arm untouched: pin `0x405c91519386e5ab`, fold
+`0x6be2d6f4ff1cb451 MATCH`, `PASS — backend=sam`. The `drain:` witness line is printed unchanged
+(it stays F3b's input). Host suites: `make tts-test TTS_BACKEND=sam` **114 passed / 0 failed**
+(lib 61, parity 4, hash pins 5, fold 6, streaming contracts 11, synthesis 10, witness 17);
+`tts-fold-test` 6/6; `make check` clean. The Makefile's Listening-Matrix expectations were
+reworded in the same PR: `FAIL … underflows0=[FAIL]` on a streaming ROM is the ruled red, and
+`underflows0=[PASS]` **before** F0 closes is now itself a regression signal — a lying ledger,
+not an RTF win.
+
   - **F2 — Host ring-drain contract (`tests/tts_streaming_host.rs`).** ✅ **LANDED
     2026-12-31, red on `main` exactly as ordered — see "F2 as landed" below; F3a is the PR that
     turns the two red legs green.** The deterministic
@@ -907,7 +972,7 @@ From [`SAMPLE_LEVEL_STREAMING_SPEC.md`](SAMPLE_LEVEL_STREAMING_SPEC.md):
 6. ~~**C1: Wire streaming backend into feature-gated ROM path**~~ ✅ Done (PR #364). Feature-gated streaming path builds and runs on mGBA.
 7. ~~**C2: Integrate with DMA playback loop**~~ ✅ Done (PRs #365, #366, #367). Data path proven; overlapping synthesis/DMA implemented; RTF instrumented.
 8. **R0: Restore the audible baseline — CLOSED 2026-12-31.** Baseline ROMs recorded (`f05e683` at `4eccdc10…`; restored build listener-verified, intelligible, gaps, no stereo defects); the fold witness ties the ROM's pushed bytes to the host expectation in the verdict, falsified against both regression classes; the over-ring hang is refused by name and the corpus is listener-verified through every non-refused word; the three pre-existing `tts-test` reds are fixed-or-deleted (sam arm 56/0) and the fold gate covers `--lib` per-push.
-9. **C2.5: Fix streaming playback bugs + audible sanity-check ROM** — **unblocked 2026-12-30** (the working sync reference it needed is restored; R0 itself CLOSED 2026-12-31). Bugs #1–#3 fixed; **#4's seam half closed by F3a 2026-12-31** — ladder state, tests-first throughout: **F2 LANDED 2026-12-31** (seam extracted to `src/seam.rs`; contract legs landed red, then turned green); **F3a LANDED 2026-12-31** (the ruled contract in `seam::feeder_period` / `seam::push_batch_paced`, `producer_done` wired in all three ROM producer loops, the `drain:` witness — see "F3a as landed"); **F1 any time; F0 next** (leg 0 first: price the slower-clock fallback — **landed AND ruled 2026-12-31: harness green, ear verdict retuned-ACCEPTED-as-insurance / naive-REJECTED, `SamClock` preferred; F0 leg 1 (on-target c/sample probes) is the next F0 move**); then F3b, F4–F6.
+9. **C2.5: Fix streaming playback bugs + audible sanity-check ROM** — **unblocked 2026-12-30** (the working sync reference it needed is restored; R0 itself CLOSED 2026-12-31). Bugs #1–#3 fixed; **#4's seam half closed by F3a 2026-12-31** — ladder state, tests-first throughout: **F2 LANDED 2026-12-31** (seam extracted to `src/seam.rs`; contract legs landed red, then turned green); **F3a LANDED 2026-12-31** (the ruled contract in `seam::feeder_period` / `seam::push_batch_paced`, `producer_done` wired in all three ROM producer loops, the `drain:` witness — see "F3a as landed"); **F1 LANDED 2027-01-01** (seven-term verdict led by the ruled zero-underflow term — the streaming ROM gate lands red by ruling, falsified ×4; see "F1 as landed"); **F0 next** (leg 0 first: price the slower-clock fallback — **landed AND ruled 2026-12-31: harness green, ear verdict retuned-ACCEPTED-as-insurance / naive-REJECTED, `SamClock` preferred; F0 legs 1 and 5 have also landed — see their sections — and division-elimination in `OutputBuffer` is the next F0 move**); then F3b, F4–F6.
 10. **C3: Validate acceptance criteria on hardware** — criteria 1, 2, 5, 7, 8, 9, 10.
 11. **C4: Suspend/resume API** (criterion 3) — after C1–C3 are solid.
 
