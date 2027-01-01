@@ -14,15 +14,19 @@ one anchored `PASS`/`FAIL`, led by the **ruled zero-underflow** acceptance term 
 hello/sentence, `underflows0` the only busted term, until F0's margin and F3b's sizing buy the
 dips out). The byte-path-loss arm that printed a mid-run `FAIL` and fell through to `PASS` is
 closed; falsified four ways, incl. the F3a-era never-ends class.)
-**F0 leg 2 landed 2027-01-01**: the placement A/B ran its three arms on the corpus probe;
-the **EWRAM tables are now the default arm** (`make … TTS_PLACE ?= ewram`) — synth
-890.2 → **869.5** c/sample at zero stack cost, content falsified unchanged (fold MATCH, pins,
-`.iwram` floor canary held at 556 B). The IWRAM tables are priced, not selected (864.5, costs
-6,176 B placed); **pinning the per-unit drive to `.iwram` measured a net loss (875.5)** — the
-cross-memory call per unit eats the fetch win, so the code-pin re-opens only in a link whose
-caller is pinned too. `mix` saturates at EWRAM (arithmetic-bound, the
-`FINDINGS-IWRAM-PLACEMENT` lesson re-confirmed); `write` does not move with placement — it is
-the EWRAM heap writes leg 3's LUT prices against. See "F0 leg 2 as landed".  
+**F0 leg 2 landed 2027-01-01**: the placement A/B ran its three arms on the corpus probe,
+and the same day a **product ruling** (`TTS is mutually exclusive of the album audio codecs`,
+user) retired the amendment's music+TTS-coexistence premise — so the default arm is
+**`TTS_PLACE ?= iwram`**: hot tables in `.iwram` plus the bit-expansion body and
+`process_frames`, synth 890.2 → **864.5** c/sample (6,176 B placed on the streaming/probe
+link, 7,456 on the sync link; ≥ 25 KiB of stack remains on the codec-free link the product
+lives on). `ewram` keeps the main win (−20.7 of the −25.7) at zero stack cost, selectable;
+content falsified unchanged across all three arms (fold MATCH, pins). **Pinning the per-unit
+drive to `.iwram` measured a net loss (875.5)** — the cross-memory call per unit eats the
+fetch win; the code-pin re-opens only in a link whose caller is pinned too. `mix` saturates
+at EWRAM (arithmetic-bound, the `FINDINGS-IWRAM-PLACEMENT` lesson re-confirmed); `write` does
+not move with placement — it is the EWRAM heap writes leg 3's LUT prices against. See
+"F0 leg 2 as landed".  
 **F0 leg 3's first item landed**: `OutputBuffer` carries its sample count incrementally — no divide
 executes on the render path (thumbv4t compiles constant `/ 50` to a `__aeabi_uidiv` libcall); corpus
 probe arm: CORE 382.1 → 287.2 c/output-sample, synth span 1066 → 890 c/sample, Σ-advance row
@@ -329,8 +333,9 @@ Gap C is broken into four focused PRs, each independently reviewable:
   - **F0 — SAM performance, so the seam's numbers (F3b) are tuned in the right world** *(opened
     2026-12-31; legs 0, 1, 5, leg 3's division-elimination item and leg 2 (placement) landed —
     see their sections; leg 3's bit-LUT and leg 4 remain; the LUT prices against the
-    post-division, post-leg-2 numbers —
-    write is 130.2 of the 266.4 CORE c/output-sample on the landed ewram default arm)*. The RTF premise
+    post-division, post-leg-2 numbers — write is 130.3 of the 262.0 CORE
+    c/output-sample on the landed iwram default arm (placement-invariant —
+    those writes hit the EWRAM heap)*. The RTF premise
     (~800 c/s measured vs 761 available at `SamClock`) says 22,050 Hz streaming is structurally
     short *before* seam overhead; F0 buys the margin or proves it cannot be bought, and its
     measured answer is what either dissolves the clock decision or forces it. Evidence for where
@@ -373,9 +378,9 @@ Gap C is broken into four focused PRs, each independently reviewable:
        c/sample in the ROM log. Every leg below is judged by re-measured **synth c/sample on
        target**, never by host timing.
     2. **Placement (the memory bet).** ✅ **LANDED — see "F0 leg 2 as landed"**: the A/B ran
-       three arms, the EWRAM tables are the default (`TTS_PLACE ?= ewram`, synth 890.2 →
-       869.5, zero stack cost), the IWRAM tables are priced at a further −5.0 for 6,176 B
-       placed, and pinning the per-unit drive is a recorded net loss. `SAMPLE_TABLE` (~1.3 KB) is `.rodata` — on GBA that is
+       three arms; the 2027-01-01 product ruling (TTS ⊥ codecs) made **IWRAM the default**
+       (`TTS_PLACE ?= iwram`, synth 890.2 → 864.5; ewram keeps −20.7 of that at zero stack
+       cost, selectable). Pinning the per-unit drive is a recorded net loss. `SAMPLE_TABLE` (~1.3 KB) is `.rodata` — on GBA that is
        cartridge wait states in the hottest loop in the product — and the renderer's code runs
        from ROM too. Pin the hot tables and `render`/`render_sample(_inner)` per the gotcha-13
        discipline: stated reason, A/B, memory/stack-gate re-run (IWRAM is the stack budget; the
@@ -393,7 +398,11 @@ Gap C is broken into four focused PRs, each independently reviewable:
        TTS-replaces-codec product form IWRAM becomes the *abundant* pool and a ~2 KiB pin of the
        hot tables plus render code is trivially affordable. Consequences for this leg: run the
        A/B **three arms** — ROM / `.ewram` / `.iwram` — keep EWRAM-first as the default arm (zero
-       stack cost in every image, including a future music+TTS coexistence build), let the IWRAM
+       stack cost in every image, including a future music+TTS coexistence build) — *(this
+       clause SUPERSEDED by the 2027-01-01 product ruling "TTS is mutually exclusive of the
+       album audio codecs"; the landed default is `TTS_PLACE ?= iwram`, see "F0 leg 2 as
+       landed" — the three-arm A/B, the pricing duty, and the pin-gate obligations below all
+       stand)* — let the IWRAM
        arm fire on measurement rather than on scarcity, and report the ROM→EWRAM→IWRAM deltas in
        the landed section — they are what *price* a pin for any image that hosts both. One gate
        duty comes with this: `album-rom-build`'s memory bound is a **ceiling**, and a ceiling
@@ -688,7 +697,7 @@ price it against `write=130.3` now), no allocator/reciter work (leg 4), no numbe
 in the seam, no clock move, sync pins untouched. The pre-existing sam-lite warnings (two unused
 imports, dead `get`) are on `main` too — fmt/warning exposure, follow-up 6's call.
 
-#### F0 leg 2 as landed — the tables are the win, the drive-pin is not, EWRAM is the default arm (2027-01-01)
+#### F0 leg 2 as landed — the tables are the win, the drive-pin is not, IWRAM is the default arm by product ruling (2027-01-01)
 
 **Landed:** the placement A/B is two sam-lite features — `place-ewram`,
 `place-iwram` — forwarded by `tts-bench` and selected with
@@ -716,25 +725,25 @@ by jitter), logs kept untracked at the repo root as `tts-leg2-*.log`:
 | arm | CORE c/out-smp | mix | write | book | unv | **synth c/smp** | ‰ of 761 | `.iwram` placed |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | `rom` (pre-leg-2 tree) | 287.2 | 138.8 | 130.3 | 41.5 | 18.0 | **890.2** | 1169 | 556 B |
-| **`ewram` (landed default)** | 266.4 | 118.2 | 130.2 | 41.5 | 17.9 | **869.5** | 1141 | 556 B |
-| `iwram` (priced, not selected) | 262.0 | 118.2 | 130.3 | 40.9 | 13.5 | **864.5** | 1135 | 6,176 B |
+| `ewram` | 266.4 | 118.2 | 130.2 | 41.5 | 17.9 | **869.5** | 1141 | 556 B |
+| **`iwram` (landed default)** | 262.0 | 118.2 | 130.3 | 40.9 | 13.5 | **864.5** | 1135 | 6,176 B |
 | `iwram` + drive pinned (**rejected variant**) | 238.8 | 118.0 | 107.8 | 36.3 | 12.9 | **875.5** | 1149 | ~10 KiB |
 
 **What the four rows say.**
 
-- **ROM → EWRAM buys the whole win: −20.7 c/sample for nothing.** All of it
+- **ROM → EWRAM is most of the win: −20.7 c/sample.** All of it
   is `mix` (138.8 → 118.2): the oscillator reads `SIN_TABLE` 10× per output
   sample, and each read cost ~2 cycles more from cartridge than from EWRAM.
-  Zero stack cost, zero wait-state risk in a music+TTS coexistence image —
-  this is the amendment's "keep EWRAM-first as the default arm", and
-  `TTS_PLACE ?= ewram` makes it what the gates and shipping bench ROMs build.
-- **EWRAM → IWRAM adds only −5.0** (tables + the bit-expansion body, costs
-  6,176 B placed → priced, not selected; revisit per image when a real budget
-  wants it). `mix` does **not** improve from EWRAM to IWRAM — it is at its
-  arithmetic floor; the `FINDINGS-IWRAM-PLACEMENT` lesson (arithmetic-bound
-  loops do not benefit from placement) re-confirmed on SAM's hot loop exactly
-  as the leg-2 amendment anticipated. The −5.0 is the unvoiced path
-  (unv 18.0 → 13.5): the bit loop's per-bit table read and code fetch.
+  Zero stack cost — this is the arm a hypothetical coexistence image would
+  run, and it stays selectable (`TTS_PLACE=ewram`); the default went one
+  further for the reasons in "Default-arm decision" below.
+- **EWRAM → IWRAM adds −5.0** (the unvoiced bit path: unv 18.0 → 13.5, the
+  bit loop's per-bit table read and code fetch — costs 6,176 B placed), and
+  that is the whole remaining placement story. `mix` does **not** improve
+  from EWRAM to IWRAM — it is at its arithmetic floor; the
+  `FINDINGS-IWRAM-PLACEMENT` lesson (arithmetic-bound loops do not benefit
+  from placement) re-confirmed on SAM's hot loop exactly as the leg-2
+  amendment anticipated.
 - **`write` (≈130.3) does not move under any placement** — those writes land
   in `OutputBuffer`'s heap buffer, which is EWRAM under every arm. Placement
   was never the lever there; the LUT is, and its price stands at 130.2 on the
@@ -755,44 +764,63 @@ by jitter), logs kept untracked at the repo root as `tts-leg2-*.log`:
   whose caller is pinned too (a TTS-hosted album image), where the call does
   not cross memories.
 
-**Default-arm decision.** `make tts-bench-rom`/`tts-bench`/`tts-probe` now
-build sam arms with `TTS_PLACE ?= ewram`; `TTS_PLACE=rom` selects the
-pre-leg-2 tree (the A/B's other arm, kept selectable), `TTS_PLACE=iwram` the
-priced arm. Per the amendment the standing default stays **EWRAM**, and the
-IWRAM numbers land here as its price list — "the arm fires on measurement,
-not on scarcity", and 5.0 c/sample for 6 KiB of a coexistence image's stack
-budget is a decision for an image that has that problem, not for the bench.
+**Default-arm decision.** At landing the default was `ewram`, following the
+2027-01-04 amendment's "keep EWRAM-first" — whose stated reason was zero
+stack cost *in every image, including a future music+TTS coexistence build*.
+The same day the user retired that premise by product ruling: **"TTS is
+mutually exclusive of Album audio codecs."** The coexistence image is not a
+target; the product form is the codec-free link, whose IWRAM headroom is
+gate-guaranteed (≥ 30 KiB stack, #385), and on it the IWRAM arm's placement
+leaves ≥ 25,056 B below the BIOS SP on the bench itself. `TTS_PLACE ?= iwram`
+makes the gates and shipping bench ROMs build the measured-best arm (864.5).
+Consequences recorded with the ruling: (i) `ewram` and `rom` remain selectable
+and remain fold-MATCH-witnessed — a hypothetical future coexistence build must
+name `TTS_PLACE=ewram` and re-argue this paragraph; (ii) the bench's `.iwram`
+drift canary re-bands from "556 B floor" to the default arm's own numbers —
+6,176 B (probe/streaming link) / 7,456 B (sync link, which also places
+`process_frames`) — and any movement there is a placement act named in its
+PR; (iii) when the `backend-tts` album PR adds its `tts` arm to
+`scripts/album_iwram_pins.py`, that arm **requires** SAM's pins as content of
+the placed image (as the ULI2 arm requires its pins), and any stay-out rule
+(PRE's shape from #321) becomes a per-table decision SAM must declare and
+measure, table by table.
 
 **Falsified / witnessed.** Placement must not change content: the sync ROM
-fold-MATCHes at both default and `TTS_PLACE=iwram` (hash pin
-`0x405c91519386e5ab`, fold `0x6be2d6f4ff1cb451 MATCH`, `PASS — backend=sam`
-either way), and the probe's Σ-advance row (`units 596864/159/0`,
-`adv_units 108,945,751`, `adv/50 2,178,915`, `out 2,029,097`) is identical
-across all four arms — to the unit. Placement took effect where claimed,
-by `nm` on the placed ELFs (kept as `tts-leg2-{rom,ewram,iwram}.elf`):
+fold-MATCHes at **all three arms** (hash pin `0x405c91519386e5ab`, fold
+`0x6be2d6f4ff1cb451 MATCH`, `PASS — backend=sam` under rom, ewram and the
+landed iwram default either side of the flip), and the probe's Σ-advance row
+(`units 596864/159/0`, `adv_units 108,945,751`, `adv/50 2,178,915`,
+`out 2,029,097`) is identical across all four arms — to the unit. Placement
+took effect where claimed, by `nm` on the placed ELFs (kept as
+`tts-leg2-{rom,ewram,iwram}.elf`):
 `SAMPLE_TABLE`/`SIN_TABLE` at `.rodata` addresses on the rom arm,
-`0x02000000`/`0x02000500` on ewram, `0x03001110`/`0x03001610` (+
+`0x02000000`/`0x02000500` on ewram, `0x03001610`/`0x03001b10` (+
 `render_sample_inner` `0x0300022c`, `process_frames` `0x03001110` in the sync
-image) on iwram. **The bench's 556 B `.iwram` drift canary holds on the
-default arm** (`__iwram_end == 0x0300022c` on rom and ewram); the iwram arm
-reads 6,176 B — a placement act, named here, deliberate, not selected.
+image) on the landed iwram default — `__iwram_end` 0x03001d20 on the sync
+gate's ROM. **Drift canary as re-banded by the ruling:** the default arm
+reads 6,176 B (probe/streaming) / 7,456 B (sync) placed; `rom`/`ewram` still
+read the 556 B floor (`__iwram_end == 0x0300022c`) — both sets are now the
+baseline their named arm must hold.
 
-**Gates on this tree.** `make tts-probe TTS_PROBE_CORPUS=1` ×2 per arm, all
-`PASS`, figures deterministic; `make tts-bench TTS_BACKEND=sam` at the new
-default and at `TTS_PLACE=iwram`: fold MATCH + `PASS`; `make tts-fold-test`
-6/6; `make tts-test TTS_BACKEND=sam` **114/114**; sam-lite host 7 lib + 12
-integration under default *and* under each placement feature; `make check`
-clean; the guard refusals fire by name (`TTS_PLACE=nonsense` at make parse,
-both features at rustc). `album-iwram-pins-test` is untouched by design —
-sam-lite is linked into no album image yet; the amendment's re-run duty binds
-the PR that places TTS inside the album crate.
+**Gates on this tree** (all at the landed default unless stated).
+`make tts-probe TTS_PROBE_CORPUS=1` ×2 per arm, all `PASS`, figures
+deterministic; `make tts-bench TTS_BACKEND=sam`: fold MATCH + `PASS` at the
+new iwram default (nm-verified placement in the gate's own ELF) and at
+ewram/rom; `make tts-fold-test` 6/6; `make tts-test TTS_BACKEND=sam`
+**114/114** after the flip; sam-lite host 7 lib + 12 integration under
+default *and* under each placement feature; `make check` clean; the guard
+refusals fire by name (`TTS_PLACE=nonsense` at make parse, both features at
+rustc). `album-iwram-pins-test` is untouched by design — sam-lite is linked
+into no album image yet; the amendment's re-run duty binds the PR that places
+TTS inside the album crate, where the `tts` arm's pin-content rule (iii) above
+comes due.
 
 **What leg 2 is not:** no clock move, no seam number, no LUT (next: leg 3's
-second item against `write=130.2`), no allocator/reciter work (leg 4 — the
-reciter's 172 c/sample is now the biggest named term outside the saturated
-`mix`). The judgment bar is unmoved: 869.5 ≥ 761 — `SamClock` is still
-structurally short by ~11%, and the priced fallback stays insurance. F0 legs
-3–4 own the remaining climb toward ≤ ~600.
+second item against `write=130.3` — unchanged by placement, as measured), no
+allocator/reciter work (leg 4 — the reciter's 172 c/sample is now the biggest
+named term outside the saturated `mix`). The judgment bar is unmoved: 864.5 ≥
+761 — `SamClock` is still ~14 % short, and the priced fallback stays
+insurance. F0 legs 3–4 own the remaining climb toward ≤ ~600.
 
   - ~~**F1 — ROM-side verdict honesty.**~~ ✅ **LANDED 2027-01-01 — see "F1 as landed" below.**
     Fold every streaming assertion into the run's PASS/FAIL:
@@ -1179,7 +1207,7 @@ From [`SAMPLE_LEVEL_STREAMING_SPEC.md`](SAMPLE_LEVEL_STREAMING_SPEC.md):
 6. ~~**C1: Wire streaming backend into feature-gated ROM path**~~ ✅ Done (PR #364). Feature-gated streaming path builds and runs on mGBA.
 7. ~~**C2: Integrate with DMA playback loop**~~ ✅ Done (PRs #365, #366, #367). Data path proven; overlapping synthesis/DMA implemented; RTF instrumented.
 8. **R0: Restore the audible baseline — CLOSED 2026-12-31.** Baseline ROMs recorded (`f05e683` at `4eccdc10…`; restored build listener-verified, intelligible, gaps, no stereo defects); the fold witness ties the ROM's pushed bytes to the host expectation in the verdict, falsified against both regression classes; the over-ring hang is refused by name and the corpus is listener-verified through every non-refused word; the three pre-existing `tts-test` reds are fixed-or-deleted (sam arm 56/0) and the fold gate covers `--lib` per-push.
-9. **C2.5: Fix streaming playback bugs + audible sanity-check ROM** — **unblocked 2026-12-30** (the working sync reference it needed is restored; R0 itself CLOSED 2026-12-31). Bugs #1–#3 fixed; **#4's seam half closed by F3a 2026-12-31** — ladder state, tests-first throughout: **F2 LANDED 2026-12-31** (seam extracted to `src/seam.rs`; contract legs landed red, then turned green); **F3a LANDED 2026-12-31** (the ruled contract in `seam::feeder_period` / `seam::push_batch_paced`, `producer_done` wired in all three ROM producer loops, the `drain:` witness — see "F3a as landed"); **F1 LANDED 2027-01-01** (seven-term verdict led by the ruled zero-underflow term — the streaming ROM gate lands red by ruling, falsified ×4; see "F1 as landed"); **F0 next** (leg 0 first: price the slower-clock fallback — **landed AND ruled 2026-12-31: harness green, ear verdict retuned-ACCEPTED-as-insurance / naive-REJECTED, `SamClock` preferred; F0 legs 1 and 5 have also landed — see their sections — and division-elimination in `OutputBuffer` is the next F0 move — **LANDED 2027-01-01, see "F0 leg 3 (first item) as landed"; **F0 leg 2 (placement) LANDED 2027-01-01 — the A/B ran three arms, the EWRAM tables are the default (`TTS_PLACE ?= ewram`, synth 890.2 → 869.5 at zero stack cost), the IWRAM arm is priced at 864.5/6,176 B and the drive-pin is a recorded net loss; see "F0 leg 2 as landed" for the re-pricing the 2027-01-04 `album-iwram-pins-test` amendment asked for; next F0 moves are leg 3's bit-LUT (price: `write` 130.2 on the new default arm) and leg 4 (allocator/reciter churn — the reciter's 172 c/sample is now the largest named term outside the saturated `mix`)**); then F3b, F4–F6.
+9. **C2.5: Fix streaming playback bugs + audible sanity-check ROM** — **unblocked 2026-12-30** (the working sync reference it needed is restored; R0 itself CLOSED 2026-12-31). Bugs #1–#3 fixed; **#4's seam half closed by F3a 2026-12-31** — ladder state, tests-first throughout: **F2 LANDED 2026-12-31** (seam extracted to `src/seam.rs`; contract legs landed red, then turned green); **F3a LANDED 2026-12-31** (the ruled contract in `seam::feeder_period` / `seam::push_batch_paced`, `producer_done` wired in all three ROM producer loops, the `drain:` witness — see "F3a as landed"); **F1 LANDED 2027-01-01** (seven-term verdict led by the ruled zero-underflow term — the streaming ROM gate lands red by ruling, falsified ×4; see "F1 as landed"); **F0 next** (leg 0 first: price the slower-clock fallback — **landed AND ruled 2026-12-31: harness green, ear verdict retuned-ACCEPTED-as-insurance / naive-REJECTED, `SamClock` preferred; F0 legs 1 and 5 have also landed — see their sections — and division-elimination in `OutputBuffer` is the next F0 move — **LANDED 2027-01-01, see "F0 leg 3 (first item) as landed"; **F0 leg 2 (placement) LANDED 2027-01-01 — the A/B ran three arms and the same-day product ruling (TTS ⊥ codecs) made IWRAM the default (`TTS_PLACE ?= iwram`, synth 890.2 → 864.5; ewram keeps −20.7 of that at zero stack cost, selectable; the drive-pin is a recorded net loss); see "F0 leg 2 as landed" for the re-pricing the 2027-01-04 `album-iwram-pins-test` amendment asked for and the consequences the ruling recorded; next F0 moves are leg 3's bit-LUT (price: `write` 130.3 on the landed default arm, placement-invariant) and leg 4 (allocator/reciter churn — the reciter's 172 c/sample is now the largest named term outside the saturated `mix`)**); then F3b, F4–F6.
 10. **C3: Validate acceptance criteria on hardware** — criteria 1, 2, 5, 7, 8, 9, 10.
 11. **C4: Suspend/resume API** (criterion 3) — after C1–C3 are solid.
 

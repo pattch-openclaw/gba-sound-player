@@ -145,11 +145,11 @@ dsp-counters = ["glottis?/dsp-counters"]
 iwram-hot = ["glottis?/iwram-hot"]
 
 # F0 leg 2 (TTS_PLAN.md): the SAM placement A/B arms, forwarded to sam-lite.
-# The Makefile defaults sam ROM builds to `place-ewram` (leg 2's landed
-# default — TTS_PLACE ?= ewram); `TTS_PLACE=rom` selects the pre-leg-2 tree,
-# `iwram` the priced-but-not-selected arm. The attributes are arm-target-only,
-# so host pins are arm-invariant and every gate passes identically under
-# every arm.
+# The Makefile defaults sam ROM builds to `place-iwram` (leg 2's landing arm
+# under the 2027-01-01 product ruling — TTS ⊥ codecs; TTS_PLACE ?= iwram);
+# `TTS_PLACE=ewram|rom` select the other arms. The attributes are
+# arm-target-only, so host pins are arm-invariant and every gate passes
+# identically under every arm.
 place-ewram = ["sam-lite?/place-ewram"]
 place-iwram = ["sam-lite?/place-iwram"]
 

@@ -925,16 +925,18 @@ else
 TTS_PROBE_feat :=
 endif
 # TTS_PLACE selects the F0 leg-2 placement arm (TTS_PLAN.md, leg 2). The
-# default is `ewram`: leg 2 measured the EWRAM tables at −20.7 c/sample on the
-# corpus probe arm (synth 890.2 → 869.5), zero stack cost, and fold-identical
-# content, so the gates build the shipping arm. `rom` is the pre-leg-2 tree
-# (hot tables in `.rodata`, render code on cartridge — kept selectable as the
-# A/B's other arm); `iwram` moves the tables to `.iwram` and pins the
-# bit-expansion body there (−25.7 net, costs 6,176 B of stack budget — priced
-# in TTS_PLAN, not selected). Anything else is refused: a typo that silently
-# measures a different arm is the same trap as the `--features ,dsp-counters`
-# draft above, and this knob exists only to tell the arms apart.
-TTS_PLACE ?= ewram
+# default is `iwram` by product ruling (2027-01-01, user): **TTS is mutually
+# exclusive of the album audio codecs**, so the music+TTS coexistence image
+# that the 2027-01-04 amendment held as the reason for EWRAM-first does not
+# exist as a target — and on the codec-free link, where the product lives,
+# the IWRAM arm's 6,176 B sits inside the gate-guaranteed ≥ 30 KiB stack
+# budget (leg 2 measured 864.5 vs 869.5 synth c/sample; "F0 leg 2 as
+# landed"). `ewram` keeps leg 2's main win (−20.7 of the −25.7) at zero stack
+# cost — the arm a hypothetical coexistence build would select; `rom` is the
+# pre-leg-2 tree. Anything else is refused: a typo that silently measures a
+# different arm is the same trap as the `--features ,dsp-counters` draft
+# above, and this knob exists only to tell the arms apart.
+TTS_PLACE ?= iwram
 ifeq ($(TTS_PLACE),)
 TTS_PLACE_feat :=
 else ifeq ($(TTS_PLACE),rom)
