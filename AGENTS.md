@@ -272,6 +272,15 @@ See `examples/tts_bench/findings/FINDINGS-IWRAM-PLACEMENT.md` for measured resul
     hit takes ~4 s. `ALBUM_ULI2_NO_CACHE=1` forces an encode (`album-uli2-pack-check`'s determinism leg
     sets it). `make clean` keeps the cache and `make clean-deep` drops it. Never run two album targets at
     once: they share the generated files and `target/…/album-play`.
+    **The second half of that rule, learned the loud way (2027-01-04, PR #385): building an arm
+    WITHOUT its bake fails silently.** The ULI2 feature set builds against FLAC-baked `assets.rs` and
+    links a stub-shaped image — the gc drops every codec pin (`.iwram` reads 556 B) — and
+    `album-rom-build`'s ceiling-only memory gate grades that as an *improvement*; the pairing rules
+    (gotcha 10) refuse codec×chain×clock mismatches at compile time, but arm×bake has no compile-time
+    rule because the bake is file state, not a flag. Per-arm targets therefore bake their own arm
+    first and in order, and `make album-iwram-pins-test`'s per-arm ledgers are the only check that
+    can see an arm/bake mismatch — a feature flag says which regime was *intended*; the placed bytes
+    are the only evidence of which regime *linked*.
 
 15. **The chrome's OBJ reservation is derived; `obj_chrome_*` in `layout_spec.toml` is a ceiling, not a
     knob.** `VariantFacts._obj_term()` in `scripts/album_bake.py` builds the entry count, the OBJ tile
