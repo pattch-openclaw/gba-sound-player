@@ -1,7 +1,13 @@
 # TTS Plan of Record
 
 **Status**: Active  
-**Date**: 2026-12-31 (R0 opened, closed out through R0.3, and made unloseable by R0.4's fold witness + per-push CI leg; a listener's corpus playthrough then found the **over-ring** hang — a whole-word offer wider than the ring spinning the sync loop forever — now refused by name on both sides of the fold, corpus ROM completes with `skipped=19` + `MATCH` + `PASS` and the listener confirms every non-refused word is intelligible on hardware; playing over-ring words is the streaming seam's job (an F6 requirement). **R0 CLOSED 2026-12-31** — the last item, the three pre-existing red `tts-test` lib tests, was fixed-or-deleted and the fold gate's `--lib` exclusion lifted. Same day, **F3a landed**: the ruled seam contract turned F2's two red legs green and the streaming ROM now drains to producer-done on an honest `drain:` line — the deadlock and the booked loss are gone; what remains of streaming is F0's margin, F3b's numbers, and the listener's word at C3. F0 leg 0 landed AND ruled 2026-12-31: the priced-fallback harness (`make tts-fallback-preview`) and the listener's verdict — naive rejected, **retuned accepted as insurance, `SamClock` preferred** — so the ≥ ~700 clock branch is now a named, pre-listened profile and F0's measurement leg (1) is unblocked. **F0 leg 1 landed 2026-12-31**: on-target phase probes (`make tts-probe`, audio unarmed) attribute the ~800 — render core ≈ 780 c/sample (77 % of the synth span), reciter 172, the u8↔FIFO round-trip ≈ 120, pipeline ≈ 1,134 c/sample = RTF 1.49 — and the runner is now stopped at the verdict line, making ROM iteration seconds where it was minutes; the "reciter is not a lever" ruling is corrected by measurement, and the streaming arm's dead `last_pull` wiring (every C2c phase figure since) is fixed.)  
+**Date**: 2026-12-31 (R0 opened, closed out through R0.3, and made unloseable by R0.4's fold witness + per-push CI leg; a listener's corpus playthrough then found the **over-ring** hang — a whole-word offer wider than the ring spinning the sync loop forever — now refused by name on both sides of the fold, corpus ROM completes with `skipped=19` + `MATCH` + `PASS` and the listener confirms every non-refused word is intelligible on hardware; playing over-ring words is the streaming seam's job (an F6 requirement). **R0 CLOSED 2026-12-31** — the last item, the three pre-existing red `tts-test` lib tests, was fixed-or-deleted and the fold gate's `--lib` exclusion lifted. Same day, **F3a landed**: the ruled seam contract turned F2's two red legs green and the streaming ROM now drains to producer-done on an honest `drain:` line — the deadlock and the booked loss are gone; what remains of streaming is F0's margin, F3b's numbers, and the listener's word at C3. F0 leg 0 landed AND ruled 2026-12-31: the priced-fallback harness (`make tts-fallback-preview`) and the listener's verdict — naive rejected, **retuned accepted as insurance, `SamClock` preferred** — so the ≥ ~700 clock branch is now a named, pre-listened profile and F0's measurement leg (1) is unblocked. **F0 leg 1 landed 2026-12-31**: on-target phase probes (`make tts-probe`, audio unarmed) attribute the ~800 — render core ≈ 780 c/sample (77 % of the synth span), reciter 172, the u8↔FIFO round-trip ≈ 120, pipeline ≈ 1,134 c/sample = RTF 1.49 — and the runner is now stopped at the verdict line, making ROM iteration seconds where it was minutes; the "reciter is not a lever" ruling is corrected by measurement, and the streaming arm's dead `last_pull` wiring (every C2c phase figure since) is fixed.
+**F0 leg 5 landed 2026-12-31/01-01**: FIFO bytes are carried producer→ring→bridge (the
+`conv`/`widened` counters read 0), drain-before-finish closes a per-chunk tail drop, the probe's
+attribution closes — render window = spans 54.6 % + wrapper 28.8 % + entry/exit 3.9 % + between
+12.5 % — and names the next lever: `position / 50` compiles to a runtime `__aeabi_uidiv` on
+thumbv4t (no `umulhi`), ≈ 225 c/output-sample outside the unit spans plus a division per
+`render_sample` bit-write inside them — division-elimination is leg 3's first item.)  
 **Scope**: All TTS work in this repository — engine integration, audio output, benchmarking, optimization
 
 This is the **single plan of record** for TTS work. It consolidates the threads that were previously scattered across multiple documents.
@@ -353,6 +359,12 @@ Gap C is broken into four focused PRs, each independently reviewable:
     3. **Write path.** The bit-expansion calls `OutputBuffer::write` 16× per sample (2× per bit,
        bounds-checked). Classic SAM trick: expand a byte's 8 bits via a 256-entry LUT of
        two-word values — 16 calls → 2 32-bit stores, per-bit branch gone.
+       **Leg 5 pre-emption (2026-12-31): the LUT is no longer this leg's first item.** Disassembly
+       shows `OutputBuffer`'s `position / 50` is a runtime `__aeabi_uidiv` call on thumbv4t
+       (no `umulhi` ⇒ no magic multiply), executed **per `ary` — per bit-write** — plus 3× per
+       render call outside the unit spans (≈ 225 c/output-sample measured). Eliminate the division
+       first (incremental sample-position tracking, carry-adds only), re-measure, then price the
+       LUT against the smaller remaining `write` term. See "F0 leg 5 as landed".
     4. **Allocation shape.** Per-render `Vec`/`OutputBuffer` churn through agb's allocator, and
        `vec![128; size]` prefills bytes then overwrites every one of them (double-touch).
        Reused slab / no-`Vec` core, per the album player's static-scratch pattern.
@@ -469,9 +481,15 @@ non-idle pull synthesized, so `drain=0` is the production shape, not a gap):
 | widen (u8→i16) | ≈ 46 | calibrated rate × counted samples |
 | internal ring (write+read) | 9.3 | `TtsRingBuffer` moves per sample |
 | residual shift | 0.18 | *counted*: 3.69 M samples moved — 6.2 per `render_next` call, every call |
-| bridge conv (`fifo_byte` ×2 ch) | 74.0 | bridge push (paced, 256-B batches) 37.1 |
+| bridge conv (`fifo_byte` ×2 ch) | 74.0 † | bridge push (paced, 256-B batches) 37.1 † |
 | consumer (`feeder_period`) | 5.6 | 2,866 c/period, modelled DMA |
-| **pipeline total** | **≈ 1,134** | vs the 761-c/sample clock — **RTF ≈ 1.49** (synth span alone 1,017 → 1.34) |
+| **pipeline total** | **≈ 1,134 †** | vs the 761-c/sample clock — **RTF ≈ 1.49** (synth span alone 1,017 → 1.34) |
+
+**† Denominator correction (F0 leg 5, 2026-12-31):** the leg-1 RATES divided conv/push by
+`pushed_bytes/2` while `pushed_bytes` counts one side (bytes == mono samples) — both rates were 2×
+inflated: **true conv ≈ 37, push ≈ 18.5**, honest pipeline total ≈ **1,075 c/sample (RTF ≈ 1.41)**.
+The probe now divides honestly (`pushed_bytes.max(1)`) and leg 5's arm-of-record (below) supersedes
+this table for anything downstream of the seam: conv is **0** on the byte path by construction.
 
 Worst single synth span: **9.55 M cycles = 24.5 periods** (a 256-sample pull — the boot-prefill
 shape carrying the first chunk's reciter + renderer construction; an F3b sizing fact). The
@@ -521,6 +539,46 @@ on the SAM arm: the `FrontEndPool` is not the global allocator there (agb owns i
 (56 lib + suites) and `make tts-fold-test` pass; `make check` clean. (Plain `make tts-test`
 with the stub default remains structurally red on `main` — sam-referencing integration tests,
 unchanged by this PR.)
+
+#### F0 leg 5 as landed — u8-native bytes end to end, and the gap had a name (2026-12-31/2026-01-01)
+
+**Landed (this PR, on top of legs 0–1):**
+
+- **The round trip is dead.** The producer chain carries FIFO bytes: `IncrementalRenderer::render_next_bytes` (SAM overrides natively; the default falls back through the pinned `fifo_byte`), `TtsSource::pull_frame_fifo` (SAM streaming returns `Some` by construction — losing the byte path FAILs the ROM by name, no silent i16 fallback), and `ByteRing` (new) as `GenericTtsBackend`'s internal ring, 1 byte/sample. The native byte is `x ^ 0x80` for sam-lite's u8 sample `x`, **exhaustively equal** for all 256 inputs to the legacy composite `fifo_byte(((x−128)·256))` (`fifo_byte_composite_is_xor_80`), with a second leg pinning `render_next_bytes` equal to `fifo_byte` over the i16 stream sample-for-sample. The sync path and its pins are untouched (they legitimately run through `speak()`/i16 — that is the pinned canon).
+- **Drain-before-finish (a real defect, fixed with a structural leg).** The historical `render_next` checked `is_finished()` first and returned 0, so the residue the last unit leaves in the shared buffer (up to ~200 samples behind a closing consonant) was **dropped at every chunk end**. `drain_ready` offers the buffer's content first and only renders when it is empty; `native_bytes_are_the_legacy_stream_fifo_encoded` asserts the shared buffer is **empty** at stream end — the drop is pinned absent.
+- **The probe split three layers deeper** (`book_c`, `pos_advance`, `call`/`fill` windows, wrapper min/max/n). `UnitSpan.samples: u8` — which counted `ary`'s 5 **written** bytes as **appended** samples — is gone: the honest denominator is the raw `position` delta in timetable units (`TIMETABLE[0][0] = 162` ≈ 3.24 appended samples per voiced unit, the write-ahead overlap), snapshotted at unit **exit** so an interleaved consonant's advance lands in the unit that caused it, making **Σ pos_advance == total written position** exact — pinned in sam-lite's probe-parity test. CORE rates now divide by output samples, the same denominator RATES uses. `book_c` measures the unit tail (speed/glottal bookkeeping, phase advance, interleaved sample, pulse restart).
+- **Every TTS ROM gate kills at the verdict** (`tts-run-verdict` in the Makefile): `tts-bench`, `tts-bench-hello` and `tts-bench-smoke` share one background+poll+kill recipe — wall time is run time + one poll, and "no verdict line" fails by name. (The two hello/smoke targets had been paying their full 300 s leash even when they passed; `tts-probe` kept its own copy because it also echoes its summary lines.)
+
+**Measured, corpus arm of record** (2,029,097 samples out; renderer produced 2,178,915 — see the F4 row below; 7,878 pulls, every non-idle pull synthesized):
+
+| row | c/output-sample | note |
+|---|---:|---|
+| synth span | **≈ 1,066** | vs leg 1's inflated 1,134 (honest ≈ 1,075): the conv/widen terms are **gone**; the remainder-vs-honest delta is new probe-window overhead |
+| conv / widen | **0.0 / 0** | the leg-5 result, as counters: no conversion exists on the byte path |
+| bridge push (paced) | 18.3 | honest denominator (leg-1 printed 37.1 for ≈ the same work + per-sample `fifo_byte`) |
+| consumer | 7.4 | 2,865 c/period, modelled DMA |
+| **pipeline ≈ 1,091** | | **RTF ≈ 1.44** against 761 — pre-optimization, `SamClock` |
+| CORE total (spans) | 382.1 | = mix 135.6 + write 192.7 + book 44.6 + unv≈ 53.7 (unit spans over output samples) |
+
+**The attribution identity, closed.** The DERIVED window (1.586 G) decomposes nested: **spans 54.6 % + wrapper 28.8 % + entry/exit 3.9 % + between-calls 12.5 %**. The wrapper Δ is **uniform** (min 442, mean 761, max ≈ 11 k c/call — a floor, not a tail), and disassembly named its cause: **`__aeabi_uidiv` in the render path** — thumbv4t has no `umulhi`, so a constant `position / 50` cannot become a magic multiply and compiles to the runtime 32-bit divider. Sites: twice per `render_next_bytes` call (`drain_ready`'s two `sample_count()`), once per unit at the bounds check, and **once per `ary` — i.e. per bit-write inside `render_sample`** (`movs r1, #0x32; bl __aeabi_uidiv` at `0x80007ef`, inside `pull_bytes`, which inlines the whole producer). That is ≈ 225 c/output-sample of removable bookkeeping **outside** the spans, plus a division buried inside every `write` and the unvoiced units' cost (hello's single unvoiced unit, ≈ 570 k cycles, is largely hundreds of writes × one division each). **This supersedes the frame_count hypothesis and outranks the 256-entry bit LUT: division-elimination in `OutputBuffer` (track the sample position incrementally — carry-adds, no divide; the TIMETABLE carries are compile-time-derivable) is leg 3's first item**, and legs 2/3's placement/LUT numbers should be read only after it lands.
+
+**Facts the closed ledger surfaced:**
+
+- **F4's gap is now measured by the probe itself**: `adv/50` (renderer appended, ≈ canon + write-ahead — hello 9,245 vs the pinned 9,242) vs `out` (streamed: 8,646; corpus 2,029,097 vs the 2,174,019 incremental pin). The renderer emits the complete canonical stream; the ~600 / ~145 k sample tail dies upstream of `is_finished` in the `GenericTtsBackend`/renderer **drive** — F4's concurrent whole-text witness catches exactly this, and the CORE line prints both numbers.
+- **ByteRing wrap**: `% capacity` on this target is the same `__aeabi_uidiv` class; land-time fix is a compare-and-reset. Honest note: CALIB's ring row read **70.5 c/pair before and after** — the small-dividend divide is cheap and that pair's cost is elsewhere — the change stands because the class is proven expensive at `OutputBuffer`'s operands, not because this row moved.
+- **synth c/sample barely moved vs the honest leg-1 figure** (1,066–1,092): the conv removal (~83 honest c/sample) is real in the named counters (`conv=0`, `widened=0`), but hello is front-end-dominated and the corpus arm now carries extra probe overhead (the call/fill clock pairs, ≈ 90 c/sample at `c/read`) — F6's quiet-build re-measure is where net wins get booked, per rule 8: the instrument is not the product.
+- sam-lite's probe stays **one body** (`render_next_impl<const P, …>`), hardware-blind, byte-identical to shipping `render_next` (parity test), with exactly one exit clock read per unit (4 voiced / 3 unvoiced reads) and `book_c` proven wired at the exits (`saw_advance_after_book`).
+
+**Gates on this tree:** sam-lite 4+12 (incl. the structural Σ-advance leg); `make tts-test TTS_BACKEND=sam` 8/8 suites (lib 64/64 under `synth-probe`); `make tts-fold-test` green; `tts-probe` both arms `PASS`; `tts-bench` `sam` (fold `MATCH`, pin `0x405c91519386e5ab`) and `sam-streaming` (honest `drain:` ledger: `dropped=0`, `ready=0`, `ended=tail`, `drained=yes`, `underflows=7`) `PASS`; `make check` clean.
+
+**Follow-ups opened by this leg** (each is its own change; every one has an owner row at its own entry, so this list is an index, not the record):
+
+1. **`OutputBuffer` division elimination — leg 3's first item** (F0 lever list item 3; the pre-emption note there is binding: the 256-entry bit LUT is priced only *after* this lands). Buys back ≈ 225 c/output-sample outside the unit spans plus one `__aeabi_uidiv` per bit-write inside them; A/B is this same probe (the `CORE Δ` rows must move, the Σ-advance leg must not flinch), and `x ^ 0x80` equality plus the fold/hash pins guard byte-identity.
+2. **F4 witness over the byte path** — the drive tail gap is measured, not hoped for; F4's entry now names `adv/50` vs `out` as its expected first red.
+3. **`pull_frame` compat shim's per-call `Vec` scratch** — `GenericTtsBackend::pull_frame` allocates an `out.len()` scratch on every call. It exists for the host contract legs (where it is inert), but the ROM scaffold walk drives it too; the fix is a caller-sized staging buffer or moving the walk to `pull_frame_fifo`. A cost note, not a gate loss.
+4. **F6 books the real RTF** — `conv=0`/`widened=0` are counters, not totals: the corpus arm of this leg carries ≈ 90 c/sample of probe-window overhead (call/fill clock pairs) and hello is front-end-dominated, so this leg's synth figures (1,066–1,092) are **not** quotable product numbers — the quiet-build re-measure is where the net win gets booked (rule 8).
+5. **Wrapper tail events → F3b sizing fact** — corpus wrapper reads min 442 / mean 761 / **max ≈ 11 k** c/call: the extreme calls are the buffer-full drain shape at batch boundaries, recorded as an F3b input beside the boot-prefill burst, not something to optimize.
+6. **sam-lite fmt exposure — recorded, deliberately not followed** — the crate is in no fmt gate and `lib`/`parser`/`reciter` carry pre-existing unformatted files on `main`; this PR formatted only `incremental.rs`. Adding sam-lite to `WORKSPACES` is repo hygiene for whoever wants it, not a TTS follow-up.
 
   - **F1 — ROM-side verdict honesty.** Fold every streaming assertion into the run's PASS/FAIL:
     a sample ledger (`pulled == pushed == consumed + tail`), `dropped == 0`, `underflows` bounded,
@@ -745,7 +803,13 @@ does not rediscover it cold, and out of scope here.
     already pinned (`0xdeb639b20ad09c84`), folding as it renders (the FNV fold is streaming;
     nothing need materialize). Lifting the batch cap is not this PR's business. New pins
     (hello, sentence, corpus — streaming canon) are recorded in the same PR that lands the
-    witness, no silent re-baseline. **What this corrects:** F4's earlier claim that "both folds
+    witness, no silent re-baseline. **Leg 5 evidence update (2026-12-31): the tail gap is
+    measured, it just has no name yet.** The probe's `CORE` line prints `adv/50` (renderer
+    appended, ≈ canon + write-ahead — hello 9,245 vs the pinned 9,242) against `out` (streamed —
+    8,646; corpus 2,029,097 vs the 2,174,019 pin) on every run: the renderer emits the complete
+    canonical stream and the tail dies in the `GenericTtsBackend`/renderer **drive** before
+    `is_finished`. F4's witness must run over the **byte path** (`pull_frame_fifo`, one fold site)
+    and that drive gap is its expected first red, named. **What this corrects:** F4's earlier claim that "both folds
     and a host witness already exist; this leg is wiring, not new machinery" was true only of the
     sync witness — the concurrent witness is new machinery, one mode.
   - **F5 — Leading-silence trim parity (small, decide once).** Either the incremental path applies
