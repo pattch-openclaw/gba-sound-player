@@ -187,7 +187,7 @@ pub fn render_retuned(text: &str) -> Result<Vec<i16>, sam_lite::reciter::Reciter
     let size = sam_lite::renderer::calculate_buffer_size(&phonemes, speed);
     let mut output = sam_lite::renderer::OutputBuffer::new(size);
     sam_lite::renderer::process_frames(&mut output, speed, &prepared);
-    let len = (output.position / 50).min(output.buffer.len());
+    let len = output.sample_count().min(output.buffer.len());
     let start = output.buffer[..len]
         .iter()
         .position(|&b| b != 128)

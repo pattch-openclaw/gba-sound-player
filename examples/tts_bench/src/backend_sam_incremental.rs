@@ -144,8 +144,10 @@ impl SamIncrementalRenderer {
         if to_copy < available {
             self.output_buffer.buffer.copy_within(to_copy..available, 0);
         }
-        // Timetable units: 50 per sample, as before.
-        self.output_buffer.position = (available - to_copy) * 50;
+        // Whole-sample truncation of the write head. F0 leg 3: through the
+        // sync'd setter — the carried (samples, rem) is what `sample_count`
+        // now returns, and a raw `position` write would desync it.
+        self.output_buffer.set_written_samples(available - to_copy);
         (to_copy, available - to_copy)
     }
 }
@@ -193,7 +195,7 @@ impl IncrementalRenderer for SamIncrementalRenderer {
 
     fn reset(&mut self) {
         self.renderer.reset(self.speed);
-        self.output_buffer.position = 0;
+        self.output_buffer.set_written_samples(0);
     }
 }
 

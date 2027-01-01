@@ -882,9 +882,50 @@ const TIMETABLE: &[[u8; 5]] = &[
     [199, 0, 0, 54, 54],       // voiced sample 1
 ];
 
+/// `position` counts timetable units: this many units per output sample.
+/// Inherited from the original engine's write-head clock — the whole
+/// `TIMETABLE` is authored in these units, so it is a data convention,
+/// not a tunable (TTS_PLAN F0 leg 3).
+const UNITS_PER_SAMPLE: usize = 50;
+
+/// Compile-time companion of [`TIMETABLE`]: each entry's whole-sample
+/// quotient and sub-sample remainder. `ary` advances the sample count
+/// with these and one conditional subtract, so **no divide executes on
+/// the render path**: thumbv4t (Thumb-1, no `umulhi`) lowers a constant
+/// `position / 50` to a `__aeabi_uidiv` libcall, and the old expression
+/// ran once per `ary` — i.e. per bit-write inside `render_sample`
+/// (TTS_PLAN "F0 leg 5 as landed": ≈ 225 c/output-sample outside the
+/// unit spans plus a division inside them). `r < UNITS_PER_SAMPLE`
+/// makes the carry a *single* conditional subtract (`rem + r < 100`);
+/// both properties are pinned by `output_buffer_tests`.
+const fn timetable_qr() -> [[(u8, u8); 5]; 5] {
+    let mut out = [[(0u8, 0u8); 5]; 5];
+    let mut i = 0;
+    while i < TIMETABLE.len() {
+        let mut j = 0;
+        while j < TIMETABLE[i].len() {
+            let v = TIMETABLE[i][j] as usize;
+            out[i][j] = ((v / UNITS_PER_SAMPLE) as u8, (v % UNITS_PER_SAMPLE) as u8);
+            j += 1;
+        }
+        i += 1;
+    }
+    out
+}
+const TIMETABLE_QR: [[(u8, u8); 5]; 5] = timetable_qr();
+
 pub struct OutputBuffer {
     pub buffer: Vec<u8>,
-    pub position: usize,
+    /// Raw write head in timetable units (`UNITS_PER_SAMPLE` per output
+    /// sample). Private by rule: it moves only at `ary` (one TIMETABLE
+    /// advance) and at a reset (`drain`, `set_written_samples`), each of
+    /// which carries `samples`/`rem` in step — so `sample_count()` never
+    /// divides and desync is not expressible from outside this module.
+    position: usize,
+    /// The carried `position / UNITS_PER_SAMPLE` — the sample count.
+    samples: usize,
+    /// The carried `position % UNITS_PER_SAMPLE`, always `< UNITS_PER_SAMPLE`.
+    rem: u8,
     pub old_timetable_index: usize,
 }
 
@@ -893,14 +934,34 @@ impl OutputBuffer {
         Self {
             buffer: vec![128; size], // Initialize to 128 (silence in u8 format)
             position: 0,
+            samples: 0,
+            rem: 0,
             old_timetable_index: 0,
         }
     }
 
-    /// Returns the number of samples currently written (position / 50).
+    /// Raw write head in timetable units — diagnostics and the probe's
+    /// Σ-advance leg; the render path never needs it.
+    #[must_use]
+    pub fn position(&self) -> usize {
+        self.position
+    }
+
+    /// Sets the write head to exactly `written_samples` whole samples
+    /// already written (`rem` returns to 0). The only external mutation
+    /// path for the write head: the bench's drain-shift truncation and
+    /// its per-chunk reset, both of which land on sample boundaries.
+    pub fn set_written_samples(&mut self, written_samples: usize) {
+        self.position = written_samples * UNITS_PER_SAMPLE;
+        self.samples = written_samples;
+        self.rem = 0;
+    }
+
+    /// Returns the number of samples currently written — the carried
+    /// `position / UNITS_PER_SAMPLE`, not a division (F0 leg 3).
     #[must_use]
     pub fn sample_count(&self) -> usize {
-        self.position / 50
+        self.samples
     }
 
     /// Returns the number of samples of free space remaining.
@@ -928,18 +989,41 @@ impl OutputBuffer {
         let count = self.sample_count();
         let samples = self.buffer[..count].to_vec();
         self.position = 0;
+        self.samples = 0;
+        self.rem = 0;
         self.old_timetable_index = 0;
         samples
     }
 
     fn ary(&mut self, index: usize, array: [u8; 5]) {
         // TODO: index seems to be 0..=2, needs to be verified more on longer sentences
+        //
+        // Advance the raw counter and carry (samples, rem) in step from the
+        // compile-time quotient table — adds and one conditional subtract,
+        // no divide (F0 leg 3; see `TIMETABLE_QR`). The invariant is
+        // debug-asserted here and replayed against the old `position / 50`
+        // oracle by `carried_state_matches_division_over_ary_walk`; the
+        // fold/hash pins hold the resulting bytes.
+        let (q, r) = TIMETABLE_QR[self.old_timetable_index][index];
         self.position += TIMETABLE[self.old_timetable_index][index] as usize;
+        self.samples += q as usize;
+        let mut rem = self.rem + r;
+        if rem >= UNITS_PER_SAMPLE as u8 {
+            rem -= UNITS_PER_SAMPLE as u8;
+            self.samples += 1;
+        }
+        self.rem = rem;
+
+        debug_assert_eq!(
+            self.samples * UNITS_PER_SAMPLE + self.rem as usize,
+            self.position,
+            "carried (samples, rem) desynced from position"
+        );
 
         self.old_timetable_index = index;
 
         // Write a little bit in advance, with bounds check.
-        let base = self.position / 50;
+        let base = self.samples;
         for (i, sample) in array.into_iter().enumerate() {
             let idx = base + i;
             if idx < self.buffer.len() {
@@ -949,7 +1033,7 @@ impl OutputBuffer {
     }
 
     fn get(&self) -> &[u8] {
-        let end = (self.position / 50).min(self.buffer.len());
+        let end = self.samples.min(self.buffer.len());
         &self.buffer[..end]
     }
 
@@ -1228,8 +1312,9 @@ pub fn process_frames(output: &mut OutputBuffer, speed: u8, prepared_frames: &Pr
     while frame_count > 0 && iteration < MAX_ITERATIONS {
         iteration += 1;
 
-        // Early exit if buffer is full (position/50 gives current sample index)
-        if output.position / 50 >= output.buffer.len() {
+        // Early exit if buffer is full (the carried sample count is the
+        // sample index — no divide, F0 leg 3)
+        if output.sample_count() >= output.buffer.len() {
             break;
         }
 
@@ -1381,8 +1466,8 @@ pub fn render(
 
     process_frames(&mut output, speed, &prepared_frames);
 
-    // Use position/50 to get the actual number of samples written (matching rustsam)
-    let len = (output.position / 50).min(output.buffer.len());
+    // The carried sample count is the actual number written (matching rustsam)
+    let len = output.sample_count().min(output.buffer.len());
 
     // Skip leading silence: find first non-128 byte and return from there
     let mut start = 0;
@@ -1420,7 +1505,7 @@ pub fn render_limited(
     // Process frames with early exit when limit is reached
     process_frames(&mut output, speed, &prepared_frames);
 
-    let len = (output.position / 50).min(output.buffer.len());
+    let len = output.sample_count().min(output.buffer.len());
 
     // Skip leading silence: find first non-128 byte and return from there
     let mut start = 0;
@@ -1441,4 +1526,77 @@ pub fn render_limited(
     }
 
     result
+}
+
+#[cfg(test)]
+mod output_buffer_tests {
+    use super::*;
+
+    /// The compile-time companion table must reproduce every TIMETABLE
+    /// entry exactly, and every remainder must be strictly below
+    /// `UNITS_PER_SAMPLE` — that property is what makes `ary`'s carry a
+    /// single conditional subtract (`rem + r < 2·UNITS_PER_SAMPLE`) and
+    /// no division or loop.
+    #[test]
+    fn timetable_qr_matches_table_and_carries_in_one_subtract() {
+        for (i, row) in TIMETABLE.iter().enumerate() {
+            for (j, &v) in row.iter().enumerate() {
+                let (q, r) = TIMETABLE_QR[i][j];
+                assert_eq!(
+                    q as usize * UNITS_PER_SAMPLE + r as usize,
+                    v as usize,
+                    "TIMETABLE[{i}][{j}] = {v} not reproduced by ({q}, {r})"
+                );
+                assert!((r as usize) < UNITS_PER_SAMPLE, "remainder escape");
+            }
+        }
+    }
+
+    /// Replay the removed computation as the oracle: drive `ary` over real
+    /// TIMETABLE advances (deterministic LCG, no wall clock, no rand dep —
+    /// test-authoring rule 7) and after every step compare the carried
+    /// `(samples, rem)` against `position / 50` and `position % 50`. The
+    /// bytes `ary` lays are written at `base = samples`, so an equal
+    /// `samples` is also an equal write position; stream equality itself
+    /// stays with the fold/hash pins.
+    #[test]
+    fn carried_state_matches_division_over_ary_walk() {
+        let mut buf = OutputBuffer::new(4096);
+        let mut state: u32 = 0x1234_5678;
+        for step in 0..200_000u32 {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let index = (state >> 16) as usize % TIMETABLE[0].len();
+            buf.ary(index, [step as u8; 5]);
+            assert_eq!(
+                buf.sample_count(),
+                buf.position / UNITS_PER_SAMPLE,
+                "quotient diverged at step {step}"
+            );
+            assert_eq!(
+                buf.rem,
+                (buf.position % UNITS_PER_SAMPLE) as u8,
+                "remainder diverged at step {step}"
+            );
+        }
+        // The walk must actually reach the carry many times, or the leg
+        // proves nothing: 200k advances of ~50–226 units is ~400k samples.
+        assert!(buf.sample_count() > 100_000);
+    }
+
+    /// The external truncation/reset path lands on whole samples and
+    /// re-zeroes the carry — the drain-shift contract (F0 leg 5).
+    #[test]
+    fn set_written_samples_resets_the_triple() {
+        let mut buf = OutputBuffer::new(64);
+        buf.ary(0, [7; 5]);
+        assert!(buf.rem > 0 || buf.sample_count() > 0);
+        buf.set_written_samples(123);
+        assert_eq!(buf.sample_count(), 123);
+        assert_eq!(buf.position(), 123 * UNITS_PER_SAMPLE);
+        assert_eq!(buf.rem, 0);
+        buf.set_written_samples(0);
+        assert_eq!(buf.sample_count(), 0);
+        assert_eq!(buf.position(), 0);
+        assert_eq!(buf.rem, 0);
+    }
 }
