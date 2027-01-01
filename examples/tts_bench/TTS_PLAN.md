@@ -796,8 +796,7 @@ fold-MATCHes at **all three arms** (hash pin `0x405c91519386e5ab`, fold
 landed iwram default either side of the flip), and the probe's Σ-advance row
 (`units 596864/159/0`, `adv_units 108,945,751`, `adv/50 2,178,915`,
 `out 2,029,097`) is identical across all four arms — to the unit. Placement
-took effect where claimed, by `nm` on the placed ELFs (kept as
-`tts-leg2-{rom,ewram,iwram}.elf`):
+took effect where claimed, by `nm` on the placed ELFs:
 `SAMPLE_TABLE`/`SIN_TABLE` at `.rodata` addresses on the rom arm,
 `0x02000000`/`0x02000500` on ewram, `0x03001610`/`0x03001b10` (+
 `render_sample_inner` `0x0300022c`, `process_frames` `0x03001110` in the sync
