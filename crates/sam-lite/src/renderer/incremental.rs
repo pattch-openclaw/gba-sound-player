@@ -130,11 +130,14 @@ impl IncrementalSamRenderer {
             return (false, UnitSpan::default());
         }
 
-        // Bounds check: ensure we have space for at least one frame's worth of samples.
-        // A single frame can produce up to ~256 samples (consonant sample table) or 5 samples
-        // (voiced phoneme), plus write-ahead. Use a conservative estimate of 512 samples.
+        // Bounds check: ensure we have space for at least one frame's worth
+        // of samples. A single frame can produce up to ~256 samples
+        // (consonant sample table) or 5 samples (voiced phoneme), plus
+        // write-ahead. Use a conservative estimate of 512 samples. (The
+        // logical capacity, not `buffer.len()` — the F0 leg 3b pad tail is
+        // write-only and never part of the writable span.)
         let current_sample_pos = output.sample_count();
-        if current_sample_pos + 512 >= output.buffer.len() {
+        if current_sample_pos + 512 >= output.capacity() {
             // Buffer full: caller must drain before we can continue.
             return (false, UnitSpan::default());
         }
@@ -145,7 +148,7 @@ impl IncrementalSamRenderer {
         // `pos0` is the raw timetable position: `position / 50` truncates per
         // unit, so the advance is summed in timetable units and divided once.
         let t0 = if P { clock() } else { 0 };
-        let pos0 = if P { output.position } else { 0 };
+        let pos0 = if P { output.position() } else { 0 };
         let mut span = UnitSpan::default();
         // Where this unit's measured work window ends (voiced: past `ary`;
         // unvoiced: past `render_sample`); `book_c` runs from here to exit.
@@ -165,7 +168,7 @@ impl IncrementalSamRenderer {
             if Q {
                 let t_exit = clock();
                 span.book_c = t_exit.wrapping_sub(t_work_end);
-                span.pos_advance = (output.position - pos0) as u32;
+                span.pos_advance = (output.position() - pos0) as u32;
             }
         }
 
@@ -395,7 +398,7 @@ mod tests {
         let has_more = renderer.render_next(&mut output);
 
         // Should have produced some output (or at least not crashed)
-        assert!(output.position > 0 || !has_more);
+        assert!(output.position() > 0 || !has_more);
     }
 
     /// The probe is a measurement, not a second engine: a probed render must
@@ -437,7 +440,7 @@ mod tests {
             let more_prod = prod.render_next(&mut out_p);
             let (more_probe, span) = probe.render_next_probed(&mut out_q, &mut clock);
             assert_eq!(more_prod, more_probe);
-            assert_eq!(out_p.position, out_q.position);
+            assert_eq!(out_p.position(), out_q.position());
             // `position` is timetable units (50 per sample) — compare the
             // written byte span, not the raw position.
             assert_eq!(
@@ -486,7 +489,8 @@ mod tests {
         // so Σ pos_advance equals the final written position — the denominator
         // the CORE rates must use to be comparable with the window rates.
         assert_eq!(
-            sum_advance as usize, out_q.position,
+            sum_advance as usize,
+            out_q.position(),
             "Σ unit advances must equal total written output"
         );
     }

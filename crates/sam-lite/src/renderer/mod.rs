@@ -914,15 +914,42 @@ const fn timetable_qr() -> [[(u8, u8); 5]; 5] {
 }
 const TIMETABLE_QR: [[(u8, u8); 5]; 5] = timetable_qr();
 
+/// Slack past the logical capacity that the write paths may touch (F0 leg
+/// 3b). Sized from the worst single unit, not guessed:
+///
+/// * Both drives (`process_frames`, `render_next_impl`) check the buffer is
+///   not full **before starting a unit**, so a unit enters at
+///   `samples ≤ capacity − 1` (the incremental drive is stricter, refusing
+///   at `samples + 512 ≥ capacity`).
+/// * The largest single unit is the sampled-consonant expansion: the voiced
+///   page loop runs 256 bytes × 8 bits; a bit advances ≤ 2 samples once the
+///   row is a bit-path row (`TIMETABLE_QR` rows 1–4 at columns 1–4: q = 1,
+///   carry ≤ 1), the row-0 entry bit ≤ 4 (q ≤ 3, carry ≤ 1), and a voiced
+///   unit's own `ary(0, ·)` ahead of an interleaved expansion ≤ 5.
+///   Worst advance: 5 + 4 + (2048 − 1) × 2 = 4105 samples.
+/// * Every store lays at most a 5-byte window at or past the write head.
+///
+/// Highest byte any unit can touch: `capacity − 1 + 4105 + 5` = capacity +
+/// 4109; `SLACK` covers it with margin, and `expansion_cannot_escape_the_pad`
+/// replays the worst case so the derivation is pinned, not asserted.
+/// Pad bytes are **write-only by contract**: every reader clamps to
+/// `capacity`, so what the pad holds is unobservable content-wise.
+const SLACK: usize = 4112;
+
 pub struct OutputBuffer {
+    /// Physical store: `capacity + SLACK` bytes. The `SLACK` tail exists so
+    /// the write paths store unconditionally (F0 leg 3b) — the per-store
+    /// bounds checks left the render path; the overflow a unit can still
+    /// run past the logical end lands in the pad and is never read.
     pub buffer: Vec<u8>,
-    /// Raw write head in timetable units (`UNITS_PER_SAMPLE` per output
-    /// sample). Private by rule: it moves only at `ary` (one TIMETABLE
-    /// advance) and at a reset (`drain`, `set_written_samples`), each of
-    /// which carries `samples`/`rem` in step — so `sample_count()` never
-    /// divides and desync is not expressible from outside this module.
-    position: usize,
-    /// The carried `position / UNITS_PER_SAMPLE` — the sample count.
+    /// Logical capacity — the bytes a reader may ever reach. Public through
+    /// [`OutputBuffer::capacity`] only; `buffer.len()` is the physical size
+    /// and no longer a capacity expression.
+    capacity: usize,
+    /// The carried sample count. Private by rule: it moves only at `ary` /
+    /// `write_expansion` (advances) and at a reset (`drain`,
+    /// `set_written_samples`), so `sample_count()` never divides and a
+    /// desync of the triple is not expressible from outside this module.
     samples: usize,
     /// The carried `position % UNITS_PER_SAMPLE`, always `< UNITS_PER_SAMPLE`.
     rem: u8,
@@ -932,19 +959,35 @@ pub struct OutputBuffer {
 impl OutputBuffer {
     pub fn new(size: usize) -> Self {
         Self {
-            buffer: vec![128; size], // Initialize to 128 (silence in u8 format)
-            position: 0,
+            // Initialize to 128 (silence in u8 format) — capacity and pad
+            // alike; the pad value never reaches a reader, the prefill is
+            // shared only because it is the same allocation.
+            buffer: vec![128; size + SLACK],
+            capacity: size,
             samples: 0,
             rem: 0,
             old_timetable_index: 0,
         }
     }
 
-    /// Raw write head in timetable units — diagnostics and the probe's
-    /// Σ-advance leg; the render path never needs it.
+    /// Logical capacity — the writable span readers bound to. `buffer.len()`
+    /// is the physical size (capacity + `SLACK`) and never a capacity.
+    #[must_use]
+    pub fn capacity(&self) -> usize {
+        self.capacity
+    }
+
+    /// Raw write head in timetable units — **derived, never stored**
+    /// (F0 leg 3b). `position` was exactly `samples · UNITS_PER_SAMPLE + rem`
+    /// at every historical write site, so carrying it as a field cost one
+    /// read-modify-write per bit (and a load of `TIMETABLE` beside it) for a
+    /// number only diagnostics read. The Σ-advance identity holds by
+    /// construction: the carry replays every `TIMETABLE` advance exactly.
+    /// Diagnostics and the probe's Σ-advance leg; the render path never
+    /// needs it.
     #[must_use]
     pub fn position(&self) -> usize {
-        self.position
+        self.samples * UNITS_PER_SAMPLE + self.rem as usize
     }
 
     /// Sets the write head to exactly `written_samples` whole samples
@@ -952,7 +995,6 @@ impl OutputBuffer {
     /// path for the write head: the bench's drain-shift truncation and
     /// its per-chunk reset, both of which land on sample boundaries.
     pub fn set_written_samples(&mut self, written_samples: usize) {
-        self.position = written_samples * UNITS_PER_SAMPLE;
         self.samples = written_samples;
         self.rem = 0;
     }
@@ -964,10 +1006,11 @@ impl OutputBuffer {
         self.samples
     }
 
-    /// Returns the number of samples of free space remaining.
+    /// Returns the number of samples of free space remaining, against the
+    /// **logical** capacity — the pad is not free space.
     #[must_use]
     pub fn free_space(&self) -> usize {
-        self.buffer.len().saturating_sub(self.sample_count())
+        self.capacity.saturating_sub(self.sample_count())
     }
 
     /// Returns true if the buffer is full (no space for more samples).
@@ -982,13 +1025,14 @@ impl OutputBuffer {
     /// false because the buffer is full, the caller drains the collected
     /// samples into an external buffer, then calls this to reset the write
     /// head so rendering can continue from the beginning of the internal
-    /// buffer. The returned `Vec<u8>` contains exactly `sample_count()` bytes
-    /// (the written portion, in order).
+    /// buffer. The returned `Vec<u8>` contains the written portion up to the
+    /// logical capacity, in order (a unit may have carried the write head
+    /// past capacity into the pad — F0 leg 3b's contract is that pad bytes
+    /// are never handed out).
     #[must_use]
     pub fn drain(&mut self) -> Vec<u8> {
-        let count = self.sample_count();
+        let count = self.sample_count().min(self.capacity);
         let samples = self.buffer[..count].to_vec();
-        self.position = 0;
         self.samples = 0;
         self.rem = 0;
         self.old_timetable_index = 0;
@@ -1000,18 +1044,33 @@ impl OutputBuffer {
     /// their callers and land wherever the caller lands — the iwram arm's
     /// measured win comes through the pinned bit-expansion body, whose
     /// inlined copy of this write path is `nm`-visible at `0x0300022c`.
-    #[cfg_attr(all(target_arch = "arm", feature = "place-iwram"), unsafe(link_section = ".iwram"))]
+    /// Advance the write head by one `TIMETABLE` step and lay the 5-byte
+    /// write-ahead window at the new head.
+    ///
+    /// **Caller contract** (F0 leg 3b, the price of unconditional stores):
+    /// called only when the current unit entered with the buffer not full
+    /// (both drives check before every unit); the pad then holds the worst
+    /// overshoot — its derivation is at [`SLACK`]. The mixer calls this once
+    /// per voiced unit; the bit path reaches it only through the out-of-
+    /// range guard in `render_sample_inner` (8 calls). Per-bit writes go
+    /// through [`OutputBuffer::write_expansion`].
+    #[cfg_attr(
+        all(target_arch = "arm", feature = "place-iwram"),
+        unsafe(link_section = ".iwram")
+    )]
     fn ary(&mut self, index: usize, array: [u8; 5]) {
         // TODO: index seems to be 0..=2, needs to be verified more on longer sentences
         //
-        // Advance the raw counter and carry (samples, rem) in step from the
-        // compile-time quotient table — adds and one conditional subtract,
-        // no divide (F0 leg 3; see `TIMETABLE_QR`). The invariant is
-        // debug-asserted here and replayed against the old `position / 50`
-        // oracle by `carried_state_matches_division_over_ary_walk`; the
-        // fold/hash pins hold the resulting bytes.
+        // Carry (samples, rem) from the compile-time quotient table — adds
+        // and one conditional subtract, no divide (F0 leg 3; see
+        // `TIMETABLE_QR`). F0 leg 3b: the raw `position` RMW and the
+        // `TIMETABLE` load beside it are gone — `position()` derives the
+        // same number from the carry — and the stores are unconditional
+        // under the pad contract (was: a bounds check per byte). Replay
+        // stays pinned against the old `position / 50` oracle by
+        // `carried_state_matches_division_over_ary_walk`; the fold/hash
+        // pins hold the resulting bytes.
         let (q, r) = TIMETABLE_QR[self.old_timetable_index][index];
-        self.position += TIMETABLE[self.old_timetable_index][index] as usize;
         self.samples += q as usize;
         let mut rem = self.rem + r;
         if rem >= UNITS_PER_SAMPLE as u8 {
@@ -1019,38 +1078,123 @@ impl OutputBuffer {
             self.samples += 1;
         }
         self.rem = rem;
-
-        debug_assert_eq!(
-            self.samples * UNITS_PER_SAMPLE + self.rem as usize,
-            self.position,
-            "carried (samples, rem) desynced from position"
-        );
-
         self.old_timetable_index = index;
 
-        // Write a little bit in advance, with bounds check.
+        debug_assert!(
+            (self.rem as usize) < UNITS_PER_SAMPLE,
+            "rem escaped the carry band"
+        );
+
+        // Write a little bit in advance; the pad, not a check, bounds this.
         let base = self.samples;
-        for (i, sample) in array.into_iter().enumerate() {
-            let idx = base + i;
-            if idx < self.buffer.len() {
-                self.buffer[idx] = sample;
-            }
-        }
+        debug_assert!(
+            base + array.len() <= self.buffer.len(),
+            "ary window escaped the pad — caller broke the unit contract"
+        );
+        self.buffer[base..base + array.len()].copy_from_slice(&array);
     }
 
     fn get(&self) -> &[u8] {
-        let end = self.samples.min(self.buffer.len());
+        let end = self.samples.min(self.capacity);
         &self.buffer[..end]
     }
 
     /// F0 leg 2 placement arm — see [`OutputBuffer::ary`].
-    #[cfg_attr(all(target_arch = "arm", feature = "place-iwram"), unsafe(link_section = ".iwram"))]
+    #[cfg_attr(
+        all(target_arch = "arm", feature = "place-iwram"),
+        unsafe(link_section = ".iwram")
+    )]
     fn write(&mut self, index: usize, a: u8) {
         // Scale by 16 and write 5 times
         // Note: renderer passes in values that are > 16, these are overflowing
         let scaled = (a & 15) * 16;
 
         self.ary(index, [scaled, scaled, scaled, scaled, scaled]);
+    }
+
+    /// F0 leg 3b — **one `SAMPLE_TABLE` byte's eight-window bit expansion in
+    /// one pass**, replacing eight generic `write` calls. The plan's in-loop
+    /// write-path shrink (TTS_PLAN.md "F0 leg 3 (second item) as landed"
+    /// re-scope): visible-span stores, a slack-padded buffer, and register-
+    /// resident carry state.
+    ///
+    /// *Why the stores shrink byte-identically.* Bit *k*'s value is visible
+    /// exactly on `[s_k, s_{k+1})` — the distance the **next** bit advances —
+    /// and bit 7's full `[s_7, s_7 + 5)` window is the write-ahead tail
+    /// nothing overwrites. Storing each earlier bit's value when the next
+    /// advance closes its span tiles `[s_0, s_7 + 5)` exactly once for any
+    /// advance sequence (a zero advance stores nothing and the later bit
+    /// wins, as the overlapping full-window stores did before). The old
+    /// shape stored 5 bytes per bit of which only the first 1–2 survived —
+    /// ≥ 60 % of the stores were dead on arrival, each behind a bounds
+    /// check, on top of four EWRAM read-modify-writes per bit (`position`,
+    /// `samples`, `rem`, `old_timetable_index`). Here: 1–2 stores per bit
+    /// plus one 5-byte flush, **no per-bit RMW at all** (state lives in
+    /// locals and writes back once; `position()` is derived, so the raw
+    /// counter and the `TIMETABLE` load beside it are gone from the render
+    /// path — `TIMETABLE_QR` alone is read, once per bit), and **no
+    /// per-store check** (the [`SLACK`] pad is the bound).
+    ///
+    /// The first bit may enter from the mixer row (`old_timetable_index = 0`,
+    /// advance 127–167 units — q = 2 or 3), which is why the carry keeps the
+    /// generic `QR` quotient rather than assuming q ≡ 1; rows 1–4 at columns
+    /// 1–4 (the bit-path interior) are the `d_samples ∈ {{8, 10}}` band the
+    /// harvest pins. Byte-identity is witnessed twice: the harvest re-runs
+    /// through this body unchanged, and
+    /// `expansion_matches_legacy_write_loop` drives the pre-leg-3b loop as a
+    /// per-bit oracle over every pattern × family shape × entry (row, rem).
+    #[cfg_attr(
+        all(target_arch = "arm", feature = "place-iwram"),
+        unsafe(link_section = ".iwram")
+    )]
+    fn write_expansion(&mut self, pattern: u8, scaled1: u8, scaled0: u8, row1: usize, row0: usize) {
+        let mut samples = self.samples;
+        let mut rem = self.rem;
+        let mut row = self.old_timetable_index;
+        // The previous bit's scaled value, stored when this bit's advance
+        // closes its visible span. Set before first use (the k == 7 store is
+        // skipped by the same guard that skips reading it).
+        let mut prev = 0u8;
+
+        // Bits are consumed MSB-first, matching the old `sample & 128` /
+        // `sample <<= 1` loop.
+        for k in (0..8).rev() {
+            let set = (pattern >> k) & 1 != 0;
+            let next = if set { row1 } else { row0 };
+            let (q, r) = TIMETABLE_QR[row][next];
+            let base = samples;
+            samples += q as usize;
+            let mut nrem = rem + r;
+            if nrem >= UNITS_PER_SAMPLE as u8 {
+                nrem -= UNITS_PER_SAMPLE as u8;
+                samples += 1;
+            }
+            rem = nrem;
+            row = next;
+            if k != 7 {
+                // The previous bit's value was visible exactly over the
+                // distance this bit advanced: [base_pre_advance, samples).
+                debug_assert!(samples <= self.buffer.len());
+                self.buffer[base..samples].fill(prev);
+            }
+            prev = if set { scaled1 } else { scaled0 };
+        }
+
+        // The last window is the write-ahead tail: nothing overwrites it, so
+        // it stores whole. The pad, not a check, bounds it.
+        debug_assert!(
+            samples + 5 <= self.buffer.len(),
+            "expansion escaped the pad"
+        );
+        self.buffer[samples..samples + 5].fill(prev);
+
+        self.samples = samples;
+        self.rem = rem;
+        self.old_timetable_index = row;
+        debug_assert!(
+            (rem as usize) < UNITS_PER_SAMPLE,
+            "rem escaped the carry band"
+        );
     }
 }
 
@@ -1064,8 +1208,14 @@ impl OutputBuffer {
 /// `Q3`/`CLZ6`). `place-ewram` → `.ewram` (zero stack cost); `place-iwram` →
 /// `.iwram` (zero wait states, costs stack budget); neither → today's
 /// `.rodata` (the ROM arm).
-#[cfg_attr(all(target_arch = "arm", feature = "place-ewram"), unsafe(link_section = ".ewram"))]
-#[cfg_attr(all(target_arch = "arm", feature = "place-iwram"), unsafe(link_section = ".iwram"))]
+#[cfg_attr(
+    all(target_arch = "arm", feature = "place-ewram"),
+    unsafe(link_section = ".ewram")
+)]
+#[cfg_attr(
+    all(target_arch = "arm", feature = "place-iwram"),
+    unsafe(link_section = ".iwram")
+)]
 static SAMPLE_TABLE: [u8; 1280] = [
     //00  T', S, Z  (coronal)
     0x38, 0x84, 0x6B, 0x19, 0xC6, 0x63, 0x18, 0x86, 0x73, 0x98, 0xC6, 0xB1, 0x1C, 0xCA, 0x31, 0x8C,
@@ -1196,7 +1346,10 @@ const SAMPLED_CONSONANT_VALUES_ZERO: &[u8] = &[0x18, 0x1A, 0x17, 0x17, 0x17];
 /// own size (3,812 B in the release link — `nm` evidence, not hoped-for), so
 /// no `inline(never)` is needed for the pin to exist; this body and the two
 /// tables are what the iwram arm's −5.0 c/sample rides on (unv 18.0 → 13.5).
-#[cfg_attr(all(target_arch = "arm", feature = "place-iwram"), unsafe(link_section = ".iwram"))]
+#[cfg_attr(
+    all(target_arch = "arm", feature = "place-iwram"),
+    unsafe(link_section = ".iwram")
+)]
 fn render_sample_inner(
     output: &mut OutputBuffer,
     sample_page: u16,
@@ -1206,30 +1359,26 @@ fn render_sample_inner(
     index0: u8,
     value0: u8,
 ) {
-    let mut bit = 8;
     let idx = sample_page as usize + off as usize;
     if idx >= SAMPLE_TABLE.len() {
+        // Out-of-range guard: eight generic windows, kept verbatim — the
+        // `& 15` rescale turns `128` into 0 (a reference quirk, preserved
+        // bit-exactly; the fold pins and the harvest cover this shape).
         for _ in 0..8 {
             output.write(index1 as usize, 128);
         }
         return;
     }
-    let mut sample = SAMPLE_TABLE[idx];
-
-    loop {
-        if sample & 128 != 0 {
-            output.write(index1 as usize, value1);
-        } else {
-            output.write(index0 as usize, value0);
-        }
-
-        sample <<= 1;
-
-        bit -= 1;
-        if bit == 0 {
-            break;
-        }
-    }
+    // F0 leg 3b: the eight-window expansion in one pass — see
+    // `OutputBuffer::write_expansion`. The `& 15` rescale hoists out of the
+    // bit loop: both driver values are constant for the whole call.
+    output.write_expansion(
+        SAMPLE_TABLE[idx],
+        (value1 & 15) * 16,
+        (value0 & 15) * 16,
+        index1 as usize,
+        index0 as usize,
+    );
 }
 
 /// F0 leg 2 placement arm — the unvoiced/interleaved-sample driver around
@@ -1237,7 +1386,10 @@ fn render_sample_inner(
 /// callers (no out-of-line symbol under any arm), so its copies ride the
 /// callers' sections; the attribute pins the rare out-of-line copy and marks
 /// the body as leg-2-scoped.
-#[cfg_attr(all(target_arch = "arm", feature = "place-iwram"), unsafe(link_section = ".iwram"))]
+#[cfg_attr(
+    all(target_arch = "arm", feature = "place-iwram"),
+    unsafe(link_section = ".iwram")
+)]
 fn render_sample(
     output: &mut OutputBuffer,
     last_sample_offset: usize,
@@ -1301,8 +1453,14 @@ fn render_sample(
 /// lookups per voiced sample on the ROM arm). `static` for the same reason as
 /// [`SAMPLE_TABLE`] — the placement attribute must move the bytes, not a
 /// pointer; the `const` this replaces materialized a copy per use site.
-#[cfg_attr(all(target_arch = "arm", feature = "place-ewram"), unsafe(link_section = ".ewram"))]
-#[cfg_attr(all(target_arch = "arm", feature = "place-iwram"), unsafe(link_section = ".iwram"))]
+#[cfg_attr(
+    all(target_arch = "arm", feature = "place-ewram"),
+    unsafe(link_section = ".ewram")
+)]
+#[cfg_attr(
+    all(target_arch = "arm", feature = "place-iwram"),
+    unsafe(link_section = ".iwram")
+)]
 pub static SIN_TABLE: [i16; 256] = [
     0, 3, 6, 9, 12, 15, 18, 21, 24, 27, 30, 33, 36, 39, 42, 45, 48, 51, 54, 57, 59, 62, 65, 67, 70,
     73, 75, 78, 80, 82, 85, 87, 89, 91, 94, 96, 98, 100, 102, 103, 105, 107, 108, 110, 112, 113,
@@ -1335,7 +1493,10 @@ fn sinus(x: u8) -> i16 {
 /// (`IncrementalSamRenderer::render_next_impl`) is deliberately NOT pinned —
 /// measured net-loss, see its doc comment.
 #[cfg_attr(all(target_arch = "arm", feature = "place-iwram"), inline(never))]
-#[cfg_attr(all(target_arch = "arm", feature = "place-iwram"), unsafe(link_section = ".iwram"))]
+#[cfg_attr(
+    all(target_arch = "arm", feature = "place-iwram"),
+    unsafe(link_section = ".iwram")
+)]
 pub fn process_frames(output: &mut OutputBuffer, speed: u8, prepared_frames: &PreparedFrames) {
     let mut frame_count = prepared_frames.frame_count;
     let frames = &prepared_frames.frames;
@@ -1363,8 +1524,11 @@ pub fn process_frames(output: &mut OutputBuffer, speed: u8, prepared_frames: &Pr
         iteration += 1;
 
         // Early exit if buffer is full (the carried sample count is the
-        // sample index — no divide, F0 leg 3)
-        if output.sample_count() >= output.buffer.len() {
+        // sample index — no divide, F0 leg 3). This is the unit-boundary
+        // check behind `ary`'s pad contract (F0 leg 3b), so it keys the
+        // LOGICAL capacity — entering a unit below `capacity` is what
+        // bounds the worst-case overshoot inside `SLACK`.
+        if output.sample_count() >= output.capacity() {
             break;
         }
 
@@ -1516,8 +1680,9 @@ pub fn render(
 
     process_frames(&mut output, speed, &prepared_frames);
 
-    // The carried sample count is the actual number written (matching rustsam)
-    let len = output.sample_count().min(output.buffer.len());
+    // The carried sample count is the actual number written (matching
+    // rustsam), clamped to the logical capacity (the pad is never output).
+    let len = output.sample_count().min(output.capacity());
 
     // Skip leading silence: find first non-128 byte and return from there
     let mut start = 0;
@@ -1555,7 +1720,7 @@ pub fn render_limited(
     // Process frames with early exit when limit is reached
     process_frames(&mut output, speed, &prepared_frames);
 
-    let len = output.sample_count().min(output.buffer.len());
+    let len = output.sample_count().min(output.capacity());
 
     // Skip leading silence: find first non-128 byte and return from there
     let mut start = 0;
@@ -1611,20 +1776,35 @@ mod output_buffer_tests {
     /// stays with the fold/hash pins.
     #[test]
     fn carried_state_matches_division_over_ary_walk() {
-        let mut buf = OutputBuffer::new(4096);
+        // F0 leg 3b: `position` is derived from the carry, so this leg now
+        // replays the **Σ-advance identity**: an independent unit counter
+        // must equal `position()` after every step, and the carried pair
+        // must equal the old `position / 50` division. The buffer is sized
+        // so the walk never breaks `ary`'s unit contract (200k calls ×
+        // ≤ 5-sample advance).
+        let mut buf = OutputBuffer::new(1_000_010);
         let mut state: u32 = 0x1234_5678;
+        let mut units_sum: usize = 0;
+        let mut prev: usize = 0;
         for step in 0..200_000u32 {
             state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             let index = (state >> 16) as usize % TIMETABLE[0].len();
+            units_sum += TIMETABLE[prev][index] as usize;
+            prev = index;
             buf.ary(index, [step as u8; 5]);
             assert_eq!(
+                buf.position(),
+                units_sum,
+                "Σ-advance diverged at step {step}"
+            );
+            assert_eq!(
                 buf.sample_count(),
-                buf.position / UNITS_PER_SAMPLE,
+                units_sum / UNITS_PER_SAMPLE,
                 "quotient diverged at step {step}"
             );
             assert_eq!(
                 buf.rem,
-                (buf.position % UNITS_PER_SAMPLE) as u8,
+                (units_sum % UNITS_PER_SAMPLE) as u8,
                 "remainder diverged at step {step}"
             );
         }
@@ -1648,6 +1828,149 @@ mod output_buffer_tests {
         assert_eq!(buf.sample_count(), 0);
         assert_eq!(buf.position(), 0);
         assert_eq!(buf.rem, 0);
+    }
+
+    /// The pre-leg-3b bit loop, kept verbatim as the differential oracle:
+    /// per-bit generic `write` (full 5-byte window, per-store clip). A test
+    /// that re-implemented the old scheme would agree with itself; this one
+    /// calls the surviving machinery.
+    fn legacy_expansion(out: &mut OutputBuffer, idx: usize, i1: usize, v1: u8, i0: usize, v0: u8) {
+        let mut sample = SAMPLE_TABLE[idx];
+        for _ in 0..8 {
+            if sample & 128 != 0 {
+                out.write(i1, v1);
+            } else {
+                out.write(i0, v0);
+            }
+            sample <<= 1;
+        }
+    }
+
+    /// F0 leg 3b's equivalence claim, witnessed per bit: `write_expansion`
+    /// (deferred visible-span stores, register carry, no `TIMETABLE` load)
+    /// must land the buffer, the carry pair, the Σ-advance position and the
+    /// exit row **identically** to the legacy per-bit `write` loop — over
+    /// every `SAMPLE_TABLE` index (hence every reachable pattern) on every
+    /// family page, both driver families' entry rows, every entry `rem`,
+    /// **and** the mixer-row entry (row 0, where q ≠ 1: advance 127–167).
+    /// The harvest is the permanent structural oracle beside this one.
+    #[test]
+    fn expansion_matches_legacy_write_loop() {
+        // (page base, row1, value1, row0, value0) — the six `render_sample`
+        // call shapes, values as the driver passes them (un-scaled: both
+        // sides scale).
+        let families: [(usize, usize, u8, usize, u8); 6] = [
+            (0, 3, 26, 4, 6), // voiced overlay (Z*, ZH, V*, DH)
+            (0, 2, 5, 1, SAMPLED_CONSONANT_VALUES_ZERO[0]),
+            (256, 2, 5, 1, SAMPLED_CONSONANT_VALUES_ZERO[1]),
+            (512, 2, 5, 1, SAMPLED_CONSONANT_VALUES_ZERO[2]),
+            (768, 2, 5, 1, SAMPLED_CONSONANT_VALUES_ZERO[3]),
+            (1024, 2, 5, 1, SAMPLED_CONSONANT_VALUES_ZERO[4]),
+        ];
+        for (page, i1, v1, i0, v0) in families {
+            let entry_rows = [i1, i0, 0usize]; // incl. the mixer-row entry (q ≠ 1)
+            for off in 0..256usize {
+                let idx = page + off;
+                for &row in entry_rows.iter() {
+                    for rem0 in 0..50u8 {
+                        let mut a = OutputBuffer::new(96);
+                        let mut b = OutputBuffer::new(96);
+                        for o in [&mut a, &mut b] {
+                            o.samples = 8;
+                            o.rem = rem0;
+                            o.old_timetable_index = row;
+                        }
+                        b.write_expansion(
+                            SAMPLE_TABLE[idx],
+                            (v1 & 15) * 16,
+                            (v0 & 15) * 16,
+                            i1,
+                            i0,
+                        );
+                        legacy_expansion(&mut a, idx, i1, v1, i0, v0);
+                        // Mid-buffer entry: no clip interacts, so the whole
+                        // physical span must match byte for byte, and so
+                        // must the carry, the position and the exit row.
+                        assert_eq!(
+                            a.samples, b.samples,
+                            "samples diverged at idx {idx} row {row} rem {rem0}"
+                        );
+                        assert_eq!(
+                            a.rem, b.rem,
+                            "rem diverged at idx {idx} row {row} rem {rem0}"
+                        );
+                        assert_eq!(
+                            a.position(),
+                            b.position(),
+                            "position diverged at idx {idx} row {row} rem {rem0}"
+                        );
+                        assert_eq!(
+                            a.old_timetable_index, b.old_timetable_index,
+                            "exit row diverged at idx {idx} row {row} rem {rem0}"
+                        );
+                        let span = a.samples.max(b.samples) + 5;
+                        assert_eq!(
+                            &a.buffer[..span],
+                            &b.buffer[..span],
+                            "bytes diverged at idx {idx} row {row} rem {rem0}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// The [`SLACK`] derivation as a falsification leg: replay the worst
+    /// single unit — a mixer `ary` ahead of a full voiced page of 256
+    /// expansions — entering at the contractual worst (`samples =
+    /// capacity − 1`, the pre-unit not-full check), and assert the pad
+    /// holds: the write head plus its 5-byte window stays inside the
+    /// physical buffer, and every byte a **reader** can reach matches the
+    /// legacy per-bit oracle that clips at capacity. Shrink `SLACK` or grow
+    /// a unit's worst advance and this leg fires (the debug asserts inside
+    /// the write paths carry the same bound).
+    #[test]
+    fn expansion_cannot_escape_the_pad() {
+        let mut fast = OutputBuffer::new(256);
+        let mut oracle = OutputBuffer::new(256);
+        for o in [&mut fast, &mut oracle] {
+            o.samples = o.capacity - 1; // worst legal unit entry
+            o.rem = 49; // worst carry entry: every bit carries
+        }
+        // A mixer window first (a voiced unit may interleave after `ary`).
+        fast.ary(0, [7; 5]);
+        oracle.ary(0, [7; 5]);
+        // 256 expansions of a page-1 pattern from row 0: the first bit
+        // takes the row-0 column (q = 3, r = 17 — the widest entry), the
+        // rest advance at the family band's top. `write_expansion` takes
+        // the raw pattern and the ALREADY-scaled pair; the oracle takes the
+        // table index and the raw driver values it scales itself — wire
+        // both sides from the same bytes.
+        let idx = 256 + 0xFF;
+        for _ in 0..256 {
+            fast.write_expansion(SAMPLE_TABLE[idx], (0x0A & 15) * 16, 0, 2, 1);
+            legacy_expansion(&mut oracle, idx, 2, 0x0A, 1, 0x00);
+        }
+        assert!(
+            fast.samples + 5 <= fast.buffer.len(),
+            "pad escaped: samples {} + 5 > physical {} — SLACK derivation is wrong (the debug asserts fired in debug builds; this leg pins it in release too)",
+            fast.samples,
+            fast.buffer.len()
+        );
+        assert_eq!(fast.samples, oracle.samples);
+        assert_eq!(fast.rem, oracle.rem);
+        assert_eq!(fast.position(), oracle.position());
+        // Reader-visible content is identical: the oracle clipped its
+        // overflow stores at capacity, the fast body stored into the pad,
+        // and the pad is by contract unobservable.
+        assert_eq!(
+            &fast.buffer[..fast.capacity],
+            &oracle.buffer[..oracle.capacity]
+        );
+        // And `drain` honors the clamp: it hands out capacity bytes, never
+        // a pad byte, even with the head past capacity.
+        let drained = fast.drain();
+        assert_eq!(drained.len(), fast.capacity);
     }
 }
 
@@ -1685,6 +2008,14 @@ mod output_buffer_tests {
 /// carry), not by a lookup that replaces it. Recorded in TTS_PLAN.md with
 /// this harvest as the witness.
 ///
+/// **Corrected by the third item's landing (2027-01-01):** the price named
+/// above was attributed to the wrong window — the probe's `write` bracket
+/// contains the *voiced mixer* `ary(0, ·)` call (five distinct sample bytes
+/// per unit), not this loop. Measured here: the bit path is `unv` ≈ 13.5
+/// c/output-sample plus an interleaved share of `book` (≈ 41). The in-loop
+/// shrink still landed (CORE 262.0 → 248.0), its wins split across both
+/// write paths — TTS_PLAN "F0 leg 3 (third item) as landed".
+///
 /// Method: drive the real `render_sample_inner` (real `write`/`ary`, real
 /// `TIMETABLE_QR` carry) over a sentinel-filled buffer, once per
 /// (driver, pattern, rem, row), and compare the composed span. This module
@@ -1713,11 +2044,51 @@ mod expansion_harvest {
     /// every pattern each driver actually sees.
     const FAMILIES: &[(&str, u8, u8, u8, u8, [usize; 2], usize)] = &[
         ("voiced 3/26|4/6", 3, 26, 4, 6, [3, 4], 0),
-        ("unv0 2/5|1/0x18", 2, 5, 1, SAMPLED_CONSONANT_VALUES_ZERO[0], [1, 2], 0),
-        ("unv1 2/5|1/0x1A", 2, 5, 1, SAMPLED_CONSONANT_VALUES_ZERO[1], [1, 2], 1),
-        ("unv2 2/5|1/0x17", 2, 5, 1, SAMPLED_CONSONANT_VALUES_ZERO[2], [1, 2], 2),
-        ("unv3 2/5|1/0x17", 2, 5, 1, SAMPLED_CONSONANT_VALUES_ZERO[3], [1, 2], 3),
-        ("unv4 2/5|1/0x17", 2, 5, 1, SAMPLED_CONSONANT_VALUES_ZERO[4], [1, 2], 4),
+        (
+            "unv0 2/5|1/0x18",
+            2,
+            5,
+            1,
+            SAMPLED_CONSONANT_VALUES_ZERO[0],
+            [1, 2],
+            0,
+        ),
+        (
+            "unv1 2/5|1/0x1A",
+            2,
+            5,
+            1,
+            SAMPLED_CONSONANT_VALUES_ZERO[1],
+            [1, 2],
+            1,
+        ),
+        (
+            "unv2 2/5|1/0x17",
+            2,
+            5,
+            1,
+            SAMPLED_CONSONANT_VALUES_ZERO[2],
+            [1, 2],
+            2,
+        ),
+        (
+            "unv3 2/5|1/0x17",
+            2,
+            5,
+            1,
+            SAMPLED_CONSONANT_VALUES_ZERO[3],
+            [1, 2],
+            3,
+        ),
+        (
+            "unv4 2/5|1/0x17",
+            2,
+            5,
+            1,
+            SAMPLED_CONSONANT_VALUES_ZERO[4],
+            [1, 2],
+            4,
+        ),
     ];
 
     /// The observable result of expanding one pattern: where the composed
@@ -1739,7 +2110,6 @@ mod expansion_harvest {
         // Mid-buffer entry: no bound-clipping can distort the composition.
         ob.samples = 64;
         ob.rem = rem0;
-        ob.position = ob.samples * UNITS_PER_SAMPLE + rem0 as usize;
         ob.old_timetable_index = row0;
         let entry = ob.samples;
 
@@ -1757,19 +2127,29 @@ mod expansion_harvest {
         // The last `ary` advanced, then laid [samples, samples+5); nothing
         // moves afterwards, so the composed span ends exactly there.
         let end = ob.samples + 5;
-        assert!(end < ob.buffer.len(), "span escaped the probe buffer");
+        assert!(end < ob.capacity(), "span escaped the probe buffer");
         let mut first = entry;
         while ob.buffer[first] == SENTINEL {
             first += 1;
-            assert!(first < end, "pattern {pattern:#04X} wrote nothing (row {row0}, rem {rem0})");
+            assert!(
+                first < end,
+                "pattern {pattern:#04X} wrote nothing (row {row0}, rem {rem0})"
+            );
         }
         for (i, &b) in ob.buffer[first..end].iter().enumerate() {
             assert_ne!(b, SENTINEL, "sentinel inside written span at {}", first + i);
         }
         // Bits are consumed MSB-first, so the last write carries the LSB:
         // the exit row is a pure function of the pattern.
-        let want_row: usize = if pattern & 1 == 1 { i1 as usize } else { i0 as usize };
-        assert_eq!(ob.old_timetable_index, want_row, "exit row not LSB-keyed at {idx}");
+        let want_row: usize = if pattern & 1 == 1 {
+            i1 as usize
+        } else {
+            i0 as usize
+        };
+        assert_eq!(
+            ob.old_timetable_index, want_row,
+            "exit row not LSB-keyed at {idx}"
+        );
 
         Outcome {
             first_offset: first - entry,
@@ -1896,7 +2276,9 @@ mod expansion_harvest {
         println!("harvest: drivers-family pairs = {pairs}; expansions = {runs}");
         println!("harvest: phase-free pairs = {phase_free} of {pairs}");
         println!("harvest: classes-per-pair histogram = {hist:?} (max {max_classes})");
-        println!("harvest: max composed span len = {content_len_max} B; d_samples span = {d_samples_span:?}");
+        println!(
+            "harvest: max composed span len = {content_len_max} B; d_samples span = {d_samples_span:?}"
+        );
         println!("harvest: class partitions contiguous-in-rem per row = {contiguous_ok}");
         println!("harvest: tail-anchored pairs = {tail_ok_count} of {pairs}");
         println!("harvest: per-(pattern,class) content table size = {full_phase_bytes} B");
@@ -1920,7 +2302,11 @@ mod expansion_harvest {
             contiguous_ok,
             "phase classes stopped being contiguous in rem: a selector is no longer a compare"
         );
-        assert_eq!(d_samples_span, (8, 10), "net-advance band moved: re-price the per-bit carry");
+        assert_eq!(
+            d_samples_span,
+            (8, 10),
+            "net-advance band moved: re-price the per-bit carry"
+        );
         assert!(
             content_len_max <= 13,
             "composed span grew ({content_len_max} B): re-size the slack pad"
