@@ -1650,3 +1650,284 @@ mod output_buffer_tests {
         assert_eq!(buf.rem, 0);
     }
 }
+
+/// F0 leg 3 item 2 — the **harvest** the bit-expansion LUT design is keyed
+/// to (TTS_PLAN.md). The design question, asked before any LUT existed:
+///
+/// *Is a byte's eight-window expansion phase-free — does the composed
+/// content (and the net advance) depend only on the byte and the driver
+/// shape, or also on the entry carry state `(rem, old_timetable_index)`
+/// that `ary` inherits from history?*
+///
+/// **Answered 2027-01-01 by this harvest: NOT phase-free, on every pattern
+/// the table actually carries.** The sub-sample carry crossing (1.08–1.2
+/// samples per bit from `TIMETABLE`) lands on a different bit depending on
+/// the entry `rem`, so both the composed bytes and the net advance move
+/// with the phase. Structure of the dependence, as measured (pinned by the
+/// assertions at the end of the sweep):
+///
+/// * 584 reachable (family, pattern) pairs; **0 phase-free**; 3–9 classes
+///   per pair (median 5); `d_samples ∈ {8, 9, 10}`.
+/// * Classes are **contiguous intervals of `rem` per row** — a selector is
+///   a few compares — but the classes are *not* shifts of one pattern
+///   (tail-anchored in only 20 of 584 pairs): the bit that receives the
+///   extra sample changes, which is what no shift can express.
+/// * A per-(pattern, class) composed-content table would be ≈ 40 KiB —
+///   un-piniable in `.iwram` (it is the stack budget, leg 2) and out of
+///   proportion for a table whose reads are not the bottleneck (`write`
+///   is placement-invariant).
+///
+/// Consequence (the re-scope this harvest existed to price): the plan's
+/// "256-entry LUT of two-word values, two stores" cannot express the exact
+/// semantics. The lever remains real — the per-bit work is `write` = 130.3
+/// c/output-sample — but it is bought in the loop (visible-span stores, a
+/// slack-padded buffer killing the per-byte bounds checks, a specialized
+/// carry), not by a lookup that replaces it. Recorded in TTS_PLAN.md with
+/// this harvest as the witness.
+///
+/// Method: drive the real `render_sample_inner` (real `write`/`ary`, real
+/// `TIMETABLE_QR` carry) over a sentinel-filled buffer, once per
+/// (driver, pattern, rem, row), and compare the composed span. This module
+/// is the permanent oracle: the pinned counts below fire by name if a
+/// TIMETABLE/SAMPLE_TABLE re-author changes the phase structure, and it is
+/// the equivalence base for whatever loop-shrink implementation lands.
+#[cfg(test)]
+mod expansion_harvest {
+    extern crate std;
+    use super::*;
+    use std::println;
+
+    /// A byte no scaled value can take: scaled values are `(a & 15) * 16`,
+    /// all multiples of 16, and `OutputBuffer::new` initializes to 128.
+    const SENTINEL: u8 = 0xEE;
+
+    /// The exact call shapes of `render_sample` and the `SAMPLE_TABLE` pages
+    /// each driver reads: `kind = (flag & 7) − 1 ∈ 0..=4` selects page
+    /// `kind · 256` and amplitude `SAMPLED_CONSONANT_VALUES_ZERO[kind]`;
+    /// the voiced overlay `(3, 26, 4, 6)` (rows {3, 4}) also runs on page 0,
+    /// and unvoiced `kind = 0` (driver `(2, 5, 1, 0x18)`, rows {1, 2}) shares
+    /// that page with a different driver.
+    ///
+    /// The expanded pattern is `SAMPLE_TABLE[idx]` — the **table content**,
+    /// not the position — so the sweep keys on the pattern value and visits
+    /// every pattern each driver actually sees.
+    const FAMILIES: &[(&str, u8, u8, u8, u8, [usize; 2], usize)] = &[
+        ("voiced 3/26|4/6", 3, 26, 4, 6, [3, 4], 0),
+        ("unv0 2/5|1/0x18", 2, 5, 1, SAMPLED_CONSONANT_VALUES_ZERO[0], [1, 2], 0),
+        ("unv1 2/5|1/0x1A", 2, 5, 1, SAMPLED_CONSONANT_VALUES_ZERO[1], [1, 2], 1),
+        ("unv2 2/5|1/0x17", 2, 5, 1, SAMPLED_CONSONANT_VALUES_ZERO[2], [1, 2], 2),
+        ("unv3 2/5|1/0x17", 2, 5, 1, SAMPLED_CONSONANT_VALUES_ZERO[3], [1, 2], 3),
+        ("unv4 2/5|1/0x17", 2, 5, 1, SAMPLED_CONSONANT_VALUES_ZERO[4], [1, 2], 4),
+    ];
+
+    /// The observable result of expanding one pattern: where the composed
+    /// span starts relative to the entry `samples`, its bytes, and where the
+    /// write head lands. The exit row is excluded from class identity: it is
+    /// a pure function of the pattern's LSB (pinned in `expand`).
+    #[derive(PartialEq, Eq, Clone, Debug)]
+    struct Outcome {
+        first_offset: usize,
+        content: Vec<u8>,
+        d_samples: i64,
+    }
+
+    fn expand(idx: usize, i1: u8, v1: u8, i0: u8, v0: u8, rem0: u8, row0: usize) -> Outcome {
+        let mut ob = OutputBuffer::new(512);
+        for b in ob.buffer.iter_mut() {
+            *b = SENTINEL;
+        }
+        // Mid-buffer entry: no bound-clipping can distort the composition.
+        ob.samples = 64;
+        ob.rem = rem0;
+        ob.position = ob.samples * UNITS_PER_SAMPLE + rem0 as usize;
+        ob.old_timetable_index = row0;
+        let entry = ob.samples;
+
+        let pattern = SAMPLE_TABLE[idx];
+        render_sample_inner(
+            &mut ob,
+            (idx & !255) as u16,
+            (idx & 255) as u8,
+            i1,
+            v1,
+            i0,
+            v0,
+        );
+
+        // The last `ary` advanced, then laid [samples, samples+5); nothing
+        // moves afterwards, so the composed span ends exactly there.
+        let end = ob.samples + 5;
+        assert!(end < ob.buffer.len(), "span escaped the probe buffer");
+        let mut first = entry;
+        while ob.buffer[first] == SENTINEL {
+            first += 1;
+            assert!(first < end, "pattern {pattern:#04X} wrote nothing (row {row0}, rem {rem0})");
+        }
+        for (i, &b) in ob.buffer[first..end].iter().enumerate() {
+            assert_ne!(b, SENTINEL, "sentinel inside written span at {}", first + i);
+        }
+        // Bits are consumed MSB-first, so the last write carries the LSB:
+        // the exit row is a pure function of the pattern.
+        let want_row: usize = if pattern & 1 == 1 { i1 as usize } else { i0 as usize };
+        assert_eq!(ob.old_timetable_index, want_row, "exit row not LSB-keyed at {idx}");
+
+        Outcome {
+            first_offset: first - entry,
+            content: ob.buffer[first..end].to_vec(),
+            d_samples: ob.samples as i64 - entry as i64,
+        }
+    }
+
+    /// Tail-anchored comparison: the composed span always ends at
+    /// `exit_samples + 5`, so if phase only shifts content against the exit
+    /// head, the reversed contents of all classes prefix-match one longest
+    /// pattern. A single stored pattern per (family, pattern) plus a class →
+    /// length selector would then replace a per-class content table.
+    fn tail_anchored(classes: &[(Outcome, Vec<(usize, u8)>)]) -> bool {
+        let mut revs: Vec<Vec<u8>> = classes
+            .iter()
+            .map(|(o, _)| o.content.iter().copied().rev().collect())
+            .collect();
+        revs.sort_by_key(|r| core::cmp::Reverse(r.len()));
+        for w in revs.windows(2) {
+            if w[1] != &w[0][..w[1].len()] {
+                return false;
+            }
+        }
+        true
+    }
+
+    #[test]
+    fn harvest_expansion_phase_classes() {
+        let mut hist: std::collections::BTreeMap<usize, usize> = Default::default();
+        let mut max_classes = 0usize;
+        let mut phase_free = 0usize;
+        let mut pairs = 0usize;
+        let mut runs = 0usize;
+        let mut content_len_max = 0usize;
+        let mut d_samples_span: (i64, i64) = (i64::MAX, i64::MIN);
+        let mut contiguous_ok = true;
+        let mut tail_ok_count = 0usize;
+        let mut full_phase_bytes = 0usize;
+        let mut example_shown = 0usize;
+
+        for (name, i1, v1, i0, v0, rows, kind) in FAMILIES {
+            // Distinct patterns this driver actually sees, with a witness idx.
+            let mut seen: std::collections::BTreeMap<u8, usize> = Default::default();
+            for idx in (*kind * 256)..(*kind * 256 + 256) {
+                seen.entry(SAMPLE_TABLE[idx]).or_insert(idx);
+            }
+            println!("harvest: family {name}: {} distinct patterns", seen.len());
+
+            for (pattern, idx) in seen {
+                pairs += 1;
+                // Class all 100 entry states (2 rows x 50 rems) by outcome.
+                let mut classes: Vec<(Outcome, Vec<(usize, u8)>)> = Vec::new();
+                for row0 in rows.iter().copied() {
+                    for rem0 in 0..50u8 {
+                        runs += 1;
+                        let o = expand(idx, *i1, *v1, *i0, *v0, rem0, row0);
+                        match classes.iter_mut().find(|(co, _)| *co == o) {
+                            Some(c) => c.1.push((row0, rem0)),
+                            None => classes.push((o, vec![(row0, rem0)])),
+                        }
+                    }
+                }
+                let n = classes.len();
+                *hist.entry(n).or_insert(0) += 1;
+                max_classes = max_classes.max(n);
+                if n == 1 {
+                    phase_free += 1;
+                }
+                content_len_max = content_len_max.max(classes[0].0.content.len());
+                for (o, _) in &classes {
+                    d_samples_span.0 = d_samples_span.0.min(o.d_samples);
+                    d_samples_span.1 = d_samples_span.1.max(o.d_samples);
+                    full_phase_bytes += o.content.len();
+                }
+                let tail_ok = tail_anchored(&classes);
+                if tail_ok {
+                    tail_ok_count += 1;
+                }
+
+                // Contiguity: per row, is the class partition of the 50 rems
+                // a set of contiguous intervals? (If classes are thresholded
+                // phases, a per-pattern selector is one compare.)
+                for row0 in rows.iter().copied() {
+                    let ids: Vec<usize> = (0..50u8)
+                        .map(|rem0| {
+                            let o = expand(idx, *i1, *v1, *i0, *v0, rem0, row0);
+                            classes.iter().position(|(co, _)| *co == o).unwrap()
+                        })
+                        .collect();
+                    let flips = ids.windows(2).filter(|w| w[0] != w[1]).count();
+                    let distinct = ids.iter().collect::<std::collections::BTreeSet<_>>().len();
+                    if flips != distinct - 1 {
+                        contiguous_ok = false;
+                    }
+                }
+
+                if n > 1 && example_shown < 2 {
+                    example_shown += 1;
+                    println!(
+                        "example {name} pattern {pattern:#04X}: {n} classes; tail_anchored={tail_ok}; \
+                         d_samples {:?}; spans {:?}",
+                        classes.iter().map(|c| c.0.d_samples).collect::<Vec<_>>(),
+                        classes
+                            .iter()
+                            .map(|c| (c.0.first_offset, c.0.content.len()))
+                            .collect::<Vec<_>>(),
+                    );
+                    for (o, members) in classes.iter().take(3) {
+                        println!(
+                            "  off={} d={} len={} members={} entry={:?} content={:02X?}",
+                            o.first_offset,
+                            o.d_samples,
+                            o.content.len(),
+                            members.len(),
+                            members[0],
+                            o.content,
+                        );
+                    }
+                }
+            }
+        }
+
+        println!("harvest: drivers-family pairs = {pairs}; expansions = {runs}");
+        println!("harvest: phase-free pairs = {phase_free} of {pairs}");
+        println!("harvest: classes-per-pair histogram = {hist:?} (max {max_classes})");
+        println!("harvest: max composed span len = {content_len_max} B; d_samples span = {d_samples_span:?}");
+        println!("harvest: class partitions contiguous-in-rem per row = {contiguous_ok}");
+        println!("harvest: tail-anchored pairs = {tail_ok_count} of {pairs}");
+        println!("harvest: per-(pattern,class) content table size = {full_phase_bytes} B");
+
+        // The harvest of record (2027-01-01), pinned as a permanent witness:
+        // each line fires by name if a data re-author changes what a LUT
+        // could express — this is the design premise, not a mood.
+        assert_eq!(
+            pairs, 584,
+            "the reachable (family, pattern) space moved (was 584): re-run the harvest"
+        );
+        assert_eq!(
+            phase_free, 0,
+            "a phase-free pattern appeared: the carry is no longer phase-dependent"
+        );
+        assert!(
+            (3..=9).contains(&max_classes),
+            "class structure left the harvested band (max {max_classes})"
+        );
+        assert!(
+            contiguous_ok,
+            "phase classes stopped being contiguous in rem: a selector is no longer a compare"
+        );
+        assert_eq!(d_samples_span, (8, 10), "net-advance band moved: re-price the per-bit carry");
+        assert!(
+            content_len_max <= 13,
+            "composed span grew ({content_len_max} B): re-size the slack pad"
+        );
+        assert!(
+            tail_ok_count * 20 <= pairs,
+            "single-pattern tail-anchor now holds for {tail_ok_count}/{pairs}: re-open it?"
+        );
+    }
+}
