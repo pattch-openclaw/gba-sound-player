@@ -134,8 +134,8 @@ impl IncrementalSamRenderer {
         // of samples. A single frame can produce up to ~256 samples
         // (consonant sample table) or 5 samples (voiced phoneme), plus
         // write-ahead. Use a conservative estimate of 512 samples. (The
-        // logical capacity, not `buffer.len()` — the F0 leg 3b pad tail is
-        // write-only and never part of the writable span.)
+        // bound is the logical `capacity()`, not `buffer.len()` — the
+        // leg-3b pad is write-only.)
         let current_sample_pos = output.sample_count();
         if current_sample_pos + 512 >= output.capacity() {
             // Buffer full: caller must drain before we can continue.
