@@ -1199,12 +1199,18 @@ tts-test: toolchain-check tts-corpus
 # reds were fixed-or-deleted (TTS_PLAN "R0 close") — the exclusion this
 # target once carried is lifted, and the lib unit tests (the fifo_witness
 # padding-rule legs among them) are per-push gates now.
+# Widened 2027-01-01 with F0 leg 4 PR A: `tts_phoneme_pins_host` joins the
+# per-push set. The reciter refactor's whole safety case is its phoneme pins;
+# with only the fold suite on the push, a reciter drift still reddens but
+# names an audio fold instead of the reciter — and the R0.4 vacuity lesson
+# (a suite that runs nothing goes green) is why the pins belong on the gate
+# that actually runs them, not on the stub-arm rollup.
 tts-fold-test: tts-corpus
 	@mkdir -p $(GATE_NEUTRAL_CWD)
 	cd $(GATE_NEUTRAL_CWD) && \
 	  $(CARGO) test --manifest-path $(TTS_BENCH_MANIFEST) --target $(HOST_TRIPLE) \
-	    --no-default-features --features backend-sam --lib --test tts_fifo_fold_host
-	@echo "tts-fold-test passed: R0.4 FIFO fold pins hold on the host"
+	    --no-default-features --features backend-sam --lib --test tts_fifo_fold_host --test tts_phoneme_pins_host
+	@echo "tts-fold-test passed: R0.4 FIFO fold pins + F0 leg-4 phoneme pins hold on the host"
 
 # F0 leg 0 — price the slower-clock fallback (TTS_PLAN.md, 2026-12-31).
 # Runs the retune-arithmetic unit tests, then builds the listener's artifact

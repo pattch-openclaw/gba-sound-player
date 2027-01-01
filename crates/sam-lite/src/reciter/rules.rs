@@ -1,3 +1,14 @@
+// Vendored rule tables from rustsam (deviations: PATCHES.md), in upstream's
+// serialized pattern form: each first tuple element packs three fields into
+// one string — `(prefix(source)suffix)` — and the reciter parses it per use
+// (runtime `ReciterRule::new`, plus the const twin that builds the bucket
+// index, plus the `first_source_char` convention itself). A typed const table
+// derived from these strings at compile time is the known cleanup: zero
+// runtime parsing, zero survivor allocation, one parser instead of three —
+// see the `mod rules;` note in `mod.rs` for the scoping (code-quality, not an
+// F0 lever). Keep THIS file in upstream's form: re-vendoring stays a clean
+// diff.
+
 pub const CHARACTER_RULES: &[(&str, &str)] = &[
     ("(A)",     ""),
     ("(!)",     "."),
@@ -42,6 +53,11 @@ pub const CHARACTER_RULES: &[(&str, &str)] = &[
     ("(^)",     " KAE4RIXT")
 ];
 
+/// 403 entries. Two invariants the reciter relies on, both asserted by
+/// `reciter::scan_equivalence`: every source is non-empty and starts with a
+/// single ASCII letter A–Z (the const bucket index partitions on exactly
+/// this), and the first-'(' / first-')' split below is the only legal reading
+/// of each pattern.
 pub const RULES: &[(&str, &str)] = &[
     (" (A.)",       "EH4Y. "),
     ("(A) ",        "AH"),

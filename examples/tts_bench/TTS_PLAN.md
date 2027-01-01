@@ -50,13 +50,23 @@ window: it brackets the *voiced mixer* `ary(0, ·)`, not the bit loop — the bi
 named levers against the actual loops. The reciter's 172 c/sample has a concrete substance:
 `find_matching_rule` materializes a `ReciterRule` — two pattern parses and three heap `Vec<char>` —
 for **every rule, for every input character, before the first-character filter can reject it**
-(392 `RULES` entries ⇒ ≈ 1,170 allocations per character). Allocation churn on the SAM arm remains
+(392 `RULES` entries ⇒ ≈ 1,170 allocations per character — recounted at HEAD: **403** entries
+⇒ ≈ 1,209; `rules.rs` is unchanged since its introduction, so the survey undercounted the
+table rather than the table having grown). Allocation churn on the SAM arm remains
 **unmeasured** (leg 1's scope note), so the allocation lever must carry its own probe row before any
 optimization. The leg therefore splits into **PR A** (reciter-churn elimination; its A/B already
 exists as leg 1's front-end row) and a **conditional PR B** (allocation shape — instrument first,
 optimize only if the row fires; a "term negligible" landing is a legitimate outcome). One PR is
 refused: one claim per verdict, each lever its own A/B (F0's own rule; leg 3's three-PR precedent).
 See "F0 leg 4 — refined plan".  
+**F0 leg 4 PR A landed 2027-01-01**: the reciter scan stopped allocating — the rule scan is now a
+const-built A–Z bucket index over pattern strings (step 1 gated the first-character rejection on
+the raw `&'static str`; step 2, priced by step 1's re-measure, deleted the per-character 403-rule
+walk outright). The corpus probe's reciter row **172.2 → 19.0 c/sample (−89 %)**, synth span
+852.8 → **699.5 c/sample (918 ‰ of the 761-c `SamClock` period)** — inside the judgment band,
+adjudicated by F3b's evidence per the ruling, and still probe-inflated per rule 8. Phoneme/fold/hash
+pins unmoved; Σ-advance byte-identical; the streaming gate stays red on `underflows0` alone
+(hello 7, sentence 23 → 20). See "F0 leg 4 PR A as landed".
 **Scope**: All TTS work in this repository — engine integration, audio output, benchmarking, optimization
 
 This is the **single plan of record** for TTS work. It consolidates the threads that were previously scattered across multiple documents.
@@ -358,7 +368,10 @@ Gap C is broken into four focused PRs, each independently reviewable:
 
   - **F0 — SAM performance, so the seam's numbers (F3b) are tuned in the right world** *(opened
     2026-12-31; legs 0, 1, 5, leg 3's division-elimination item and leg 2 (placement) landed —
-    see their sections; leg 3's bit-LUT and leg 4 remain; the LUT prices against the
+    see their sections; leg 3's second item (the bit-LUT) died at the harvest and its third
+    landed, leg 4's PR A landed 2027-01-01 (reciter 172.2 → 19.0 c/sample — see "F0 leg 4 PR A
+    as landed"), leaving conditional PR B as the only unpriced lever on the F0 menu; the LUT
+    had priced against the
     post-division, post-leg-2 numbers — write is 130.3 of the 262.0 CORE
     c/output-sample on the landed iwram default arm (placement-invariant —
     those writes hit the EWRAM heap)*. The RTF premise
@@ -1033,10 +1046,10 @@ second item). The leg splits into two focused PRs, the second conditional on its
 rotate).**
 
 - **The reciter's 172 c/sample is per-character rule construction.** `reciter::find_matching_rule`
-  iterates all 392 `RULES` entries and calls `ReciterRule::new` — two `split_once` parses plus three
+  iterates all 392 (403 at HEAD — see the PR-A landed row) `RULES` entries and calls `ReciterRule::new` — two `split_once` parses plus three
   heap `Vec<char>` (prefix/source/suffix) — **before** the first-character filter (`source[0] ==
   character`) can reject the rule. ≈ 1,170 allocations + ≈ 780 parses **per input character**
-  (≈ 1.8 M allocations on the 1,505-byte corpus fixture), through agb's allocator on an in-order
+  (≈ 1.8 M allocations on the 1,507-byte corpus fixture), through agb's allocator on an in-order
   core. The per-call churn in `text_to_phonemes` (the input `Vec<char>`, the `to_ascii_uppercase()`
   String, the trailing `to_owned()`) is once per utterance — same family, small term.
 - **`OutputBuffer::new` prefills `vec![128; capacity + SLACK]`** (the double-touch this leg's menu
@@ -1105,6 +1118,133 @@ and no runtime hash-map on the rule scan (the caveat survives — the win is chu
 Gate set per landing: `make tts-test TTS_BACKEND=sam` 114/114; `make tts-fold-test` 6/6;
 `make tts-probe` both arms; `make tts-bench` both arms — streaming stays red on `underflows0` alone
 (the ruled red; it turns green only after F3b); `make check` clean.
+
+#### F0 leg 4 PR A as landed — the reciter scan stops allocating (2027-01-01)
+
+**Landed** (sam-lite `reciter/mod.rs` + a new bench pin suite):
+
+1. **Content pins first** (they are the refactor's whole safety case — a pure text→phoneme
+   function has no other oracle): `examples/tts_bench/tests/tts_phoneme_pins_host.rs` pins
+   `text_to_phonemes` (FNV-1a 64 + byte length) for hello `0xb247db71dc81b077` (8 B), sentence
+   `0xc662e2e89314352b` (21), the corpus `0xbb448993dc4439df` (1,856) and one arm-picker
+   fixture `0x140566c3b6de8f97` (93) chosen to exercise the arms the corpus barely touches —
+   multi-char rule sources, the per-character `RULESET_2` path, flag-0 → space substitution,
+   an in-word apostrophe — plus a placeholder-catcher leg. All five recorded from `40fa17b`
+   **before** any edit, and the suite passed against the pre-refactor code by construction.
+2. **The scan, in two priced steps.** Step 1 gated the first-character rejection on the raw
+   `&'static str` (`split_once('(')`/`split_once(')')`, zero allocation; malformed patterns keep
+   the old silent skip), materializing a `ReciterRule` only for survivors. Re-measured: the
+   residual scan was still 53.0 c/sample — 7 % of the clock and then the largest named term
+   outside the render core — which is what *fired* step 2 per the refined plan's "price, do not
+   presume". Step 2 deletes the per-character 403-rule walk entirely: a **const-built A–Z bucket
+   index** (`first_source_char` → `rule_starts`/`rule_order`, ~860 B of `.rodata`, zero stack,
+   zero runtime construction) hands each character only its own letter's declaration-ordered
+   slice (~15 rules). The equivalence argument is on the code: only A–Z can reach the scan
+   (RULESET_2 characters take the `character_rules` branch, flag-0 characters become spaces,
+   non-ALPHA_OR_QUOTE is refused first), every source in the table starts with A–Z (asserted),
+   and the buckets carry exactly the old candidate set in declaration order, calling the same
+   `matches()`. Witnessed directly, not inferred: sam-lite `reciter::scan_equivalence` — an
+   in-module oracle preserving the *old* gate loop (materialize-first, an equivalence base that
+   shares no loop with the implementation under test) compared at every position of four
+   fixtures, plus a partition/order/membership leg that fires by name on a future rule table
+   the index cannot represent.
+3. **Per-call churn**: upper-casing folded into the padded `Vec<char>` build (one intermediate
+   String gone); `character_rules()` hoisted from the loop to **at most once per utterance,
+   built lazily on the first `RULESET_2` character** — the old site rebuilt ~44 rules × 3 `Vec`s
+   **per digit/punctuation character**, contradicting its own comment, and the lazy build keeps
+   the property that a letter-only word pays nothing for it (review nit kept deliberately, it
+   is the sync path's common case); the trailing `output[..len-1].to_owned()` became `pop()` +
+   move (no second full-size String; every appended byte is ASCII, so `pop` drops the same byte
+   the slice cut).
+
+**Measured** — the corpus probe arm of record, A/B against this tree (`40fa17b`), every figure
+deterministic and bit-identical run to run; the middle column is step 1 alone, the A/B step 2
+read against:
+
+| row | baseline `40fa17b` | step 1 (str-gate) | **step 2 (+ bucket index, landed)** |
+|---|---:|---:|---:|
+| reciter (`STATS front recite`) | 172.2 c/smp (349,472,049 c) | 53.0 (107,580,924) | **19.0 (38,575,591)** — −89 % |
+| synth span (`RATES`) | 852.8 (1119‰) | 733.6 (963‰) | **699.5 (918‰)** |
+| hello arm synth | 877.9 | — | 703.7 |
+| worst single synth span | 9,127,586 c (24.5 periods) | 3,171,383 | **1,593,843 (4.1 periods)** |
+
+Σ-advance held **byte-identically** at every step (`units 596864/159/0`, `adv_units 108,945,751`,
+`adv/50 2,178,915`, `out 2,029,097`); the CORE c/out-sample row is unchanged (248.0; mix 119.1 /
+write 116.7 / book 40.7 / unv 12.1) — phonemes identical means the renderer cannot see any of
+this. `parse`/`prepare` moved by layout jitter (tens of ppm), no claim.
+
+**Judgment band, stated not chosen.** 699.5 c/sample lands **inside** the recorded band between
+the ≤ ~600 dissolve and the ≥ ~700 clock branch — under the 761 line for the first time in F0,
+above the bar that would dissolve the clock question, and still carrying probe-window overhead
+(rule 8: the quiet-build number is F6's; this is the *same-probe* A/B, which is what F0's own
+rule asks for). Per the refined plan this band is adjudicated by **F3b's empirical zero-underflow
+evidence**, not by this row, and this PR phrases its verdict that way deliberately. What changed
+about the dips themselves: streaming hello `underflows=7` (the F1 regime, unchanged), sentence
+**23 → 20**; the gate stays red on `underflows0` **alone** — F1's tripwire (a green before F0
+closes is a lying ledger) is not tripped, because nothing reached zero.
+
+**Falsified** (scratch mutants, reverted; the pairing rule — a reciter drift must redden the
+phoneme pins *and* the audio folds — holds on every one that changes content):
+
+| mutant | injected | result |
+|---|---|---|
+| M-A | step-1 gate on the source's **last** char | phoneme pins 3/5 red (hello green — the single-char families intact: exactly the family specificity the leg-picker exists for), fold pins 2/6 red |
+| M-B | upper-casing dropped from the hoisted collection | 4/5 + 4/6 red |
+| M-C | `pop()` twice (the trailing-drop term is one byte, exactly) | 4/5 + 4/6 red |
+| M-D | bucket index built on the source's **last** char | `scan_equivalence` 2/2 red by name, phoneme pins 5/5 red |
+
+A fifth falsification attempt was a **process** one and is recorded because it bit: the first
+mutation loop restored `mod.rs` with `git checkout --`, which silently reverted the *uncommitted
+refactor* under it — M-B/M-C then "passed" because they had mutated the original file, not the
+refactored one. Caught because new pins unexpectedly agreed with mutants; the loop re-ran with
+file copies. Rule restated: restore scratch mutants with `cp`, never with git, while work is
+uncommitted.
+
+**A rejected variant, recorded because it measured better and still cannot ship.** The review
+pass noted a letter-only utterance ("Hello" — zero `RULESET_2` characters) pays ~133 small
+allocations for the hoisted `character_rules()` the old lazy call-site skipped, and the lazy
+form (`Option<Vec<_>>` built on the first `RULESET_2` character — semantics identical, host
+suites green) measured **recite 17.2 c/sample, synth 697.8/697.1** — better than the landed
+eager hoist. On the ROM it does not boot: the sync bench gate (`make tts-bench TTS_BACKEND=sam`,
+the *default* fixture) died in the boot walk with a **`Double panic`** — the visible message
+("memory allocation of 262144 bytes failed", exactly the EWRAM size) is the panic handler's own
+failure over a first panic that never printed. Bisected both ways on identical trees: lazy FAILs
+twice, eager PASSes twice, and the PASS log's shape is the recorded one (`WARNING ring buffer
+full ×3`, the walk's `feed:` row, the hash pin). The two forms are semantically identical at the
+source level, which makes this a **boot-margin sensitivity to `text_to_phonemes` codegen**, not a
+reciter logic bug — and the honest response is to ship the booted form and open the question, not
+to guess at the cliff. **Follow-up opened by this PR (bench-harness scope, not a F0 lever):**
+name the walk's first panic (heap free-bytes + `__heap_start` printed from the panic path — the
+screen-as-log pattern of `HARDWARE-CRASH.md`) so the next codegen-shaped change finds its cliff
+in one run instead of one bisect.
+
+**Gates on this tree.** `make tts-test TTS_BACKEND=sam` **119/0** (lib 61 + the seven suites; the
+five phoneme legs are new); sam-lite host **12 lib** (+2 `scan_equivalence`) **+ 12 integration**;
+`make tts-fold-test` widened **with** this PR — its cargo line now collects
+`--test tts_phoneme_pins_host` beside the fold suite, so the per-push ci-fast leg *names the
+reciter* on drift instead of only catching it through the audio fold (review nit; the stub-arm
+vacuity lesson from R0.4 applies: a suite that runs nothing goes green — on the stub arm this
+target is sam-gated as before); `make tts-probe` both arms PASS (the tables above); `make tts-bench`
+sync arm — pin `0x405c91519386e5ab`, fold `0x6be2d6f4ff1cb451 MATCH`, `PASS` — and streaming arm
+red on `underflows0` alone (hello `drain:` row shape unchanged: `produced=8134 pushed=8134
+dropped=0 … ended=tail drained=yes`); `make check` clean. A fresh-eyes review pass (digest
+`/tmp/pi-review-prA.md`) independently re-ran the fold/probe-side host gates, re-verified the
+pin suite against a `git archive` of `40fa17b` (5/5 green — "recorded before the edit" is
+true), and fuzzed old-vs-new `text_to_phonemes` (30 k strings incl. Unicode/parens/dashes:
+identical Ok-strings and Err-classes).
+
+**What this PR is not.** No placement act — the bucket tables are const `.rodata`; the iwram-default
+canary re-derives unchanged (sync link 5,340 B placed, probe/streaming 4,076). No clock move, no
+seam number moved (`SPIN_LIMIT`, priming, ring sizing stay F3b's). No PR B items: the allocator
+row is still un-instrumented, the `vec![128; capacity + SLACK]` prefill and the `pull_frame`
+scratch are untouched — and note the reciter result *shrinks* what front-end work PR B could
+still claim (19.0 c/sample is what's left of the front end), making its "term negligible"
+outcome more plausible, still only by its own row. No hash map — a flat const-built table over
+known data is the *priced* scan cut the plan allowed, not the ruled-out runtime map. No fmt
+exposure taken: sam-lite stays out of `WORKSPACES` (follow-up 6 stands), and `rules.rs` is
+untouched — a direct `rustfmt` run on `reciter/mod.rs` was reverted after it turned out to
+follow `mod rules;` and realign the whole table; the file keeps its hand style, only the edited
+regions are new.
 
   - ~~**F1 — ROM-side verdict honesty.**~~ ✅ **LANDED 2027-01-01 — see "F1 as landed" below.**
     Fold every streaming assertion into the run's PASS/FAIL:
@@ -1496,7 +1636,11 @@ From [`SAMPLE_LEVEL_STREAMING_SPEC.md`](SAMPLE_LEVEL_STREAMING_SPEC.md):
 reciter-churn elimination (the 172's substance is per-character rule construction — ≈ 1,170
 allocations/char materialized before the first-char filter; its A/B already exists as leg 1's
 front-end row), then **conditional PR B** allocation shape (its own probe allocator-row lands
-first and may cancel the optimization outright).
+first and may cancel the optimization outright). **PR A LANDED 2027-01-01** — reciter 172.2 →
+19.0 c/sample (const bucket index; content pinned pre-refactor, scan equivalence witnessed
+in-crate), synth span 852.8 → 699.5 = 918 ‰, inside the judgment band, which F3b's evidence
+adjudicates per the ruling; see "F0 leg 4 PR A as landed". **Next F0 move: conditional PR B**
+(its allocator row, nothing else).
 10. **C3: Validate acceptance criteria on hardware** — criteria 1, 2, 5, 7, 8, 9, 10.
 11. **C4: Suspend/resume API** (criterion 3) — after C1–C3 are solid.
 
