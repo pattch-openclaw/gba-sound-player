@@ -46,6 +46,17 @@ stores are unconditional and check-free, and `ary` loses its position RMW and `T
 window: it brackets the *voiced mixer* `ary(0, ·)`, not the bit loop — the bit path measured
 ≈ 13.5 all along.** CORE 262.0 → **248.0** c/out-smp (`write` 130.3 → 116.7), synth span
 864.5 → **852.8** (1135‰ → 1119‰ of the 761-c clock); see "F0 leg 3 (third item) as landed".  
+**F0 leg 4 refined 2027-01-01 — plan only, no code**: a code survey at HEAD (`8fda5e1`) priced both
+named levers against the actual loops. The reciter's 172 c/sample has a concrete substance:
+`find_matching_rule` materializes a `ReciterRule` — two pattern parses and three heap `Vec<char>` —
+for **every rule, for every input character, before the first-character filter can reject it**
+(392 `RULES` entries ⇒ ≈ 1,170 allocations per character). Allocation churn on the SAM arm remains
+**unmeasured** (leg 1's scope note), so the allocation lever must carry its own probe row before any
+optimization. The leg therefore splits into **PR A** (reciter-churn elimination; its A/B already
+exists as leg 1's front-end row) and a **conditional PR B** (allocation shape — instrument first,
+optimize only if the row fires; a "term negligible" landing is a legitimate outcome). One PR is
+refused: one claim per verdict, each lever its own A/B (F0's own rule; leg 3's three-PR precedent).
+See "F0 leg 4 — refined plan".  
 **Scope**: All TTS work in this repository — engine integration, audio output, benchmarking, optimization
 
 This is the **single plan of record** for TTS work. It consolidates the threads that were previously scattered across multiple documents.
@@ -451,6 +462,10 @@ Gap C is broken into four focused PRs, each independently reviewable:
     4. **Allocation shape.** Per-render `Vec`/`OutputBuffer` churn through agb's allocator, and
        `vec![128; size]` prefills bytes then overwrites every one of them (double-touch).
        Reused slab / no-`Vec` core, per the album player's static-scratch pattern.
+       **Refined 2027-01-01 by the leg-4 code survey — see "F0 leg 4 — refined plan": this item is
+       PR B, conditional on its own allocator probe row, and is deliberately **not** bundled with
+       the reciter item (PR A); the churn that matters is per-*character* rule construction in the
+       reciter, not the per-buffer prefill the item text assumed.**
     5. **Kill the i16 round-trip.** Render produces u8; `speak()` widens to an i16 `Vec` (34 KB
        per word) and the push narrows back through `fifo_byte`. The scaffold measured
        `convert ≈ 60 c/sample` — ~8 % of the budget is format churn. A u8-native path, with the
@@ -1008,6 +1023,89 @@ named term outside the saturated `mix`). The judgment bar is unmoved: 864.5 ≥
 761 — `SamClock` is still ~14 % short, and the priced fallback stays
 insurance. F0 legs 3–4 own the remaining climb toward ≤ ~600.
 
+#### F0 leg 4 — refined plan (2027-01-01; planned, no code in tree)
+
+The last named-lever set on the F0 menu, refined by a code survey at HEAD (`8fda5e1`) **before any
+optimization code exists** — the same ask-before-building step that killed the bit-LUT (leg 3's
+second item). The leg splits into two focused PRs, the second conditional on its own instrument.
+
+**Survey findings (read from source at HEAD; symbols named instead of line numbers where they
+rotate).**
+
+- **The reciter's 172 c/sample is per-character rule construction.** `reciter::find_matching_rule`
+  iterates all 392 `RULES` entries and calls `ReciterRule::new` — two `split_once` parses plus three
+  heap `Vec<char>` (prefix/source/suffix) — **before** the first-character filter (`source[0] ==
+  character`) can reject the rule. ≈ 1,170 allocations + ≈ 780 parses **per input character**
+  (≈ 1.8 M allocations on the 1,505-byte corpus fixture), through agb's allocator on an in-order
+  core. The per-call churn in `text_to_phonemes` (the input `Vec<char>`, the `to_ascii_uppercase()`
+  String, the trailing `to_owned()`) is once per utterance — same family, small term.
+- **`OutputBuffer::new` prefills `vec![128; capacity + SLACK]`** (the double-touch this leg's menu
+  item named): 20.5 KiB per construction on the streaming path (one buffer per
+  `SamIncrementalRenderer::new`, i.e. per chunk — F1's drain legs read a small number of
+  constructions, so its corpus-amortized price is probably small — *probably* is not measured).
+  Whether the 128 fill is **load-bearing content** is an open, falsifiable question: leg 3's landing
+  says pad bytes are write-only and every reader keys `capacity()`/`sample_count()`; the batch path's
+  leading-silence trim and tail padding are separately pinned questions.
+- **`GenericTtsBackend::pull_frame` allocates a `vec![0u8; out.len()]` scratch per call** (leg-5
+  follow-up 3). The ROM's byte loop drives `pull_frame_fifo`; the shim serves the host contract legs
+  and the scaffold walk.
+- **Allocator churn on the SAM arm is still unmeasured** (F0 leg 1's scope note: `FrontEndPool` is
+  not the global allocator there — agb owns it; the STATS `frontpool` row reads zero by scope, not
+  by absence). Nobody has printed the allocator call/byte count on the production walk. That print
+  is PR B's first commit, not an assumption.
+
+**PR A — reciter-churn elimination (lands first).** Self-contained in `sam-lite::reciter`:
+
+1. Gate on the raw `&'static str` (`pattern.split_once('(')`, zero allocation) so the first-character
+   rejection costs nothing; only surviving candidates materialize a rule.
+2. Optional second step: a first-character → rule-slice bucket index built once and reused. It is a
+   table keyed on known const data, **not** the runtime hash-map this plan rules out — but it must
+   be priced, not presumed: churn elimination first, re-measure, index only if the scan residue
+   still costs.
+3. Reuse the input `Vec<char>` / output `String` within an utterance; return the `String` (the
+   trailing `to_owned()` copy goes).
+
+*A/B*: the existing per-text front-end spans (built by leg 1) are the number — before = **172
+reciter c/sample** on the corpus probe arm; judged only by re-measured on-target figures (rule 8).
+*Content witness*: the reciter is pure text→phoneme — a new host leg pins
+`text_to_phonemes(corpus)` byte-for-byte (recorded from the current code **before** the refactor),
+and every existing fold/hash pin runs downstream. *Falsification*: corrupt the gate for one rule
+family — the phoneme pin and the fold pins must redden by name.
+
+*Expectation recorded, not a ruling*: churn elimination removes most of the 172; the raw scan
+residue remains. Best case synth ≈ 681 c/sample; realistically ≈ 720–760 with residue — plausibly
+under the 761 line but above the ≤ ~600 bar, i.e. inside the judgment rule's band between the ≤ ~600
+dissolve and the ≥ ~700 clock branch. Per the existing rulings that band is adjudicated by **F3b's
+empirical zero-underflow evidence** (F3b owns re-ruling the constant, by name), not by the
+heuristic; PR A's landing section must phrase its verdict that way rather than pick a side.
+
+**PR B — allocation shape (conditional; instrument first).** First commit adds the missing
+allocator row to the probe for the SAM arm: allocator calls/bytes across the corpus walk on the
+production seam (flat log lines — rule 8), reusing leg 5's `book_c`/`call`/`fill` windows shape.
+Second commit does only what the row justifies: the prefill question settled by falsification (does
+any reader consume unwritten bytes?); buffer reuse only if the construction frequency deserves it;
+the `pull_frame` shim retired (caller-sized staging, or the walk moved to `pull_frame_fifo`) — same
+claim, "allocation shape on the producer path". **If the row reads ≈ 0, PR B lands as the instrument
+plus a recorded term-negligible section. That is a legitimate outcome — and it is the outcome a
+bundled PR would have hidden.**
+
+**Why not one PR.** F0's own rule ("candidate levers, each its own A/B") and leg 3's precedent
+(three PRs: #384/#388/#389) settle it: one claim per verdict. A bundle produces a single synth-span
+delta that cannot be attributed between the two levers, two falsification sets inside one verdict,
+and books a win for the term whose unbuilt instrument might have ruled it negligible. What
+instruments do to plans is on the record three times: leg 1 corrected the "reciter is not a lever"
+ruling, the harvest killed the LUT, leg 3's third item re-attributed the `write` window. The
+possibility that PR B needs no optimization at all must survive the landing.
+
+**What neither PR moves.** The sync path's `speak()`/`render()` shape wherever it is pinned canon
+(content byte-identical through any change — fold `0x6be2d6f4ff1cb451`, hash `0x405c91519386e5ab`
+unmoved); the probe's Σ-advance row (byte-identical to the unit on the corpus arm); seam numbers
+(F3b's); any clock (leg 0's ruling stands — `SamClock` default, the retuned fallback insurance);
+and no runtime hash-map on the rule scan (the caveat survives — the win is churn, not the map).
+Gate set per landing: `make tts-test TTS_BACKEND=sam` 114/114; `make tts-fold-test` 6/6;
+`make tts-probe` both arms; `make tts-bench` both arms — streaming stays red on `underflows0` alone
+(the ruled red; it turns green only after F3b); `make check` clean.
+
   - ~~**F1 — ROM-side verdict honesty.**~~ ✅ **LANDED 2027-01-01 — see "F1 as landed" below.**
     Fold every streaming assertion into the run's PASS/FAIL:
     a sample ledger (`pulled == pushed == consumed + tail`), `dropped == 0`, `underflows` bounded,
@@ -1394,7 +1492,11 @@ From [`SAMPLE_LEVEL_STREAMING_SPEC.md`](SAMPLE_LEVEL_STREAMING_SPEC.md):
 7. ~~**C2: Integrate with DMA playback loop**~~ ✅ Done (PRs #365, #366, #367). Data path proven; overlapping synthesis/DMA implemented; RTF instrumented.
 8. **R0: Restore the audible baseline — CLOSED 2026-12-31.** Baseline ROMs recorded (`f05e683` at `4eccdc10…`; restored build listener-verified, intelligible, gaps, no stereo defects); the fold witness ties the ROM's pushed bytes to the host expectation in the verdict, falsified against both regression classes; the over-ring hang is refused by name and the corpus is listener-verified through every non-refused word; the three pre-existing `tts-test` reds are fixed-or-deleted (sam arm 56/0) and the fold gate covers `--lib` per-push.
 9. **C2.5: Fix streaming playback bugs + audible sanity-check ROM** — **unblocked 2026-12-30** (the working sync reference it needed is restored; R0 itself CLOSED 2026-12-31). Bugs #1–#3 fixed; **#4's seam half closed by F3a 2026-12-31** — ladder state, tests-first throughout: **F2 LANDED 2026-12-31** (seam extracted to `src/seam.rs`; contract legs landed red, then turned green); **F3a LANDED 2026-12-31** (the ruled contract in `seam::feeder_period` / `seam::push_batch_paced`, `producer_done` wired in all three ROM producer loops, the `drain:` witness — see "F3a as landed"); **F1 LANDED 2027-01-01** (seven-term verdict led by the ruled zero-underflow term — the streaming ROM gate lands red by ruling, falsified ×4; see "F1 as landed"); **F0 next** (leg 0 first: price the slower-clock fallback — **landed AND ruled 2026-12-31: harness green, ear verdict retuned-ACCEPTED-as-insurance / naive-REJECTED, `SamClock` preferred; F0 legs 1 and 5 have also landed — see their sections — and division-elimination in `OutputBuffer` is the next F0 move — **LANDED 2027-01-01, see "F0 leg 3 (first item) as landed"; **F0 leg 2 (placement) LANDED 2027-01-01 — the A/B ran three arms and the same-day product ruling (TTS ⊥ codecs) made IWRAM the default (`TTS_PLACE ?= iwram`, synth 890.2 → 864.5; ewram keeps −20.7 of that at zero stack cost, selectable; the drive-pin is a recorded net loss); see "F0 leg 2 as landed" for the re-pricing the 2027-01-04 `album-iwram-pins-test` amendment asked for and the consequences the ruling recorded; next F0 moves are leg 3's second item — re-scoped by the 2027-01-01 harvest from the bit-expansion LUT (**DEAD**: the expansion is phase-coupled; see "F0 leg 3 (second item) as landed") to the in-loop write-path shrink at the same `write` 130.3 price (placement-invariant) — and leg 4 (allocator/reciter churn — the reciter's 172 c/sample is now the largest named term outside the saturated `mix`)**); then F3b, F4–F6.
-**Leg 3's third item LANDED 2027-01-01** (in-loop write-path shrink; CORE 262.0 → 248.0, synth 864.5 → 852.8; and the `write` window re-attributed by measurement to the voiced mixer — the bit path was ≈ 13.5 all along; see "F0 leg 3 (third item) as landed"). **Next F0 move: leg 4** (allocation shape + reciter churn, the remaining named levers toward ≤ ~600).
+**Leg 3's third item LANDED 2027-01-01** (in-loop write-path shrink; CORE 262.0 → 248.0, synth 864.5 → 852.8; and the `write` window re-attributed by measurement to the voiced mixer — the bit path was ≈ 13.5 all along; see "F0 leg 3 (third item) as landed"). **Next F0 move: leg 4 — refined 2027-01-01 into two PRs** (see "F0 leg 4 — refined plan"): **PR A**
+reciter-churn elimination (the 172's substance is per-character rule construction — ≈ 1,170
+allocations/char materialized before the first-char filter; its A/B already exists as leg 1's
+front-end row), then **conditional PR B** allocation shape (its own probe allocator-row lands
+first and may cancel the optimization outright).
 10. **C3: Validate acceptance criteria on hardware** — criteria 1, 2, 5, 7, 8, 9, 10.
 11. **C4: Suspend/resume API** (criterion 3) — after C1–C3 are solid.
 
