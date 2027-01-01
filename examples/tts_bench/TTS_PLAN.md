@@ -31,6 +31,13 @@ not move with placement — it is the EWRAM heap writes leg 3's LUT prices again
 executes on the render path (thumbv4t compiles constant `/ 50` to a `__aeabi_uidiv` libcall); corpus
 probe arm: CORE 382.1 → 287.2 c/output-sample, synth span 1066 → 890 c/sample, Σ-advance row
 byte-identical; see "F0 leg 3 (first item) as landed".  
+**F0 leg 3's second item was a harvest, and the harvest killed the LUT (2027-01-01)**: the bit-
+expansion is **phase-coupled** — 0 of the 584 reachable (family, pattern) pairs is phase-free,
+the classes are contiguous in `rem` but differ internally (not a shift of one pattern), and a
+byte-exact content table would be ≈ 40 KiB — so the plan's "256-entry LUT of two-word values"
+is falsified. The witness is pinned as sam-lite `renderer::expansion_harvest` assertions; the
+`write` lever (130.3 c/output-sample, placement-invariant) stands, re-scoped to in-loop work —
+visible-span stores, a slack pad, a specialized carry; see "F0 leg 3 (second item) as landed".  
 **Scope**: All TTS work in this repository — engine integration, audio output, benchmarking, optimization
 
 This is the **single plan of record** for TTS work. It consolidates the threads that were previously scattered across multiple documents.
@@ -422,6 +429,12 @@ Gap C is broken into four focused PRs, each independently reviewable:
        LUT against the smaller remaining `write` term. See "F0 leg 5 as landed".
        **LANDED (this leg's first item): see "F0 leg 3 (first item) as landed" — the LUT pricing
        now reads the post-division numbers (`write` 192.7 → 130.3 c/output-sample).**
+       **LUT DEAD (2027-01-01 — this leg's second item, the harvest): the static-table shape is
+       falsified for byte-exact output.** The expansion is phase-coupled (0 of 584 reachable
+       (family, pattern) pairs phase-free; classes contiguous in `rem` but internally different,
+       tail-anchored in only 20), so an exact table is a ≈ 40 KiB per-(pattern, class) content map
+       — un-piniable in `.iwram` and out of proportion. The lever stands at `write` = 130.3 and is
+       bought **in the loop, not by a lookup**. See "F0 leg 3 (second item) as landed".
     4. **Allocation shape.** Per-render `Vec`/`OutputBuffer` churn through agb's allocator, and
        `vec![128; size]` prefills bytes then overwrites every one of them (double-touch).
        Reused slab / no-`Vec` core, per the album player's static-scratch pattern.
@@ -696,6 +709,65 @@ the **ruled** `underflows0` (underflows=8 — correctly still red pre-F0, per F1
 price it against `write=130.3` now), no allocator/reciter work (leg 4), no number moved anywhere
 in the seam, no clock move, sync pins untouched. The pre-existing sam-lite warnings (two unused
 imports, dead `get`) are on `main` too — fmt/warning exposure, follow-up 6's call.
+
+#### F0 leg 3 (second item) as landed — the harvest; the LUT is dead, the lever is re-scoped (2027-01-01)
+
+**Ruled by measurement, asked before any LUT code existed.** The design question: is a byte's
+eight-window bit expansion **phase-free** — does the composed output (bytes and net advance)
+depend only on `(driver, pattern)`, or also on the entry carry state `(rem, old_timetable_index)`
+that `ary` inherits from history? If it were, a static 256-entry table could hold the composed
+bytes and the plan's "16 calls → 2 32-bit stores" would land. **It is not phase-free, on every
+pattern the table actually carries.** The LUT shape is falsified for byte-exact output.
+
+**The witness** is sam-lite's `renderer::expansion_harvest` test: it drives the real
+`render_sample_inner` → `write` → `ary` → `TIMETABLE_QR` path — never a re-implementation; an
+oracle that duplicates the loop agrees with itself (test-authoring rule 4) — over a
+sentinel-filled buffer for every reachable **(driver family, pattern)** pair (the six
+`render_sample` call shapes across the 584 distinct patterns their `SAMPLE_TABLE` pages carry)
+× 2 entry rows × 50 carry phases: **58,400 expansions, 0.3 s on the host**. The finding is
+pinned **as assertions**: a `TIMETABLE`/`SAMPLE_TABLE` re-author that changes the phase
+structure reddens named legs, and the sweep is the exhaustive equivalence base for whatever
+implementation lands next.
+
+Measured structure of the coupling:
+
+| fact | value | design consequence |
+|---|---|---|
+| phase-free pairs | **0 / 584** | no static table keyed on (pattern, driver) is exact |
+| classes per pair | 3–9, median ≈ 5; `d_samples ∈ {8, 9, 10}` | a phase class is cheap to select, impossible to ignore |
+| class partition | contiguous intervals of `rem` per row | the selector is a compare, not a table |
+| single-pattern shift trick | tail-anchored in **20 / 584** | classes differ *internally* — which bit receives the carry crossing changes; no shift expresses that |
+| per-(pattern, class) content table | ≈ 40 KiB | un-piniable in `.iwram` (that is the stack budget, leg 2); out of proportion for reads that are not the bottleneck (`write` is placement-invariant — leg 2 again) |
+
+The mechanism is visible verbatim in the harvest output (voiced pattern `0x08`): two classes of
+one pattern differ `[.. A0, 60, ..]` vs `[.. A0, A0, 60, ..]` — each bit advances 1.08–1.2
+samples (`TIMETABLE` 54–60 units against 50), so the sub-sample carry crossing lands on a bit
+whose index depends on the entry `rem`. Two facts the sweep pinned on the way, both recorded
+because a position-keyed design would have missed them: the expanded pattern is the table
+**content** (`SAMPLE_TABLE[idx]`), not the position; and unvoiced `kind = 0..=4` pages overlap
+the voiced overlay's page 0.
+
+**What is NOT dead: the lever.** `write` = 130.3 c/output-sample on the landed `iwram` default
+arm, placement-invariant. The work is per-bit bookkeeping plus five bounds-checked byte stores
+per bit — of which only **1–2 bytes per bit are ever visible**, because the five-byte windows
+are contiguous and the next write overwrites the tail. The re-scoped lever, in-loop:
+
+1. **Visible-span stores** — keep each bit's first 1–2 visible bytes; let the next bit's window
+   overwrite the rest. The composed span is ≤ 13 B (harvest-pinned; the assertion is the
+   slack-pad sizing).
+2. **A slack-padded buffer** — that span bound becomes a per-call guarantee, so the per-store
+   bounds checks leave the bit path.
+3. **A family-specialized carry** — the bit path stops paying the 2D `TIMETABLE_QR` load and the
+   generic `ary` boundary it does not need.
+
+Same A/B discipline as the division item: exhaustive equality against the harvest's 58,400
+states, Σ-advance held identical on the corpus probe, fold/hash pins unchanged, the win priced
+against `write` = 130.3 on the `iwram` arm (the 2 KiB LUT pin this leg was to add — and the
+placement question that came with it — simply evaporate with the LUT). **What this corrects:**
+the "Classic SAM trick … 2 32-bit stores" text of leg 3 item 3 (annotated there) and every
+forward pointer that named the bit-LUT as the next F0 move. No production behaviour changed by
+this PR — the harvest is `#[cfg(test)]`; gates on this tree: sam-lite host 8 lib + 12
+integration, `make tts-fold-test` 6/6, `renderer/mod.rs` rustfmt-clean.
 
 #### F0 leg 2 as landed — the tables are the win, the drive-pin is not, IWRAM is the default arm by product ruling (2027-01-01)
 
@@ -1213,7 +1285,7 @@ From [`SAMPLE_LEVEL_STREAMING_SPEC.md`](SAMPLE_LEVEL_STREAMING_SPEC.md):
 6. ~~**C1: Wire streaming backend into feature-gated ROM path**~~ ✅ Done (PR #364). Feature-gated streaming path builds and runs on mGBA.
 7. ~~**C2: Integrate with DMA playback loop**~~ ✅ Done (PRs #365, #366, #367). Data path proven; overlapping synthesis/DMA implemented; RTF instrumented.
 8. **R0: Restore the audible baseline — CLOSED 2026-12-31.** Baseline ROMs recorded (`f05e683` at `4eccdc10…`; restored build listener-verified, intelligible, gaps, no stereo defects); the fold witness ties the ROM's pushed bytes to the host expectation in the verdict, falsified against both regression classes; the over-ring hang is refused by name and the corpus is listener-verified through every non-refused word; the three pre-existing `tts-test` reds are fixed-or-deleted (sam arm 56/0) and the fold gate covers `--lib` per-push.
-9. **C2.5: Fix streaming playback bugs + audible sanity-check ROM** — **unblocked 2026-12-30** (the working sync reference it needed is restored; R0 itself CLOSED 2026-12-31). Bugs #1–#3 fixed; **#4's seam half closed by F3a 2026-12-31** — ladder state, tests-first throughout: **F2 LANDED 2026-12-31** (seam extracted to `src/seam.rs`; contract legs landed red, then turned green); **F3a LANDED 2026-12-31** (the ruled contract in `seam::feeder_period` / `seam::push_batch_paced`, `producer_done` wired in all three ROM producer loops, the `drain:` witness — see "F3a as landed"); **F1 LANDED 2027-01-01** (seven-term verdict led by the ruled zero-underflow term — the streaming ROM gate lands red by ruling, falsified ×4; see "F1 as landed"); **F0 next** (leg 0 first: price the slower-clock fallback — **landed AND ruled 2026-12-31: harness green, ear verdict retuned-ACCEPTED-as-insurance / naive-REJECTED, `SamClock` preferred; F0 legs 1 and 5 have also landed — see their sections — and division-elimination in `OutputBuffer` is the next F0 move — **LANDED 2027-01-01, see "F0 leg 3 (first item) as landed"; **F0 leg 2 (placement) LANDED 2027-01-01 — the A/B ran three arms and the same-day product ruling (TTS ⊥ codecs) made IWRAM the default (`TTS_PLACE ?= iwram`, synth 890.2 → 864.5; ewram keeps −20.7 of that at zero stack cost, selectable; the drive-pin is a recorded net loss); see "F0 leg 2 as landed" for the re-pricing the 2027-01-04 `album-iwram-pins-test` amendment asked for and the consequences the ruling recorded; next F0 moves are leg 3's bit-LUT (price: `write` 130.3 on the landed default arm, placement-invariant) and leg 4 (allocator/reciter churn — the reciter's 172 c/sample is now the largest named term outside the saturated `mix`)**); then F3b, F4–F6.
+9. **C2.5: Fix streaming playback bugs + audible sanity-check ROM** — **unblocked 2026-12-30** (the working sync reference it needed is restored; R0 itself CLOSED 2026-12-31). Bugs #1–#3 fixed; **#4's seam half closed by F3a 2026-12-31** — ladder state, tests-first throughout: **F2 LANDED 2026-12-31** (seam extracted to `src/seam.rs`; contract legs landed red, then turned green); **F3a LANDED 2026-12-31** (the ruled contract in `seam::feeder_period` / `seam::push_batch_paced`, `producer_done` wired in all three ROM producer loops, the `drain:` witness — see "F3a as landed"); **F1 LANDED 2027-01-01** (seven-term verdict led by the ruled zero-underflow term — the streaming ROM gate lands red by ruling, falsified ×4; see "F1 as landed"); **F0 next** (leg 0 first: price the slower-clock fallback — **landed AND ruled 2026-12-31: harness green, ear verdict retuned-ACCEPTED-as-insurance / naive-REJECTED, `SamClock` preferred; F0 legs 1 and 5 have also landed — see their sections — and division-elimination in `OutputBuffer` is the next F0 move — **LANDED 2027-01-01, see "F0 leg 3 (first item) as landed"; **F0 leg 2 (placement) LANDED 2027-01-01 — the A/B ran three arms and the same-day product ruling (TTS ⊥ codecs) made IWRAM the default (`TTS_PLACE ?= iwram`, synth 890.2 → 864.5; ewram keeps −20.7 of that at zero stack cost, selectable; the drive-pin is a recorded net loss); see "F0 leg 2 as landed" for the re-pricing the 2027-01-04 `album-iwram-pins-test` amendment asked for and the consequences the ruling recorded; next F0 moves are leg 3's second item — re-scoped by the 2027-01-01 harvest from the bit-expansion LUT (**DEAD**: the expansion is phase-coupled; see "F0 leg 3 (second item) as landed") to the in-loop write-path shrink at the same `write` 130.3 price (placement-invariant) — and leg 4 (allocator/reciter churn — the reciter's 172 c/sample is now the largest named term outside the saturated `mix`)**); then F3b, F4–F6.
 10. **C3: Validate acceptance criteria on hardware** — criteria 1, 2, 5, 7, 8, 9, 10.
 11. **C4: Suspend/resume API** (criterion 3) — after C1–C3 are solid.
 
