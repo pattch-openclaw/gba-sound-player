@@ -1387,6 +1387,20 @@ path now performs zero allocations, so PR B's row measures the *remaining* produ
 plausible again. No data-line change in `rules.rs`. No fmt exposure taken (sam-lite stays out of
 `WORKSPACES`; the hand style continues).
 
+**Follow-up opened by this PR's listening fixture (pre-existing, not a reciter defect).**
+A word with no speakable content — a lone emoji, a lone curly quote, anything that recites to
+only spaces — reaches `renderer::create_transitions`, whose `phonemes.len() - 1` underflows on
+the empty phoneme list: debug panics with a subtract overflow, release would wrap into a
+bounds-violating walk. **Verified identical on `main` before and after this refactor** (same
+panic, same line — the renderer file is untouched by PR A′; the reciter feeds it the
+space-only string both engines produce for such words). The sync corpus and every pinned
+fixture simply never contained a bare-punctuation word, which is why no gate ever met it.
+Owner: the producer path (the sync loop's over-ring refusal already skips words the ring
+cannot take — a word with no phonemes is its sibling), or `create_transitions` early-returning
+on `< 2` phonemes. Until fixed, the bench fixture rule "every whitespace token must contain a
+letter" applies to any new listen text (the ingest ROM's emoji rides inside `“quoted🙂”` for
+exactly this reason).
+
   - ~~**F1 — ROM-side verdict honesty.**~~ ✅ **LANDED 2027-01-01 — see "F1 as landed" below.**
     Fold every streaming assertion into the run's PASS/FAIL:
     a sample ledger (`pulled == pushed == consumed + tail`), `dropped == 0`, `underflows` bounded,
