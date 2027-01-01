@@ -723,7 +723,9 @@ link).
 
 **Measured — corpus probe arm, two runs per arm, every figure bit-identical
 run to run** (the probe is deterministic; the arms differ by 20 cycles, not
-by jitter), logs kept untracked at the repo root as `tts-leg2-*.log`:
+by jitter). The run logs are ordinary root-level gate output — ignored, not
+archived, re-derived by `make tts-probe TTS_PROBE_CORPUS=1
+TTS_PLACE=<arm>`:
 
 | arm | CORE c/out-smp | mix | write | book | unv | **synth c/smp** | ‰ of 761 | `.iwram` placed |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -800,7 +802,9 @@ took effect where claimed, by `nm` on the placed ELFs (kept as
 `0x02000000`/`0x02000500` on ewram, `0x03001610`/`0x03001b10` (+
 `render_sample_inner` `0x0300022c`, `process_frames` `0x03001110` in the sync
 image) on the landed iwram default — `__iwram_end` 0x03001d20 on the sync
-gate's ROM. **Drift canary as re-banded by the ruling:** the default arm
+gate's ROM. The three arm ELFs are build output, not archived — each rebuilds
+on demand with `make tts-bench-rom TTS_BACKEND=sam TTS_PLACE=<arm>`; the
+addresses above are the record. **Drift canary as re-banded by the ruling:** the default arm
 reads 6,176 B (probe/streaming) / 7,456 B (sync) placed; `rom`/`ewram` still
 read the 556 B floor (`__iwram_end == 0x0300022c`) — both sets are now the
 baseline their named arm must hold.
