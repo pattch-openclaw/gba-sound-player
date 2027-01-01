@@ -64,6 +64,20 @@ pub trait TtsSource {
     /// — see [`crate::rate`] for the rule and glottis's 22,050 Hz case.
     fn pull_frame(&mut self, out: &mut [i16]) -> Result<usize, TtsError>;
 
+    /// F0 leg 5 (TTS_PLAN.md): pull up to `out.len()` **FIFO bytes** — the
+    /// producer's native byte stream, the shape the streaming ROM bridges to
+    /// the sound FIFO with zero per-sample conversion.
+    ///
+    /// `None` means the backend has no byte path; the caller then falls back
+    /// to [`pull_frame`](Self::pull_frame) plus its own conversion. The
+    /// generic SAM backend returns `Some` by construction; the byte stream
+    /// equals the i16 stream FIFO-encoded (`fifo_byte` of the widened value
+    /// ≡ `x ^ 0x80`, exhaustively pinned in `backend_sam_incremental`), so
+    /// choosing the byte path cannot change what the speaker plays.
+    fn pull_frame_fifo(&mut self, _out: &mut [u8]) -> Option<usize> {
+        None
+    }
+
     /// Whether synthesis is complete and no more samples will ever be produced.
     ///
     /// Returns `true` when all fed text has been fully synthesized and drained.

@@ -32,9 +32,9 @@ extern crate alloc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use crate::byte_ring::ByteRing;
 use crate::incremental::IncrementalRenderer;
 use crate::probe::{PullPhase, PullReport, TtsError, TtsSource};
-use crate::ring_buffer::TtsRingBuffer;
 use crate::split;
 
 /// Generic TTS backend that wraps any incremental renderer.
@@ -43,8 +43,11 @@ use crate::split;
 /// `IncrementalRenderer` implementation, managing a ring buffer for streaming,
 /// and handling text queueing and chunk splitting.
 pub struct GenericTtsBackend<R: IncrementalRenderer> {
-    /// Ring buffer for streaming samples from synthesis to playback.
-    ring: TtsRingBuffer,
+    /// Ring carrying **FIFO bytes** since F0 leg 5 (TTS_PLAN.md): the old
+    /// i16 ring forced a widen out of the renderer and a narrow at the FIFO
+    /// bridge — ~120 c/sample of pure format churn (leg 1). One byte per
+    /// mono sample, so capacity in bytes == capacity in samples.
+    ring: ByteRing,
 
     /// Queue of text chunks waiting to be synthesized.
     pending_text: Vec<String>,
@@ -83,7 +86,7 @@ impl<R: IncrementalRenderer> GenericTtsBackend<R> {
     /// * `renderer_factory` - Function to create renderers from text strings
     pub fn new(ring_capacity: usize, renderer_factory: fn(&str) -> Result<R, TtsError>) -> Self {
         Self {
-            ring: TtsRingBuffer::new(ring_capacity),
+            ring: ByteRing::new(ring_capacity),
             pending_text: Vec::new(),
             current_renderer: None,
             finished: false,
@@ -114,12 +117,17 @@ impl<R: IncrementalRenderer> GenericTtsBackend<R> {
     /// Returns the number of samples rendered (0 if finished or no active renderer).
     fn render_frame(&mut self) -> Result<usize, TtsError> {
         if let Some(ref mut renderer) = self.current_renderer {
-            // Render into a temporary buffer, then write to ring
-            let mut temp_buf = [0i16; crate::incremental::DEFAULT_FRAME_SIZE];
-            let n = renderer.render_next(&mut temp_buf)?;
+            // Render into a temporary buffer as FIFO bytes, then queue them.
+            // F0 leg 5: bytes end to end — no widen loop anywhere on this
+            // path; the sample's only transformation is the renderer's own
+            // `x ^ 0x80`, exhaustively equal to the old widen→fifo_byte
+            // composite (backend_sam_incremental's test).
+            let mut temp_buf = [0u8; crate::incremental::DEFAULT_FRAME_SIZE];
+            let n = renderer.render_next_bytes(&mut temp_buf)?;
 
             if n > 0 {
                 self.ring.write(&temp_buf[..n]);
+                self.synthesized_samples += n as u64;
             }
 
             // Check if this renderer is done
@@ -131,6 +139,82 @@ impl<R: IncrementalRenderer> GenericTtsBackend<R> {
         } else {
             Ok(0)
         }
+    }
+
+    /// The byte-shaped pull — the one the streaming ROM and the F0 probe
+    /// walk drive. Structure is verbatim the historical `pull_frame` (drain
+    /// first; render until half a batch; hand over), with the leg-1 phase
+    /// taxonomy reporting what each call actually did.
+    fn pull_bytes(&mut self, out: &mut [u8]) -> usize {
+        // If ring has data, drain it first
+        if !self.ring.is_empty() {
+            let n = self.ring.read(out);
+            self.last_pull = Some(PullReport {
+                phase: if n > 0 {
+                    PullPhase::Drained
+                } else {
+                    PullPhase::Idle
+                },
+                samples: n,
+            });
+            return n;
+        }
+
+        // Ring empty: try to render more data
+        if self.ensure_active_renderer().is_err() {
+            self.last_pull = Some(PullReport {
+                phase: PullPhase::Idle,
+                samples: 0,
+            });
+            return 0;
+        }
+
+        if self.finished {
+            self.last_pull = Some(PullReport {
+                phase: PullPhase::Idle,
+                samples: 0,
+            });
+            return 0;
+        }
+
+        // Render frames until ring has enough data or we're done
+        let mut total_rendered = 0;
+        while self.ring.free_space() >= crate::incremental::MIN_FRAME_SIZE && !self.finished {
+            let rendered = match self.render_frame() {
+                Ok(n) => n,
+                Err(_) => break,
+            };
+
+            if rendered == 0 {
+                break;
+            }
+            total_rendered += rendered;
+
+            // If we've rendered enough, stop early to reduce latency
+            if total_rendered >= out.len() / 2 {
+                break;
+            }
+        }
+
+        // Drain from ring to output
+        let n = self.ring.read(out);
+
+        // A pull that produced new audio is the Synthesized phase — that is
+        // what a measured window around it priced. A pull that only moved
+        // bytes an earlier call already synthesized is a memory move, and is
+        // reported as such (the withdrawn-RTF taxonomy).
+        self.last_pull = Some(PullReport {
+            phase: if total_rendered > 0 {
+                PullPhase::Synthesized
+            } else if n > 0 {
+                PullPhase::Drained
+            } else {
+                PullPhase::Idle
+            },
+            samples: n,
+        });
+
+        n
     }
 
     /// Ensure we have an active renderer, starting one if needed.
@@ -160,67 +244,22 @@ impl<R: IncrementalRenderer> TtsSource for GenericTtsBackend<R> {
     }
 
     fn pull_frame(&mut self, out: &mut [i16]) -> Result<usize, TtsError> {
-        // If ring has data, drain it first
-        if !self.ring.is_empty() {
-            let n = self.ring.read(out);
-            self.last_pull = Some(PullReport {
-                phase: if n > 0 {
-                    PullPhase::Drained
-                } else {
-                    PullPhase::Idle
-                },
-                samples: n,
-            });
-            return Ok(n);
+        // F0 leg 5 compat shape: pull the byte stream and widen it back to
+        // the historical sample values — a FIFO byte b is the two's-complement
+        // of the old `(x − 128)`, so `b as i8 · 256` reproduces exactly the
+        // i16 values this API reported before. Allocates a scratch; this
+        // shape exists for the host contract legs and the scaffold, not for
+        // the streaming ROM's hot loop (that uses `pull_frame_fifo`).
+        let mut tmp = alloc::vec![0u8; out.len()];
+        let n = self.pull_frame_fifo(&mut tmp).unwrap_or(0);
+        for (o, &b) in out[..n].iter_mut().zip(tmp[..n].iter()) {
+            *o = (b as i8) as i16 * 256;
         }
-
-        // Ring empty: try to render more data
-        self.ensure_active_renderer()?;
-
-        if self.finished {
-            self.last_pull = Some(PullReport {
-                phase: PullPhase::Idle,
-                samples: 0,
-            });
-            return Ok(0);
-        }
-
-        // Render frames until ring has enough data or we're done
-        let mut total_rendered = 0;
-        while self.ring.free_space() >= crate::incremental::MIN_FRAME_SIZE && !self.finished {
-            let rendered = self.render_frame()?;
-
-            if rendered == 0 {
-                break;
-            }
-            total_rendered += rendered;
-            self.synthesized_samples += rendered as u64;
-
-            // If we've rendered enough, stop early to reduce latency
-            if total_rendered >= out.len() / 2 {
-                break;
-            }
-        }
-
-        // Drain from ring to output
-        let n = self.ring.read(out);
-
-        // A pull that produced new audio is the Synthesized phase — that is
-        // what a measured window around it priced. A pull that only moved
-        // bytes an earlier call already synthesized is a memory move, and is
-        // reported as such (the withdrawn-RTF taxonomy).
-        self.last_pull = Some(PullReport {
-            phase: if total_rendered > 0 {
-                PullPhase::Synthesized
-            } else if n > 0 {
-                PullPhase::Drained
-            } else {
-                PullPhase::Idle
-            },
-            samples: n,
-        });
-
         Ok(n)
+    }
+
+    fn pull_frame_fifo(&mut self, out: &mut [u8]) -> Option<usize> {
+        Some(self.pull_bytes(out))
     }
 
     fn is_finished(&self) -> bool {

@@ -375,6 +375,10 @@ pub mod clock_fallback;
 #[cfg(feature = "synth-probe")]
 pub mod synth_probe;
 
+// F0 leg 5 (TTS_PLAN.md): the producer's internal ring carries FIFO bytes
+// after the round-trip died. Plain module — both ROM and host build it.
+pub mod byte_ring;
+
 // The generated corpus module (ladder step 4): written by
 // scripts/tts_corpus_bake.py from the tracked assets/moby-dick-stub.txt, carrying
 // the text plus its FNV-1a 64 pin. Gitignored — a function of a tracked input —

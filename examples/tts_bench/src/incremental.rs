@@ -59,6 +59,27 @@ pub trait IncrementalRenderer {
     /// - Calling this after `is_finished()` returns true should return `Ok(0)`
     fn render_next(&mut self, out: &mut [i16]) -> Result<usize, TtsError>;
 
+    /// F0 leg 5 (TTS_PLAN.md): render the next batch as **FIFO bytes**
+    /// (silence-centered two's-complement bytes — what the sound FIFO takes
+    /// verbatim), killing the u8→i16→u8 round trip for producers that
+    /// override this natively.
+    ///
+    /// The default is the honest fallback — render through
+    /// [`render_next`](Self::render_next) and narrow with the pinned
+    /// [`gba_playback::playback::fifo_byte`]. The SAM renderer overrides this
+    /// with its native byte path (u8 `^ 0x80`, exhaustively equal to the
+    /// default's composite — see `backend_sam_incremental`'s tests); anything
+    /// else inherits correctness, not speed.
+    fn render_next_bytes(&mut self, out: &mut [u8]) -> Result<usize, TtsError> {
+        let mut tmp = [0i16; DEFAULT_FRAME_SIZE];
+        let want = out.len().min(DEFAULT_FRAME_SIZE);
+        let n = self.render_next(&mut tmp[..want])?;
+        for (o, &s) in out.iter_mut().zip(tmp[..n].iter()) {
+            *o = gba_playback::playback::fifo_byte(i32::from(s));
+        }
+        Ok(n)
+    }
+
     /// Check if rendering is complete.
     ///
     /// Returns true when all input text has been fully synthesized and no more

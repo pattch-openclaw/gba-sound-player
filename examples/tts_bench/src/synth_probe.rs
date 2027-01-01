@@ -205,6 +205,8 @@ fn read_composite() -> u32 {
     (u32::from(high) << 16) | u32::from(low)
 }
 
+use sam_lite::renderer::incremental::{SpanPath, UnitSpan};
+
 /// Counters this module accumulates. All saturating u32: per-text front-end
 /// phases and per-run counts cannot approach 2^32 at any admissible fixture,
 /// and saturation reads as broken instead of silently wrapping.
@@ -237,6 +239,40 @@ pub struct Snapshot {
     pub pool_allocs: u32,
     /// Pool allocator bytes handed out.
     pub pool_bytes: u32,
+    /// Samples handed out through the **native byte** path (F0 leg 5): no
+    /// widen, no `fifo_byte` — the renderer's `x ^ 0x80` bytes.
+    pub bytes_out: u32,
+    /// F0 leg 2 target split: sam-lite core spans, summed over every probed
+    /// unit (see `sam_lite`'s `render_next_probed` for the boundaries).
+    pub core_total_c: u32,
+    pub core_mix_c: u32,
+    pub core_write_c: u32,
+    pub core_book_c: u32,
+    pub voiced_units: u32,
+    pub unvoiced_units: u32,
+    /// Summed `pos_advance` over probed units: the renderer's **appended**
+    /// output in timetable units (50 per sample) — the honest core-rate
+    /// denominator (writes ≠ samples: the leg-5 recorded error).
+    pub core_pos_units: u32,
+    /// Cycles inside `render_next_bytes` (its own entry→exit, clock reads
+    /// included): splits an attribution gap into *inside the wrapper* vs
+    /// *between calls*. Compared against the unit spans in the CORE identity.
+    pub call_c: u32,
+    /// Cycles inside `fill_output_buffer` (the `render_next_probed` call plus
+    /// its own clock pair): the inside-call gap split further into
+    /// `fill − spans` (render_next entry guards/exit glue beyond the spans)
+    /// vs `call − fill` (the drain wrapper).
+    pub fill_c: u32,
+    /// Wrapper span (`call − fill`) extremes: a uniform per-call cost reads
+    /// min≈max≈mean; a heavy tail (buffer-full drains, big copy_within, a
+    /// rare slow path) reads min≪max. Distribution decides whether the
+    /// wrapper needs optimization or an explanation of one event class.
+    pub wrap_min_c: u32,
+    pub wrap_max_c: u32,
+    pub wrap_n: u32,
+    /// Probed calls that rendered nothing (finished / buffer-full): the
+    /// per-call clock-read overhead denominator's honest companion.
+    pub skipped_units: u32,
 }
 
 static RECITER_CYC: Counter = Counter::new();
@@ -249,6 +285,118 @@ static WIDENED_SAMPLES: Counter = Counter::new();
 static SHIFTED_SAMPLES: Counter = Counter::new();
 static POOL_ALLOCS: Counter = Counter::new();
 static POOL_BYTES: Counter = Counter::new();
+static BYTES_OUT: Counter = Counter::new();
+static CORE_TOTAL_C: Counter = Counter::new();
+static CORE_MIX_C: Counter = Counter::new();
+static CORE_WRITE_C: Counter = Counter::new();
+static CORE_BOOK_C: Counter = Counter::new();
+static VOICED_UNITS: Counter = Counter::new();
+static UNVOICED_UNITS: Counter = Counter::new();
+static CORE_POS_UNITS: Counter = Counter::new();
+static CALL_C: Counter = Counter::new();
+static FILL_C: Counter = Counter::new();
+/// Wrapper-span extremes (`call − fill` per call): a uniform per-call cost
+/// reads min≈max; a heavy tail reads min≪max. Same main-context invariant
+/// as `Counter`.
+static WRAP_EXT: Extremum = Extremum::new();
+static WRAP_N: Counter = Counter::new();
+static SKIPPED_UNITS: Counter = Counter::new();
+
+/// A min/max pair over u32 observations, stored like `Counter` (a `Cell` on
+/// ARM where only the main context touches it, atomics on host tests).
+pub struct Extremum {
+    #[cfg(target_arch = "arm")]
+    lo: core::cell::Cell<u32>,
+    #[cfg(target_arch = "arm")]
+    hi: core::cell::Cell<u32>,
+    #[cfg(not(target_arch = "arm"))]
+    lo: AtomicU32,
+    #[cfg(not(target_arch = "arm"))]
+    hi: AtomicU32,
+}
+
+// SAFETY: same main-context-only invariant as `Counter` — no IRQ path reads
+// or writes the probe.
+unsafe impl Sync for Extremum {}
+
+impl Extremum {
+    pub const fn new() -> Self {
+        Self {
+            lo: {
+                #[cfg(target_arch = "arm")]
+                {
+                    core::cell::Cell::new(u32::MAX)
+                }
+                #[cfg(not(target_arch = "arm"))]
+                {
+                    AtomicU32::new(u32::MAX)
+                }
+            },
+            hi: {
+                #[cfg(target_arch = "arm")]
+                {
+                    core::cell::Cell::new(0)
+                }
+                #[cfg(not(target_arch = "arm"))]
+                {
+                    AtomicU32::new(0)
+                }
+            },
+        }
+    }
+
+    fn note(&self, v: u32) {
+        #[cfg(target_arch = "arm")]
+        {
+            if v < self.lo.get() {
+                self.lo.set(v);
+            }
+            if v > self.hi.get() {
+                self.hi.set(v);
+            }
+        }
+        #[cfg(not(target_arch = "arm"))]
+        {
+            self.lo.fetch_min(v, Ordering::Relaxed);
+            self.hi.fetch_max(v, Ordering::Relaxed);
+        }
+    }
+
+    fn lo(&self) -> u32 {
+        #[cfg(target_arch = "arm")]
+        {
+            self.lo.get()
+        }
+        #[cfg(not(target_arch = "arm"))]
+        {
+            self.lo.load(Ordering::Relaxed)
+        }
+    }
+
+    fn hi(&self) -> u32 {
+        #[cfg(target_arch = "arm")]
+        {
+            self.hi.get()
+        }
+        #[cfg(not(target_arch = "arm"))]
+        {
+            self.hi.load(Ordering::Relaxed)
+        }
+    }
+
+    fn zero(&self) {
+        #[cfg(target_arch = "arm")]
+        {
+            self.lo.set(u32::MAX);
+            self.hi.set(0);
+        }
+        #[cfg(not(target_arch = "arm"))]
+        {
+            self.lo.store(u32::MAX, Ordering::Relaxed);
+            self.hi.store(0, Ordering::Relaxed);
+        }
+    }
+}
 
 fn add(slot: &Counter, v: u32) {
     slot.add(v);
@@ -271,6 +419,23 @@ pub struct RendererStats {
     pub rendered_samples: u32,
     pub widened_samples: u32,
     pub shifted_samples: u32,
+    pub bytes_out: u32,
+    /// One-call memory for the wrapper span (`call − fill` pairing); never
+    /// read across calls, so its staleness on a fill-less call is inert.
+    last_fill_c: u32,
+    pub core_total_c: u32,
+    pub core_mix_c: u32,
+    pub core_write_c: u32,
+    pub core_book_c: u32,
+    pub voiced_units: u32,
+    pub unvoiced_units: u32,
+    pub core_pos_units: u32,
+    pub call_c: u32,
+    pub fill_c: u32,
+    pub wrap_min_c: u32,
+    pub wrap_max_c: u32,
+    pub wrap_n: u32,
+    pub skipped_units: u32,
 }
 
 impl RendererStats {
@@ -281,6 +446,21 @@ impl RendererStats {
             rendered_samples: 0,
             widened_samples: 0,
             shifted_samples: 0,
+            bytes_out: 0,
+            last_fill_c: 0,
+            core_total_c: 0,
+            core_mix_c: 0,
+            core_write_c: 0,
+            core_book_c: 0,
+            voiced_units: 0,
+            unvoiced_units: 0,
+            core_pos_units: 0,
+            call_c: 0,
+            fill_c: 0,
+            wrap_min_c: u32::MAX,
+            wrap_max_c: 0,
+            wrap_n: 0,
+            skipped_units: 0,
         }
     }
 
@@ -293,11 +473,74 @@ impl RendererStats {
         self.shifted_samples = self.shifted_samples.saturating_add(shifted as u32);
     }
 
+    /// One native-byte `render_next_bytes` call (F0 leg 5): zero conversion,
+    /// so `bytes_out` replaces `widened` as the round-trip counter.
+    pub fn note_bytes(&mut self, out: usize, shifted: usize) {
+        self.render_calls = self.render_calls.saturating_add(1);
+        self.rendered_samples = self.rendered_samples.saturating_add(out as u32);
+        self.bytes_out = self.bytes_out.saturating_add(out as u32);
+        self.shifted_samples = self.shifted_samples.saturating_add(shifted as u32);
+    }
+
+    /// One entry→exit window around a `render_next_bytes` call (its own
+    /// clock reads included): the inside/between split of the synth window.
+    pub fn note_call_c(&mut self, c: u32) {
+        self.call_c = self.call_c.saturating_add(c);
+    }
+
+    /// One entry→exit window around the `render_next_probed` call inside
+    /// `fill_output_buffer`: the further split of the inside-call gap.
+    pub fn note_fill_c(&mut self, c: u32) {
+        self.fill_c = self.fill_c.saturating_add(c);
+        self.last_fill_c = c;
+    }
+
+    /// The wrapper span of one call (`call − fill`), extreme-tracked.
+    /// Call right after `note_call_c`, same instance, one call per fill.
+    pub fn note_wrap_c(&mut self, c: u32) {
+        let wrap = c.saturating_sub(self.last_fill_c);
+        self.last_fill_c = 0;
+        self.wrap_min_c = self.wrap_min_c.min(wrap);
+        self.wrap_max_c = self.wrap_max_c.max(wrap);
+        self.wrap_n = self.wrap_n.saturating_add(1);
+    }
+
+    /// One probed sam-lite unit: integer adds only — the spans arrive
+    /// already measured by the caller's clock closure.
+    pub fn note_unit(&mut self, span: UnitSpan) {
+        self.core_total_c = self.core_total_c.saturating_add(span.total_c);
+        self.core_mix_c = self.core_mix_c.saturating_add(span.mix_c);
+        self.core_write_c = self.core_write_c.saturating_add(span.write_c);
+        self.core_book_c = self.core_book_c.saturating_add(span.book_c);
+        self.core_pos_units = self.core_pos_units.saturating_add(span.pos_advance);
+        match span.path {
+            SpanPath::Voiced => self.voiced_units = self.voiced_units.saturating_add(1),
+            SpanPath::Unvoiced => self.unvoiced_units = self.unvoiced_units.saturating_add(1),
+            SpanPath::None => self.skipped_units = self.skipped_units.saturating_add(1),
+        }
+    }
+
     pub fn flush(&self) {
         add(&RENDER_CALLS, self.render_calls);
         add(&RENDERED_SAMPLES, self.rendered_samples);
         add(&WIDENED_SAMPLES, self.widened_samples);
         add(&SHIFTED_SAMPLES, self.shifted_samples);
+        add(&BYTES_OUT, self.bytes_out);
+        add(&CORE_TOTAL_C, self.core_total_c);
+        add(&CORE_MIX_C, self.core_mix_c);
+        add(&CORE_WRITE_C, self.core_write_c);
+        add(&CORE_BOOK_C, self.core_book_c);
+        add(&VOICED_UNITS, self.voiced_units);
+        add(&UNVOICED_UNITS, self.unvoiced_units);
+        add(&CORE_POS_UNITS, self.core_pos_units);
+        add(&CALL_C, self.call_c);
+        add(&FILL_C, self.fill_c);
+        if self.wrap_n > 0 {
+            WRAP_EXT.note(self.wrap_min_c);
+            WRAP_EXT.note(self.wrap_max_c);
+            add(&WRAP_N, self.wrap_n);
+        }
+        add(&SKIPPED_UNITS, self.skipped_units);
     }
 }
 
@@ -320,6 +563,22 @@ pub fn snapshot() -> Snapshot {
         shifted_samples: SHIFTED_SAMPLES.get(),
         pool_allocs: POOL_ALLOCS.get(),
         pool_bytes: POOL_BYTES.get(),
+        bytes_out: BYTES_OUT.get(),
+        core_total_c: CORE_TOTAL_C.get(),
+        core_mix_c: CORE_MIX_C.get(),
+        core_write_c: CORE_WRITE_C.get(),
+        core_book_c: CORE_BOOK_C.get(),
+        voiced_units: VOICED_UNITS.get(),
+        unvoiced_units: UNVOICED_UNITS.get(),
+        core_pos_units: CORE_POS_UNITS.get(),
+        call_c: CALL_C.get(),
+        fill_c: FILL_C.get(),
+        // No wrapper spans yet reads 0 (the `Snapshot::default()` floor the
+        // reset test pins), not the `u32::MAX` sentinel.
+        wrap_min_c: if WRAP_N.get() > 0 { WRAP_EXT.lo() } else { 0 },
+        wrap_max_c: WRAP_EXT.hi(),
+        wrap_n: WRAP_N.get(),
+        skipped_units: SKIPPED_UNITS.get(),
     }
 }
 
@@ -337,9 +596,22 @@ pub fn reset() {
         &SHIFTED_SAMPLES,
         &POOL_ALLOCS,
         &POOL_BYTES,
+        &BYTES_OUT,
+        &CORE_TOTAL_C,
+        &CORE_MIX_C,
+        &CORE_WRITE_C,
+        &CORE_BOOK_C,
+        &VOICED_UNITS,
+        &UNVOICED_UNITS,
+        &CORE_POS_UNITS,
+        &CALL_C,
+        &FILL_C,
+        &WRAP_N,
+        &SKIPPED_UNITS,
     ] {
         slot.zero();
     }
+    WRAP_EXT.zero();
 }
 
 #[cfg(test)]

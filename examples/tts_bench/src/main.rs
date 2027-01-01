@@ -1538,7 +1538,12 @@ mod rom {
                 agb::eprintln!("[tts-bench] sam-streaming: feed failed: {:?}", e);
                 gfx.set_background_palette_colour(0, 0, COLOR_FAIL);
             } else {
-                let mut staging = [0i16; PULL_BATCH];
+                // Native FIFO bytes end to end (F0 leg 5, TTS_PLAN.md): the
+                // producer's `pull_frame_fifo` hands over exactly the bytes
+                // the sound FIFO takes — the old i16 staging plus a per-
+                // sample `fifo_byte` loop here was ~74 c/sample of pure
+                // format churn over bytes that started as bytes.
+                let mut fifo_staging = [0u8; PULL_BATCH];
                 // The bridge's sample ledger lives in the seam. Since F3a
                 // `ledger.pushed` books only bytes the ring actually took and
                 // `ledger.dropped` names a give-up loss — the `drain:` line
@@ -1560,18 +1565,17 @@ mod rom {
                 // Prime the FEED ring with initial samples before arming DMA.
                 let mut primed = 0usize;
                 while primed < CHUNK {
-                    let n = match source.pull_frame(&mut staging) {
-                        Ok(0) => break,
-                        Ok(n) => n,
-                        Err(_) => break,
+                    let n = match source.pull_frame_fifo(&mut fifo_staging) {
+                        Some(0) | None => break,
+                        Some(n) => n,
                     };
-                    for j in 0..n {
-                        let sample_byte = fifo_byte(staging[j] as i32);
-                        critical_section::with(|cs| {
-                            let mut feed = FEED.borrow_ref_mut(cs);
-                            let _ = feed.push_bytes(&[sample_byte], &[sample_byte]);
-                        });
-                    }
+                    critical_section::with(|cs| {
+                        let mut feed = FEED.borrow_ref_mut(cs);
+                        // Mono duplication: the same bytes to both channels,
+                        // the identical ring content the old per-sample loop
+                        // pushed.
+                        let _ = feed.push_bytes(&fifo_staging[..n], &fifo_staging[..n]);
+                    });
                     primed += n;
                 }
 
@@ -1604,8 +1608,8 @@ mod rom {
                         }
 
                         // --- Synthesis phase ---
-                        let n = match source.pull_frame(&mut staging) {
-                            Ok(0) => {
+                        let n = match source.pull_frame_fifo(&mut fifo_staging) {
+                            Some(0) => {
                                 // Nothing ready right now. Check if FEED is also empty
                                 // (underflow) vs just needing another synthesis cycle.
                                 let feed_ready =
@@ -1619,43 +1623,34 @@ mod rom {
                                 gfx.frame().commit();
                                 continue;
                             }
-                            Ok(n) => n,
-                            Err(e) => {
+                            Some(n) => n,
+                            None => {
+                                // The SAM streaming backend implements the byte
+                                // path by construction; losing it is a wiring
+                                // failure, named — not a silent i16 fallback.
                                 agb::eprintln!(
-                                    "[tts-bench] sam-streaming: pull_frame error: {:?}",
-                                    e
+                                    "[tts-bench] sam-streaming: FAIL — backend lost its native byte path"
                                 );
                                 break;
                             }
                         };
 
-                        // --- Bridge phase: convert i16→u8 + push to FEED ---
+                        // --- Bridge phase: hand the producer's bytes to FEED ---
+                        // F0 leg 5: no conversion loop — the byte the
+                        // renderer emitted is the byte the DMA plays.
                         let mut offset = 0;
                         while offset < n {
                             let batch = (n - offset).min(256);
-                            let mut fifo_l = [0u8; 256];
-                            let mut fifo_r = [0u8; 256];
-
-                            for j in 0..batch {
-                                let sample_byte = fifo_byte(staging[offset + j] as i32);
-                                fifo_l[j] = sample_byte;
-                                fifo_r[j] = sample_byte;
-                            }
+                            let s = &fifo_staging[offset..offset + batch];
 
                             // The paced push is the shared seam (`tts_bench::seam::
                             // push_batch_paced`): free-check, one frame commit, spin
                             // with frame commits up to SPIN_LIMIT, ledger booking —
                             // verbatim the pre-extraction block, now reachable by the
                             // F2 host legs. The yield is the frame commit it was.
-                            seam::push_batch_paced(
-                                &mut CsFeed,
-                                &fifo_l[..batch],
-                                &fifo_r[..batch],
-                                &mut bridge,
-                                |_access| {
-                                    gfx.frame().commit();
-                                },
-                            );
+                            seam::push_batch_paced(&mut CsFeed, s, s, &mut bridge, |_access| {
+                                gfx.frame().commit();
+                            });
 
                             offset += batch;
                         }
@@ -1801,7 +1796,6 @@ mod rom {
         #[cfg(feature = "synth-probe")]
         {
             use tts_bench::probe::{Backend as _, PullPhase, TtsSource as _};
-            use tts_bench::ring_buffer::TtsRingBuffer;
             use tts_bench::seam::PushOutcome;
             use tts_bench::synth_probe;
 
@@ -1917,16 +1911,25 @@ mod rom {
                 cal_shift = (cal_shift.0.min(c), cal_shift.1.max(c));
                 cal_sink += i64::from(sh_dst[0]);
             }
-            // One write+read of the *internal* ring (the same
-            // `TtsRingBuffer` type the backend uses) per sample — the move
-            // the walk's synth phase contains twice (write in render,
-            // read into `staging`).
-            let mut tring = TtsRingBuffer::new(2048);
+            // One write+read of the *internal* ring (the `ByteRing` the
+            // backend uses since F0 leg 5) per sample — the move the walk's
+            // synth phase contains twice (write in render, read into the
+            // hand-off staging).
+            let mut tring = tts_bench::byte_ring::ByteRing::new(2048);
+            let mut ring_src = [0u8; CAL_BATCH];
+            {
+                let mut k = 0u8;
+                for s in ring_src.iter_mut() {
+                    k = k.wrapping_add(53);
+                    *s = k;
+                }
+            }
+            let mut ring_dst = [0u8; CAL_BATCH];
             let mut cal_ring = (u64::MAX, 0u64);
             for _ in 0..3 {
                 let a = synth_probe::now();
-                cal_sink += tring.write(&widen_src) as i64;
-                cal_sink += tring.read(&mut widen_dst) as i64;
+                cal_sink += tring.write(&ring_src) as i64;
+                cal_sink += tring.read(&mut ring_dst) as i64;
                 let c = u64::from(synth_probe::delta(a, synth_probe::now()));
                 cal_ring = (cal_ring.0.min(c), cal_ring.1.max(c));
             }
@@ -1976,9 +1979,7 @@ mod rom {
             critical_section::with(|cs| FEED.borrow_ref_mut(cs).reset());
             let mut source = ActiveBackend::new_source();
 
-            let mut staging = [0i16; PULL_BATCH];
-            let mut fifo_l = [0u8; 256];
-            let mut fifo_r = [0u8; 256];
+            let mut fifo_staging = [0u8; PULL_BATCH];
             let mut slot_l = [0u8; CHUNK];
             let mut slot_r = [0u8; CHUNK];
             let mut bridge = SeamLedger::default();
@@ -2065,10 +2066,13 @@ mod rom {
                 }
 
                 let p_a = synth_probe::now();
-                let pulled = source.pull_frame(&mut staging);
+                let pulled = source.pull_frame_fifo(&mut fifo_staging);
                 let p_c = u64::from(synth_probe::delta(p_a, synth_probe::now()));
                 match pulled {
-                    Ok(0) => {
+                    None => {
+                        failed = Some("the SAM streaming backend lost its native byte path");
+                    }
+                    Some(0) => {
                         cyc_idle += p_c;
                         idle_pulls += 1;
                         if source.is_finished() {
@@ -2082,10 +2086,9 @@ mod rom {
                             drain_period();
                         }
                     }
-                    Ok(n) => {
+                    Some(n) => {
                         pulled_samples += n as u64;
-                        pulls += 1;
-                        // The existing taxonomy, unchanged: a synthesis rate
+                        pulls += 1; // The existing taxonomy, unchanged: a synthesis rate
                         // is built from the Synthesized phase only.
                         match source.last_pull().map(|r| r.phase) {
                             Some(PullPhase::Synthesized) => {
@@ -2107,32 +2110,23 @@ mod rom {
                                 idle_pulls += 1;
                             }
                         }
-                        // The bridge in the production shape: per-sample
-                        // `fifo_byte`, 256-byte batches, the paced push.
-                        // The yield is the modelled DMA — never a frame
-                        // commit, whose vblank wait would dominate the
-                        // window it measures.
+                        // The bridge in the production shape (F0 leg 5):
+                        // 256-byte batches of the producer's own FIFO bytes,
+                        // the paced push. There is no conversion phase any
+                        // more — the FIFO encoding is the producer's single
+                        // `x ^ 0x80` — so the `conv` window stays honestly
+                        // zero: that zero *is* the leg-5 result. The yield
+                        // remains the modelled DMA — never a frame commit,
+                        // whose vblank wait would dominate its own window.
                         let mut off = 0;
                         while off < n && failed.is_none() {
                             let b = (n - off).min(256);
-                            let c_a = synth_probe::now();
-                            for j in 0..b {
-                                let sb =
-                                    gba_playback::playback::fifo_byte(i32::from(staging[off + j]));
-                                fifo_l[j] = sb;
-                                fifo_r[j] = sb;
-                            }
-                            cyc_conv += u64::from(synth_probe::delta(c_a, synth_probe::now()));
+                            let s = &fifo_staging[off..off + b];
                             let s_a = synth_probe::now();
-                            let outcome = seam::push_batch_paced(
-                                &mut CsFeed,
-                                &fifo_l[..b],
-                                &fifo_r[..b],
-                                &mut bridge,
-                                |_access| {
+                            let outcome =
+                                seam::push_batch_paced(&mut CsFeed, s, s, &mut bridge, |_access| {
                                     drain_period();
-                                },
-                            );
+                                });
                             cyc_push += u64::from(synth_probe::delta(s_a, synth_probe::now()));
                             batches += 1;
                             match outcome {
@@ -2156,7 +2150,6 @@ mod rom {
                             drain_period();
                         }
                     }
-                    Err(_) => failed = Some("pull_frame failed"),
                 }
             }
 
@@ -2228,11 +2221,12 @@ mod rom {
                 drift
             );
             agb::println!(
-                "[tts-bench] synth-probe: STATS renderers={} render_calls={} rendered={} widened={} shifted={} front(recite={} parse={} prepare={}) frontpool(allocs={} bytes={})",
+                "[tts-bench] synth-probe: STATS renderers={} render_calls={} rendered={} widened={} bytes_out={} shifted={} front(recite={} parse={} prepare={}) frontpool(allocs={} bytes={})",
                 snap.renderers_built,
                 snap.render_calls,
                 snap.rendered_samples,
                 snap.widened_samples,
+                snap.bytes_out,
                 snap.shifted_samples,
                 snap.reciter_cyc,
                 snap.parse_cyc,
@@ -2240,10 +2234,63 @@ mod rom {
                 snap.pool_allocs,
                 snap.pool_bytes
             );
+            // F0 leg 5 split: the sam-lite core at unit boundaries — the work
+            // window (mix, write), the unit tail after it (book), and the
+            // renderer's appended output as the raw timetable advance. Rates
+            // are per OUTPUT sample, the same denominator RATES uses; writes
+            // ≠ samples — `ary` writes 5 bytes over a ~3.24-sample advance
+            // (TIMETABLE[0][0]=162), the write-ahead overlap that inflated
+            // the leg-1 core denominator ~1.5×.
+            let core_reads = 4 * u64::from(snap.voiced_units) + 3 * u64::from(snap.unvoiced_units);
+            // Voiced totals are exactly mix + write; whatever `total` carries
+            // beyond them is the unvoiced units' window (their `render_sample`).
+            let other_core = u64::from(snap.core_total_c)
+                .saturating_sub(u64::from(snap.core_mix_c))
+                .saturating_sub(u64::from(snap.core_write_c));
+            let out_n = synth_samples.max(1);
+            let ct = tenth(u64::from(snap.core_total_c), out_n);
+            let cm = tenth(u64::from(snap.core_mix_c), out_n);
+            let cwr = tenth(u64::from(snap.core_write_c), out_n);
+            let cb = tenth(u64::from(snap.core_book_c), out_n);
+            let co = tenth(other_core, out_n);
+            agb::println!(
+                "[tts-bench] synth-probe: CORE units(v/u/skip)={}/{}/{} adv_units={} adv/50={} out={}",
+                snap.voiced_units,
+                snap.unvoiced_units,
+                snap.skipped_units,
+                snap.core_pos_units,
+                u64::from(snap.core_pos_units) / 50,
+                synth_samples
+            );
+            agb::println!(
+                "[tts-bench] synth-probe: CORE cycles total={} mix={} write={} book={} unv≈{}",
+                snap.core_total_c,
+                snap.core_mix_c,
+                snap.core_write_c,
+                snap.core_book_c,
+                other_core
+            );
+            agb::println!(
+                "[tts-bench] synth-probe: CORE c/out-sample total={}.{} mix={}.{} write={}.{} book={}.{} unv≈{}.{} (unit reads≈{}, priced into DERIVED reads)",
+                ct.0,
+                ct.1,
+                cm.0,
+                cm.1,
+                cwr.0,
+                cwr.1,
+                cb.0,
+                cb.1,
+                co.0,
+                co.1,
+                core_reads
+            );
             let rs = tenth(cyc_synth, synth_samples);
             let rd = tenth(cyc_drain, pulled_samples.saturating_sub(synth_samples));
-            let rc = tenth(cyc_conv, pushed_bytes / 2);
-            let rp = tenth(cyc_push, pushed_bytes / 2);
+            // F0 leg 5 note: `pushed_bytes` counts one side (bytes == mono
+            // samples). The leg-1 reading divided this by two — inflating
+            // conv/push per-sample rates ×2; denominators are honest here.
+            let rc = tenth(cyc_conv, pushed_bytes.max(1));
+            let rp = tenth(cyc_push, pushed_bytes.max(1));
             let rcons = tenth(cyc_consumer, periods as u64);
             agb::println!(
                 "[tts-bench] synth-probe: RATES c/sample synth={}.{} drain={}.{} conv={}.{} push={}.{} | c/period consumer={}.{}",
@@ -2268,7 +2315,8 @@ mod rom {
             let shift_est = u64::from(snap.shifted_samples) * cal_shift.0 / CAL_BATCH as u64;
             let ring_est = u64::from(snap.rendered_samples) * cal_ring.0 / CAL_BATCH as u64;
             let probe_reads = 2 * (u64::from(pulls) + u64::from(batches) + u64::from(periods))
-                + 3 * u64::from(snap.renderers_built);
+                + 3 * u64::from(snap.renderers_built)
+                + core_reads;
             let reads_est = probe_reads * cal_read;
             let render_est = (cyc_synth as i64
                 - frontend as i64
@@ -2292,6 +2340,44 @@ mod rom {
                 reads_est,
                 render_est,
                 bound
+            );
+            // Attribution close-out (F0 leg 5): the window-derived core,
+            // nested four deep — `spans` (unit work windows + tails) sit
+            // inside `fill` (render_next entry guards/exit glue too), which
+            // sits inside `calls` (the drain wrapper too), which sits inside
+            // the window (the pull loop + ring hand-off around them). Each Δ
+            // names exactly one layer's unexplained cost.
+            let span_c = u64::from(snap.core_total_c) + u64::from(snap.core_book_c);
+            let fill_c = u64::from(snap.fill_c);
+            let call_c = u64::from(snap.call_c);
+            let d_entry = (fill_c as i64 - span_c as i64).max(0) as u64;
+            let d_wrap = (call_c as i64 - fill_c as i64).max(0) as u64;
+            let between = (render_est as i64 - call_c as i64).max(0) as u64;
+            agb::println!(
+                "[tts-bench] synth-probe: CORE identity window≈{} calls={} fill={} spans={}",
+                render_est,
+                call_c,
+                fill_c,
+                span_c
+            );
+            agb::println!(
+                "[tts-bench] synth-probe: CORE Δ entry/exit≈{} ({}‰) wrapper≈{} ({}‰) between≈{} ({}‰) [of window, each its own layer]",
+                d_entry,
+                d_entry.saturating_mul(1000) / render_est.max(1),
+                d_wrap,
+                d_wrap.saturating_mul(1000) / render_est.max(1),
+                between,
+                between.saturating_mul(1000) / render_est.max(1)
+            );
+            // Wrapper distribution: uniform per-call cost reads min≈max;
+            // min≪max names a heavy tail (one event class pays, most calls
+            // do not) and retargets the optimization accordingly.
+            agb::println!(
+                "[tts-bench] synth-probe: CORE wrapper c/call mean={} min={} max={} n={}",
+                d_wrap / u64::from(snap.wrap_n.max(1)),
+                snap.wrap_min_c,
+                snap.wrap_max_c,
+                snap.wrap_n
             );
             let period_c = (CHUNK as u64).saturating_mul(u64::from(tts_bench::ticks_per_sample()));
             let worst_permille = if period_c > 0 {

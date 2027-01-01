@@ -1049,15 +1049,38 @@ tts-listen-matrix:
 	  TTS_BENCH_ROM=tts-listen-sam-streaming-smoke.gba
 	@echo "Listening Matrix: 4 ROMs at the repo root — sam / sam-streaming x Hello / smoke. Judge by ear; the log is the ledger, the ear is the verdict."
 
+# Run a TTS ROM **to its verdict**: `mgba-test-runner` never exits by itself
+# (a PASSing ROM emulates its final `loop { commit }` until killed), so a
+# fixed `timeout` makes even a passing run pay its whole leash — the old
+# 300 s here, and a first probe draft once paid 900 s of emulating nothing
+# after the log was complete. Background the runner, poll the log, kill at
+# the first `[tts-bench] PASS|FAIL` line: wall time = run time + one poll.
+# $(3) is the DEAD-RUN backstop only — "no verdict line at all" is the
+# failure, never "slow verdict"; the absence of a verdict fails by name.
+# $(1) ROM, $(2) log, $(3) leash, $(4) target name.
+define tts-run-verdict
+	@rm -f $(2); \
+	timeout -k 5 $(3) $(GBA_TEST_RUNNER) $(1) > $(2) 2>&1 & \
+	runner=$$!; verdict=no; \
+	while kill -0 $$runner 2>/dev/null; do \
+	  if grep -qE '^\[tts-bench\] (PASS|FAIL)' $(2) 2>/dev/null; then verdict=yes; break; fi; \
+	  sleep 0.25; \
+	done; \
+	kill $$runner 2>/dev/null; sleep 0.2; kill -9 $$runner 2>/dev/null; wait $$runner 2>/dev/null; \
+	if [ "$$verdict" = yes ]; then \
+	  grep -q '^\[tts-bench\] PASS' $(2) \
+	    || { echo "$(4): FAIL verdict — see $(2)"; exit 1; }; \
+	else \
+	  echo "$(4): run ended with no verdict line — see $(2)"; exit 1; \
+	fi; \
+	echo "$(4) done: $(2) (runner stopped at the verdict)"
+endef
+
 tts-bench-hello: tts-bench-hello-rom
-	timeout -k 5 300 $(GBA_TEST_RUNNER) tts-bench-hello.gba 2>&1 | tee tts-bench-hello.log || true
-	@grep -q '^\[tts-bench\] PASS' tts-bench-hello.log || { echo "tts-bench-hello: harness/pin failure — see tts-bench-hello.log"; exit 1; }
-	@echo "tts-bench-hello done: tts-bench-hello.log"
+	$(call tts-run-verdict,tts-bench-hello.gba,tts-bench-hello.log,300,tts-bench-hello)
 
 tts-bench-smoke: tts-bench-smoke-rom
-	timeout -k 5 300 $(GBA_TEST_RUNNER) tts-bench-smoke.gba 2>&1 | tee tts-bench-smoke.log || true
-	@grep -q '^\[tts-bench\] PASS' tts-bench-smoke.log || { echo "tts-bench-smoke: harness/pin failure — see tts-bench-smoke.log"; exit 1; }
-	@echo "tts-bench-smoke done: tts-bench-smoke.log"
+	$(call tts-run-verdict,tts-bench-smoke.gba,tts-bench-smoke.log,300,tts-bench-smoke)
 
 # The runner is stopped **at the verdict**, not by its timeout — the
 # tts-probe reasoning applies verbatim (this repo's ROMs end in
@@ -1066,21 +1089,7 @@ tts-bench-smoke: tts-bench-smoke-rom
 # emulating nothing). `TTS_BENCH_LEASH` is the dead-run backstop only.
 TTS_BENCH_LEASH ?= 300
 tts-bench: tts-bench-rom
-	@rm -f $(TTS_BENCH_LOG); \
-	timeout -k 5 $(TTS_BENCH_LEASH) $(GBA_TEST_RUNNER) $(TTS_BENCH_ROM) > $(TTS_BENCH_LOG) 2>&1 & \
-	runner=$$!; verdict=no; \
-	while kill -0 $$runner 2>/dev/null; do \
-	  if grep -qE '^\[tts-bench\] (PASS|FAIL)' $(TTS_BENCH_LOG) 2>/dev/null; then verdict=yes; break; fi; \
-	  sleep 0.25; \
-	done; \
-	kill $$runner 2>/dev/null; sleep 0.2; kill -9 $$runner 2>/dev/null; wait $$runner 2>/dev/null; \
-	if [ "$$verdict" = yes ]; then \
-	  grep -q '^\[tts-bench\] PASS' $(TTS_BENCH_LOG) \
-	    || { echo "tts-bench: FAIL verdict — see $(TTS_BENCH_LOG)"; exit 1; }; \
-	else \
-	  echo "tts-bench: run ended with no verdict line — see $(TTS_BENCH_LOG)"; exit 1; \
-	fi; \
-	echo "tts-bench done: $(TTS_BENCH_LOG) (runner stopped at the verdict)"
+	$(call tts-run-verdict,$(TTS_BENCH_ROM),$(TTS_BENCH_LOG),$(TTS_BENCH_LEASH),tts-bench)
 
 # --- F0 leg 1: on-target synthesis phase probes (TTS_PLAN.md) -------------------
 # The diagnostic ROM walks the production producer seam with a modelled
