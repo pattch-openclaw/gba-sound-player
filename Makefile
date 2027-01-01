@@ -924,14 +924,36 @@ TTS_PROBE_feat := ,synth-probe
 else
 TTS_PROBE_feat :=
 endif
+# TTS_PLACE selects the F0 leg-2 placement arm (TTS_PLAN.md, leg 2). The
+# default is `ewram`: leg 2 measured the EWRAM tables at −20.7 c/sample on the
+# corpus probe arm (synth 890.2 → 869.5), zero stack cost, and fold-identical
+# content, so the gates build the shipping arm. `rom` is the pre-leg-2 tree
+# (hot tables in `.rodata`, render code on cartridge — kept selectable as the
+# A/B's other arm); `iwram` moves the tables to `.iwram` and pins the
+# bit-expansion body there (−25.7 net, costs 6,176 B of stack budget — priced
+# in TTS_PLAN, not selected). Anything else is refused: a typo that silently
+# measures a different arm is the same trap as the `--features ,dsp-counters`
+# draft above, and this knob exists only to tell the arms apart.
+TTS_PLACE ?= ewram
+ifeq ($(TTS_PLACE),)
+TTS_PLACE_feat :=
+else ifeq ($(TTS_PLACE),rom)
+TTS_PLACE_feat :=
+else ifeq ($(TTS_PLACE),ewram)
+TTS_PLACE_feat := ,place-ewram
+else ifeq ($(TTS_PLACE),iwram)
+TTS_PLACE_feat := ,place-iwram
+else
+$(error TTS_PLACE must be rom, ewram or iwram — got '$(TTS_PLACE)')
+endif
 ifeq ($(TTS_BACKEND),stub)
 TTS_FEATURES :=
 else ifeq ($(TTS_DSP_COUNTERS),1)
 # Ladder step 6: the vendored engine's measurement-only cycle counters. Adds a sentence-length sweep
 # and a per-sample/per-frame cost split to the log. Changes no audio — the pinned hash holds either way.
-TTS_FEATURES := --features backend-$(TTS_BACKEND),dsp-counters$(TTS_IWRAM_feat)$(TTS_PROBE_feat)
+TTS_FEATURES := --features backend-$(TTS_BACKEND),dsp-counters$(TTS_IWRAM_feat)$(TTS_PROBE_feat)$(TTS_PLACE_feat)
 else
-TTS_FEATURES := --features backend-$(TTS_BACKEND)$(TTS_IWRAM_feat)$(TTS_PROBE_feat)
+TTS_FEATURES := --features backend-$(TTS_BACKEND)$(TTS_IWRAM_feat)$(TTS_PROBE_feat)$(TTS_PLACE_feat)
 endif
 # The host witness takes the same arm selection as the ROM build, but spelled
 # with --no-default-features so exactly one backend is on (the crate's #303

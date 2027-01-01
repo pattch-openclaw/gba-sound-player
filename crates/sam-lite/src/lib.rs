@@ -1,6 +1,13 @@
 #![no_std]
 extern crate alloc;
 
+/// F0 leg 2 (TTS_PLAN.md): `place-ewram` and `place-iwram` are alternative
+/// placement arms, not a stack. An both-on build would resolve each `cfg_attr`
+/// by attribute order and measure a placement that exists in no other link;
+/// refuse it at compile time rather than at probe time.
+#[cfg(all(feature = "place-ewram", feature = "place-iwram"))]
+compile_error!("place-ewram and place-iwram select alternative F0 leg-2 placement arms; choose one");
+
 pub mod parser;
 pub mod reciter;
 pub mod renderer;

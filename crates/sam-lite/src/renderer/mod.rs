@@ -995,6 +995,12 @@ impl OutputBuffer {
         samples
     }
 
+    /// F0 leg 2 placement arm: pinned under `place-iwram` for the case where
+    /// a copy survives out of line; in practice `write`/`ary` inline into
+    /// their callers and land wherever the caller lands — the iwram arm's
+    /// measured win comes through the pinned bit-expansion body, whose
+    /// inlined copy of this write path is `nm`-visible at `0x0300022c`.
+    #[cfg_attr(all(target_arch = "arm", feature = "place-iwram"), unsafe(link_section = ".iwram"))]
     fn ary(&mut self, index: usize, array: [u8; 5]) {
         // TODO: index seems to be 0..=2, needs to be verified more on longer sentences
         //
@@ -1037,6 +1043,8 @@ impl OutputBuffer {
         &self.buffer[..end]
     }
 
+    /// F0 leg 2 placement arm — see [`OutputBuffer::ary`].
+    #[cfg_attr(all(target_arch = "arm", feature = "place-iwram"), unsafe(link_section = ".iwram"))]
     fn write(&mut self, index: usize, a: u8) {
         // Scale by 16 and write 5 times
         // Note: renderer passes in values that are > 16, these are overflowing
@@ -1046,8 +1054,19 @@ impl OutputBuffer {
     }
 }
 
-// Sampled data for consonants, consisting of five 256-byte sections
-const SAMPLE_TABLE: &[u8] = &[
+/// Sampled data for consonants, consisting of five 256-byte sections
+/// (1,280 B). F0 leg 2 hot-table subject (TTS_PLAN.md): the sampled-consonant
+/// path reads it **once per bit**, so the ROM arm pays a cartridge
+/// first-access on every bit of every unvoiced phoneme. `static`, not `const`
+/// or a slice: one object with an address, so the placement attribute moves
+/// the bytes themselves — a slice `const` would move only a pointer and leave
+/// the 1,280-byte blob in `.rodata` (the ratified pattern is uli-lite-gba's
+/// `Q3`/`CLZ6`). `place-ewram` → `.ewram` (zero stack cost); `place-iwram` →
+/// `.iwram` (zero wait states, costs stack budget); neither → today's
+/// `.rodata` (the ROM arm).
+#[cfg_attr(all(target_arch = "arm", feature = "place-ewram"), unsafe(link_section = ".ewram"))]
+#[cfg_attr(all(target_arch = "arm", feature = "place-iwram"), unsafe(link_section = ".iwram"))]
+static SAMPLE_TABLE: [u8; 1280] = [
     //00  T', S, Z  (coronal)
     0x38, 0x84, 0x6B, 0x19, 0xC6, 0x63, 0x18, 0x86, 0x73, 0x98, 0xC6, 0xB1, 0x1C, 0xCA, 0x31, 0x8C,
     0xC7, 0x31, 0x88, 0xC2, 0x30, 0x98, 0x46, 0x31, 0x18, 0xC6, 0x35, 0x0C, 0xCA, 0x31, 0x0C, 0xC6,
@@ -1172,6 +1191,12 @@ const SAMPLE_TABLE: &[u8] = &[
 
 const SAMPLED_CONSONANT_VALUES_ZERO: &[u8] = &[0x18, 0x1A, 0x17, 0x17, 0x17];
 
+/// F0 leg 2 placement arm: the bit-expansion loop — one `SAMPLE_TABLE` read
+/// and eight `OutputBuffer::write`s per byte. It survives out of line on its
+/// own size (3,812 B in the release link — `nm` evidence, not hoped-for), so
+/// no `inline(never)` is needed for the pin to exist; this body and the two
+/// tables are what the iwram arm's −5.0 c/sample rides on (unv 18.0 → 13.5).
+#[cfg_attr(all(target_arch = "arm", feature = "place-iwram"), unsafe(link_section = ".iwram"))]
 fn render_sample_inner(
     output: &mut OutputBuffer,
     sample_page: u16,
@@ -1207,6 +1232,12 @@ fn render_sample_inner(
     }
 }
 
+/// F0 leg 2 placement arm — the unvoiced/interleaved-sample driver around
+/// [`render_sample_inner`]. In every link measured it fully inlines into its
+/// callers (no out-of-line symbol under any arm), so its copies ride the
+/// callers' sections; the attribute pins the rare out-of-line copy and marks
+/// the body as leg-2-scoped.
+#[cfg_attr(all(target_arch = "arm", feature = "place-iwram"), unsafe(link_section = ".iwram"))]
 fn render_sample(
     output: &mut OutputBuffer,
     last_sample_offset: usize,
@@ -1264,8 +1295,15 @@ fn render_sample(
     last_sample_offset
 }
 
-/// Precomputed sin table: replaces libm::sinf to avoid its stack usage on embedded targets.
-pub const SIN_TABLE: [i16; 256] = [
+/// Precomputed sin table: replaces libm::sinf to avoid its stack usage on
+/// embedded targets. The other F0 leg 2 hot table: the oscillator loop reads
+/// it **twice per sample, five samples per output sample** (10 cartridge
+/// lookups per voiced sample on the ROM arm). `static` for the same reason as
+/// [`SAMPLE_TABLE`] — the placement attribute must move the bytes, not a
+/// pointer; the `const` this replaces materialized a copy per use site.
+#[cfg_attr(all(target_arch = "arm", feature = "place-ewram"), unsafe(link_section = ".ewram"))]
+#[cfg_attr(all(target_arch = "arm", feature = "place-iwram"), unsafe(link_section = ".iwram"))]
+pub static SIN_TABLE: [i16; 256] = [
     0, 3, 6, 9, 12, 15, 18, 21, 24, 27, 30, 33, 36, 39, 42, 45, 48, 51, 54, 57, 59, 62, 65, 67, 70,
     73, 75, 78, 80, 82, 85, 87, 89, 91, 94, 96, 98, 100, 102, 103, 105, 107, 108, 110, 112, 113,
     114, 116, 117, 118, 119, 120, 121, 122, 123, 123, 124, 125, 125, 126, 126, 126, 126, 126, 127,
@@ -1286,6 +1324,18 @@ fn sinus(x: u8) -> i16 {
     SIN_TABLE[x as usize]
 }
 
+/// F0 leg 2 placement arm: the batch render loop (sync `speak()` path).
+/// Pinned under `place-iwram` with the tables and the bit-expansion body;
+/// called once per batch, so pinning costs one call per word and removes
+/// cartridge fetch from the whole render loop. `inline(never)` under
+/// `place-iwram` is load-bearing, not style: without it fat LTO inlines this
+/// body into `render`/`render_limited` and the attribute moves nothing — the
+/// placement must exist in the placed image, not in the feature string (`nm`
+/// is the evidence). The streaming producer's drive
+/// (`IncrementalSamRenderer::render_next_impl`) is deliberately NOT pinned —
+/// measured net-loss, see its doc comment.
+#[cfg_attr(all(target_arch = "arm", feature = "place-iwram"), inline(never))]
+#[cfg_attr(all(target_arch = "arm", feature = "place-iwram"), unsafe(link_section = ".iwram"))]
 pub fn process_frames(output: &mut OutputBuffer, speed: u8, prepared_frames: &PreparedFrames) {
     let mut frame_count = prepared_frames.frame_count;
     let frames = &prepared_frames.frames;

@@ -105,6 +105,22 @@ impl IncrementalSamRenderer {
         self.render_next_impl::<true, F>(output, &mut clock)
     }
 
+    /// F0 leg 2 (TTS_PLAN.md): the streaming producer's unit drive — the
+    /// hottest loop in the product (mix reads `SIN_TABLE` 10× and `frames`
+    /// 30× per output sample). Deliberately **not** placement-attributed:
+    /// pinning this body to `.iwram` was measured and lost. The drive runs
+    /// once per unit (~3.2 output samples); with the bench's caller on
+    /// cartridge, an out-of-line pin turns every unit into a cross-memory
+    /// `bl` through an ABS long-call thunk — fat LTO otherwise inlines the
+    /// drive into the caller. Measured (corpus probe arm): tables + the
+    /// naturally-out-of-line bit-expansion body pinned, drive inlined:
+    /// synth 864.5 c/sample; the same arm with this body forced out of line
+    /// in `.iwram`: 875.5 — the CORE spans get cheaper (write 130.3 →
+    /// 107.8) and the calls layer eats more than that outside the spans.
+    /// Re-open only in a link where the *caller* is pinned too (a TTS-hosted
+    /// album image), where the call does not cross memories. One body either
+    /// way (leg 5's rule — probe and shipping `render_next` are the same
+    /// unit).
     fn render_next_impl<const P: bool, F: FnMut() -> u32>(
         &mut self,
         output: &mut OutputBuffer,

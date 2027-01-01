@@ -7,6 +7,22 @@ publish = false
 keywords = ["tts", "speech", "synthesis", "no_std", "gba"]
 categories = ["multimedia::audio", "no-std"]
 
+[features]
+# F0 leg 2 placement A/B (TTS_PLAN.md, "F0 leg 2 as landed"). Both off = the
+# **ROM arm**: the hot tables live in `.rodata` and the render code runs from
+# cartridge — the pre-leg-2 tree, kept selectable. The bench Makefile
+# defaults sam ROM builds to `place-ewram` (leg 2's measured win, zero stack
+# cost). `place-ewram` moves the hot tables (`SAMPLE_TABLE`, `SIN_TABLE`) to
+# `.ewram` and leaves the code on cartridge; `place-iwram` moves those tables
+# *and* pins the bit-expansion body and `process_frames` to `.iwram`, spending
+# stack budget for zero wait states (priced, not selected — and pinning the
+# per-unit drive measured a net loss, see `render_next_impl`'s doc).
+# Every attribute is `cfg_attr(target_arch = "arm", …)`: host builds are
+# byte-identical under every arm, so the fold/hash pins witness content
+# across arms.
+place-ewram = []
+place-iwram = []
+
 [dependencies]
 # Intentionally EMPTY. Zero dependencies: the GBA target is core+alloc only.
 
