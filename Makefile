@@ -942,9 +942,9 @@ TTS_PLACE_feat :=
 else ifeq ($(TTS_PLACE),rom)
 TTS_PLACE_feat :=
 else ifeq ($(TTS_PLACE),ewram)
-TTS_PLACE_feat := ,place-ewram
+TTS_PLACE_feat := ,tts-place-ewram
 else ifeq ($(TTS_PLACE),iwram)
-TTS_PLACE_feat := ,place-iwram
+TTS_PLACE_feat := ,tts-place-iwram
 else
 $(error TTS_PLACE must be rom, ewram or iwram — got '$(TTS_PLACE)')
 endif

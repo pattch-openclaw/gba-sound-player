@@ -700,8 +700,11 @@ imports, dead `get`) are on `main` too — fmt/warning exposure, follow-up 6's c
 #### F0 leg 2 as landed — the tables are the win, the drive-pin is not, IWRAM is the default arm by product ruling (2027-01-01)
 
 **Landed:** the placement A/B is two sam-lite features — `place-ewram`,
-`place-iwram` — forwarded by `tts-bench` and selected with
-`make … TTS_PLACE=rom|ewram|iwram`. Anything else **refuses at Makefile parse**
+`place-iwram` — forwarded by `tts-bench` as `tts-place-ewram`/`tts-place-iwram`
+(`tts-`-scoped at that composition surface: the bench crate already carries
+`iwram-hot`, glottis's placement knob, and two bare placement names in one
+feature list is the feature-string ambiguity class this repo keeps paying
+for) and selected with `make … TTS_PLACE=rom|ewram|iwram`. Anything else **refuses at Makefile parse**
 (`$(error TTS_PLACE must be rom, ewram or iwram …)`) — a typo that silently
 measures a different arm is the `--features ,dsp-counters` trap this Makefile
 already documents, and this knob exists only to tell arms apart. Both features

@@ -10,8 +10,10 @@ categories = ["multimedia::audio", "no-std"]
 [features]
 # F0 leg 2 placement A/B (TTS_PLAN.md, "F0 leg 2 as landed"). Both off = the
 # **ROM arm**: the hot tables live in `.rodata` and the render code runs from
-# cartridge — the pre-leg-2 tree, kept selectable. The bench Makefile
-# defaults sam ROM builds to `place-iwram` by the 2027-01-01 product ruling
+# cartridge — the pre-leg-2 tree, kept selectable. The bench forwards these
+# as `tts-place-ewram`/`tts-place-iwram` (`tts-`-scoped at that composition
+# surface, beside glottis's `iwram-hot`) and defaults sam ROM builds to
+# `tts-place-iwram` by the 2027-01-01 product ruling
 # (TTS is mutually exclusive of the album codecs, so the no-codec link's
 # gate-guaranteed IWRAM headroom is the budget; see the Makefile comment).
 # `place-ewram` is leg 2's main win (−20.7 of the −25.7) at zero stack cost —

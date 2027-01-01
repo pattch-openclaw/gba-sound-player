@@ -145,13 +145,16 @@ dsp-counters = ["glottis?/dsp-counters"]
 iwram-hot = ["glottis?/iwram-hot"]
 
 # F0 leg 2 (TTS_PLAN.md): the SAM placement A/B arms, forwarded to sam-lite.
-# The Makefile defaults sam ROM builds to `place-iwram` (leg 2's landing arm
-# under the 2027-01-01 product ruling — TTS ⊥ codecs; TTS_PLACE ?= iwram);
-# `TTS_PLACE=ewram|rom` select the other arms. The attributes are
-# arm-target-only, so host pins are arm-invariant and every gate passes
-# identically under every arm.
-place-ewram = ["sam-lite?/place-ewram"]
-place-iwram = ["sam-lite?/place-iwram"]
+# `tts-`-scoped at this composition surface on purpose: the crate already
+# carries `iwram-hot` (glottis's DSP placement), and two bare placement knobs
+# in one feature list is the feature-string ambiguity class this repo keeps
+# paying for. The Makefile defaults sam ROM builds to `tts-place-iwram` (leg
+# 2's landing arm under the 2027-01-01 product ruling — TTS ⊥ codecs;
+# TTS_PLACE ?= iwram); `TTS_PLACE=ewram|rom` select the other arms. The
+# attributes are arm-target-only, so host pins are arm-invariant and every
+# gate passes identically under every arm.
+tts-place-ewram = ["sam-lite?/place-ewram"]
+tts-place-iwram = ["sam-lite?/place-iwram"]
 
 [dependencies.glottis]
 # Vendored source, pinned commit recorded in PATCHES.md. Path dependency so the
