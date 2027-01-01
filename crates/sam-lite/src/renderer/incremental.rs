@@ -117,7 +117,7 @@ impl IncrementalSamRenderer {
         // Bounds check: ensure we have space for at least one frame's worth of samples.
         // A single frame can produce up to ~256 samples (consonant sample table) or 5 samples
         // (voiced phoneme), plus write-ahead. Use a conservative estimate of 512 samples.
-        let current_sample_pos = output.position / 50;
+        let current_sample_pos = output.sample_count();
         if current_sample_pos + 512 >= output.buffer.len() {
             // Buffer full: caller must drain before we can continue.
             return (false, UnitSpan::default());

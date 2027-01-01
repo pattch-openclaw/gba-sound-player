@@ -14,6 +14,10 @@ one anchored `PASS`/`FAIL`, led by the **ruled zero-underflow** acceptance term 
 hello/sentence, `underflows0` the only busted term, until F0's margin and F3b's sizing buy the
 dips out). The byte-path-loss arm that printed a mid-run `FAIL` and fell through to `PASS` is
 closed; falsified four ways, incl. the F3a-era never-ends class.)  
+**F0 leg 3's first item landed**: `OutputBuffer` carries its sample count incrementally — no divide
+executes on the render path (thumbv4t compiles constant `/ 50` to a `__aeabi_uidiv` libcall); corpus
+probe arm: CORE 382.1 → 287.2 c/output-sample, synth span 1066 → 890 c/sample, Σ-advance row
+byte-identical; see "F0 leg 3 (first item) as landed".  
 **Scope**: All TTS work in this repository — engine integration, audio output, benchmarking, optimization
 
 This is the **single plan of record** for TTS work. It consolidates the threads that were previously scattered across multiple documents.
@@ -314,8 +318,9 @@ Gap C is broken into four focused PRs, each independently reviewable:
   asserted, not falsified. Sequence:
 
   - **F0 — SAM performance, so the seam's numbers (F3b) are tuned in the right world** *(opened
-    2026-12-31; legs 0, 1 and 5 landed — see their sections; next is leg 3's division-elimination
-    item, then legs 2/3/4 priced against the post-division numbers)*. The RTF premise
+    2026-12-31; legs 0, 1, 5 and leg 3's division-elimination item landed — see their sections;
+    next are legs 2 (placement) and 3's bit-LUT, priced against the post-division numbers — write
+    is now 130.3 of the 287.2 CORE c/output-sample)*. The RTF premise
     (~800 c/s measured vs 761 available at `SamClock`) says 22,050 Hz streaming is structurally
     short *before* seam overhead; F0 buys the margin or proves it cannot be bought, and its
     measured answer is what either dissolves the clock decision or forces it. Evidence for where
@@ -372,6 +377,8 @@ Gap C is broken into four focused PRs, each independently reviewable:
        render call outside the unit spans (≈ 225 c/output-sample measured). Eliminate the division
        first (incremental sample-position tracking, carry-adds only), re-measure, then price the
        LUT against the smaller remaining `write` term. See "F0 leg 5 as landed".
+       **LANDED (this leg's first item): see "F0 leg 3 (first item) as landed" — the LUT pricing
+       now reads the post-division numbers (`write` 192.7 → 130.3 c/output-sample).**
     4. **Allocation shape.** Per-render `Vec`/`OutputBuffer` churn through agb's allocator, and
        `vec![128; size]` prefills bytes then overwrites every one of them (double-touch).
        Reused slab / no-`Vec` core, per the album player's static-scratch pattern.
@@ -580,12 +587,72 @@ unchanged by this PR.)
 
 **Follow-ups opened by this leg** (each is its own change; every one has an owner row at its own entry, so this list is an index, not the record):
 
-1. **`OutputBuffer` division elimination — leg 3's first item** (F0 lever list item 3; the pre-emption note there is binding: the 256-entry bit LUT is priced only *after* this lands). Buys back ≈ 225 c/output-sample outside the unit spans plus one `__aeabi_uidiv` per bit-write inside them; A/B is this same probe (the `CORE Δ` rows must move, the Σ-advance leg must not flinch), and `x ^ 0x80` equality plus the fold/hash pins guard byte-identity.
+1. ~~**`OutputBuffer` division elimination — leg 3's first item**~~ ✅ **LANDED — see "F0 leg 3
+   (first item) as landed"** (bought back what the probe had charged the divider: wrapper mean
+   761 → 481 c/call, the per-write divide gone; the fold/hash pins guarded byte-identity, the
+   Σ-advance leg held to the unit).
 2. **F4 witness over the byte path** — the drive tail gap is measured, not hoped for; F4's entry now names `adv/50` vs `out` as its expected first red.
 3. **`pull_frame` compat shim's per-call `Vec` scratch** — `GenericTtsBackend::pull_frame` allocates an `out.len()` scratch on every call. It exists for the host contract legs (where it is inert), but the ROM scaffold walk drives it too; the fix is a caller-sized staging buffer or moving the walk to `pull_frame_fifo`. A cost note, not a gate loss.
 4. **F6 books the real RTF** — `conv=0`/`widened=0` are counters, not totals: the corpus arm of this leg carries ≈ 90 c/sample of probe-window overhead (call/fill clock pairs) and hello is front-end-dominated, so this leg's synth figures (1,066–1,092) are **not** quotable product numbers — the quiet-build re-measure is where the net win gets booked (rule 8).
 5. **Wrapper tail events → F3b sizing fact** — corpus wrapper reads min 442 / mean 761 / **max ≈ 11 k** c/call: the extreme calls are the buffer-full drain shape at batch boundaries, recorded as an F3b input beside the boot-prefill burst, not something to optimize.
 6. **sam-lite fmt exposure — recorded, deliberately not followed** — the crate is in no fmt gate and `lib`/`parser`/`reciter` carry pre-existing unformatted files on `main`; this PR formatted only `incremental.rs`. Adding sam-lite to `WORKSPACES` is repo hygiene for whoever wants it, not a TTS follow-up.
+
+#### F0 leg 3 (first item) as landed — the carry-add write head: no divide on the render path (2027-01-01)
+
+**Landed:** `OutputBuffer` (sam-lite `renderer/mod.rs`) now carries its sample count instead of
+recomputing it. `position` stays the raw timetable-unit counter (the probe's Σ-advance row reads
+it); two new private fields `samples`/`rem` — the carried `position / 50` and `% 50` — move with it
+at every site that moves it, from a compile-time companion table `TIMETABLE_QR` (each entry's
+whole-sample quotient + sub-sample remainder, const-fn derived from the real `TIMETABLE`). The
+carry is **adds and one conditional subtract**: `rem + r < 100` because every remainder is `< 50`
+(both properties pinned by test), no loop, no divide. That removes *every* `position / 50` the
+engine executed: the `__aeabi_uidiv` per `ary` — **per bit-write** inside `render_sample` — the
+bounds check per unit and per `render_next`, the two `sample_count()`s per `drain_ready` wrapper
+call, and the batch tails. `position` became **private** (accessor `position()` for diagnostics,
+`set_written_samples(n)` for the bench's drain-shift truncation and per-chunk reset — the only two
+external writers, both whole-sample): a desync of the triple is not expressible outside the
+module. The divisor is untouched — `TIMETABLE` is authored in ×50 units, a power-of-two
+retarget would re-author the timing data and re-record every pin for a shift the carry-add makes
+moot; and LLVM cannot magic-multiply `/ 50` on this target anyway (Thumb-1 has no `umulhi`, so
+constant division expands to the libcall — re-confirmed by compiling `x/50`, `x/32` and a
+hand-written u64 magic on the pinned toolchain: libcall / one `lsrs` / **another** libcall,
+`__aeabi_lmul`).
+
+**Measured, corpus arm of record (the F0 A/B, same probe, same fixture).** Σ-advance held
+*byte-identically* — `units(v/u/skip)=596864/159/0`, `adv_units=108,945,751`, `adv/50=2,178,915`,
+`out=2,029,097` unchanged to the unit — while the divided numbers moved:
+
+| row | before | after |
+|---|---:|---:|
+| CORE total | 382.1 c/out-smp (775.5 M) | **287.2 c/out-smp (582.8 M, −24.9 %)** |
+| `write` term | 192.7 | **130.3** |
+| unvoiced units | ≈53.7 | **≈18.0** (the per-write divide *was* the unvoiced cost — leg 5's named suspicion, confirmed) |
+| wrapper c/call | mean 761 / min 442 | **mean 481 / min 209** |
+| synth span (RATES) | 1066.1 c/sample | **890.2 c/sample** (RTF 1.49→1.20 against 761 — pre-leg-2/3/4, still probe-inflated per rule 8) |
+
+`mix` drifted 135.6 → 138.8 — no divide is in that window; recorded as code-layout jitter, not a
+win or loss. The probe's own ≥ 90 % window-explanation rule PASSes.
+
+**Falsified.** Re-seated the bug by mutation — carry deleted from `ary`: the new oracle-walk test
+fails by name ("quotient diverged at step …"), the debug assertion in `ary` panics the probe-parity
+leg, and the fold pins catch the mutated stream on the sam arm (`tts_fifo_fold_host` 5/6 red on the
+mutant — the stub-arm run collecting 0 tests re-demonstrated the cfg-gating rule the hard way:
+rerun with the gate's own `--features backend-sam`). Reverted; all green.
+
+**Gates on this tree.** sam-lite host 7 lib (three new: qr-table identity + single-subtract bound,
+200k-advance `ary` walk against the division oracle with a floor asserting the carry actually
+fires, `set_written_samples` triple-sync) + 12 integration; `make tts-test TTS_BACKEND=sam`
+**114/114** (the F1 figure); `make tts-fold-test` 6/6; `make check` clean (sam-lite remains fmt
+exposed — leg-5 follow-up 6 stands); `make tts-bench TTS_BACKEND=sam`: pin `0x405c91519386e5ab`,
+fold `0x6be2d6f4ff1cb451 MATCH`, `PASS`; streaming arm: `drain:` ledger shape unchanged
+(`produced=8134 pushed=8134 dropped=0 ended=tail drained=yes`), all seven F1 terms green except
+the **ruled** `underflows0` (underflows=8 — correctly still red pre-F0, per F1's own tripwire);
+`tts-probe` both arms PASS; `tts-fallback-experiment` builds.
+
+**What this is not:** no placement change (leg 2), no bit-expansion LUT (leg 3's second item —
+price it against `write=130.3` now), no allocator/reciter work (leg 4), no number moved anywhere
+in the seam, no clock move, sync pins untouched. The pre-existing sam-lite warnings (two unused
+imports, dead `get`) are on `main` too — fmt/warning exposure, follow-up 6's call.
 
   - ~~**F1 — ROM-side verdict honesty.**~~ ✅ **LANDED 2027-01-01 — see "F1 as landed" below.**
     Fold every streaming assertion into the run's PASS/FAIL:
@@ -972,7 +1039,7 @@ From [`SAMPLE_LEVEL_STREAMING_SPEC.md`](SAMPLE_LEVEL_STREAMING_SPEC.md):
 6. ~~**C1: Wire streaming backend into feature-gated ROM path**~~ ✅ Done (PR #364). Feature-gated streaming path builds and runs on mGBA.
 7. ~~**C2: Integrate with DMA playback loop**~~ ✅ Done (PRs #365, #366, #367). Data path proven; overlapping synthesis/DMA implemented; RTF instrumented.
 8. **R0: Restore the audible baseline — CLOSED 2026-12-31.** Baseline ROMs recorded (`f05e683` at `4eccdc10…`; restored build listener-verified, intelligible, gaps, no stereo defects); the fold witness ties the ROM's pushed bytes to the host expectation in the verdict, falsified against both regression classes; the over-ring hang is refused by name and the corpus is listener-verified through every non-refused word; the three pre-existing `tts-test` reds are fixed-or-deleted (sam arm 56/0) and the fold gate covers `--lib` per-push.
-9. **C2.5: Fix streaming playback bugs + audible sanity-check ROM** — **unblocked 2026-12-30** (the working sync reference it needed is restored; R0 itself CLOSED 2026-12-31). Bugs #1–#3 fixed; **#4's seam half closed by F3a 2026-12-31** — ladder state, tests-first throughout: **F2 LANDED 2026-12-31** (seam extracted to `src/seam.rs`; contract legs landed red, then turned green); **F3a LANDED 2026-12-31** (the ruled contract in `seam::feeder_period` / `seam::push_batch_paced`, `producer_done` wired in all three ROM producer loops, the `drain:` witness — see "F3a as landed"); **F1 LANDED 2027-01-01** (seven-term verdict led by the ruled zero-underflow term — the streaming ROM gate lands red by ruling, falsified ×4; see "F1 as landed"); **F0 next** (leg 0 first: price the slower-clock fallback — **landed AND ruled 2026-12-31: harness green, ear verdict retuned-ACCEPTED-as-insurance / naive-REJECTED, `SamClock` preferred; F0 legs 1 and 5 have also landed — see their sections — and division-elimination in `OutputBuffer` is the next F0 move**); then F3b, F4–F6.
+9. **C2.5: Fix streaming playback bugs + audible sanity-check ROM** — **unblocked 2026-12-30** (the working sync reference it needed is restored; R0 itself CLOSED 2026-12-31). Bugs #1–#3 fixed; **#4's seam half closed by F3a 2026-12-31** — ladder state, tests-first throughout: **F2 LANDED 2026-12-31** (seam extracted to `src/seam.rs`; contract legs landed red, then turned green); **F3a LANDED 2026-12-31** (the ruled contract in `seam::feeder_period` / `seam::push_batch_paced`, `producer_done` wired in all three ROM producer loops, the `drain:` witness — see "F3a as landed"); **F1 LANDED 2027-01-01** (seven-term verdict led by the ruled zero-underflow term — the streaming ROM gate lands red by ruling, falsified ×4; see "F1 as landed"); **F0 next** (leg 0 first: price the slower-clock fallback — **landed AND ruled 2026-12-31: harness green, ear verdict retuned-ACCEPTED-as-insurance / naive-REJECTED, `SamClock` preferred; F0 legs 1 and 5 have also landed — see their sections — and division-elimination in `OutputBuffer` is the next F0 move — **LANDED 2027-01-01, see "F0 leg 3 (first item) as landed"; next F0 moves are leg 2 (placement) and leg 3's bit-LUT**); then F3b, F4–F6.
 10. **C3: Validate acceptance criteria on hardware** — criteria 1, 2, 5, 7, 8, 9, 10.
 11. **C4: Suspend/resume API** (criterion 3) — after C1–C3 are solid.
 
