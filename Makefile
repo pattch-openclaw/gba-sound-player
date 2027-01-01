@@ -2892,6 +2892,63 @@ album-rom-build: toolchain-check
 	@echo "  at its boot prompt and prints no verdict: that is the product's behaviour, not a failure. A"
 	@echo "  run that reaches 'verdict PASSED' then loops forever, so the timeout's exit 124 IS the pass."
 
+# **`album-iwram-pins-test` — the ULI2 IWRAM-pin guarantee, read from the placed image (2027-01-04).**
+# `album-rom-build` bounds `.iwram` with a **ceiling**, and a ceiling cannot see content leaving:
+# un-pin a table, drop `HotState` back to `.bss`, or flip the `ewram-tables` arm and the memory gate
+# reads smaller and *greener* while the product frame silently pays cartridge wait states. A TTS-
+# hosted image is exactly the build where such a flip is *intended* for one arm and a defect for the
+# other, so the property is now asserted per arm as bytes, from `nm -S` on the linked ELF
+# (`scripts/album_iwram_pins.py`):
+#
+#   uli2 — every ULI2 pin present at its declared size (TW/WIN/PERM/POST/Q3/CLZ6/HOT), all six asm
+#          kernels (sum banded), the decode bodies present, and **#321's rule in force**: PRE must
+#          NOT be in `.iwram` (its reappearance re-seats the stack-headroom crash);
+#   flac — no ULI2 symbol in `.iwram` at all (the codec-separation claim read as bytes, not as a
+#          compile success), and the arm-kernel image's own four ratified tables at exact sizes;
+#   stub — the no-codec shape a TTS backend inherits: nothing in `.iwram` but the 556 B agb/compiler
+#          runtime floor and the 4 B app clock commit, ≤ 1,024 B placed, ≥ 30 KiB of stack. This is
+#          the TTS IWRAM budget *as a gate*: a ULI2 pin leaking into a codec-free link fails by name.
+#
+# Measured on this tree (release, lto): uli2 24,072 B / stack 8,440 B · flac 2,040 B / 30,472 B ·
+# stub 556 B / 31,956 B. The band is a backstop; the per-symbol size checks are the teeth — any
+# single named pin dropping trips the gate even inside the band.
+#
+# **Not a per-push ci-fast leg**: it links three ROM-shaped bins plus two bakes (minutes), where the
+# ci-fast bar is ≤ 2 min wall (2026-12-27 ruling); PRs carry it manually with the other long runs.
+# Falsified at landing, each firing by name then reverted: CLZ6 un-pinned → `uli2` FAILs
+# `pin missing … 7decoder4CLZ6`; the `stub` ledger run against the *uli2* image → FAILs naming
+# `uli_lite` symbols; the `flac` ledger against the same image → FAILs the separation rule. The
+# script's `--self-test` (4 hermetic legs, no ELF) covers the pass/fail logic itself.
+# A trap this gate exists to make loud, found while falsifying it: an arm built against the OTHER
+# arm's bake gc's the codec's pins away (the generated assets reference nothing) — a ULI2-features
+# link on a FLAC bake reads exactly 556 B. `album-rom-build`'s ceiling would call that an improvement;
+# here it is a wall of `pin missing` lines. Hence: bake, then build, then inspect, per arm, in order.
+album-iwram-pins-test: toolchain-check
+	@command -v python3 >/dev/null 2>&1 \
+	  || { echo "album-iwram-pins-test: 'python3' is not on PATH — the inspector is a host tool"; exit 1; }
+	@test -f $(abspath scripts/album_iwram_pins.py) \
+	  || { echo "album-iwram-pins-test: scripts/album_iwram_pins.py is missing"; exit 1; }
+	python3 $(abspath scripts/album_iwram_pins.py) --self-test
+	@mkdir -p $(GATE_NEUTRAL_CWD)
+	@# Arms build in order, one bake at a time (gotcha 14: both bakes write the same generated files).
+	$(MAKE) --no-print-directory album-bake BACKEND=uli2
+	cd $(ALBUM_CRATE_DIR) && $(CARGO) build --release --target $(TARGET_SPEC) \
+	  $(ALBUM_ULI2_BACKEND_FEATURES) --bin album-play
+	cp $(ALBUM_ROM_BIN) $(GATE_NEUTRAL_CWD)/album-play.iwram-uli2
+	python3 $(abspath scripts/album_iwram_pins.py) --arm uli2 --elf $(GATE_NEUTRAL_CWD)/album-play.iwram-uli2
+	cd $(ALBUM_CRATE_DIR) && $(CARGO) build --release --target $(TARGET_SPEC) \
+	  --no-default-features --features backend-stub --bin album-play
+	cp $(ALBUM_ROM_BIN) $(GATE_NEUTRAL_CWD)/album-play.iwram-stub
+	python3 $(abspath scripts/album_iwram_pins.py) --arm stub --elf $(GATE_NEUTRAL_CWD)/album-play.iwram-stub
+	$(ALBUM_FLAC_BAKE)
+	cd $(ALBUM_CRATE_DIR) && $(CARGO) build --release --target $(TARGET_SPEC) \
+	  $(ALBUM_FLAC_BACKEND_FEATURES) --bin album-play
+	cp $(ALBUM_ROM_BIN) $(GATE_NEUTRAL_CWD)/album-play.iwram-flac
+	python3 $(abspath scripts/album_iwram_pins.py) --arm flac --elf $(GATE_NEUTRAL_CWD)/album-play.iwram-flac
+	@echo "album-iwram-pins-test: PASS — the ULI2 image carries every ULI2 pin at size, neither music image"
+	@echo "  carries the other codec, PRE stays out of IWRAM (#321), and the codec-free image holds only"
+	@echo "  the runtime floor — the IWRAM a TTS-backed album player is built on (stack >= 30 KiB)."
+
 # **The product image's own gate, on either arm** (`make album-rom-test [BACKEND=flac]`). It was
 # W3.4a's `album-uli2-rom-test` (issue #224's successor; claim 2 re-targeted by `BOOT`, ALBUM-UI.md §9),
 # made codec-generic by the "one artifact, one rule" pass. Three claims, none of which another target
