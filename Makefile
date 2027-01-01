@@ -924,14 +924,38 @@ TTS_PROBE_feat := ,synth-probe
 else
 TTS_PROBE_feat :=
 endif
+# TTS_PLACE selects the F0 leg-2 placement arm (TTS_PLAN.md, leg 2). The
+# default is `iwram` by product ruling (2027-01-01, user): **TTS is mutually
+# exclusive of the album audio codecs**, so the music+TTS coexistence image
+# that the 2027-01-04 amendment held as the reason for EWRAM-first does not
+# exist as a target — and on the codec-free link, where the product lives,
+# the IWRAM arm's 6,176 B sits inside the gate-guaranteed ≥ 30 KiB stack
+# budget (leg 2 measured 864.5 vs 869.5 synth c/sample; "F0 leg 2 as
+# landed"). `ewram` keeps leg 2's main win (−20.7 of the −25.7) at zero stack
+# cost — the arm a hypothetical coexistence build would select; `rom` is the
+# pre-leg-2 tree. Anything else is refused: a typo that silently measures a
+# different arm is the same trap as the `--features ,dsp-counters` draft
+# above, and this knob exists only to tell the arms apart.
+TTS_PLACE ?= iwram
+ifeq ($(TTS_PLACE),)
+TTS_PLACE_feat :=
+else ifeq ($(TTS_PLACE),rom)
+TTS_PLACE_feat :=
+else ifeq ($(TTS_PLACE),ewram)
+TTS_PLACE_feat := ,tts-place-ewram
+else ifeq ($(TTS_PLACE),iwram)
+TTS_PLACE_feat := ,tts-place-iwram
+else
+$(error TTS_PLACE must be rom, ewram or iwram — got '$(TTS_PLACE)')
+endif
 ifeq ($(TTS_BACKEND),stub)
 TTS_FEATURES :=
 else ifeq ($(TTS_DSP_COUNTERS),1)
 # Ladder step 6: the vendored engine's measurement-only cycle counters. Adds a sentence-length sweep
 # and a per-sample/per-frame cost split to the log. Changes no audio — the pinned hash holds either way.
-TTS_FEATURES := --features backend-$(TTS_BACKEND),dsp-counters$(TTS_IWRAM_feat)$(TTS_PROBE_feat)
+TTS_FEATURES := --features backend-$(TTS_BACKEND),dsp-counters$(TTS_IWRAM_feat)$(TTS_PROBE_feat)$(TTS_PLACE_feat)
 else
-TTS_FEATURES := --features backend-$(TTS_BACKEND)$(TTS_IWRAM_feat)$(TTS_PROBE_feat)
+TTS_FEATURES := --features backend-$(TTS_BACKEND)$(TTS_IWRAM_feat)$(TTS_PROBE_feat)$(TTS_PLACE_feat)
 endif
 # The host witness takes the same arm selection as the ROM build, but spelled
 # with --no-default-features so exactly one backend is on (the crate's #303
