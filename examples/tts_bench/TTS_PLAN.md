@@ -76,6 +76,16 @@ flag table, and a malformed rule is a compile error. The corpus probe's reciter 
 703.7 → 676.7, worst span halved; phoneme/fold/hash pins unmoved (a sixth pin covers the
 byte-ingest mapping), Σ-advance byte-identical, the streaming gate stays red on `underflows0`
 alone. See "F0 leg 4 PR A′ as landed".
+**F0 leg 4 PR B landed 2027-01-02**: the allocator row is defined in **cycles, not counts** — timed
+windows at the known construction sites (`SamIncrementalRenderer::new`, with its
+`OutputBuffer::new` prefill sub-window), sum + min/max, printed amortized c/sample and worst-case
+in DMA periods. It reads: prefill ≈ 1.1 c/sample on the corpus arm (0.14 % of the clock), assembly
+remainder ≈ 0, worst prefill burst 9.0 % of a period (an F3b sizing fact) — and the prefill
+falsification caught that **the 128 fill is load-bearing content**: the batch leading-silence trim
+reads it, and changing it reddens the fold pins and the incremental parity pins. Commit 2 therefore
+fires on neither ground; PR B lands as the planned instrument plus a recorded term-negligible
+section. **F0's lever menu is exhausted — the ladder's next step is F3b**, whose zero-underflow
+evidence adjudicates the ~680 c/sample judgment band per the ruling. See "F0 leg 4 PR B as landed".
 **Scope**: All TTS work in this repository — engine integration, audio output, benchmarking, optimization
 
 This is the **single plan of record** for TTS work. It consolidates the threads that were previously scattered across multiple documents.
@@ -370,7 +380,7 @@ Gap C is broken into four focused PRs, each independently reviewable:
   2. **Real-time streaming**: After fixing the above, optimize such that synthesis and playback run concurrently at RTF ≤ 1.0x (criterion 10). The current 1286‰ figure is inflated by log spam; true RTF after cleanup may already be closer to target. If still >1.0x, identify whether the bottleneck is synthesis DSP or the bridge phase (i16→u8 conversion + FEED push) and tune accordingly.
   3. **Clean measurement**: Re-run C2c instrumentation after bug fixes to get a trustworthy RTF figure unaffected by println overhead.
 
-  #### C2.5 follow-ups (ordered; each is its own PR) — R0 closed 2026-12-31; F2/F3a landed; F0 legs 0/1/5 landed, legs 2–4 open; F1 landed 2027-01-01
+  #### C2.5 follow-ups (ordered; each is its own PR) — R0 closed 2026-12-31; F2/F3a/F1 landed; **F0 CONCLUDED 2027-01-02** (legs 0–5, leg 3's harvest, leg 4's PRs A/A′/B — see their rows); next step **F3b**
 
   Tests land before or with every fix — a fix PR whose red test is not in the tree first has been
   asserted, not falsified. Sequence:
@@ -1045,7 +1055,7 @@ named term outside the saturated `mix`). The judgment bar is unmoved: 864.5 ≥
 761 — `SamClock` is still ~14 % short, and the priced fallback stays
 insurance. F0 legs 3–4 own the remaining climb toward ≤ ~600.
 
-#### F0 leg 4 — refined plan (2027-01-01; planned, no code in tree)
+#### F0 leg 4 — refined plan (2027-01-01; all three PRs landed 2027-01-01/02 — see their rows)
 
 The last named-lever set on the F0 menu, refined by a code survey at HEAD (`8fda5e1`) **before any
 optimization code exists** — the same ask-before-building step that killed the bit-LUT (leg 3's
@@ -1427,6 +1437,92 @@ cannot take — a word with no phonemes is its sibling), or `create_transitions`
 on `< 2` phonemes. Until fixed, the bench fixture rule "every whitespace token must contain a
 letter" applies to any new listen text (the ingest ROM's emoji rides inside `“quoted🙂”` for
 exactly this reason).
+
+#### F0 leg 4 PR B as landed — the row reads cycles; the cycles say the lever is pinned content (2027-01-02)
+
+**Landed** (`synth_probe.rs`, one cfg-gated clock pair in `backend_sam_incremental.rs`, two print
+lines in the probe section — **zero production change**; the streaming/sync/walk paths are
+untouched outside `synth-probe` gates):
+
+- The row is the amendment's shape: `note_build_c(total, prefill)` — the whole
+  `SamIncrementalRenderer::new` factory call and its `OutputBuffer::new(16384)` sub-window (agb
+  allocation + the `vec![128; capacity + SLACK]` fill) — as sum **and min/max**, printed as two
+  `ALLOC` lines: counters + `rest` (build − front-end spans − prefill, the assembly share by named
+  subtraction), then amortized c/output-sample beside RATES/CORE with the worst build in DMA
+  periods. Two clock reads **per construction**; the probe's own reads ledger repriced 3 → 5 per
+  build so the instrument still prices itself. Scope limit as amended: agb's `#[global_allocator]`
+  is crate-internal and not wrappable from the bench — this is the known-sites instrument,
+  declared as such; the previous chunk's ~20.5 KiB **free** lands inside a pull window and is
+  therefore not priced by this row (recorded, not claimed away).
+- `rest` doubles as the row's own **nesting-consistency leg**: 10,780 c against a 23.7 M-cycle
+  window on the corpus arm — mis-nested windows would saturate it to 0 or inflate it. On host,
+  `now()` reads 0 and the extremes stay un-entered: the ALLOC terms read *unmeasured*, never a
+  fabricated zero-cost (the fold suite passes on host with every ALLOC term at its floor).
+
+**Measured** — corpus arm of record (deterministic: every figure reproduced bit-identically by a
+second run), 70 builds over 2,029,097 output samples:
+
+| row | value | reading |
+|---|---:|---|
+| build sum / min / max | 23,682,610 / 121,785 / 557,653 c | the front end dominates the build (21.27 M of 23.68 M — already booked) |
+| prefill sum / min / max | 2,406,125 / 34,256 / 34,933 c | uniform per build — a fixed 20,496-B fill + allocation |
+| **rest** | **10,780 c total** | allocator bookkeeping outside the fill: **≈ 0.0 c/sample**, invisible at this resolution |
+| amortized | build ≈ 11.6, **prefill ≈ 1.1**, rest ≈ 0.0 c/sample | prefill is **0.14 % of the 761-c clock** (hello arm: 3.9 — one build over 8,646 samples) |
+| worst build event | 557,653 c = **1.4 periods** | the first-build class (cold carve + first chunk's front end) — joins the F3b sizing facts beside the wrapper tail and the boot prefill |
+| worst prefill alone | 34,933 c = **9.0 % of a period** | the chunk-boundary burst this row exists to see; counted, not optimized |
+
+(The probe's synth-span row reads 679.8 c/sample on this tree against PR A′'s recorded 682.9 —
+the reads-ledger reprice plus layout jitter; per rule 8 neither is quotable product arithmetic,
+F6's quiet-build re-measure is.)
+
+**The prefill falsification — the plan's open question, answered red-handed.** Run independently
+of whether the row fired, as the amendment requires: `vec![128; …]` → `vec![0xA5; …]` (scratch,
+restored with `cp` per PR A's process rule — never with git):
+
+| witness | result |
+|---|---|
+| fold pins (`tts_fifo_fold_host`) | hello + sentence **FAILED** — the sync canon's byte stream moves |
+| incremental parity pins | hello + sentence + corpus **FAILED** — the pinned canon consumes the prefill value on **both** paths |
+| sam-lite host (16 lib + 12 integration) | **green** — no test asserted the fill (the 128 mention is a harvest doc line; the harvest runs on its own `0xEE` sentinel) |
+
+Mechanism read on the mutated tree: the batch path's leading-silence trim (`renderer/mod.rs`,
+"find first non-128 byte") **reads the prefill** — silence detection and buffer fill are the same
+value, and the pinned canon depends on that identity. **Verdict: the 128 fill is load-bearing
+content, not merely cost.**
+
+**Consequence — commit 2 fires on neither ground, by name.** (i) The row amortizes the removable
+work to ≈ 1.1 c/sample with `rest` ≈ 0: the lever is a 34-kcycle fill per chunk boundary, worst 9 %
+of one period. (ii) The fill is pinned semantics, so the only content-preserving variant is a
+buffer that still gets re-filled with 128 per construction — a reuse that would save only the
+alloc/free bookkeeping this row measures at ≈ 0. The `pull_frame` shim stays retired-or-not by its
+own row: it is off this walk by construction (the ROM hot loop and the probe drive
+`pull_frame_fifo`; only the boot scaffold drives the shim), and leg 5's cost-note stands. **This is
+the planned "instrument plus term-negligible" landing**, with the finding the word "negligible"
+would otherwise have hidden — and a named input to **F5**: the trim-parity question now has a
+pinned consumer of the trim/fill identity, so it is a semantics decision, not a benign omission.
+
+**Falsified.** The mutation above is the row's falsification class — a prefill change reddens the
+content pins *while the row stands up as the instrument that can name where the cycles went*. The
+row's own floor legs: the host zero-reads (above), and the `rest` nesting identity (corpus 10,780
+c; hello 154). No placement, clock or seam number moved; sam-lite is untouched by the landed diff
+(the mutation was scratch, restored, `git diff` verified clean against the instrument commit).
+
+**Gates on this tree.** `make tts-probe` both arms `PASS` (corpus drift 0.34 %, ≥ 90 % rule holds,
+both `ALLOC` lines print; figures bit-identical across runs); `make tts-test TTS_BACKEND=sam`
+**120/0** across the roll-up (lib 61, parity 4, hash pins 5, fold 6, phoneme pins 6, streaming
+contracts 11, synthesis 10, witness 17); `make tts-fold-test` 6/6 after restore; `make tts-bench
+TTS_BACKEND=sam` pin `0x405c91519386e5ab`, fold `0x6be2d6f4ff1cb451 MATCH`, `PASS`; streaming arm
+red on `underflows0` **alone** (`underflows=8`, F1's counted regime — the gate turns green only
+after F3b); `make check` clean.
+
+**What this PR is not.** No production-path change (every landed line is `synth-probe`-gated);
+no buffer reuse, no `MaybeUninit`, no allocator hook (the scope limit is stated in the amendment,
+not worked around); no pin moved; no F3b number touched. With PR B, **F0's named-lever menu is
+exhausted**: `mix` at its arithmetic floor, the mixer window store-bound, the reciter at 2.3,
+allocation churn measured and then pinned-as-content. The ≤ ~600 bar was not reached at `SamClock`
+and the ≥ ~700 branch did not fire either — the ~680 reading sits in the band, and per the ruling
+**F3b's zero-underflow evidence adjudicates it**: keep `SamClock` or elect leg 0's named fallback,
+declared before F6's measurement, never after.
 
   - ~~**F1 — ROM-side verdict honesty.**~~ ✅ **LANDED 2027-01-01 — see "F1 as landed" below.**
     Fold every streaming assertion into the run's PASS/FAIL:
@@ -1826,10 +1922,12 @@ typed rule table the PR-A review recorded as its follow-up: one const parser, bu
 table, byte text with a flag table, 0 allocations in the reciter path (reciter 19.0 → 2.3
 c/sample, synth 699.5 → 682.9 = 896 ‰; equivalence witnessed against a frozen pre-migration
 oracle incl. a landed 5k-text fuzz); see "F0 leg 4 PR A′ as landed". **Next F0 move:
-conditional PR B** (its allocator row — **re-shaped 2027-01-02 from counts to timed cycle windows
-at the known construction sites, sum + worst-case in periods; see the PR B amendment in "F0 leg 4 —
-refined plan"** — nothing else, and note A′ removed the reciter's allocations from its baseline,
-shrinking its plausible claim again).
+conditional PR B — LANDED 2027-01-02** (the allocator row, re-shaped from counts to timed cycle
+windows per the amendment above: prefill ≈ 1.1 c/sample amortized, worst burst 9 % of a period,
+and the 128 fill **pinned as content** by falsification — commit 2 fires on neither ground; see
+"F0 leg 4 PR B as landed"). **F0's menu is exhausted; the next ladder step is F3b**, whose
+zero-underflow evidence adjudicates the ~680 c/sample band — keep `SamClock` or elect leg 0's
+named fallback, declared before F6, never after).
 10. **C3: Validate acceptance criteria on hardware** — criteria 1, 2, 5, 7, 8, 9, 10.
 11. **C4: Suspend/resume API** (criterion 3) — after C1–C3 are solid.
 
