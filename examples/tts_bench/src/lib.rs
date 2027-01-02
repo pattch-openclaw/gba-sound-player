@@ -367,6 +367,12 @@ pub mod fifo_witness;
 #[cfg(all(feature = "clock-fallback-experiment", not(target_arch = "arm")))]
 pub mod clock_fallback;
 
+// F4-scout (TTS_PLAN.md): pure helpers that classify the canon-vs-driven gap
+// and reconstruct the ROM's dip count as evenly spaced zero periods. Host-only
+// like the preview bin it exists for; it witnesses nothing and pins nothing.
+#[cfg(all(feature = "delivered-preview", not(target_arch = "arm")))]
+pub mod stream_preview;
+
 // F0 leg 1, the on-target synthesis phase probes (TTS_PLAN.md). Feature-gated
 // diagnostics only — no shipped or gated artifact enables `synth-probe`, the
 // same discipline as the album player's `stack-probe`. Compiles on host so the

@@ -77,6 +77,17 @@ required-features = ["clock-fallback-experiment"]
 test = false
 bench = false
 
+# F4-scout (TTS_PLAN.md): the streaming-delivered preview — driven-stream WAV,
+# reconstructed-dip WAV, and the canon-vs-driven gap report. Same discipline
+# as the two host bins above: `required-features` keeps it out of every ROM
+# build and `make tts-delivered-preview` is its only caller.
+[[bin]]
+name = "tts-delivered-preview"
+path = "src/bin/tts-delivered-preview.rs"
+required-features = ["delivered-preview"]
+test = false
+bench = false
+
 # Standalone workspace: this crate plus the vendored engine (step 1 of
 # LADDER-GLOTTIS-INTEGRATION.md). Config is INHERITED from the repo root — do
 # NOT add a local .cargo/config.toml (see the header comment).
@@ -120,6 +131,12 @@ fifo-witness = ["backend-sam"]
 # `required-features` keeps the bin out of every ROM build. It moves no clock
 # and re-pins nothing; it makes listening material.
 clock-fallback-experiment = ["backend-sam"]
+
+# F4-scout (TTS_PLAN.md): the streaming-delivered preview. Host-only like the
+# two above; rides the streaming backend's real drive and reuses leg 0's WAV
+# writer. Makes listening material and a gap report; witnesses nothing, pins
+# nothing — F4 lands the real concurrent witness with recorded pins.
+delivered-preview = ["backend-sam-streaming", "clock-fallback-experiment"]
 
 # F0 leg 1 (TTS_PLAN.md): the on-target synthesis phase probe. A diagnostic
 # ROM arm — the probe section replaces the streaming *playback* section and
