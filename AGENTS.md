@@ -381,9 +381,12 @@ See `examples/tts_bench/findings/FINDINGS-IWRAM-PLACEMENT.md` for measured resul
   `tts_stream_fold_host` — per-push; the streaming ROM folds the bytes its
   ring accepted and carries `fold … MATCH` in its verdict — hello, smoke and
   the **full corpus** all `PASS`, the corpus canon including the 19 over-ring
-  words the sync shape refuses). **Next steps**: F5 (leading-silence trim
-  parity — the 3-byte lead is pinned inside the streaming canon and moves
-  with it), F6 (the quiet-build RTF of record + the 266-token *audible*
+  words the sync shape refuses). **F5 RULED 2027-01-02** — the batch leading-silence
+  trim stays deliberately absent for streaming (listener ruling: the streaming
+  audio is already correct and adequate; the silent head — "Hello" 3 bytes —
+  is part of the pinned streaming canon, and moving it is a same-PR fold-pin
+  re-baseline; record-only, see `TTS_PLAN.md`'s F5 row). **Next steps**: F6
+  (the quiet-build RTF of record + the 266-token *audible*
   corpus witness), C3 (the listener on mGBA + cart: criteria 1/2/5/7/8/9/10 —
   the streaming arms' intelligibility verdict is C3's, not the ledger's), C4
   (listener-facing suspend/resume), the deferred mono-by-construction ruling,
