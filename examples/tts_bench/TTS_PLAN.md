@@ -1379,6 +1379,14 @@ TTS_BACKEND=sam` — pin `0x405c91519386e5ab`, fold `0x6be2d6f4ff1cb451 MATCH`, 
 arm red on `underflows0` **alone** (hello 8 vs the PR-A 7 — the ruled red, dip shape unchanged
 in kind; nothing reached zero, F1's tripwire not tripped); `make check` clean.
 
+**By ear (2027-01-01, the listener, on `make tts-listen-matrix`).** The four-track milestone
+matrix — sync and streaming × Hello and smoke — is *the* listening check for a landing like
+this (AGENTS.md now says so explicitly; the sentence/corpus/ingest fixtures built during this
+PR's prep, including the ingest A/B that folded `0x3da5bb6fba79ba1e MATCH` on both trees, are
+extra evidence, not the matrix). Verdict: **the sync arms show no regression; the streaming
+arms' audio is not completely intelligible yet** — precisely the ruled regime (C3 owns
+intelligibility), not a movement from this PR.
+
 **What this PR is not.** No hash map on the rule scan (the ruled-out shape; a const-built table
 over known data is what the plan allowed and PR A priced). No placement act, no clock move, no
 seam number moved. No PR B items: the allocator row is still un-instrumented — but the reciter
