@@ -361,6 +361,16 @@ pub mod voice_config;
 #[cfg(all(feature = "backend-sam", not(target_arch = "arm")))]
 pub mod fifo_witness;
 
+// The F4 streaming fold witness (TTS_PLAN.md): the concurrent canon — drive
+// the real GenericTtsBackend byte path and fold the bytes it hands over. The
+// same host-only rule as fifo_witness: the ROM folds its accepted push bytes
+// inline and compares against the injected value; nothing inside the artifact
+// under test computes the expectation. Built under plain `backend-sam` (the
+// drive needs generic_backend + the SAM incremental bridge, not the ROM-side
+// streaming plumbing), which is what lets the per-push fold gate collect it.
+#[cfg(all(feature = "backend-sam", not(target_arch = "arm")))]
+pub mod stream_witness;
+
 // F0 leg 0, the slower-clock fallback experiment (TTS_PLAN.md): host-only for
 // the same reason as fifo_witness — it renders listening artifacts beside the
 // engine, never inside the artifact under test.

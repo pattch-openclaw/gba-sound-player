@@ -33,6 +33,20 @@ criteria 1, 2, 5, 8 (and 6/10 as measured on ROM) are **unmeasurable** until the
 acceptance (F1's ruling) keeps criterion 5's claim honest afterwards. The freeze fix and the dip
 fix precede F3b's numbers and every C3 judgment; F4's witness grows the wrapper≡engine-direct leg.
 
+**2027-01-02, later the same day — the state after #395 and F4.** The paragraph above is history: the freeze fix and
+the pacing fix landed together (#395 — the streamed voiced path no longer freezes, and both
+fixtures read `underflows=0`), and **F4 landed the concurrent witness** (`TTS_PLAN.md` → "F4 as
+landed"): the whole-text streaming fold is pinned host-side (hello / sentence / smoke / the full
+two-paragraph corpus, 2,173,842 bytes with the 19 over-ring tokens included) and the streaming
+ROM folds the bytes its ring accepted and carries `fold … MATCH` inside its own verdict — hello,
+smoke and the corpus all `PASS` with all seven ledger terms green on mGBA. Criteria 1, 2, 5, 8
+are therefore **measurable again and awaiting the C3 listening pass** (mGBA + cartridge, the F6
+witness ROM), criterion 6's concurrent identity is now witnessed on ROM as well as host,
+criterion 3 remains C4's, and the remaining named debts are **F5** (the 3-byte untrimmed lead,
+pinned inside the streaming canon until F5 decides), **F6** (the quiet-build RTF figure; the
+corpus ROM leg is now fold-witnessed and dip-free, so F6 measures rather than discovers) and
+**C3/C4**.
+
 ## Goal
 
 Implement a **sample-level concurrent TTS synthesis engine** that enables true streaming synthesis where audio is generated incrementally at the sample/frame level, not at word or sentence boundaries. This enables novel-length audiobook playback with constant memory footprint and granular suspend/resume capability.
