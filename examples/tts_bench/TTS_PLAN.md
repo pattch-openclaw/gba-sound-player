@@ -1695,6 +1695,161 @@ wrapper-freeze leg becomes one of its terms.
     `PASS — backend=sam-streaming` unconditionally; #369 demonstrated the consequence — its own
     findings said Test 3 FAIL while the log said PASS and the Make target went green.
 
+#### F4 fix as landed — the drain-shift is retired; the wrapper carries bytes through `drain` (2027-01-02)
+
+**The fix** (branch `fix/tts-drain-ready-freeze`, red-first): `SamIncrementalRenderer` no longer
+mutates sam-lite's `OutputBuffer` write head mid-stream. `drain_ready` now refills a wrapper-owned
+carry (`pending`/`pending_at`) only through the engine's sanctioned `OutputBuffer::drain()` (the
+whole triple reset the drain-and-retry contract prescribes), and `is_finished()` is honest for the
+backend above it: **engine finished AND carry spent** — which is the tail fix; `generic_backend`
+nulls only an exhausted renderer, and nothing above it changed. `reset()` clears the carry too
+(latent recorded, not fixed: `set_written_samples(0)` leaves `old_timetable_index` stale where
+`drain()` zeroes it — `reset` is off the streaming path). sam-lite carries a doc-comment edit only;
+the sync fold pins are untouched.
+
+**Red-first, byte for byte (the new `tests/tts_wrapper_canon_host.rs`, the one new artifact — the
+wrapper≡canon leg of record, driven at 64 and 512 against engine-direct canon):** against pre-fix
+`main`, both fixtures diverged at FIFO byte **1,161** (= 1,158 payload + the 3-byte F5 lead — the
+scout's aligned-prefix number exactly), the wrapper stuck at **7,494 × 0xD0** from offset 1,152
+(hello; 24,198 for smoke) with driven lengths **8,646 / 46,903** — the scout's `ring_pushed` values,
+reproduced in a host test with no emulator. Both pull sizes, same byte: the freeze never depended
+on the pull size.
+
+**Named mechanism, from its own A/B (scratch, reverted).** Instrumenting the pre-fix loop:
+the **first** partial drain of "Hello" already truncates a live `rem = 14` (available 1,157 at
+stream byte 0) — the unvoiced pages tolerate the re-anchor, the voiced `ary` write-ahead does not,
+and the stall opens at 1,152. Discriminator: keep the `copy_within` shift, **preserve `rem`**
+across it — the drive reaches the full **9,245** bytes (canon + lead) and the 7,494-byte run
+collapses to 28. So **truncation of the sub-sample carry alone** (the setter's forced `rem = 0`, a
+rewind of the head by `rem/50` samples into bytes the write-ahead windows then re-lay over) is the
+named cause; whole-sample re-anchoring with the phase intact does not stall. Caveat recorded
+honestly: shift-with-preserved-rem is **not lossless** either (residual 28-byte run at the onset —
+canon's longest is 16), so only the carry-buffer shape is byte-exact, which is what landed.
+
+**Post-fix gap numbers (`make tts-delivered-preview`).** hello: `driven 9245` = canon `9242` + the
+3-byte F5 lead; `common prefix=9242 tail missing=0 interior mismatches=0` —
+**`verdict: PURE TAIL DROP` with 0 samples lost**; the −599 tail is gone. smoke: driven **49,475
+≡ engine-direct per-chunk canon byte-for-byte** (leg A, both pulls) — zero loss against the
+concurrent canon; the preview still prints `INTERIOR DIVERGENCE` past 15,871 against its **batch
+`speak()`** control, which is the instrument's own named chunk-seam prosody difference (chunked
+drive vs one whole-sentence render), not a loss site — it predates the freeze and the freeze had
+been masking it. The F5 3-byte lead stands as the only remaining named gap; trimming it is F5's,
+not this PR's. Persisted listening set: `examples/tts_bench/target/delivered-preview/` —
+`canon-hello/streamed-hello/streamed-hello-dips-8/streamed-dips-39` (+ the smoke pair under the
+plain names).
+
+**Gates.** The four new legs green; `make tts-test TTS_BACKEND=sam` **124/0** (was 120/0; +4 is
+this file); `make tts-fold-test` 6/6 (hello pin `0x6be2d6f4ff1cb451` untouched); `make
+tts-test-streaming` 11/11; `make check` clean; `make tts-probe-rom` builds — the synth-probe arm
+still binds `(n, shifted)`, whose meaning is now "residue in the wrapper's carry" (diagnostic
+prints, never pins). The driven folds recorded from the fixed tree: hello `0xff3e513d998587cf`,
+smoke `0xdae50b83c04cb055` (recorded facts, not pins — the equivalence leg is the witness).
+
+**Expected drift (record, do not retune):** the fix changes the producer's rhythm (whole-buffer
+fills replace one-unit fills), and the stream it produces is real voiced audio for the first time.
+The matrix ledger numbers — hello `underflows=8`, smoke `underflows=39`, `ring_pushed` counts, and
+the F3b sizing inputs derived from them — are pre-fix facts and **must be re-measured on the fixed
+drive before F3b tunes against them**. The streaming gate's ruled-red `underflows0=[FAIL]` term
+stays red until F3b buys the dips out; this PR changes no seam, pacing, priming or clock number.
+
+**ROM re-measurement — Milestone A close (2027-01-02, branch `fix/tts-rom-tail-loss`).** The
+re-measurement above, and with it the ROM-side tail-loss close that Milestone A was opened for.
+**The scout's `ring_pushed=8646` red is pre-fix by name and does not reproduce on the fixed ROM:**
+a stale pre-fix `tts-bench.gba` (mtime 2027-01-02 03:34, before the fix's 05:41 commit) run on the
+same runner reproduces the planned red exactly (`8646 samples in 35 pulls (1 zero), stopped on:
+finished`; `ring_pushed=8646 … underflows=8 served=24`), while a fresh
+`make tts-bench TTS_BACKEND=sam-streaming TTS_SAM_TEXT=Hello` ROM reads `9245 samples in 38 pulls
+(1 zero)` and a drain ledger `produced=8733 pushed=8733 dropped=0 ring_pushed=9245 consumed=9245
+ready=0 underflows=7 served=25 ended=tail drained=yes` — the full driven total (canon 9,242 + the
+3-byte F5 lead), the −599 tail gone, every `terms:` law green except the ruled-red `underflows0`
+F3b owns; identical across three runner invocations, and a cold rebuild
+(`rm -rf target/thumbv4t-gba/release`) produced a byte-identical ROM (`sha256 328b5002…`). The
+ROM production-side discriminators the milestone planned (head trace, allocator-churn A/B) were
+therefore never needed: the loss was the drain-shift carry truncation named above, not an
+overshoot or a heap victim. Smoke streaming on this tree: `produced=48963 pushed=48963
+dropped=0 ring_pushed=49475 consumed=49475 underflows=61 served=157` — the ROM delivers the
+engine-direct per-chunk canon length the equivalence leg records for smoke; the first walk's
+`16384 … stopped on: ring full` row is that walk's own consumerless ring ceiling, not a loss.
+**Fresh F3b inputs replacing the pre-fix matrix rows: hello `underflows=7 served=25`, smoke
+`underflows=61 served=157`.** The sync arm is unchanged: `TTS_BACKEND=sam` PASSes with `9242
+samples, hash=0x405c91519386e5ab` and fold `0x6be2d6f4ff1cb451 MATCH`. Host gates re-ran green on
+this check: fold 6/6, `tts-test TTS_BACKEND=sam` 124/0, streaming 11/0, `tts_wrapper_canon_host`
+4/4, `make check` clean, and the preview `driven 9245 … tail missing=0` verdict **PURE TAIL DROP
+with 0 samples lost**. The remaining named streaming gaps are exactly the ruled-red dips (F3b)
+and the 3-byte F5 lead (F5); no ROM-side tail loss remains on either fixture, and this milestone
+required no code change.
+
+#### F3b as landed — the producer is paced by synthesis; the ring primes to a 3/4 cushion (2027-01-02)
+
+**The cause was the commit cadence, not the engine.** The streaming producer loop ended every
+pull with an unconditional `gfx.frame().commit()` (`main.rs`:1707 on `e375fab`), and agb 0.25.0's
+`commit` ends in `wait_for_vblank` (`agb-0.25.0/src/display/mod.rs:314-317`) — so the loop's
+throughput was one pull per video frame: **256 B × 60 Hz = 15.3 KB/s against the DMA's 22.05 KB/s
+drain**, a 30 % structural deficit while RTF 0.50–0.72 left the CPU 28–50 % idle. The pull's
+256-B size is `generic_backend::pull_bytes`' own early stop (`total_rendered >= out.len()/2`).
+The ring therefore oscillated 0↔256 B (measured `max_feed_ready` 768/917) and every Timer1 IRQ
+finding less than a chunk zero-filled and counted. Compounding it, the prime loop primed exactly
+one CHUNK (`main.rs`:1582) and `prime()` hands the DMA exactly that chunk (slot A), so the ring
+stood at **0 B at arm** — even period 1 had no margin.
+
+**The fix is two lines of shape, no engine, no seam, no pin.** **L1:** delete the unconditional
+per-pull commit; the loop is synthesis-paced, and the yields that remain are where the contract
+needs them — the `Some(0)` park, the seam's paced push on a full ring (one commit per yield), and
+the drain loop. The feeder is the Timer1 ISR and needs no cooperation; the terminal commit loop at
+the end of `main` keeps the screen live. **L2:** prime to `PRIME_TARGET = RING_SAMPLES * 3 / 4`
+(= 12,288 B = 24 periods ≈ **0.56 s of drain** at 22,046 B/s), with `source.is_finished()` — which
+`generic_backend` gates on a fully drained wrapper — breaking the loop so a short stream primes
+whole. **K rationale:** 0.56 s of cushion is more than twice the longest production synthesis
+burst measured pre-F3b (the per-chunk renderer restart, 4.02 Mc ≈ 0.24 s, smoke), and the
+remaining quarter (4,096 B) keeps the priming loop inside the ring at its worst
+(12,287 + 512 = 12,799 < 16,384) — the prime-refusal FAIL arm stays a broken-ring witness, never
+a steady state. A stream shorter than K (hello, 9,245 B) primes **whole** and arms only once
+synthesis has finished: its counted window is empty by construction.
+
+**Ledgers red → green (both fixtures, this tree).** hello: `underflows=7 served=25
+max_feed_ready=768` → **`underflows=0 served=18`**, 0 samples pushed in 0 producer pulls (all
+9,245 B primed pre-arm), `ended=tail drained=yes`, all seven terms `PASS`, exit 0.
+`max_feed_ready=0` on the green run is shape, not regression: that counter is sampled only in the
+producer loop, which now runs zero iterations — the drain ledger (`ring_pushed=9245
+consumed=9245`) carries the bytes. smoke: `underflows=61 served=157 max_feed_ready=917` →
+**`underflows=0 served=96`** (49,475 B = 96.6 periods; the 61 zero-fill padding periods are
+exactly what vanished), `max_feed_ready=16,277/16,384`, `dropped=0`, all terms `PASS`, exit 0.
+The cross-law is exact on both arms (12,288 + 37,187 = 49,475; 9,245 + 0 = 9,245). Falsifier
+checked: `served` fell to the utterance's own period count on both fixtures — the zero is real,
+not a ledger artifact. **L1-alone on hello already read `underflows=0 served=18 max_feed_ready=7,709`**
+— the startup dips the plan predicted never appeared, because the synthesis-paced producer
+(~46 KB/s) outruns the drain before the first IRQ; L2 is still what makes the margin structural
+(a whole-utterance prime on short streams, 24 periods of cushion on long ones) rather than a race
+renewed every period.
+
+**Honesty of the zero.** `git diff examples/tts_bench/src/seam.rs` is empty at this commit: the
+starve arm still zero-fills, re-arms and **counts** (`Starved && !producer_done`), and
+starve-after-producer-done is the ruled legitimate chain end. `producer_done` is set only after
+every byte this run will produce has been handed over (bridge law `pushed + dropped == produced`
+with `dropped = 0`, cross-law exact). hello cannot mask a dip — there is no producer-live window
+at all after arm. smoke keeps the counted window open across 37,187/49,475 = 75 % of the stream
+after arming with 12,288 B, and its ring reaching 16,277/16,384 proves the paced-push
+suspend/resume arm exercised with the give-up (`Dropped`) arm never firing.
+
+**Doc correction (the seam file stays byte-identical by rule).** `seam.rs`:108's
+"shortfall regime (hello 7, sentence 23)" was stale twice over: Milestone A re-measured the smoke
+fixture at **61**, and F3b closes both to **0**. The correction lives here, not in the seam.
+`probe.rs`:478's wrapper-ring comment now reads 8,192 **bytes** (it always was — `ByteRing` counts
+bytes), and the verdict comment (`main.rs`, the ruled acceptance term) is past-tense with the
+measured reds (7 / 61).
+
+**Gates.** Both ROM fixtures exit 0 with `verdict PASS` shapes above; `make tts-fold-test` 6/0
+(sync pins untouched — hello fold `0x6be2d6f4ff1cb451` green); `make tts-test TTS_BACKEND=sam`
+**124/0**; `make tts-test-streaming` **11/0** including the loss leg
+(`full_ring_dead_consumer_reports_loss_never_books_it`); `make check` clean; `make
+tts-delivered-preview` unchanged: driven **9245**, `tail missing=0`, **PURE TAIL DROP**.
+No fallback-ladder rung was needed (no residual dip on either fixture; no chunk-boundary
+clustering observed). **Per the F0 leg-4 ruling this evidence adjudicates the clock band: zero
+underflows at `SamClock` with RTF 0.50–0.72 leaves headroom in the product shape — `SamClock`
+stands, the leg-0 fallback stays insurance.** Remaining named streaming gaps after F3b: the
+3-byte F5 lead (F5's), and the listener's ear at C3 — this PR buys silence-free timing, not an
+intelligibility verdict.
+
 #### F1 as landed — 2027-01-01 (the ruled zero-underflow; the streaming gate lands red on `main`)
 
 **The ruling (user, 2027-01-01, option (c) of three).** `underflows == 0` is an acceptance term,

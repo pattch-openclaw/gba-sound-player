@@ -1578,8 +1578,29 @@ mod rom {
                 // fact and not a hope. A refusal here names a broken ring:
                 // the ring was just reset and no consumer is live, so
                 // capacity cannot legitimately be short — fail the run.
+                //
+                // F3b: prime to a cushion, not one chunk. prime() hands the DMA
+                // exactly one CHUNK (slot A), so at arm the ring alone carries
+                // the producer-vs-drain race: a feeder IRQ that finds less than
+                // a chunk is a counted dip. K = 3/4 of the ring = 12,288 B = 24
+                // periods ≈ 0.56 s of drain at the 22,046 B/s clock — comfortably
+                // past the longest production synthesis burst measured pre-F3b
+                // (the per-chunk renderer restart: 4.02 Mc ≈ 0.24 s, smoke). The
+                // remaining quarter (4,096 B) is paced-push headroom: the loop
+                // can end at worst with 12,287 + 512 = 12,799 B ready — inside
+                // the ring, so the refusal FAIL arm below stays a broken-ring
+                // witness and never a steady state. A stream shorter than K
+                // (hello: 9,245 B) primes whole and arms only once synthesis has
+                // finished — its counted window is empty by construction.
+                const PRIME_TARGET: usize = RING_SAMPLES * 3 / 4;
                 let mut primed = 0usize;
-                while primed < CHUNK {
+                while primed < PRIME_TARGET {
+                    // `is_finished` here means every produced byte has left the
+                    // source (generic_backend gates it on an empty ring), so a
+                    // break on it cannot strand a byte outside the FEED ring.
+                    if source.is_finished() {
+                        break;
+                    }
                     let n = match source.pull_frame_fifo(&mut fifo_staging) {
                         Some(0) | None => break,
                         Some(n) => n,
@@ -1703,8 +1724,20 @@ mod rom {
                         }
 
                         pulls += 1;
-                        // Yield between pulls to let ISR service DMA periods.
-                        gfx.frame().commit();
+                        // F3b: deliberately no commit here. agb's `commit` ends
+                        // in `wait_for_vblank` (agb 0.25.0 display/mod.rs:314-
+                        // 317), so a per-pull commit pinned this loop at one
+                        // 256-byte pull per video frame — 256 B × 60 Hz =
+                        // 15.3 KB/s against the DMA's 22.05 KB/s drain, a
+                        // structural deficit no engine speed can out-run (the
+                        // pre-F3b reds: hello 7 dips/25 served, smoke 61/157,
+                        // the ring pinned at 0-256 B). The loop is synthesis-
+                        // paced now. The yields that remain are where the
+                        // contract needs them: the Some(0) park above, the
+                        // seam's paced push when the ring refuses (one commit
+                        // per yield), and the drain loop below. The feeder is
+                        // the Timer1 ISR and needs no cooperation; the terminal
+                        // commit loop at section end keeps the screen live.
                     }
 
                     // F3a wiring, streaming shape: the producer is done —
@@ -1810,11 +1843,13 @@ mod rom {
                     // never booked; the run ends only on producer-done with
                     // the ring emptied inside the leash. `underflows == 0` is
                     // the ruled acceptance term (user ruling 2027-01-01,
-                    // option (c) — zero, not a bound): the streaming gate
-                    // stays RED at hello=7 / sentence=23 until F0 buys the
-                    // cycle margin and F3b sizes the seam to keep the ring
-                    // primed. A run that dipped into silence can never read
-                    // PASS. F3b owns re-ruling this constant, by name.
+                    // option (c) — zero, not a bound). Pre-F3b this gate ran
+                    // RED at hello=7 dips / sentence=61 (the "sentence=23"
+                    // once quoted here was stale — re-measured on the
+                    // Milestone-A burst shape); F3b closed it by pacing the
+                    // producer by synthesis and priming the ring to a
+                    // cushion (TTS_PLAN.md), no engine change. A run that
+                    // dips into silence can still never read PASS.
                     let law_bridge = bridge.pushed + bridge.dropped == bridge.produced;
                     let law_ring = ring_pushed == ring_consumed + ring_ready;
                     let law_cross = primed + bridge.pushed == ring_pushed;

@@ -473,7 +473,7 @@ impl Backend for SamStreamingBackend {
         // We capture the voice config in a closure-like wrapper via a static
         // helper that reads the bake-time defaults.
         crate::generic_backend::GenericTtsBackend::new(
-            8192, // ring capacity: 16 KiB = 8192 i16 samples
+            8192, // ring capacity: 8,192 BYTES (ByteRing counts bytes, not samples)
             sam_streaming_renderer_factory,
         )
     }
