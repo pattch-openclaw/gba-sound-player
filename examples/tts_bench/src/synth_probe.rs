@@ -273,6 +273,19 @@ pub struct Snapshot {
     /// Probed calls that rendered nothing (finished / buffer-full): the
     /// per-call clock-read overhead denominator's honest companion.
     pub skipped_units: u32,
+    /// F0 leg 4 PR B (TTS_PLAN.md): the **construction** window of
+    /// `SamIncrementalRenderer::new` (whole front end included — subtracted
+    /// at print time) and its `OutputBuffer::new(16384)` sub-window (the
+    /// allocation + 128-prefill), as sums *and* extremes. The sum amortizes
+    /// to c/sample beside every other F0 number; the max is the chunk-
+    /// boundary burst in periods — F1's zero-underflow acceptance is a
+    /// max-cost property, so the row carries both, per the PR B amendment.
+    pub build_c: u32,
+    pub build_min_c: u32,
+    pub build_max_c: u32,
+    pub prefill_c: u32,
+    pub prefill_min_c: u32,
+    pub prefill_max_c: u32,
 }
 
 static RECITER_CYC: Counter = Counter::new();
@@ -301,6 +314,14 @@ static FILL_C: Counter = Counter::new();
 static WRAP_EXT: Extremum = Extremum::new();
 static WRAP_N: Counter = Counter::new();
 static SKIPPED_UNITS: Counter = Counter::new();
+/// F0 leg 4 PR B: construction-window sums and extremes, one note per
+/// renderer built. Zero-length observations (a host run, whose `now()` is
+/// pinned to 0) never enter an `Extremum` — the row reads *unmeasured*,
+/// never "builds cost 0 cycles".
+static BUILD_C: Counter = Counter::new();
+static BUILD_EXT: Extremum = Extremum::new();
+static PREFILL_C: Counter = Counter::new();
+static PREFILL_EXT: Extremum = Extremum::new();
 
 /// A min/max pair over u32 observations, stored like `Counter` (a `Cell` on
 /// ARM where only the main context touches it, atomics on host tests).
@@ -409,6 +430,30 @@ pub fn note_front_end(reciter: u32, parse: u32, prepare: u32) {
     add(&PARSE_CYC, parse);
     add(&PREPARE_CYC, prepare);
     add(&RENDERERS_BUILT, 1);
+}
+
+/// Record one `SamIncrementalRenderer::new` construction: `total` is the
+/// entry→exit window of the whole factory call (front-end spans included —
+/// the printed row subtracts them by named subtraction, DERIVED's shape),
+/// `prefill` is the `OutputBuffer::new` sub-window inside it (allocation +
+/// the `vec![128; capacity + SLACK]` fill). Two clock reads **per
+/// construction** (≈ one per 30 k output samples on the corpus arm) —
+/// nothing per call or per sample, so rule 8 holds.
+///
+/// Scope honesty (the PR B amendment, TTS_PLAN.md): agb installs its
+/// `#[global_allocator]` inside the crate and it is not wrappable from the
+/// bench, so this row prices the **known** construction sites of the SAM
+/// production walk — it cannot discover unknown churn. What it can do is
+/// price the churn the plan says is "probably small" and settle whether
+/// PR B's commit 2 fires, in cycles on the same 761-c clock every other F0
+/// number is judged on.
+pub fn note_build_c(total: u32, prefill: u32) {
+    add(&BUILD_C, total);
+    add(&PREFILL_C, prefill);
+    if total > 0 {
+        BUILD_EXT.note(total);
+        PREFILL_EXT.note(prefill);
+    }
 }
 
 /// Per-renderer-instance accumulators — plain fields, **no MMIO and no atomic
@@ -579,6 +624,16 @@ pub fn snapshot() -> Snapshot {
         wrap_max_c: WRAP_EXT.hi(),
         wrap_n: WRAP_N.get(),
         skipped_units: SKIPPED_UNITS.get(),
+        build_c: BUILD_C.get(),
+        build_min_c: if BUILD_C.get() > 0 { BUILD_EXT.lo() } else { 0 },
+        build_max_c: BUILD_EXT.hi(),
+        prefill_c: PREFILL_C.get(),
+        prefill_min_c: if PREFILL_C.get() > 0 {
+            PREFILL_EXT.lo()
+        } else {
+            0
+        },
+        prefill_max_c: PREFILL_EXT.hi(),
     }
 }
 
@@ -608,10 +663,14 @@ pub fn reset() {
         &FILL_C,
         &WRAP_N,
         &SKIPPED_UNITS,
+        &BUILD_C,
+        &PREFILL_C,
     ] {
         slot.zero();
     }
     WRAP_EXT.zero();
+    BUILD_EXT.zero();
+    PREFILL_EXT.zero();
 }
 
 #[cfg(test)]

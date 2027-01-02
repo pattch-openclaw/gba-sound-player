@@ -82,7 +82,22 @@ impl SamIncrementalRenderer {
         let renderer = IncrementalSamRenderer::new(prepared_frames, speed);
 
         // Create output buffer (large enough for most chunks)
+        // F0 leg 4 PR B: the prefill sub-window — agb-allocator call plus
+        // the `vec![128; 16384 + SLACK]` fill. One clock pair per build
+        // (rule 8: nothing here is per call or per sample).
+        #[cfg(feature = "synth-probe")]
+        let ba = crate::synth_probe::now();
         let output_buffer = OutputBuffer::new(16384);
+        #[cfg(feature = "synth-probe")]
+        {
+            let bb = crate::synth_probe::now();
+            // The total covers the whole factory call from `fe0`: front end
+            // + renderer assembly + prefill. Printed by named subtraction.
+            crate::synth_probe::note_build_c(
+                crate::synth_probe::delta(fe0, bb),
+                crate::synth_probe::delta(ba, bb),
+            );
+        }
 
         Ok(Self {
             renderer,

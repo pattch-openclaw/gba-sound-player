@@ -2407,11 +2407,57 @@ mod rom {
             let frontend = u64::from(snap.reciter_cyc)
                 + u64::from(snap.parse_cyc)
                 + u64::from(snap.prepare_cyc);
+            // F0 leg 4 PR B — the allocator row, in cycles (TTS_PLAN.md's
+            // PR B amendment). Renderer construction is where the SAM arm
+            // allocates on the production walk: per chunk the front-end
+            // `Vec`s (inside the spans above), the `IncrementalSamRenderer`
+            // assembly, and `OutputBuffer::new(16384)` + the 128-prefill
+            // (the sub-window); the previous chunk's ~20.5 KB free happens
+            // just before, inside a pull window. Sums amortize against the
+            // same denominator RATES/CORE use; the max is the chunk-boundary
+            // burst in periods, because F1's zero-underflow acceptance is a
+            // max-cost property — an average can read ~0 while the boundary
+            // still dips. `rest` is what the build window holds beyond the
+            // front-end spans and the prefill sub-window, by named
+            // subtraction — the assembly/allocator bookkeeping share.
+            let period_c =
+                u64::from(tts_bench::rate::period_cycles_of::<tts_bench::SelectedClock>());
+            let build_rest = u64::from(snap.build_c)
+                .saturating_sub(frontend)
+                .saturating_sub(u64::from(snap.prefill_c));
+            agb::println!(
+                "[tts-bench] synth-probe: ALLOC builds={} build(sum/min/max)={}/{}/{} prefill(sum/min/max)={}/{}/{} rest={}",
+                snap.renderers_built,
+                snap.build_c,
+                snap.build_min_c,
+                snap.build_max_c,
+                snap.prefill_c,
+                snap.prefill_min_c,
+                snap.prefill_max_c,
+                build_rest
+            );
+            let br = tenth(u64::from(snap.build_c), out_n);
+            let pr = tenth(u64::from(snap.prefill_c), out_n);
+            let rr = tenth(build_rest, out_n);
+            let wp = tenth(u64::from(snap.build_max_c), period_c.max(1));
+            agb::println!(
+                "[tts-bench] synth-probe: ALLOC c/out-smp build≈{}.{} prefill≈{}.{} rest≈{}.{} | worst build {} c = {}.{} periods",
+                br.0,
+                br.1,
+                pr.0,
+                pr.1,
+                rr.0,
+                rr.1,
+                snap.build_max_c,
+                wp.0,
+                wp.1
+            );
             let widen_est = u64::from(snap.widened_samples) * cal_widen.0 / CAL_BATCH as u64;
             let shift_est = u64::from(snap.shifted_samples) * cal_shift.0 / CAL_BATCH as u64;
             let ring_est = u64::from(snap.rendered_samples) * cal_ring.0 / CAL_BATCH as u64;
             let probe_reads = 2 * (u64::from(pulls) + u64::from(batches) + u64::from(periods))
-                + 3 * u64::from(snap.renderers_built)
+                // PR B adds one clock pair per construction (ba/bb).
+                + 5 * u64::from(snap.renderers_built)
                 + core_reads;
             let reads_est = probe_reads * cal_read;
             let render_est = (cyc_synth as i64
