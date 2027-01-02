@@ -1752,6 +1752,33 @@ the F3b sizing inputs derived from them — are pre-fix facts and **must be re-m
 drive before F3b tunes against them**. The streaming gate's ruled-red `underflows0=[FAIL]` term
 stays red until F3b buys the dips out; this PR changes no seam, pacing, priming or clock number.
 
+**ROM re-measurement — Milestone A close (2027-01-02, branch `fix/tts-rom-tail-loss`).** The
+re-measurement above, and with it the ROM-side tail-loss close that Milestone A was opened for.
+**The scout's `ring_pushed=8646` red is pre-fix by name and does not reproduce on the fixed ROM:**
+a stale pre-fix `tts-bench.gba` (mtime 2027-01-02 03:34, before the fix's 05:41 commit) run on the
+same runner reproduces the planned red exactly (`8646 samples in 35 pulls (1 zero), stopped on:
+finished`; `ring_pushed=8646 … underflows=8 served=24`), while a fresh
+`make tts-bench TTS_BACKEND=sam-streaming TTS_SAM_TEXT=Hello` ROM reads `9245 samples in 38 pulls
+(1 zero)` and a drain ledger `produced=8733 pushed=8733 dropped=0 ring_pushed=9245 consumed=9245
+ready=0 underflows=7 served=25 ended=tail drained=yes` — the full driven total (canon 9,242 + the
+3-byte F5 lead), the −599 tail gone, every `terms:` law green except the ruled-red `underflows0`
+F3b owns; identical across three runner invocations, and a cold rebuild
+(`rm -rf target/thumbv4t-gba/release`) produced a byte-identical ROM (`sha256 328b5002…`). The
+ROM production-side discriminators the milestone planned (head trace, allocator-churn A/B) were
+therefore never needed: the loss was the drain-shift carry truncation named above, not an
+overshoot or a heap victim. Smoke streaming on this tree: `produced=48963 pushed=48963
+dropped=0 ring_pushed=49475 consumed=49475 underflows=61 served=157` — the ROM delivers the
+engine-direct per-chunk canon length the equivalence leg records for smoke; the first walk's
+`16384 … stopped on: ring full` row is that walk's own consumerless ring ceiling, not a loss.
+**Fresh F3b inputs replacing the pre-fix matrix rows: hello `underflows=7 served=25`, smoke
+`underflows=61 served=157`.** The sync arm is unchanged: `TTS_BACKEND=sam` PASSes with `9242
+samples, hash=0x405c91519386e5ab` and fold `0x6be2d6f4ff1cb451 MATCH`. Host gates re-ran green on
+this check: fold 6/6, `tts-test TTS_BACKEND=sam` 124/0, streaming 11/0, `tts_wrapper_canon_host`
+4/4, `make check` clean, and the preview `driven 9245 … tail missing=0` verdict **PURE TAIL DROP
+with 0 samples lost**. The remaining named streaming gaps are exactly the ruled-red dips (F3b)
+and the 3-byte F5 lead (F5); no ROM-side tail loss remains on either fixture, and this milestone
+required no code change.
+
 #### F1 as landed — 2027-01-01 (the ruled zero-underflow; the streaming gate lands red on `main`)
 
 **The ruling (user, 2027-01-01, option (c) of three).** `underflows == 0` is an acceptance term,
