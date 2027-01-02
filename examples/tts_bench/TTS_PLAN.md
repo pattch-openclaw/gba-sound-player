@@ -111,6 +111,18 @@ shape refuses. Falsified: a witness-byte drift keeps the ledger green and is
 caught by the fold alone (M1); a witness-construction drift reddens 4/7 host
 legs (M2 — which itself caught a mutation-verification miss, see the row). See
 "F4 as landed".
+**F5 RULED 2027-01-02 — the batch leading-silence trim stays DELIBERATELY ABSENT for the
+incremental/streaming path; record-only landing, no bytes moved.** The listener's ruling: the
+streaming backend's audible output is already correct and adequate, and trim parity would trade
+inaudible head bytes for a re-baseline of every stream fold pin — so the incremental path keeps its
+leading silence and the head stays part of the pinned streaming canon. Measured at this ruling
+(parity harness, speed 64): "Hello" carries a 3-byte silent head (9,245 streamed vs the 9,242 batch
+pin); the sentence fixture's silent head is 1,247 bytes (24,962 raw vs 23,715 batch). No engine, ROM
+or pin change accompanies this; F5's suggested trim-aware equality in `test_incremental_hash_parity`
+was scoped out of the landing by the ruling — the guard against drift is the F4 stream fold: any
+move of the head is a same-PR fold-pin re-baseline under the no-silent-re-baseline rule, never
+silence. **The ladder's next step is F6** (quiet-build RTF of record + the 266-token audible corpus
+witness), then C3 and C4. See the F5 entry under "C2.5 follow-ups".
 **Scope**: All TTS work in this repository — engine integration, audio output, benchmarking, optimization
 
 This is the **single plan of record** for TTS work. It consolidates the threads that were previously scattered across multiple documents.
@@ -2254,10 +2266,14 @@ does not rediscover it cold, and out of scope here.
     value:** the wrapper `drain_ready` freeze at sample 1,158 (stuck FIFO byte `0xD0`) — see
     "F4-scout as landed"; that fix PR precedes F3b's numbers, and its wrapper≡engine-direct leg
     becomes one of F4's terms.
-  - **F5 — Leading-silence trim parity (small, decide once).** Either the incremental path applies
-    the batch trim, or this plan records the trim as deliberately absent for streaming. Pin the
-    choice in `test_incremental_hash_parity` (trim-aware equality) so it is a documented fact, not
-    drift.
+  - **F5 — Leading-silence trim parity (small, decide once). ✅ RULED 2027-01-02 — the second
+    branch: the trim is deliberately absent for streaming.** Landed as this record only: no engine,
+    ROM or pin change. The listener accepts the streaming audio as-is ("correct and adequate"), so
+    the silent head ("Hello" 3 bytes, sentence 1,247 — see the header's F5 row) stands as part of
+    the pinned F4 stream canon. The trim-aware equality this entry suggested for
+    `test_incremental_hash_parity` was scoped out of the landing by the ruling; it remains available
+    to a future PR should anyone have cause to touch the head, which must move the stream fold pins
+    in the same PR regardless.
   - **F6 — Clean RTF, then C3.** With the seams fixed and the ROM quiet (no printlns inside measured
     windows), re-run the C2c instrument for a trustworthy RTF figure and proceed to C3 on hardware.
 
@@ -2375,7 +2391,8 @@ paced the producer by synthesis and primed to a 3/4 cushion (`underflows == 0` o
 smoke — the ruled term goes green for real), and **F4 landed the concurrent witness** —
 `tts-fifo-witness --stream` + `tts_stream_fold_host` pins + the streaming ROM's own
 `fold … MATCH` leg (hello/smoke/**full corpus**, all seven terms, `underflows=0`; see "F4 as
-landed"). **Remaining ladder: F5 (trim parity), F6 (quiet-build RTF + the 266-token audible
+landed"). **F5 RULED 2027-01-02 (the trim stays deliberately absent for streaming — record-only,
+see that row). Remaining ladder: F6 (quiet-build RTF + the 266-token audible
 corpus witness), C3 (the listener, mGBA + cart), C4 (suspend/resume)** — plus the deferred
 mono-by-construction ruling and the two named input-shape defects (bare-punctuation word crash,
 boot-cliff panic naming).
