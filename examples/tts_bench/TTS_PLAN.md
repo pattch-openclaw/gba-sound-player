@@ -1111,6 +1111,25 @@ claim, "allocation shape on the producer path". **If the row reads ≈ 0, PR B l
 plus a recorded term-negligible section. That is a legitimate outcome — and it is the outcome a
 bundled PR would have hidden.**
 
+**Amended 2027-01-02 (before the row was written): the row is defined in cycles, not counts.**
+F0 judges every number in c/sample against the 761-c clock, and F1's ruled acceptance
+(`underflows == 0`) is a **max-cost** property — a calls/bytes row could neither fire nor cancel
+commit 2, because an average can read ≈ 0 while a chunk-boundary burst still dips. So the row is
+a pair of **timed windows at the known construction sites** — the whole `SamIncrementalRenderer::new`
+factory call, and its `OutputBuffer::new(16384)` sub-window (allocation + the 128-prefill) —
+printed as sum **and min/max**, amortized c/output-sample beside RATES/CORE and worst-case in
+DMA periods. Two clock reads per construction (≈ one per 30 k output samples); rule 8 holds;
+the extra pair is priced into the probe's own reads ledger. **Scope limit, stated here rather than
+discovered mid-flight:** agb installs its `#[global_allocator]` inside the crate and does not expose
+it for a delegating wrapper from the bench, so the row prices the *known* churn the plan lists —
+construction cost by direct window, the assembly remainder by named subtraction — and cannot
+discover unknown churn the way a true global hook would; the plan's alternative ("counting at the
+known construction sites") is therefore the chosen shape, declared as such. The `pull_frame`
+scratch sits outside the row's walk by construction (the probe and the streaming hot loop drive
+`pull_frame_fifo`; only the boot scaffold drives the shim). The prefill falsification ("is the
+128 fill load-bearing content?") runs **independently of whether the row fires** — it is cheap and
+its cost of error is caught by the content pins.
+
 **Why not one PR.** F0's own rule ("candidate levers, each its own A/B") and leg 3's precedent
 (three PRs: #384/#388/#389) settle it: one claim per verdict. A bundle produces a single synth-span
 delta that cannot be attributed between the two levers, two falsification sets inside one verdict,
@@ -1807,8 +1826,10 @@ typed rule table the PR-A review recorded as its follow-up: one const parser, bu
 table, byte text with a flag table, 0 allocations in the reciter path (reciter 19.0 → 2.3
 c/sample, synth 699.5 → 682.9 = 896 ‰; equivalence witnessed against a frozen pre-migration
 oracle incl. a landed 5k-text fuzz); see "F0 leg 4 PR A′ as landed". **Next F0 move:
-conditional PR B** (its allocator row, nothing else — and note A′ removed the reciter's
-allocations from its baseline, shrinking its plausible claim again).
+conditional PR B** (its allocator row — **re-shaped 2027-01-02 from counts to timed cycle windows
+at the known construction sites, sum + worst-case in periods; see the PR B amendment in "F0 leg 4 —
+refined plan"** — nothing else, and note A′ removed the reciter's allocations from its baseline,
+shrinking its plausible claim again).
 10. **C3: Validate acceptance criteria on hardware** — criteria 1, 2, 5, 7, 8, 9, 10.
 11. **C4: Suspend/resume API** (criterion 3) — after C1–C3 are solid.
 
