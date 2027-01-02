@@ -23,6 +23,16 @@ and 9 belong to C3, criterion 3 to C4. The sync baseline (R0, closed 2026-12-31)
 listener-verified audible reference this spec is judged against — it is not the goal, and it can
 never speak over-ring words.
 
+**2027-01-02, the ear re-ruled and the cause moved.** The streaming arms remain unintelligible
+(matrix + host preview, `TTS_PLAN.md` → "F4-scout as landed"): the bench wrapper's `drain_ready`
+**freezes the voiced path** at the first voiced pulse (canon-exact unvoiced onset, then a stuck DC
+byte — "Hello" sounds like "H … p"), and the dips are a separate, also-real defect — ~30 % of the
+played timeline is inserted zero-fill silence, heard as popping gaps. Consequence for this spec:
+criteria 1, 2, 5, 8 (and 6/10 as measured on ROM) are **unmeasurable** until the freeze fix lands
+— every existing gate counts bytes and agrees with itself on a DC waveform — and the zero-underflow
+acceptance (F1's ruling) keeps criterion 5's claim honest afterwards. The freeze fix and the dip
+fix precede F3b's numbers and every C3 judgment; F4's witness grows the wrapper≡engine-direct leg.
+
 ## Goal
 
 Implement a **sample-level concurrent TTS synthesis engine** that enables true streaming synthesis where audio is generated incrementally at the sample/frame level, not at word or sentence boundaries. This enables novel-length audiobook playback with constant memory footprint and granular suspend/resume capability.

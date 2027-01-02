@@ -86,6 +86,19 @@ reads it, and changing it reddens the fold pins and the incremental parity pins.
 fires on neither ground; PR B lands as the planned instrument plus a recorded term-negligible
 section. **F0's lever menu is exhausted — the ladder's next step is F3b**, whose zero-underflow
 evidence adjudicates the ~680 c/sample judgment band per the ruling. See "F0 leg 4 PR B as landed".
+**F4-scout landed 2027-01-02 and F3b is NOT the next step anymore.** The delivered-stream preview
+(`make tts-delivered-preview`) found the defect F4 was built to catch, and it is worse than the
+named tail gap: the streaming drive emits canon-exact audio for **1,158 samples**, then a single
+**stuck FIFO byte (0xD0) for the rest of the run** (7,494 bytes on hello), ending short. The freeze
+bisects to `SamIncrementalRenderer::drain_ready` alone — engine-direct is clean, the full backend
+is byte-faithful to the wrapper — and every green suite agrees with **itself** (the wrapper parity
+leg compares the wrapper's two shapes, both equally corrupted; the fold pins cover the sync path).
+Streaming is unintelligible primarily because of **this content bug**, not the dips — and the
+listener's 2027-01-02 pass says so directly: the no-dip stream is itself unintelligible, its
+**voiced content missing altogether** ("Hello" → "H … p"), while the dip-injected reconstruction
+matches the ROM's sound. *(An earlier draft of this row called the between-dip stream "~70 %
+clean audio" — wrong: past the freeze those bytes are stuck DC, not audio. Corrected by the ear
+the same day; the correction is kept as the lesson.)* See "F4-scout as landed".
 **Scope**: All TTS work in this repository — engine integration, audio output, benchmarking, optimization
 
 This is the **single plan of record** for TTS work. It consolidates the threads that were previously scattered across multiple documents.
@@ -129,7 +142,7 @@ The deliverable is a **sample-level concurrent TTS streaming engine** running on
 
 | Component | Status | Root cause |
 |---|---|---|
-| Audible intelligibility on mGBA — **streaming** backend, both fixtures | ❌ (audible pass open) | The seam is closed (F3a, below); the **ear** has not ruled. The streaming `PASS` is no longer unconditional (F1, 2027-01-01): the ROM reads `FAIL — backend=sam-streaming` with `terms: … underflows0=[FAIL]` by the ruled zero-underflow term, and stays red until F0's margin and F3b's sizing buy the dips out — counted **and gated**, never hidden. C3's verdict is the listener's, on the F6 witness. The sync half of this row was closed by the R0.2 restoration, listener-verified 2026-12-30. |
+| Audible intelligibility on mGBA — **streaming** backend, both fixtures | ❌ (audible pass open) | The seam is closed (F3a, below); the **ear** has not ruled. The streaming `PASS` is no longer unconditional (F1, 2027-01-01): the ROM reads `FAIL — backend=sam-streaming` with `terms: … underflows0=[FAIL]` by the ruled zero-underflow term, and stays red until F0's margin and F3b's sizing buy the dips out — counted **and gated**, never hidden. C3's verdict is the listener's, on the F6 witness. The sync half of this row was closed by the R0.2 restoration, listener-verified 2026-12-30. **2027-01-02 the ear re-ruled: unchanged — and the cause is now content, not margin: the wrapper `drain_ready` freezes the voiced path at sample 1,158; that fix and the dips both precede F3b (see "F4-scout as landed").** |
 | Streaming ring drains at all | ✅ **Fixed by F3a 2026-12-31** | C2.5 #4's consumer seam: the `Starved → finished` latch and the booked drop are gone (F2 legs green, 11/11). Both streaming ROM fixtures drain whole: `drain:` rows read `ready=0 dropped=0 ended=tail drained=yes`, `consumed == ring_pushed`. |
 | RTF ≤ 1.0x on streaming path | ⚠️ Unmeasured cleanly | Current 1286‰ figure inflated by println overhead; needs re-measurement after C2.5 fixes |
 | Suspend/resume API | ❌ | Not implemented |
@@ -380,7 +393,7 @@ Gap C is broken into four focused PRs, each independently reviewable:
   2. **Real-time streaming**: After fixing the above, optimize such that synthesis and playback run concurrently at RTF ≤ 1.0x (criterion 10). The current 1286‰ figure is inflated by log spam; true RTF after cleanup may already be closer to target. If still >1.0x, identify whether the bottleneck is synthesis DSP or the bridge phase (i16→u8 conversion + FEED push) and tune accordingly.
   3. **Clean measurement**: Re-run C2c instrumentation after bug fixes to get a trustworthy RTF figure unaffected by println overhead.
 
-  #### C2.5 follow-ups (ordered; each is its own PR) — R0 closed 2026-12-31; F2/F3a/F1 landed; **F0 CONCLUDED 2027-01-02** (legs 0–5, leg 3's harvest, leg 4's PRs A/A′/B — see their rows); next step **F3b**
+  #### C2.5 follow-ups (ordered; each is its own PR) — R0 closed 2026-12-31; F2/F3a/F1 landed; **F0 CONCLUDED 2027-01-02** (legs 0–5, leg 3's harvest, leg 4's PRs A/A′/B — see their rows); **F4-scout landed 2027-01-02 and re-ordered the ladder: the `drain_ready` freeze fix (see "F4-scout as landed") lands first, then F3b**
 
   Tests land before or with every fix — a fix PR whose red test is not in the tree first has been
   asserted, not falsified. Sequence:
@@ -1524,6 +1537,156 @@ and the ≥ ~700 branch did not fire either — the ~680 reading sits in the ban
 **F3b's zero-underflow evidence adjudicates it**: keep `SamClock` or elect leg 0's named fallback,
 declared before F6's measurement, never after.
 
+#### F4-scout as landed — the streaming drive FREEZES at sample 1,158; the wrapper's drain-shift is the defect (2027-01-02)
+
+Built while re-running the Listening Matrix at `8ebcc1f`, to answer "given F0's margin, why is
+streaming still unintelligible?". Two instruments, both following the `tts-fallback-preview`
+discipline (**listening material and a report — no pin moved, nothing witnessed**):
+
+- `make tts-delivered-preview [TTS_DELIVERED_TEXT=…] [TTS_DELIVERED_CORPUS=1] [TTS_DELIVERED_DIPS=n]`
+  — host bin (`tts-delivered-preview`, feature `delivered-preview`) that drives the **real**
+  `GenericTtsBackend<SamIncrementalRenderer>` exactly as the ROM's overlap loop does
+  (`pull_frame_fifo`, break on `is_finished`), writes `canon.wav` (batch `speak()` through the
+  pinned `fifo_byte`), `streamed.wav` (the driven bytes — what the ROM plays **between** its dips,
+  because the F1 laws prove the seam delivers those bytes in order and the feeder only *inserts*
+  zero periods), and `streamed-dips-N.wav` (N evenly spaced zero periods — a **reconstruction** of
+  the ROM's underflow count, positions are not recorded), plus a byte-gap report
+  (`src/stream_preview.rs`, 9 unit legs).
+- A throwaway layer bisection (scratch test, run then deleted per the rules): raw wrapper vs
+  engine-direct vs full backend, each measured against canon.
+
+**Measured (both fixtures, deterministic):**
+
+| fixture | canon | driven | driven == ROM `ring_pushed`? | aligned common prefix | stuck tail | short by |
+|---|---:|---:|---|---:|---:|---:|
+| hello | 9,242 | 8,646 | **yes — 8,646 exactly** | **1,158 samples** | **7,494 bytes of FIFO `0xD0`** | 599 |
+| smoke | 50,136 | 46,903 | **yes — 46,903 exactly** | **1,158 samples** | the rest of the stream | 3,236 |
+
+(3 bytes of leading silence on the driven side — the F5 untrimmed lead, now with a number.
+`renderer-synthesized` equals the driven length: the stuck bytes are counted as produced.)
+
+**The freeze is content, and it is inside the bench wrapper.** Bisection: sam-lite
+`IncrementalSamRenderer` direct (16 KiB buffer, full-drain) emits canon + the 3-byte lead and
+**never sticks**; `SamIncrementalRenderer::render_next_bytes` **alone**, driven at `out.len()` 64
+(the `DEFAULT_FRAME_SIZE` `GenericTtsBackend` uses) and at 512 (the ROM's `PULL_BATCH`), reproduces
+the freeze at the **same 1,152nd FIFO byte** (1,149 payload + lead); the full backend is
+byte-identical to the wrapper. So `GenericTtsBackend` and `ByteRing` are exonerated, and the
+mechanism lives in **`drain_ready`** — the per-call `copy_within` residue shift plus
+`set_written_samples(available − to_copy)` whole-sample truncation of sam-lite's carried
+`(samples, rem)` write cursor (F0 leg 3's sync'd setter — the words "drain-shift truncation" in
+its own doc comment name the suspect: sub-sample carry destroyed at every partial drain, the
+renderer's write-ahead visible-span stores then smearing one value forward). Its `(n, shifted)`
+returns are unused in both callers — compiler-warned on `main`.
+
+**Listener verdict (2027-01-02), on the matrix and the preview WAVs.** Verbatim, then what each
+finding establishes:
+
+- The matrix sounds **identical to previous findings**: sync fine, streamed not intelligible.
+  The instrument landed without disturbing the baseline.
+- *"the streamed-dips\* wav files sound identical to the streamed output ROMs today"* —
+  **the host preview stands in for the ROM's audio by ear.** Honest caveat keeping that claim
+  narrow: past sample 1,158 the content is a constant byte, so dip *positions* are masked there;
+  the match establishes the gap/popping cadence and overall character, not per-period positions.
+  The preview is therefore a legitimate emulator-free stand-in for iteration, and the fix PR's
+  acceptance-listen is one `--dips` invocation away on the fixed drive.
+- *"the canonical wav files sound correct for what the sync output sounds like today, and correct
+  in general"* — the canon control is ear-verified against the listener-verified sync baseline.
+- *"the streamed.wav files are better than the dips, without popping gaps"* — the dip cost is
+  audible **and separable** from the content damage.
+- *"the **voiced** outputs seem to be missing altogether in the streamed.wav files in general,
+  meaning the noise outputs seem to be timed correctly but not the voiced parts. for example,
+  'Hello' just sounds like 'H ... p' with small pop at the end and a small gap of silence in the
+  middle. So these dips are part of the problem but not the whole issue."*
+
+**The ear's finding localizes the freeze to the voiced path.** What is audible of "Hello" is
+exactly what the byte diff says exists: the unvoiced HH onset — the canon-exact first ~1,158
+samples (≈52 ms). The stuck byte `0xD0` is a **DC step**: it plays as a pop, then near-silence
+(the speaker moves and holds) — the "small gap of silence in the middle" — and the truncated end
+of the run is the second pop. "H … p" is the measured stream, heard. Canon's waveform turns into
+its first voiced pulse right where the drive goes DC. Both fixtures share their first word, so
+their identical freeze point is **one** observation, not two — but it is the right one: it lands
+at the voiced onset, and the unvoiced pages' fixed-step writes are exactly the writes that would
+tolerate the drain-shift, while the voiced mixer's overlapping five-byte windows (`ary`'s carry
+through `TIMETABLE_QR`, the write-ahead spans leg 3's harvest pinned as entry-`rem`-dependent)
+are exactly the writes that would not. It also exonerates the frame timing itself: the noise
+segments are *timed* correctly on the drive's own clock. **Stated, not chosen** — the fix PR must
+name its mechanism with its own A/B before claiming any of this.
+
+**Why every gate is green anyway (R0's lesson, one layer down).** `native_bytes_are_the_legacy_
+stream_fifo_encoded` drives the wrapper against **itself** (i16 shape vs byte shape, both through
+the same corrupt `drain_ready`) — it agrees with itself, on both halves of a corrupted stream, for
+23 k samples. The fold pins are the **sync** path (per-word `speak()`), the parity pins are
+**engine-direct** (absolute-position writes, never shifted). Nothing in the tree ever compared the
+wrapper's shifted-buffer output to canon, so the ROM could play 86 % stuck-byte DC with 120/0
+green. The delivered-preview gap report is the leg that finally crosses the streams — and it goes
+**red on today's `main`**, exactly the falsification-before-fix shape.
+
+**Consequences for the ladder (order changes):**
+
+1. **A fix PR for the wrapper drain-shift lands BEFORE F3b tunes any dip number** — sizing pacing
+   against a stream that is 86 % stuck byte tunes nothing. Its red test is this report: a wrapper
+   driven at 64/512 must equal the engine-direct stream byte-for-byte (host, no emulator), plus the
+   delivered-preview gap flipping to PURE TAIL DROP (the honest residual: the 3-byte F5 lead and
+   whatever tail the drive still loses). The fix likely retires `drain_ready`'s shift in favor of
+   the engine's own full-drain shape, or makes the truncation carry-safe — the PR decides. The
+   listener's voiced finding adds a second leg the byte diff alone would not name: past the freeze
+   onset the driven stream must **not** be a constant byte (a voiced-content assertion, red
+   against today's wrapper) — the fix's proof is the ear's defect, not merely a byte drift.
+2. **The dips are real but secondary.** HEAD ledger (matrix ROMs, runner stopped at verdict):
+   hello `underflows=8 served=24 ring_pushed=8646 max_feed_ready=821/16384`; smoke
+   `underflows=39 served=130 ring_pushed=46903 max_feed_ready=1072`. The ring never reaches 7 %
+   full — the dip story is thin cushion + bursts, and the delivered-timeline maths (hello:
+   24 periods played, 16.9 of audio → **33 % of the timeline is zero periods**; smoke 30 %).
+   The reconstruction WAVs let the ear weigh that directly against the fixed drive.
+3. **A pacing fact for F3b, from the same ledger** (recorded here, changed by nobody): wall c/sample
+   implied by `pushed ÷ (served × period_cycles)` is **1,081–1,082 on both fixtures**, against the
+   683 c/sample synth span — ~400 c/sample of producer idle is wall-vblank waiting
+   (the overlap loop's unconditional `gfx.frame().commit()` per ~512-sample pull, while the feeder
+   lives in the Timer1 ISR and needs no cooperation). Today's dips are therefore *pacing shape +
+   bursts + the content bug*, not the average RTF the judgment band discusses.
+4. **Matrix rebuilt at `8ebcc1f`** (`tts-listen-sam-{hello,smoke}.gba`,
+   `tts-listen-sam-streaming-{hello,smoke}.gba`, re-derivable per the #387 rule; the sync pair
+   carries its injected fold witness — hello the pinned `0x6be2d6f4ff1cb451`, smoke
+   `0x1f3168268ccc19b8`, recorded here, unpinned). Sync remains the listener-verified baseline;
+   the streaming pair now has a mechanism to be unintelligible by, so C3's ear still owns nothing
+   until item 1 lands.
+
+**Motivation — why both fixes get done, and in this order.** The listener's pass is the empirical
+statement of it (the no-dip stream is *still* unintelligible, and the dips are separately heard as
+the popping gaps):
+
+- **Voicing (the freeze) first.** Without voiced content the stream is not speech: criteria 6
+  (byte-exact), 1 (no glitches), 2 (concurrent speech), 5 (no gaps) and 8 (the ear) are not merely
+  failing — they are **unmeasurable**, because every ledger and fold in the tree counts bytes and
+  passes on an 86 %-DC waveform. That is what `main` demonstrates: `tts-test` 120/0 across the
+  roll-up while the ROM buzzes — a gate set that grades bookkeeping while the waveform rots. Every number
+  F3b would tune (dip counts, priming, ring occupancy, the band adjudication) and every F6 figure
+  is measured against the wrong waveform until this closes, so no seam tuning is valid work before
+  it. The fix is cheap to prove and already has its red: wrapper ≡ engine-direct byte-for-byte,
+  plus the voiced-content leg, both host-only, no emulator.
+- **The dips second, not optionally.** Criterion 5 ("Ring buffer never starves during normal
+  operation", "no unnatural pauses") and the F1 acceptance ruling (`underflows == 0`, user
+  2027-01-01, zero not a bound) are the contract; the listener has now heard the breach — the
+  dips are the popping gaps, ~33 % (hello) / ~30 % (smoke) of the played timeline is inserted
+  silence. "Getting rid of the dips" is a scheduled item, not a hope, because the first lever is
+  already priced on the record (item 3: ~400 c/sample of vblank-wait pacing tax, a ring that never
+  reaches 7 % full): pace by ring fill instead of the unconditional per-pull `gfx.frame().commit()`
+  (the feeder is an ISR and needs no cooperation), and prime deep enough to cover the named
+  build/prefill bursts. Even at a frozen stream those numbers are honest ledger facts, and after
+  the fix they become actionable.
+- **Why the order.** Dips cannot be sized against frozen audio — the dip dynamics under real
+  voiced content may differ in shape (bursts land differently when the producer is doing real
+  voiced work), while the freeze fix's post-fix re-measure is exactly F3b's input. After the fix,
+  `streamed.wav` (dip-free) vs `streamed-dips-N.wav` becomes the acceptance-listen pair for the
+  dip work at canon quality — the same two artifacts the listener just compared, with the content
+  bug gone.
+
+**What this is not:** no production code changed (the scout is a host feature + host bin);
+no pin moved or added (a wrapper≡canon pin lands with the fix PR, recorded from the fixed tree);
+no seam number touched; `tts-delivered-preview` is explicitly F4's *scout* — F4 still owes its
+concurrent whole-text witness over the byte path and its recorded pins, and this section's
+wrapper-freeze leg becomes one of its terms.
+
   - ~~**F1 — ROM-side verdict honesty.**~~ ✅ **LANDED 2027-01-01 — see "F1 as landed" below.**
     Fold every streaming assertion into the run's PASS/FAIL:
     a sample ledger (`pulled == pushed == consumed + tail`), `dropped == 0`, `underflows` bounded,
@@ -1814,6 +1977,10 @@ does not rediscover it cold, and out of scope here.
     and that drive gap is its expected first red, named. **What this corrects:** F4's earlier claim that "both folds
     and a host witness already exist; this leg is wiring, not new machinery" was true only of the
     sync witness — the concurrent witness is new machinery, one mode.
+    **Scout landed 2027-01-02 (`make tts-delivered-preview`) and its first red has a layer and a
+    value:** the wrapper `drain_ready` freeze at sample 1,158 (stuck FIFO byte `0xD0`) — see
+    "F4-scout as landed"; that fix PR precedes F3b's numbers, and its wrapper≡engine-direct leg
+    becomes one of F4's terms.
   - **F5 — Leading-silence trim parity (small, decide once).** Either the incremental path applies
     the batch trim, or this plan records the trim as deliberately absent for streaming. Pin the
     choice in `test_incremental_hash_parity` (trim-aware equality) so it is a documented fact, not

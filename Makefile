@@ -4,7 +4,7 @@
         overlay-objdump overlay-kernel-rom overlay-kernel-test overlay-gates \
         test test-rom flac-test flac-test-wide flac-test-crc flac-test-scan \
         flac-test-rice flac-gates flac-portable-check gafp-check gafp-pack-check \
-        product-play-test opus-test opus-rom tts-test tts-fold-test tts-fallback-preview tts-probe tts-probe-rom tts-bench-rom tts-bench tts-listen-matrix uli-test uli-check uli-fixture \
+        product-play-test opus-test opus-rom tts-test tts-fold-test tts-fallback-preview tts-delivered-preview tts-probe tts-probe-rom tts-bench-rom tts-bench tts-listen-matrix uli-test uli-check uli-fixture \
         uli-default-tables uli-mdct-fixture uli-band-rdo-fixture uli-band-rdo-fixture-clean \
         uli-probe uli-plan-diff uli-frame-diff uli-dump-plan uli-train-diff \
         uli-rd-ab uli-accept uli-oracle-check \
@@ -1237,6 +1237,30 @@ tts-fallback-preview: toolchain-check tts-corpus
 	    --no-default-features --features clock-fallback-experiment \
 	    --bin tts-fallback-experiment -- --out $(abspath examples/tts_bench/target/fallback-preview)
 	@echo "tts-fallback-preview: WAVs + mechanical witnesses written; the ear verdict goes to TTS_PLAN.md (leg 0)"
+
+# --- F4-scout: the streaming-delivered preview (TTS_PLAN.md) --------------------
+# Splits the streaming intelligibility question without an emulator and without
+# a pin: `streamed.wav` is the byte stream the ROM plays *between* its dips
+# (the same `pull_frame_fifo` drive the ROM drives — its F1 laws prove the
+# seam delivers those bytes in order), `streamed-dips-N.wav` reconstructs the
+# `drain:` line's underflow count as evenly spaced zero periods, and the gap
+# report names the F5 lead-silence difference and the F4 tail drop against the
+# batch canon. Listening material, never a pin — the `tts-fallback-preview`
+# discipline; F4 lands the witnessed version with recorded pins.
+#   make tts-delivered-preview [TTS_DELIVERED_TEXT='…'] [TTS_DELIVERED_CORPUS=1] \
+#        [TTS_DELIVERED_DIPS=<underflow count from the ROM's drain: line>]
+tts-delivered-preview: toolchain-check tts-corpus
+	@mkdir -p $(GATE_NEUTRAL_CWD)
+	cd $(GATE_NEUTRAL_CWD) && \
+	  $(CARGO) test --manifest-path $(TTS_BENCH_MANIFEST) --target $(HOST_TRIPLE) \
+	    --no-default-features --features delivered-preview --lib stream_preview
+	cd $(GATE_NEUTRAL_CWD) && \
+	  $(CARGO) run --release --manifest-path $(TTS_BENCH_MANIFEST) --target $(HOST_TRIPLE) \
+	    --no-default-features --features delivered-preview \
+	    --bin tts-delivered-preview -- --out $(abspath examples/tts_bench/target/delivered-preview) \
+	    $(if $(TTS_DELIVERED_CORPUS),--corpus,'$(or $(TTS_DELIVERED_TEXT),Hello)') \
+	    --dips $(or $(TTS_DELIVERED_DIPS),0)
+	@echo "tts-delivered-preview: WAVs + gap report written; this is F4's scout, not its witness"
 
 # Layer 1: Host-side synthesis verification (DESIGNS.md §12)
 # Tests sam-lite produces correct audio before building a ROM
