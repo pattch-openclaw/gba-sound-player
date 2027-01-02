@@ -982,6 +982,21 @@ TTS_TEST_FEATURES := $(if $(filter stub,$(TTS_BACKEND)),,--no-default-features -
 # the feature list for a corpus build IS comma-joined. `backend-sam-streaming`
 # matches `backend-sam` as a substring, so the inner streaming test excludes it.
 TTS_HAS_SYNC := $(if $(findstring backend-sam,$(TTS_FEATURES)),$(if $(findstring streaming,$(TTS_FEATURES)),,yes),)
+# F4 — the streaming canon's witness arm (TTS_PLAN.md). The streaming ROM folds
+# the bytes its ring accepted (both push sites) and compares against the host
+# streaming fold — `tts-fifo-witness --stream` driving the real
+# GenericTtsBackend byte path — injected as TTS_EXPECT_STREAM_FOLD. This is
+# criterion 6's identity for the concurrent regime, folded into the ROM's own
+# verdict (the sync fold above cannot cover it: different canon — per-word
+# padding vs one continuous stream — and the streaming section is the artifact
+# under test). The `synth-probe` arm is excluded: its streaming section is
+# compiled out (the probe replaces it), so there is no fold site to inject into
+# and no consumer to pace.
+ifeq ($(TTS_PROBE),1)
+TTS_HAS_STREAM :=
+else
+TTS_HAS_STREAM := $(if $(findstring backend-sam-streaming,$(TTS_FEATURES)),yes,)
+endif
 ifneq (,$(findstring tts-corpus-text,$(TTS_BACKEND)))
 TTS_WITNESS_ARGS := --corpus
 else
@@ -1020,6 +1035,12 @@ ifeq ($(TTS_HAS_SYNC),yes)
 	test -n "$$fold" || { echo "tts-bench-rom: the FIFO fold witness produced nothing (fixture synthesizable?)"; exit 1; }; \
 	echo "  R0.4 FIFO fold witness: $$fold"; \
 	cd $(TTS_BENCH_DIR) && TTS_SAM_TEXT='$(TTS_SAM_TEXT)' TTS_EXPECT_FIFO_FOLD="$$fold" $(CARGO) build --release --target $(TARGET_SPEC) $(TTS_FEATURES)
+else ifeq ($(TTS_HAS_STREAM),yes)
+	@mkdir -p $(GATE_NEUTRAL_CWD)
+	fold=$$(cd $(GATE_NEUTRAL_CWD) && $(CARGO) run --quiet --manifest-path $(TTS_BENCH_MANIFEST) --target $(HOST_TRIPLE) --release --bin tts-fifo-witness --features fifo-witness $(TTS_FEATURES) -- --stream $(TTS_WITNESS_ARGS) 2>/dev/null | tail -1); \
+	test -n "$$fold" || { echo "tts-bench-rom: the F4 streaming fold witness produced nothing (fixture synthesizable?)"; exit 1; }; \
+	echo "  F4 streaming fold witness: $$fold"; \
+	cd $(TTS_BENCH_DIR) && TTS_SAM_TEXT='$(TTS_SAM_TEXT)' TTS_EXPECT_STREAM_FOLD="$$fold" $(CARGO) build --release --target $(TARGET_SPEC) $(TTS_FEATURES)
 else
 	cd $(TTS_BENCH_DIR) && TTS_SAM_TEXT='$(TTS_SAM_TEXT)' $(CARGO) build --release --target $(TARGET_SPEC) $(TTS_FEATURES)
 endif
@@ -1054,18 +1075,20 @@ tts-bench-corpus-rom:
 # named arm-fixture; the sync pair carries its R0.4 fold pin in-build, so a
 # content drift fails the ROM's own verdict, not just the ear.
 #
-# What to expect while the ladder is open (state 2026-12-31, F3a landed):
+# What to expect (state 2027-01-02, post-#395 and F4):
 # - sam (sync): the listener-verified R0 baseline — every word whole, word
 #   gaps, both channels identical. Anything else is a regression.
-# - sam-streaming: drains to its end. Since F1 (TTS_PLAN.md) the log verdict
-#   is honest: `FAIL — backend=sam-streaming` with the `terms:` line reading
-#   underflows0=[FAIL] is the RULED red (zero-underflow acceptance, user
-#   ruling 2027-01-01) while the RTF shortfall stands — a counted dropout
-#   regime, not a regression, and the ear still hears those dropout dips.
-#   NOT yet intelligible (that is F0's margin and the C3 listener). A
-#   mid-text dead ring or audio that never finishes is the C2.5 #4 class
-#   coming back — a regression; so is underflows0=[PASS] before F0 closes,
-#   which would mean the ledger is lying, not that RTF was reached.
+# - sam-streaming: drains to its end, dip-free — the `terms:` line all
+#   [PASS] including the ruled underflows0 (F3b closed the dips: hello and
+#   smoke read underflows=0; a dip is now a REGRESSION, not a regime), and
+#   since F4 the streaming ROM carries its own content witness: the
+#   `fold … MATCH` leg (host streaming canon, TTS_EXPECT_STREAM_FOLD) folds
+#   into the verdict, so `FAIL … fold` names a content drift the ledger
+#   cannot see. The pair PASSES headless; the ear has NOT yet accepted the
+#   streaming audio — intelligibility is C3's verdict on the F6 witness, and
+#   an intelligible-sounding log is not one. A mid-text dead ring or audio
+#   that never finishes is the C2.5 #4 class coming back — a regression,
+#   as it always was.
 TTS_LISTEN_SMOKE := Hello, world! This is a test.
 tts-listen-matrix:
 	@$(MAKE) -s tts-bench-rom TTS_BACKEND=sam TTS_SAM_TEXT=Hello \
@@ -1209,8 +1232,8 @@ tts-fold-test: tts-corpus
 	@mkdir -p $(GATE_NEUTRAL_CWD)
 	cd $(GATE_NEUTRAL_CWD) && \
 	  $(CARGO) test --manifest-path $(TTS_BENCH_MANIFEST) --target $(HOST_TRIPLE) \
-	    --no-default-features --features backend-sam --lib --test tts_fifo_fold_host --test tts_phoneme_pins_host
-	@echo "tts-fold-test passed: R0.4 FIFO fold pins + F0 leg-4 phoneme pins hold on the host"
+	    --no-default-features --features backend-sam --lib --test tts_fifo_fold_host --test tts_phoneme_pins_host --test tts_stream_fold_host
+	@echo "tts-fold-test passed: R0.4 FIFO fold pins + F0 leg-4 phoneme pins + F4 streaming canon pins hold on the host"
 
 # F0 leg 0 — price the slower-clock fallback (TTS_PLAN.md, 2026-12-31).
 # Runs the retune-arithmetic unit tests, then builds the listener's artifact

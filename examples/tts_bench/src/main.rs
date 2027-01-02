@@ -1565,6 +1565,18 @@ mod rom {
                 // FEEDER_STATE — the `drain:` line prints that one.
                 let mut ring_empty_polls = 0u32;
 
+                // F4 — the streaming content witness (TTS_PLAN.md). One FNV
+                // fold over the bytes every *accepted* push handed the ring,
+                // at both push sites (the prime loop and the bridge), left
+                // plane only — L=R by construction, so one fold is one byte
+                // stream, the same canon the host witness folds. Compared
+                // against the injected `TTS_EXPECT_STREAM_FOLD` after the
+                // terms: a green ledger on a DC-valued stream is exactly what
+                // the F4-scout freeze hid (every counter agreed with itself),
+                // and this fold is the leg that closes that class for the
+                // streaming arm — the sync arm's R0.4 fold never covered it.
+                let mut push_fold = Fnv1a64::new();
+
                 // C2c instrumentation: cycle counters for synthesis and bridge phases.
                 // arm_audio_chain needs a mutable timer borrow; CycleCounter also needs one.
                 // Solution: arm first (before the counter is started), then start the counter
@@ -1628,6 +1640,7 @@ mod rom {
                         );
                         break;
                     }
+                    push_fold.update(&fifo_staging[..accepted]);
                     primed += accepted;
                 }
 
@@ -1710,9 +1723,19 @@ mod rom {
                             // with frame commits up to SPIN_LIMIT, ledger booking —
                             // verbatim the pre-extraction block, now reachable by the
                             // F2 host legs. The yield is the frame commit it was.
-                            seam::push_batch_paced(&mut CsFeed, s, s, &mut bridge, |_access| {
-                                gfx.frame().commit();
-                            });
+                            let outcome =
+                                seam::push_batch_paced(&mut CsFeed, s, s, &mut bridge, |_access| {
+                                    gfx.frame().commit();
+                                });
+                            // F4: fold the bytes the ring *took*. A Dropped
+                            // batch was not taken and is not folded — the
+                            // `dropped0` term already fails the run when one
+                            // happens, and folding a byte the ring never held
+                            // would desync the content witness from its own
+                            // ledger.
+                            if !matches!(outcome, seam::PushOutcome::Dropped { .. }) {
+                                push_fold.update(s);
+                            }
 
                             offset += batch;
                         }
@@ -1880,6 +1903,60 @@ mod rom {
                         reason = "ledger terms failed — see the terms: line";
                     }
                     pass &= terms_ok;
+
+                    // F4 — the content witness, in the artifact's own verdict
+                    // (the R0.4 pattern, streaming canon). `push_fold` covers
+                    // the bytes this run's ring accepted; the expectation is
+                    // the host streaming fold (`tts-fifo-witness --stream`)
+                    // for the same fixture at the same baked voice, injected
+                    // by `make tts-bench-rom`. With the seven terms green the
+                    // fold is over the entire stream by construction
+                    // (`primed + bridge.pushed == ring_pushed`, `dropped == 0`),
+                    // so MATCH means the ROM played exactly the streaming
+                    // canon — a re-introduced conversion drift, a truncation,
+                    // or a stuck write cursor diverges here, not in prose.
+                    let got_fold = push_fold.finish();
+                    let fold_ok = match option_env!("TTS_EXPECT_STREAM_FOLD") {
+                        Some(raw) => {
+                            let trimmed =
+                                raw.trim().trim_start_matches("0x").trim_start_matches("0X");
+                            match u64::from_str_radix(trimmed, 16) {
+                                Ok(expected) => {
+                                    let ok = got_fold == expected;
+                                    agb::println!(
+                                        "[tts-bench] sam-streaming: fold pushed={:#018x} \
+                                         expected={:#018x} {}",
+                                        got_fold,
+                                        expected,
+                                        if ok { "MATCH" } else { "MISMATCH" }
+                                    );
+                                    ok
+                                }
+                                Err(_) => {
+                                    agb::eprintln!(
+                                        "[tts-bench] sam-streaming: fold pushed={:#018x} — \
+                                         expected witness unparsable: '{}'",
+                                        got_fold,
+                                        raw
+                                    );
+                                    false
+                                }
+                            }
+                        }
+                        None => {
+                            agb::println!(
+                                "[tts-bench] sam-streaming: fold pushed={:#018x} — no \
+                                 TTS_EXPECT_STREAM_FOLD in this build (make tts-bench-rom \
+                                 always injects one for a streaming arm)",
+                                got_fold
+                            );
+                            true
+                        }
+                    };
+                    if !fold_ok && reason.is_empty() {
+                        reason = "stream fold mismatch — the bytes the ring took are not the host streaming canon";
+                    }
+                    pass &= fold_ok;
 
                     teardown_audio();
                 }

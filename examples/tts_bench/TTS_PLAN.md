@@ -99,6 +99,18 @@ listener's 2027-01-02 pass says so directly: the no-dip stream is itself unintel
 matches the ROM's sound. *(An earlier draft of this row called the between-dip stream "~70 %
 clean audio" — wrong: past the freeze those bytes are stuck DC, not audio. Corrected by the ear
 the same day; the correction is kept as the lesson.)* See "F4-scout as landed".
+**F4 landed 2027-01-02**: the concurrent canon is a witness, not a hope —
+`tts-fifo-witness --stream` drives the real `GenericTtsBackend` byte path and
+folds the whole stream (hello/sentence/smoke/corpus pinned, `--test
+tts_stream_fold_host`, per-push); the streaming ROM folds the bytes its ring
+accepted at both push sites and folds `MISMATCH` into its verdict via the
+Makefile-injected `TTS_EXPECT_STREAM_FOLD`. Hello, smoke and the **full corpus**
+all read `fold … MATCH` + seven terms green + `underflows=0` on mGBA; the
+2,173,842-byte corpus canon carries every one of the 19 over-ring words the sync
+shape refuses. Falsified: a witness-byte drift keeps the ledger green and is
+caught by the fold alone (M1); a witness-construction drift reddens 4/7 host
+legs (M2 — which itself caught a mutation-verification miss, see the row). See
+"F4 as landed".
 **Scope**: All TTS work in this repository — engine integration, audio output, benchmarking, optimization
 
 This is the **single plan of record** for TTS work. It consolidates the threads that were previously scattered across multiple documents.
@@ -1779,6 +1791,112 @@ with 0 samples lost**. The remaining named streaming gaps are exactly the ruled-
 and the 3-byte F5 lead (F5); no ROM-side tail loss remains on either fixture, and this milestone
 required no code change.
 
+#### F4 as landed — the concurrent canon becomes a witness (2027-01-02)
+
+**Landed** (five artifacts, one identity):
+
+1. **The witness** — `src/stream_witness.rs`: `stream_fold(text)` drives the
+   real `GenericTtsBackend<SamIncrementalRenderer>` (the ROM's construction:
+   8,192-B internal ring, bake-time-voice factory, whole text fed at once, the
+   splitting is `feed`'s) through `pull_frame_fifo` at the ROM's 512-B cadence
+   and absorbs every handed-over byte into one streaming `Fnv1a64`. No word
+   split, no period padding, no over-ring refusal — that is the sync canon and
+   this is not it (a pin-suite leg asserts the two differ on every fixture
+   they should, so a crossed wiring can never read MATCH). Host-only module
+   like `fifo_witness`; built under plain `backend-sam` so the per-push gate
+   collects it.
+2. **The bin** — `tts-fifo-witness --stream [--corpus|text]`: the one-call
+   shim for the streaming canon, same stdout contract (one hex line).
+3. **The injection** — Makefile `TTS_HAS_STREAM` (true exactly for
+   streaming-arm ROM builds, false for `TTS_PROBE=1`, where the streaming
+   section is compiled out): run the witness for the ROM's own fixture, inject
+   `TTS_EXPECT_STREAM_FOLD`; `build.rs` gains the matching
+   `rerun-if-env-changed` (the R0.4 staleness rule, third term).
+4. **The ROM leg** — the streaming section folds the bytes its ring
+   **accepted**, at both push sites (the F3b prime loop and the paced bridge;
+   a `Dropped` batch is not folded and is already a `dropped0` FAIL), and
+   compares after the `terms:` line: `fold pushed=… expected=… MATCH|MISMATCH`,
+   mismatch sets the reason and reddens the verdict. A build without the
+   injection prints the fold and says so, like the sync arm.
+5. **The pins** — `tests/tts_stream_fold_host.rs` (7 legs, joined
+   `tts-fold-test`, so per-push CI): streaming canon recorded from the fixed
+   tree, the fold's **pull-cadence invariance** (64 vs 512 — the property that
+   lets the host fold equal the ROM's, whose pushes interleave with a live
+   consumer), the sync-canon anti-leg with its tripwire, the hello length
+   (9,245 = the batch pin's 9,242 + the named 3-byte F5 lead), and the empty
+   stream (offset basis, 0 bytes).
+
+| fixture | streaming fold | bytes | cross-witness at recording |
+|---|---|---:|---|
+| "Hello" | `0xff3e513d998587cf` | 9,245 | = the F4-fix row's recorded driven fold; = the fresh ROM's `9245 samples in 38 pulls` |
+| "Call me Ishmael." | `0x3c6982d533053dc6` | 24,961 | — (the pre-fix 23,272 is dead: it died in the freeze) |
+| smoke ("Hello, world! This is a test.") | `0xdae50b83c04cb055` | 49,475 | = the F4-fix row's recorded fold and the Milestone-A `ring_pushed` |
+| corpus (2 paragraphs, full concurrent scale) | `0x0a8c4f9497f904f6` | 2,173,842 | ≈ 98.6 s, **all 19 over-ring tokens included** — the F6 audible requirement, witnessed as content already |
+
+The hello/smoke folds being *the same values* the F4 fix recorded as "facts,
+not pins" is the witness agreeing with the fixed drive by fold, not by
+argument; this PR turns them into pins.
+
+**Measured on target (this tree, runner stopped at verdict).**
+
+| ROM | push-site split | fold leg | terms | verdict |
+|---|---|---|---|---|
+| streaming hello | 9,245 prime-site, 0 bridge | `MATCH 0xff3e513d998587cf` | 7/7, `underflows=0` | `PASS` |
+| streaming smoke | 12,288 prime + 37,187 paced bridge | `MATCH 0xdae50b83c04cb055` | 7/7, `underflows=0` | `PASS` |
+| streaming **corpus** | 12,288 prime + 2,161,554 paced bridge, ring fully saturated (`max_feed_ready=16384/16384`) | `MATCH 0x0a8c4f9497f904f6`, `ring_pushed=2173842` (≡ the host witness byte for byte) | 7/7, `underflows=0 served=4245` | `PASS` in ~9 s headless |
+
+Both fold sites are therefore witnessed by the gate pair: hello exercises the
+prime-site shape (whole-utterance prime, zero bridge pulls), smoke and the
+corpus the paced bridge under a live consumer. The corpus ROM is the first
+artifact anywhere to fold the *full* two-paragraph concurrent stream — sync
+could only ever fold its 247-word refused-not subset.
+
+**Falsified** (scratch, restored with `cp`, per the PR-A process rule):
+
+| mutant | injected | result |
+|---|---|---|
+| M1 | prime-site fold drops the last byte of each accepted pull (the *ledger* untouched — the ring still took everything) | **all seven ledger terms stay `[PASS]`**, `fold … MISMATCH`, `FAIL — …: stream fold mismatch` — the fold catches exactly what the bookkeeping structurally cannot see |
+| M2 | witness factory drifts (speed 64 → 80) | host pins **4/7 red** (the three canon pins + corpus); cadence and anti-legs stay green by design — they witness properties, not content |
+
+A process falsification fired on the way and is kept because it is the third
+instance of the same lesson: the first M2 attempt sed'd for a source shape
+rustfmt had already re-wrapped — the mutation **never applied** and the suite
+"passed" against its own unmutated subject. Caught by re-grepping for the
+mutation instead of believing the run. Rule restated: *prove the mutant is in
+the file before believing the mutant's verdict.*
+
+**The no-hand-rolled-conversion term** (F4's first sentence): audited — the
+only i16↔u8 expressions in the crate are the `backend_sam_incremental` leg
+that *pins* the native `x ^ 0x80` byte against the legacy `fifo_byte`
+composite, and the host `clock_fallback` experiment; the bridge converts
+nothing (byte-native since F0 leg 5).
+
+**What F4 is not:** the 3-byte F5 lead is inside the pinned canon — the F5 PR
+moves these pins **with** the trim decision in the same PR (no silent
+re-baseline, the leg that says so is `hello_stream_fold_is_the_pinned_canon`);
+the smoke fixture still diverges from a single whole-text batch `speak()` at
+chunk seams (named prosody fact — the concurrent canon is the per-chunk
+engine-direct stream, byte-for-byte via `tts_wrapper_canon_host`, which F4
+now also folds); the RTF of record is still F6's; and the ear still owns
+intelligibility at C3 — a MATCH fold over a frozen waveform was exactly what
+the pre-scout suite could do, which is why the fold ships beside the
+cadence-invariance and constant-run legs, not instead of them. Remaining
+ladder: **F5** (trim parity), **F6** (quiet-build RTF; the corpus ROM leg is
+now fold-witnessed and dip-free, so F6 measures, it does not discover),
+**C3** (the listener, mGBA + cart, criteria 1/2/5/7/8/9/10), **C4**
+(suspend/resume), plus the deferred mono-by-construction ruling and the two
+named input-shape defects (bare-punctuation word, boot-cliff naming).
+
+**Gates on this tree.** `make tts-fold-test` green with the new suite
+(hello+sentence+corpus pins, 0.17 s corpus leg host-side — the per-push bar
+is unmoved); `make tts-test TTS_BACKEND=sam` **131/0** (was 124/0, +7); the
+three streaming ROMs above `PASS`; sync control ROM `MATCH 0x6be2d6f4ff1cb451`
+`PASS` (untouched); `make tts-test-streaming` 11/0; `make tts-probe` hello arm
+`PASS` (synth 680 ‰, figures unmoved); `tts-probe-rom` builds on the probe
+arm (no injection — the streaming section is compiled out there);
+`make check` clean (the new files are rustfmt'd; the crate's fmt script ran
+in write mode and the only reflows are in the two new files).
+
 #### F3b as landed — the producer is paced by synthesis; the ring primes to a 3/4 cushion (2027-01-02)
 
 **The cause was the commit cadence, not the engine.** The streaming producer loop ended every
@@ -2102,7 +2220,7 @@ does not rediscover it cold, and out of scope here.
     `underflows == 0` or tolerate a named bound, and is criterion 5 ("no gaps") reachable at
     `SamClock` at all or only at leg 0's fallback clock. Declared before F6's measurement, never
     after.
-  - **F4 — Byte-exact FIFO parity leg, against a *concurrent* witness (corrected 2026-12-31).**
+  - **F4 — Byte-exact FIFO parity leg, against a *concurrent* witness (corrected 2026-12-31). ✅ LANDED 2027-01-02 — see "F4 as landed".**
     No hand-rolled i16→u8 expressions anywhere in the streaming bridge; convert through the pinned
     `fifo_byte`/`convert_frame` pair (byte-identical twins, unit-pinned, shared with the shipped
     playback path). **The sync path's pinned fold is NOT the reference and never can be:** it folds
@@ -2213,7 +2331,7 @@ From [`SAMPLE_LEVEL_STREAMING_SPEC.md`](SAMPLE_LEVEL_STREAMING_SPEC.md):
 | 3 | Granular suspend/resume | ❌ Not implemented | After Gaps A–E |
 | 4 | Buffer-level concurrency | ✅ Proven (host) | Byte-exact on Hello + sentence |
 | 5 | No gaps in audio | ❌ Sync path has artifacts | Gap C |
-| 6 | Byte-exact equivalence | ✅ Proven (host) | All three pins pass; corpus uses incremental's own pin |
+| 6 | Byte-exact equivalence | ✅ Proven (host + ROM) | All three pins pass; corpus uses incremental's own pin. **Since F4 (2027-01-02) the concurrent byte canon is pinned host-side (`tts_stream_fold_host`) and matched in the ROM's own verdict (`fold … MATCH` on hello/smoke/corpus)** |
 | 7 | Arbitrarily long sequences | ⚠️ Proven (host) | Incremental drain produces complete 2.17M-sample output; ROM wiring pending (Gap C) |
 | 8 | Manual audio validation | ❌ Blocked | All above |
 | 9 | Constant memory footprint | ⚠️ Design is constant; unmeasured | Gap C (need ROM run) |
@@ -2250,6 +2368,17 @@ and the 128 fill **pinned as content** by falsification — commit 2 fires on ne
 "F0 leg 4 PR B as landed"). **F0's menu is exhausted; the next ladder step is F3b**, whose
 zero-underflow evidence adjudicates the ~680 c/sample band — keep `SamClock` or elect leg 0's
 named fallback, declared before F6, never after).
+9a. **F4-scout → the freeze fix → F3b → F4: LANDED 2027-01-02 → 2027-01-02.** The scout found
+the voiced-path freeze (the wrapper's drain-shift truncated the sub-sample write carry); the fix
+retired the shift for a wrapper-owned carry (#395, red-first via `tts_wrapper_canon_host`), F3b
+paced the producer by synthesis and primed to a 3/4 cushion (`underflows == 0` on hello and
+smoke — the ruled term goes green for real), and **F4 landed the concurrent witness** —
+`tts-fifo-witness --stream` + `tts_stream_fold_host` pins + the streaming ROM's own
+`fold … MATCH` leg (hello/smoke/**full corpus**, all seven terms, `underflows=0`; see "F4 as
+landed"). **Remaining ladder: F5 (trim parity), F6 (quiet-build RTF + the 266-token audible
+corpus witness), C3 (the listener, mGBA + cart), C4 (suspend/resume)** — plus the deferred
+mono-by-construction ruling and the two named input-shape defects (bare-punctuation word crash,
+boot-cliff panic naming).
 10. **C3: Validate acceptance criteria on hardware** — criteria 1, 2, 5, 7, 8, 9, 10.
 11. **C4: Suspend/resume API** (criterion 3) — after C1–C3 are solid.
 
