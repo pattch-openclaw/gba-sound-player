@@ -1695,6 +1695,63 @@ wrapper-freeze leg becomes one of its terms.
     `PASS — backend=sam-streaming` unconditionally; #369 demonstrated the consequence — its own
     findings said Test 3 FAIL while the log said PASS and the Make target went green.
 
+#### F4 fix as landed — the drain-shift is retired; the wrapper carries bytes through `drain` (2027-01-02)
+
+**The fix** (branch `fix/tts-drain-ready-freeze`, red-first): `SamIncrementalRenderer` no longer
+mutates sam-lite's `OutputBuffer` write head mid-stream. `drain_ready` now refills a wrapper-owned
+carry (`pending`/`pending_at`) only through the engine's sanctioned `OutputBuffer::drain()` (the
+whole triple reset the drain-and-retry contract prescribes), and `is_finished()` is honest for the
+backend above it: **engine finished AND carry spent** — which is the tail fix; `generic_backend`
+nulls only an exhausted renderer, and nothing above it changed. `reset()` clears the carry too
+(latent recorded, not fixed: `set_written_samples(0)` leaves `old_timetable_index` stale where
+`drain()` zeroes it — `reset` is off the streaming path). sam-lite carries a doc-comment edit only;
+the sync fold pins are untouched.
+
+**Red-first, byte for byte (the new `tests/tts_wrapper_canon_host.rs`, the one new artifact — the
+wrapper≡canon leg of record, driven at 64 and 512 against engine-direct canon):** against pre-fix
+`main`, both fixtures diverged at FIFO byte **1,161** (= 1,158 payload + the 3-byte F5 lead — the
+scout's aligned-prefix number exactly), the wrapper stuck at **7,494 × 0xD0** from offset 1,152
+(hello; 24,198 for smoke) with driven lengths **8,646 / 46,903** — the scout's `ring_pushed` values,
+reproduced in a host test with no emulator. Both pull sizes, same byte: the freeze never depended
+on the pull size.
+
+**Named mechanism, from its own A/B (scratch, reverted).** Instrumenting the pre-fix loop:
+the **first** partial drain of "Hello" already truncates a live `rem = 14` (available 1,157 at
+stream byte 0) — the unvoiced pages tolerate the re-anchor, the voiced `ary` write-ahead does not,
+and the stall opens at 1,152. Discriminator: keep the `copy_within` shift, **preserve `rem`**
+across it — the drive reaches the full **9,245** bytes (canon + lead) and the 7,494-byte run
+collapses to 28. So **truncation of the sub-sample carry alone** (the setter's forced `rem = 0`, a
+rewind of the head by `rem/50` samples into bytes the write-ahead windows then re-lay over) is the
+named cause; whole-sample re-anchoring with the phase intact does not stall. Caveat recorded
+honestly: shift-with-preserved-rem is **not lossless** either (residual 28-byte run at the onset —
+canon's longest is 16), so only the carry-buffer shape is byte-exact, which is what landed.
+
+**Post-fix gap numbers (`make tts-delivered-preview`).** hello: `driven 9245` = canon `9242` + the
+3-byte F5 lead; `common prefix=9242 tail missing=0 interior mismatches=0` —
+**`verdict: PURE TAIL DROP` with 0 samples lost**; the −599 tail is gone. smoke: driven **49,475
+≡ engine-direct per-chunk canon byte-for-byte** (leg A, both pulls) — zero loss against the
+concurrent canon; the preview still prints `INTERIOR DIVERGENCE` past 15,871 against its **batch
+`speak()`** control, which is the instrument's own named chunk-seam prosody difference (chunked
+drive vs one whole-sentence render), not a loss site — it predates the freeze and the freeze had
+been masking it. The F5 3-byte lead stands as the only remaining named gap; trimming it is F5's,
+not this PR's. Persisted listening set: `examples/tts_bench/target/delivered-preview/` —
+`canon-hello/streamed-hello/streamed-hello-dips-8/streamed-dips-39` (+ the smoke pair under the
+plain names).
+
+**Gates.** The four new legs green; `make tts-test TTS_BACKEND=sam` **124/0** (was 120/0; +4 is
+this file); `make tts-fold-test` 6/6 (hello pin `0x6be2d6f4ff1cb451` untouched); `make
+tts-test-streaming` 11/11; `make check` clean; `make tts-probe-rom` builds — the synth-probe arm
+still binds `(n, shifted)`, whose meaning is now "residue in the wrapper's carry" (diagnostic
+prints, never pins). The driven folds recorded from the fixed tree: hello `0xff3e513d998587cf`,
+smoke `0xdae50b83c04cb055` (recorded facts, not pins — the equivalence leg is the witness).
+
+**Expected drift (record, do not retune):** the fix changes the producer's rhythm (whole-buffer
+fills replace one-unit fills), and the stream it produces is real voiced audio for the first time.
+The matrix ledger numbers — hello `underflows=8`, smoke `underflows=39`, `ring_pushed` counts, and
+the F3b sizing inputs derived from them — are pre-fix facts and **must be re-measured on the fixed
+drive before F3b tunes against them**. The streaming gate's ruled-red `underflows0=[FAIL]` term
+stays red until F3b buys the dips out; this PR changes no seam, pacing, priming or clock number.
+
 #### F1 as landed — 2027-01-01 (the ruled zero-underflow; the streaming gate lands red on `main`)
 
 **The ruling (user, 2027-01-01, option (c) of three).** `underflows == 0` is an acceptance term,

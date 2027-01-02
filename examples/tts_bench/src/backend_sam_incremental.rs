@@ -20,6 +20,14 @@ pub struct SamIncrementalRenderer {
     renderer: IncrementalSamRenderer,
     /// Output buffer for collecting rendered samples
     output_buffer: OutputBuffer,
+    /// F4 fix (TTS_PLAN.md "F4-scout as landed"): the engine's bytes enter
+    /// this carry only through the sanctioned `OutputBuffer::drain` — the
+    /// retired drain-shift (`copy_within` + `set_written_samples`) destroyed
+    /// sam-lite's sub-sample write phase at every partial drain and froze
+    /// the voiced path at sample 1,158 of "Hello".
+    pending: Vec<u8>,
+    /// Read cursor into `pending` (bytes already handed to a reader).
+    pending_at: usize,
     /// Voice parameters
     pitch: u8,
     mouth: u8,
@@ -102,6 +110,8 @@ impl SamIncrementalRenderer {
         Ok(Self {
             renderer,
             output_buffer,
+            pending: Vec::new(),
+            pending_at: 0,
             pitch,
             mouth,
             throat,
@@ -134,35 +144,44 @@ impl SamIncrementalRenderer {
         self.renderer.render_next(&mut self.output_buffer)
     }
 
-    /// Drain the ready buffer into `out`, mapping each native u8 sample
-    /// through `f` (FIFO byte, or the legacy i16 widening), and shift the
-    /// residue forward. Returns (handed over, shifted).
-    ///
-    /// **Drain before finish** (F0 leg 5 defect fix): the historical method
-    /// checked `is_finished()` at the top and returned 0, so a residue the
-    /// final unit left in the shared buffer — a closing consonant sample can
-    /// leave up to ~200 samples — was **dropped at every chunk end**. The
-    /// buffer's content is stream bytes whether or not the renderer has
-    /// finished, so this offers it first and only renders when it is empty.
-    fn drain_ready<T>(&mut self, out: &mut [T], mut f: impl FnMut(u8) -> T) -> (usize, usize) {
-        if self.output_buffer.sample_count() == 0 && !self.renderer.is_finished() {
-            self.fill_output_buffer();
+    /// Run the engine to its own stop condition (unit walk finished, or the
+    /// shared buffer cannot take another unit) and move **all** it produced
+    /// into the wrapper's carry through `OutputBuffer::drain` — the only
+    /// mutation of the write head the `render_next` drain-and-retry contract
+    /// prescribes, and the only one that resets `old_timetable_index` too.
+    /// The F4 freeze lived in the per-call partial-drain this replaces.
+    fn engine_fill(&mut self) {
+        while self.fill_output_buffer() {}
+        let drained = self.output_buffer.drain();
+        if !drained.is_empty() {
+            self.pending = drained;
+            self.pending_at = 0;
         }
-        let available = self.output_buffer.sample_count();
+    }
+
+    /// Hand the next bytes of the carry to `out`, mapping each native u8
+    /// sample through `f` (FIFO byte, or the legacy i16 widening). Returns
+    /// (handed over, residue left in the wrapper's carry).
+    ///
+    /// **Drain before finish** (F0 leg 5 defect fix, kept by the F4 fix): a
+    /// residue the final unit left is stream bytes whether or not the
+    /// renderer has finished, so this offers the carry first and only renders
+    /// when it is empty. The carry itself is refilled only through
+    /// `engine_fill` (whole-buffer sanctioned `drain`), never by shifting
+    /// sam-lite's buffer under the write cursor (F4).
+    fn drain_ready<T>(&mut self, out: &mut [T], mut f: impl FnMut(u8) -> T) -> (usize, usize) {
+        if self.pending_at == self.pending.len() && !self.renderer.is_finished() {
+            self.engine_fill();
+        }
+        let available = self.pending.len() - self.pending_at;
         let to_copy = out.len().min(available);
         for (o, &b) in out
             .iter_mut()
-            .zip(self.output_buffer.buffer[..to_copy].iter())
+            .zip(self.pending[self.pending_at..self.pending_at + to_copy].iter())
         {
             *o = f(b);
         }
-        if to_copy < available {
-            self.output_buffer.buffer.copy_within(to_copy..available, 0);
-        }
-        // Whole-sample truncation of the write head. F0 leg 3: through the
-        // sync'd setter — the carried (samples, rem) is what `sample_count`
-        // now returns, and a raw `position` write would desync it.
-        self.output_buffer.set_written_samples(available - to_copy);
+        self.pending_at += to_copy;
         (to_copy, available - to_copy)
     }
 }
@@ -172,6 +191,10 @@ impl IncrementalRenderer for SamIncrementalRenderer {
         // Legacy sample-value shape ((x − 128) · 256), kept for the host
         // contract legs and anything that speaks i16; the streaming ROM path
         // uses `render_next_bytes` and pays no conversion at all.
+        // `shifted` (here and below) is the residue left in the wrapper's
+        // carry after this call — the synth-probe arms read it as "bytes the
+        // next pull will take without rendering" (F4 renamed the semantics;
+        // the probe prints are diagnostics, never pins).
         let (n, shifted) =
             self.drain_ready(out, |b| ((b as i16).wrapping_sub(128)).wrapping_mul(256));
         #[cfg(feature = "synth-probe")]
@@ -205,12 +228,19 @@ impl IncrementalRenderer for SamIncrementalRenderer {
     }
 
     fn is_finished(&self) -> bool {
-        self.renderer.is_finished()
+        // Honest for the caller above (generic_backend nulls the renderer on
+        // this reading): finished means the engine walked its frames **and**
+        // the wrapper's carry reached its end — the F4 tail (−599 hello,
+        // −3,236 smoke) was residue orphaned by a renderer nulled while its
+        // carry still held bytes.
+        self.renderer.is_finished() && self.pending_at == self.pending.len()
     }
 
     fn reset(&mut self) {
         self.renderer.reset(self.speed);
         self.output_buffer.set_written_samples(0);
+        self.pending.clear();
+        self.pending_at = 0;
     }
 }
 
@@ -279,6 +309,12 @@ mod tests {
     /// of `render_next_bytes` must equal `fifo_byte` over the i16 values
     /// `render_next` reports — run against one shared renderer by driving
     /// identical calls on two instances (both deterministic).
+    ///
+    /// **Encoding leg only.** Both sides run through the same `drain_ready`,
+    /// so this agrees with itself on a corrupted stream — the exact blind
+    /// spot that kept the F4 freeze green (R0's lesson, one layer down).
+    /// The wrapper-vs-engine-direct canon leg lives in
+    /// `tests/tts_wrapper_canon_host.rs`; keep both.
     #[test]
     fn native_bytes_are_the_legacy_stream_fifo_encoded() {
         let mut legacy =
@@ -305,15 +341,18 @@ mod tests {
             }
         }
         // Drain-before-finish, pinned structurally: at stream end the shared
-        // buffer must be **empty**. The historical method returned 0 while a
-        // residue was still live in it — that is the chunk-end drop, and it
-        // would leave exactly this reading non-zero. (23,272 samples for
-        // this fixture at speed 64; the length floor is just sanity.)
+        // buffer must be **empty** (F4: so must the wrapper's carry — a 0
+        // return only happens once both are spent). The historical method
+        // returned 0 while a residue was still live in it — that is the
+        // chunk-end drop, and it would leave exactly this reading non-zero.
+        // (23,272 samples for this fixture at speed 64; the length floor is
+        // just sanity.)
         assert!(total > 10_000, "stream unexpectedly short ({total})");
         assert_eq!(
             native.output_buffer.sample_count(),
             0,
             "stream ended with a live residue — the chunk-end drop is back"
         );
+        assert_eq!(native.pending_at, native.pending.len());
     }
 }

@@ -976,8 +976,10 @@ impl OutputBuffer {
 
     /// Sets the write head to exactly `written_samples` whole samples
     /// (`rem` returns to 0) — the only external mutation of the write head,
-    /// for the bench's drain-shift and per-chunk reset, both of which land
-    /// on sample boundaries.
+    /// for the bench's per-chunk reset, which lands on a sample boundary.
+    /// (F4 fix 2027-01-02: the bench's drain-shift user is retired — it
+    /// destroyed this carry at every partial drain and froze the voiced path;
+    /// mid-stream callers belong on `drain`, which resets the whole triple.)
     pub fn set_written_samples(&mut self, written_samples: usize) {
         self.samples = written_samples;
         self.rem = 0;
