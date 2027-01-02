@@ -1779,6 +1779,77 @@ with 0 samples lost**. The remaining named streaming gaps are exactly the ruled-
 and the 3-byte F5 lead (F5); no ROM-side tail loss remains on either fixture, and this milestone
 required no code change.
 
+#### F3b as landed — the producer is paced by synthesis; the ring primes to a 3/4 cushion (2027-01-02)
+
+**The cause was the commit cadence, not the engine.** The streaming producer loop ended every
+pull with an unconditional `gfx.frame().commit()` (`main.rs`:1707 on `e375fab`), and agb 0.25.0's
+`commit` ends in `wait_for_vblank` (`agb-0.25.0/src/display/mod.rs:314-317`) — so the loop's
+throughput was one pull per video frame: **256 B × 60 Hz = 15.3 KB/s against the DMA's 22.05 KB/s
+drain**, a 30 % structural deficit while RTF 0.50–0.72 left the CPU 28–50 % idle. The pull's
+256-B size is `generic_backend::pull_bytes`' own early stop (`total_rendered >= out.len()/2`).
+The ring therefore oscillated 0↔256 B (measured `max_feed_ready` 768/917) and every Timer1 IRQ
+finding less than a chunk zero-filled and counted. Compounding it, the prime loop primed exactly
+one CHUNK (`main.rs`:1582) and `prime()` hands the DMA exactly that chunk (slot A), so the ring
+stood at **0 B at arm** — even period 1 had no margin.
+
+**The fix is two lines of shape, no engine, no seam, no pin.** **L1:** delete the unconditional
+per-pull commit; the loop is synthesis-paced, and the yields that remain are where the contract
+needs them — the `Some(0)` park, the seam's paced push on a full ring (one commit per yield), and
+the drain loop. The feeder is the Timer1 ISR and needs no cooperation; the terminal commit loop at
+the end of `main` keeps the screen live. **L2:** prime to `PRIME_TARGET = RING_SAMPLES * 3 / 4`
+(= 12,288 B = 24 periods ≈ **0.56 s of drain** at 22,046 B/s), with `source.is_finished()` — which
+`generic_backend` gates on a fully drained wrapper — breaking the loop so a short stream primes
+whole. **K rationale:** 0.56 s of cushion is more than twice the longest production synthesis
+burst measured pre-F3b (the per-chunk renderer restart, 4.02 Mc ≈ 0.24 s, smoke), and the
+remaining quarter (4,096 B) keeps the priming loop inside the ring at its worst
+(12,287 + 512 = 12,799 < 16,384) — the prime-refusal FAIL arm stays a broken-ring witness, never
+a steady state. A stream shorter than K (hello, 9,245 B) primes **whole** and arms only once
+synthesis has finished: its counted window is empty by construction.
+
+**Ledgers red → green (both fixtures, this tree).** hello: `underflows=7 served=25
+max_feed_ready=768` → **`underflows=0 served=18`**, 0 samples pushed in 0 producer pulls (all
+9,245 B primed pre-arm), `ended=tail drained=yes`, all seven terms `PASS`, exit 0.
+`max_feed_ready=0` on the green run is shape, not regression: that counter is sampled only in the
+producer loop, which now runs zero iterations — the drain ledger (`ring_pushed=9245
+consumed=9245`) carries the bytes. smoke: `underflows=61 served=157 max_feed_ready=917` →
+**`underflows=0 served=96`** (49,475 B = 96.6 periods; the 61 zero-fill padding periods are
+exactly what vanished), `max_feed_ready=16,277/16,384`, `dropped=0`, all terms `PASS`, exit 0.
+The cross-law is exact on both arms (12,288 + 37,187 = 49,475; 9,245 + 0 = 9,245). Falsifier
+checked: `served` fell to the utterance's own period count on both fixtures — the zero is real,
+not a ledger artifact. **L1-alone on hello already read `underflows=0 served=18 max_feed_ready=7,709`**
+— the startup dips the plan predicted never appeared, because the synthesis-paced producer
+(~46 KB/s) outruns the drain before the first IRQ; L2 is still what makes the margin structural
+(a whole-utterance prime on short streams, 24 periods of cushion on long ones) rather than a race
+renewed every period.
+
+**Honesty of the zero.** `git diff examples/tts_bench/src/seam.rs` is empty at this commit: the
+starve arm still zero-fills, re-arms and **counts** (`Starved && !producer_done`), and
+starve-after-producer-done is the ruled legitimate chain end. `producer_done` is set only after
+every byte this run will produce has been handed over (bridge law `pushed + dropped == produced`
+with `dropped = 0`, cross-law exact). hello cannot mask a dip — there is no producer-live window
+at all after arm. smoke keeps the counted window open across 37,187/49,475 = 75 % of the stream
+after arming with 12,288 B, and its ring reaching 16,277/16,384 proves the paced-push
+suspend/resume arm exercised with the give-up (`Dropped`) arm never firing.
+
+**Doc correction (the seam file stays byte-identical by rule).** `seam.rs`:108's
+"shortfall regime (hello 7, sentence 23)" was stale twice over: Milestone A re-measured the smoke
+fixture at **61**, and F3b closes both to **0**. The correction lives here, not in the seam.
+`probe.rs`:478's wrapper-ring comment now reads 8,192 **bytes** (it always was — `ByteRing` counts
+bytes), and the verdict comment (`main.rs`, the ruled acceptance term) is past-tense with the
+measured reds (7 / 61).
+
+**Gates.** Both ROM fixtures exit 0 with `verdict PASS` shapes above; `make tts-fold-test` 6/0
+(sync pins untouched — hello fold `0x6be2d6f4ff1cb451` green); `make tts-test TTS_BACKEND=sam`
+**124/0**; `make tts-test-streaming` **11/0** including the loss leg
+(`full_ring_dead_consumer_reports_loss_never_books_it`); `make check` clean; `make
+tts-delivered-preview` unchanged: driven **9245**, `tail missing=0`, **PURE TAIL DROP**.
+No fallback-ladder rung was needed (no residual dip on either fixture; no chunk-boundary
+clustering observed). **Per the F0 leg-4 ruling this evidence adjudicates the clock band: zero
+underflows at `SamClock` with RTF 0.50–0.72 leaves headroom in the product shape — `SamClock`
+stands, the leg-0 fallback stays insurance.** Remaining named streaming gaps after F3b: the
+3-byte F5 lead (F5's), and the listener's ear at C3 — this PR buys silence-free timing, not an
+intelligibility verdict.
+
 #### F1 as landed — 2027-01-01 (the ruled zero-underflow; the streaming gate lands red on `main`)
 
 **The ruling (user, 2027-01-01, option (c) of three).** `underflows == 0` is an acceptance term,
